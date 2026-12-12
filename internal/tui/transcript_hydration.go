@@ -40,16 +40,9 @@ func (model *Model) scheduleHydration() tea.Cmd {
 		return nil
 	}
 	visible := make(map[protocol.TranscriptCursor]bool)
-	start := max(0, len(model.reading.anchors)-model.transcriptHeight())
-	if model.reading.detached {
-		start = model.reading.scroll
-	}
-	for i := start; i < min(len(model.reading.anchors), start+model.transcriptHeight()); i++ {
-		visible[model.reading.anchors[i].key.cursor] = true
-	}
+	height := model.transcriptHeight()
 	if model.main.awaitingProjection {
-		clear(visible)
-		remaining := model.transcriptHeight()
+		remaining := height
 		for i := len(model.main.items) - 1; i >= 0 && remaining > 0; i-- {
 			item := model.main.items[i]
 			visible[item.cursor] = true
@@ -60,6 +53,10 @@ func (model *Model) scheduleHydration() tea.Cmd {
 		}
 		if model.reading.detached {
 			visible[model.reading.anchor.key.cursor] = true
+		}
+	} else {
+		for _, anchor := range model.reading.visibleAnchors(height) {
+			visible[anchor.key.cursor] = true
 		}
 	}
 	candidate := protocol.TranscriptCursor{}

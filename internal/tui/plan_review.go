@@ -53,7 +53,7 @@ func (model Model) projectPlanReviewOffer(offer protocol.PlanReviewOffer) Model 
 	}
 	model.planReview.offer = offer
 	if model.planReviewReady() && model.composer.text == "" && model.candidateRows() == 0 &&
-		!model.reading.detached && !model.planReview.suspendAutomatic {
+		!model.reading.detached && model.help.surface != helpShortcuts && !model.planReview.suspendAutomatic {
 		model.openPlanReview()
 	}
 	return model

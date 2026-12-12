@@ -148,12 +148,9 @@ func (model *Model) prepareMarkdownView() {
 		selected[model.reading.anchor.key] = true
 	}
 	visible := make(map[markdownViewKey]bool)
-	start := max(0, len(model.reading.anchors)-model.transcriptHeight())
-	if model.reading.detached {
-		start = model.reading.scroll
-	}
-	for i := start; i < min(len(model.reading.anchors), start+model.transcriptHeight()); i++ {
-		visible[model.reading.anchors[i].key] = true
+	viewportHeight := model.transcriptHeight()
+	for _, anchor := range model.reading.visibleAnchors(viewportHeight) {
+		visible[anchor.key] = true
 	}
 	for _, entry := range model.markdown.entries {
 		if visible[entry.key] && len(selected) < 4 {
@@ -237,7 +234,7 @@ func (model *Model) prepareMarkdownView() {
 			}
 			if message.excerpt {
 				remaining := markdownMemoryLimit - model.markdown.cost().bytes
-				height := max(model.transcriptHeight(), (remaining-6*len(excerpt))/192)
+				height := max(viewportHeight, (remaining-6*len(excerpt))/192)
 				anchor := -1
 				if model.reading.detached && model.reading.anchor.key == key {
 					anchor = max(0, model.reading.anchor.source-message.sourceStart)
@@ -315,12 +312,8 @@ func (model *Model) prepareMarkdownView() {
 	}
 	model.browser.anchorCursor = model.reading.anchor.key.cursor
 	model.browser.visibleCursors = nil
-	start = max(0, len(anchors)-model.transcriptHeight())
-	if model.reading.detached {
-		start = model.reading.scroll
-	}
-	for i := start; i < min(len(anchors), start+model.transcriptHeight()); i++ {
-		cursor := anchors[i].key.cursor
+	for _, anchor := range model.reading.visibleAnchors(viewportHeight) {
+		cursor := anchor.key.cursor
 		if cursor.Valid() {
 			model.browser.visibleCursors = append(model.browser.visibleCursors, cursor)
 		}

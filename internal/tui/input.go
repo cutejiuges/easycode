@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"easycode/internal/domain"
@@ -192,13 +193,12 @@ func (model Model) projectControlItem(item protocol.ControlItem) (tea.Model, tea
 	return model, nil
 }
 
+func (model Model) firstInput(state protocol.InputState) int {
+	return slices.IndexFunc(model.inputs, func(input inputPreview) bool { return input.state == state })
+}
+
 func (model Model) hasQueuedInput() bool {
-	for _, input := range model.inputs {
-		if input.state == "" {
-			return true
-		}
-	}
-	return false
+	return model.firstInput("") >= 0
 }
 
 func (model Model) retractQueuedInputs() (tea.Model, tea.Cmd) {
@@ -238,10 +238,8 @@ func (model Model) retractQueuedInputs() (tea.Model, tea.Cmd) {
 }
 
 func (model Model) handleReturnedInput(take bool) (tea.Model, tea.Cmd) {
-	for index, input := range model.inputs {
-		if input.state != protocol.InputReturned {
-			continue
-		}
+	if index := model.firstInput(protocol.InputReturned); index >= 0 {
+		input := model.inputs[index]
 		if take {
 			text := input.text
 			if model.composer.text != "" {
@@ -256,35 +254,75 @@ func (model Model) handleReturnedInput(take bool) (tea.Model, tea.Cmd) {
 			model.composer = draft
 		}
 		model.inputs = append(model.inputs[:index:index], model.inputs[index+1:]...)
-		break
 	}
 	return model, nil
 }
 
-func (model Model) renderInputs() string {
-	if len(model.inputs) == 0 {
-		return ""
+type inputLayout struct {
+	visible                   int
+	summary, queued, returned bool
+}
+
+// layoutInputs 至少给主线留一行。操作提示只为当前确实可取回的输入保留空间。
+func (model Model) layoutInputs(space int) (inputLayout, int) {
+	if len(model.inputs) == 0 || space < 2 {
+		return inputLayout{}, space
 	}
-	budget := max(0, model.heightOrDefault()-model.composerChatRows()-model.nonEffortStatusRows()-4)
-	if budget == 0 {
-		return ""
+	var layout inputLayout
+	available := space - 1
+	if available >= 2 && model.chatComposerEditable() {
+		layout.queued = model.hasQueuedInput()
+		layout.returned = model.firstInput(protocol.InputReturned) >= 0
+		if layout.queued || layout.returned {
+			available--
+			space--
+		}
 	}
-	hint := budget >= 2
-	visible := budget
-	if hint {
-		visible--
+	layout.visible = min(available, len(model.inputs))
+	space -= layout.visible
+	if layout.visible >= 2 && len(model.inputs) > layout.visible {
+		layout.summary = true
+		layout.visible--
 	}
-	summary := len(model.inputs) > visible && budget >= 3
-	if summary {
-		visible--
+	return layout, space
+}
+
+// inputHint 与按键分派保持一致。补全和速查优先消费 Esc，非空草稿的 Up 用于导航。
+func (model Model) inputHint(layout inputLayout, shortcuts bool) string {
+	selecting := model.candidateRows() > 0
+	if layout.queued && selecting && !layout.returned {
+		return "Close list to edit queue"
 	}
-	visible = min(len(model.inputs), visible)
+	const returnedHint = "^R take ^D drop"
+	width := model.widthOrDefault()
+	var full, short []string
+	if layout.queued && !selecting {
+		key := "Esc"
+		if shortcuts {
+			key = "Up"
+		} else if model.composer.text == "" && (!layout.returned || width >= len("Up/Esc edit "+returnedHint)) {
+			key = "Up/Esc"
+		}
+		full = append(full, key+": edit queued")
+		short = append(short, key+" edit")
+	}
+	if layout.returned {
+		full = append(full, "Ctrl+R: take returned", "Ctrl+D: discard returned")
+		short = append(short, returnedHint)
+	}
+	if hint := strings.Join(full, " · "); ansi.StringWidth(hint) <= width {
+		return hint
+	}
+	return strings.Join(short, " ")
+}
+
+func (model Model) renderInputs(layout inputLayout, shortcuts bool) string {
 	var view strings.Builder
 	line := func(text string) {
 		view.WriteString(ansi.Truncate(text, max(1, model.widthOrDefault()), "…"))
 		view.WriteByte('\n')
 	}
-	for _, input := range model.inputs[:visible] {
+	for _, input := range model.inputs[:layout.visible] {
 		state := string(input.state)
 		if state == "" {
 			state = "queued"
@@ -295,15 +333,11 @@ func (model Model) renderInputs() string {
 		}
 		line(fmt.Sprintf("[%s] %s", state, strings.TrimRight(preview, " ")))
 	}
-	if summary {
-		line(fmt.Sprintf("%d more queued or returned inputs", len(model.inputs)-visible))
+	if layout.summary {
+		line(fmt.Sprintf("%d more inputs", len(model.inputs)-layout.visible))
 	}
-	if hint {
-		text := "Up/Esc: edit queued · Ctrl+R: take returned · Ctrl+D: discard returned"
-		if model.widthOrDefault() < 64 {
-			text = "Esc edit · ^R take · ^D drop"
-		}
-		line(text)
+	if layout.queued || layout.returned {
+		line(model.inputHint(layout, shortcuts))
 	}
 	return view.String()
 }

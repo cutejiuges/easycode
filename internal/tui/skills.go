@@ -1,11 +1,12 @@
 package tui
 
 import (
-	"easycode/internal/domain"
 	"fmt"
+	"strings"
+
+	"easycode/internal/domain"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-	"strings"
 )
 
 // WithSkills 接收启动时冻结的列表快照，不在渲染或按键时访问来源。
@@ -18,6 +19,7 @@ func (model Model) WithSkills(entries []domain.SkillListEntry) Model {
 	}
 	return model
 }
+
 func (model Model) handleSkillsKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.Type {
 	case tea.KeyCtrlC:
@@ -49,11 +51,16 @@ func (model Model) handleSkillsKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (model Model) skillInvocationText(name string) string {
-	if isBuiltinCompletionName(name, model.handoffEnabled, model.workMode.enabled) {
-		return "$" + name + " "
-	}
-	return "/" + name + " "
+	return model.skillInvocationName(name) + " "
 }
+
+func (model Model) skillInvocationName(name string) string {
+	if isBuiltinCompletionName(name, model.handoffEnabled, model.workMode.enabled) {
+		return "$" + name
+	}
+	return "/" + name
+}
+
 func (model Model) renderSkills() string {
 	width, height := model.widthOrDefault(), model.heightOrDefault()
 	lines := []string{"Skills", "Enter: use in composer · Esc: back"}
@@ -81,7 +88,11 @@ func (model Model) renderSkills() string {
 		if e.Metadata.ArgumentHint != "" {
 			hint = " " + e.Metadata.ArgumentHint
 		}
-		line := fmt.Sprintf("%s/%s%s [%s]", marker, e.Name, hint, state)
+		name := "/" + e.Name
+		if explicitSkillEntry(e) {
+			name = model.skillInvocationName(e.Name)
+		}
+		line := fmt.Sprintf("%s%s%s [%s]", marker, name, hint, state)
 		if e.Metadata.Description != "" {
 			line += " " + e.Metadata.Description
 		}

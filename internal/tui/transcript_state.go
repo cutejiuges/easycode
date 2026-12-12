@@ -97,11 +97,8 @@ func (model Model) commitMainTranscript(sequence uint64) (tea.Model, tea.Cmd) {
 		ctx = context.Background()
 	}
 	ctx, model.main.cancel = context.WithCancel(ctx)
-	start := max(0, len(model.markdown.lines)-model.transcriptHeight())
-	if model.reading.detached {
-		start = min(model.reading.scroll, start)
-	}
-	model.main.handoff = append([]string(nil), model.markdown.lines[start:min(len(model.markdown.lines), start+model.transcriptHeight())]...)
+	start, end := model.reading.visibleRange(len(model.markdown.lines), model.transcriptHeight())
+	model.main.handoff = append([]string(nil), model.markdown.lines[start:end]...)
 	model.transcript = nil
 	model.assistantItem = -1
 	model.toolItems = nil

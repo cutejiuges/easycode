@@ -59,3 +59,64 @@ func TestMarkdownHandoffWaitsForBodyAndRetainsNewDelta(t *testing.T) {
 		model.main.cancel()
 	}
 }
+
+func TestHelpKeepsTranscriptReadsAndScrollIndependent(t *testing.T) {
+	queries := &markdownHydrationQueries{text: strings.Repeat("older line\n\n", 40)}
+	m := completionModel(t, "/help").WithTranscriptQueries(resumeThreadA, queries)
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 20, Height: 4})
+	m = m.applyMainTranscript(protocol.TranscriptListPage{Items: []protocol.TranscriptListItem{{
+		Cursor: protocol.TranscriptCursor{Sequence: 10}, Kind: domain.TranscriptAssistant, Text: "summary", More: true,
+	}}})
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	question := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")}
+	esc := tea.KeyMsg{Type: tea.KeyEsc}
+	for _, key := range []tea.KeyMsg{{Type: tea.KeyEnter}, {Type: tea.KeyTab}, {Type: tea.KeyPgDown}, esc, question, esc} {
+		var cmd tea.Cmd
+		m, cmd = updateModelWithCommand(t, m, key)
+		if cmd != nil || queries.reads != 0 || m.main.hydrating || !m.main.awaitingProjection {
+			t.Fatalf("help key %v scheduled work or settled the projection", key)
+		}
+	}
+	m, body := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyPgDown})
+	if body == nil {
+		t.Fatal("normal navigation could not hydrate the visible body")
+	}
+	m = updateModel(t, updateModel(t, m, question), body())
+	if m.help.surface != helpShortcuts || m.main.awaitingProjection || queries.reads != 1 {
+		t.Fatal("shortcut guide blocked the in-flight result")
+	}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyPgUp})
+	anchor := m.reading.anchor
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/help")})
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyPgDown})
+	delta, _ := protocol.NewAssistantTextDelta("new output")
+	m = updateModel(t, m, RuntimeEventMsg{Event: delta})
+	m = updateModel(t, m, esc)
+	if !m.reading.detached || m.reading.anchor != anchor || !strings.Contains(m.View(), "New content") || queries.reads != 1 {
+		t.Fatalf("help changed the reading position or lost a background update: %s", m.View())
+	}
+}
+
+func TestDetachedTranscriptHydratesRowsRevealedByResize(t *testing.T) {
+	m := completionModel(t, "").WithTranscriptQueries(resumeThreadA, &markdownHydrationQueries{text: "older body"})
+	m.main.items = []transcriptMessage{
+		{role: "Assistant", cursor: protocol.TranscriptCursor{Sequence: 1}, text: "older summary", more: true},
+		{role: "Assistant", cursor: protocol.TranscriptCursor{Sequence: 2}, text: strings.Repeat("recent\n\n", 5)},
+	}
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 9})
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyPgUp})
+	anchor := m.reading.anchor
+	m, cmd := updateModelWithCommand(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	if cmd != nil || !strings.Contains(m.View(), "older summary") {
+		t.Fatalf("resize must reveal the summary without reading its body: %s", m.View())
+	}
+	m, body := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	if body == nil {
+		t.Fatal("ordinary input did not hydrate newly visible history")
+	}
+	m = updateModel(t, m, body())
+	if !m.reading.detached || m.reading.anchor != anchor || !strings.Contains(m.View(), "older body") {
+		t.Fatalf("hydration changed the reading position or skipped the older body: %s", m.View())
+	}
+}

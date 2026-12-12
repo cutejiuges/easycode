@@ -41,14 +41,22 @@ func (m Model) completionBlocked() bool {
 	return !m.chatComposerEditable() || m.pendingContext != ""
 }
 
+func (s *completionState) selection() completionCandidate {
+	return s.catalog.entries[s.matches[s.selected].index]
+}
+
+func (s *completionState) current(c composer) bool {
+	return s.parsed && s.revision == c.revision && s.cursor == c.cursor
+}
+
 func (s *completionState) refreshTarget(c composer) {
-	if s.parsed && s.revision == c.revision && s.cursor == c.cursor {
+	if s.current(c) {
 		return
 	}
 	previous, previousValid := s.target, s.valid
 	var selected completionIdentity
 	if s.catalog != nil && len(s.matches) > 0 {
-		selected = s.catalog.entries[s.matches[s.selected].index].id
+		selected = s.selection().id
 	}
 	s.target, s.valid = findCompletionTarget(c.text, c.cursor)
 	s.parsed, s.revision, s.cursor = true, c.revision, c.cursor
@@ -147,7 +155,7 @@ func (m *Model) handleCompletionKey(key tea.KeyMsg) (handled, submit bool) {
 		s.selected = (s.selected + 1) % len(s.matches)
 		return true, false
 	case tea.KeyTab, tea.KeyEnter:
-		candidate := s.catalog.entries[s.matches[s.selected].index]
+		candidate := s.selection()
 		if err := m.composer.complete(s.target, candidate); err != nil {
 			m.errorSummary = "invalid_input: " + err.Error()
 			return true, false

@@ -210,10 +210,6 @@ func (model Model) closeSessionTitleInput(failure string) (tea.Model, tea.Cmd) {
 	return model, nil
 }
 
-func (model Model) chatComposerEditable() bool {
-	return model.focus() == focusComposer && model.pending == nil && model.workMode.pending == nil && model.retracting == nil && !model.cancelling
-}
-
 func (title sessionTitleView) line() string {
 	if title.value == "" {
 		return ""

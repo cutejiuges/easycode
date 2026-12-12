@@ -8,7 +8,7 @@
 
 ### Requirement: Completion offers only available explicit actions
 
-TUI SHALL 为 `/` 提供已实现的 `/cache`、`/context`、`/compact`、`/effort`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename`、`/resume`、`/plan`、`/branch`、`/fork`、`/rewind` 和可显式调用 Skill，为 `$` 仅提供可显式调用 Skill。`/plan`、`/branch`、`/fork` 和 `/rewind` 的同名保留只作用于交互式 TUI。Skill SHALL 来自本会话冻结的展示目录，仅包含状态 available、user-invocable=true 的获胜条目；disable-model-invocation=true 不得排除合法手动调用。invalid、unsupported、shadowed、unavailable 和 model-only 条目 MUST NOT 成为可接受候选。
+TUI SHALL 为 `/` 提供已实现的 `/help`、`/cache`、`/context`、`/compact`、`/effort`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename`、`/resume`、`/plan`、`/branch`、`/fork`、`/rewind` 和可显式调用 Skill，为 `$` 仅提供可显式调用 Skill。`/help` 只在交互聊天保留，`/resume`、`/plan`、`/branch`、`/fork` 和 `/rewind` 按当前交互宿主启用的能力保留。Skill SHALL 来自本会话冻结的展示目录，仅包含状态 available、user-invocable=true 的获胜条目；disable-model-invocation=true 不得排除合法手动调用。invalid、unsupported、shadowed、unavailable 和 model-only 条目 MUST NOT 成为可接受候选。
 
 内置命令 SHALL 优先占用同名 slash；同名 Skill SHALL 仍可在 `$` 列表发现。候选 SHALL 包含名称、简短说明，以及 Skill 的参数提示和不含绝对路径的来源；参数提示只供展示，不写入调用参数。不提供未实现命令。
 
@@ -65,6 +65,10 @@ TUI SHALL 为 `/` 提供已实现的 `/cache`、`/context`、`/compact`、`/effo
 #### Scenario: Keep at signs in local plan arguments literal
 - **WHEN** 在 TUI 编辑 `/plan @src` 或 `$plan @src`，且存在可显式调用的同名 Skill
 - **THEN** 内置命令参数中的 `@` 不产生文件发现或读取，非法参数在本地拒绝；显式 Skill 的 `@` 按既有文件引用流程处理
+
+#### Scenario: Discover help and the colliding Skill
+- **WHEN** 冻结目录中存在用户可调用的 help 与 qa:help，用户在聊天输入中查询 `/hel`、`$hel` 和 `/qa:hel`
+- **THEN** 可分别找到内置命令、手动 Skill 和限定插件 Skill。`/skills` 对可显式调用条目按实际调用拼写展示，选择裸名时显示并填入 `$help`，限定名仍为 `/qa:help`。原有禁用项、仅模型项和来源诊断不变，内置项不占用 Skill 名额
 
 ### Requirement: Completion applies to the editable first token only
 
@@ -439,3 +443,33 @@ Tab SHALL 只补全首词并保持原空白和参数。仅显式普通提交才 
 #### Scenario: Do not complete a recalled command-like word on activation
 - **WHEN** 历史分支激活并填入以交互命令名起始的旧正文，或在已填入的文件引用处开始编辑
 - **THEN** 回填本身没有命令或文件候选，也不读取工作区。编辑后可在当前草稿意图及文件语法允许时查询文件，首次发送仍使用经确认的正文或 Skill 意图
+
+### Requirement: Help dispatch respects the visible completion and submission result
+
+交互聊天 SHALL 在输入准备前处理本地帮助。普通 Enter 在可见且可接受的候选中选择 help 时，按已补全的名称和保留的原后缀提交一次。若原首词恰为 `/help`，但当前高亮其他候选，MUST 按可见选择处理，不能优先打开帮助。选中技能仍只填入。Tab 只补全或按已有规则重开列表。不得借此变更与 help 无关的命令分派、排序或选中身份。
+
+没有可接受候选时，只有精确小写首词 `/help` 才 SHALL 作为帮助命令。粘贴只编辑，显式换行和反斜杠续行优先。完整后缀仅含空白视为无参，非空白参数 SHALL 在本地报告不含原文的英文 `invalid_command`。精确命令后的 `@` 不得启动文件候选、读取规则或准备附件。路径、正文中间的命令词及 `/effort help` 等已有用法保持原语义。
+
+成功打开帮助时 SHALL 只消费本次命令草稿，结束该次普通历史浏览并清空输入框，关闭后不回填命令、候选前缀或补全空格。失败时 SHALL 保留提交前的原始正文、字素光标及历史浏览位置，按当前尺寸排版。由候选触发的参数错误以接受候选前为准，旧候选不得自动重开。补全替换超限仍按原编辑契约原子拒绝。帮助及错误均不新增历史条目、不进入队列或模型。若 Plan 实施已接纳且正在等待启动，原保护规则优先。此时若能提交并识别出帮助意图，SHALL 在本地提示忙碌并保留原稿，不打开面板或回退到普通输入。
+
+`/rewind` 回填及保留该意图的取回输入 SHALL 遵守 tui/rewind 的原样发送确认和首词保护。首词仍保留时，原正文或强制 Skill 意图优先于本地命令和补全。合法 `$help` 及限定 Skill 仍可附带文件。一次性 headless 与 stream-json MUST 保持原有正文或显式 Skill 分派。
+
+#### Scenario: Do not submit an abandoned completion prefix
+- **WHEN** 用户在 `/hel` 的 help 候选上按 Enter 打开帮助，随后按 Esc 再按 Enter
+- **THEN** 输入框为空，不发送 `/hel`、不重新打开帮助，也不新增回顾条目。若第一步按 Tab，只填入 `/help `
+
+#### Scenario: Respect an explicitly selected Skill over an exact spelling
+- **WHEN** 输入框内是 `/help`，用户已将可见高亮移至合法 Skill `/helper` 并按普通 Enter
+- **THEN** 仅填入 `/helper `，不打开帮助也不加载技能。若在原 `/help` 上先关闭候选再提交，则只打开帮助
+
+#### Scenario: Use the chosen help entry when editing a different name
+- **WHEN** 用户将光标移到其他命令的名称内，明确选中可见的 help 候选并按普通 Enter
+- **THEN** 提交 help 并按保留的后缀校验，不执行替换前的命令。仅空白后缀时打开帮助并清空本次命令
+
+#### Scenario: Reject malformed arguments locally
+- **WHEN** 用户提交 `/help @src/ma`，或在 `/hel bad` 的名称区用 Enter 接受 help
+- **THEN** 两者均报告英文命令错误，保留各自提交前的正文和光标，没有附件读取或模型调用。精确 `/help` 的参数不产生文件发现，`/hel bad` 不变成 `/help bad`
+
+#### Scenario: Keep protected and non-interactive inputs out of help
+- **WHEN** 历史分支回填了原正文或显式 Skill `/help`，或一次性 headless 和 stream-json 收到同名输入
+- **THEN** 回填未编辑时仍需确认，首词未变时按原意图处理。非交互输入照常分派，不打开帮助。普通 `$help @src/main.go` 仍按技能与文件规则准备

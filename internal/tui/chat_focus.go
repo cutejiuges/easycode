@@ -9,6 +9,7 @@ const (
 	focusQuestion
 	focusHookTrust
 	focusApproval
+	focusHelp
 	focusHooks
 	focusSkills
 	focusCache
@@ -33,6 +34,8 @@ func (model Model) focus() chatFocus {
 		return focusHookTrust
 	case model.approval != nil:
 		return focusApproval
+	case model.help.surface == helpPanel:
+		return focusHelp
 	case model.hooks.open:
 		return focusHooks
 	case model.skillsOpen:
@@ -56,4 +59,8 @@ func (model Model) focus() chatFocus {
 	default:
 		return focusComposer
 	}
+}
+
+func (model Model) chatComposerEditable() bool {
+	return model.focus() == focusComposer && model.pending == nil && model.workMode.pending == nil && model.retracting == nil && !model.cancelling
 }

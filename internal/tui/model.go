@@ -90,6 +90,7 @@ type Model struct {
 	sessionStartControlClosed bool
 	activeTurnSession         domain.SessionID
 	completion                completionState
+	help                      helpState
 	files                     fileCompletionState
 	question                  *questionOverlay
 	tasks                     taskProgressView
@@ -202,14 +203,33 @@ func (model Model) Init() tea.Cmd {
 	return tea.Batch(waitForControl(model.outputs), model.initialTranscriptQuery(), model.initialTaskQuery(), model.initialFileWait())
 }
 
+// chatKey 只在本次分派中存活。纯本地浏览不能触发主线补读或提前结束转录交接。
+type chatKey struct {
+	msg   tea.KeyMsg
+	local bool
+}
+
 // Update 更新纯 UI 状态，并把会话操作留给 tea.Cmd。
 func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
-	next, cmd := model.update(message)
+	var next tea.Model
+	var cmd tea.Cmd
+	if msg, ok := message.(tea.KeyMsg); ok {
+		key := chatKey{msg: msg}
+		next, cmd = model.handleKey(&key)
+		if key.local {
+			return next, cmd
+		}
+	} else {
+		next, cmd = model.update(message)
+	}
 	updated := next.(Model)
 	updated.prepareCompletion()
 	updated.prepareMarkdownView()
 	updated.prepareMarkdownDetail()
 	updated.preparePlanReview()
+	if updated.help.surface == helpShortcuts && !updated.shortcutsAvailable() {
+		updated.help = helpState{}
+	}
 	if _, resize := message.(tea.WindowSizeMsg); !resize {
 		hydration := updated.scheduleHydration()
 		cmd = tea.Batch(cmd, hydration)
@@ -382,8 +402,6 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return model, nil
 		}
 		return model.failSubmission(submissionFailedMsg{err: value.err})
-	case tea.KeyMsg:
-		return model.handleKey(value)
 	default:
 		return model, nil
 	}
@@ -409,15 +427,20 @@ func (model Model) failSubmission(message submissionFailedMsg) (tea.Model, tea.C
 	return model, nil
 }
 
-func (model Model) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if key.Paste {
-		if len(key.Runes) == 0 {
-			return model, nil
-		}
-		key.Type, key.Alt = tea.KeyRunes, false
+func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
+	if press.msg.Paste {
+		press.msg.Type, press.msg.Alt = tea.KeyRunes, false
+	}
+	key := press.msg
+	focus := model.focus()
+	if model.consumeHelpKey(focus, key) {
+		press.local = true
+		return model, nil
+	}
+	if key.Paste && len(key.Runes) == 0 {
+		return model, nil
 	}
 	model.title.saved = false
-	focus := model.focus()
 	switch focus {
 	case focusClosed:
 		if key.Type == tea.KeyCtrlC {
@@ -504,7 +527,7 @@ func (model Model) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key.Type == tea.KeyCtrlC {
 		return model.handleCancelKey()
 	}
-	return model.handleComposerKey(key)
+	return model.handleComposerKey(press)
 }
 
 func (model Model) handleCancelKey() (tea.Model, tea.Cmd) {
@@ -542,14 +565,22 @@ func (model Model) requestTurnCancellation(turnID domain.TurnID) (tea.Model, tea
 	return model, interruptSession(model.session, turnID)
 }
 
-func (model Model) handleComposerKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (model Model) handleComposerKey(press *chatKey) (tea.Model, tea.Cmd) {
+	key := press.msg
 	newlineStart, newline := model.composer.newlineStart(key)
 	submit := !key.Paste && key.Type == tea.KeyEnter && !newline
+	editable := model.chatComposerEditable()
+	// 优先使用上一帧可见的候选。只在切换草稿或目录后补齐尚未解析的目标。
+	if !newline && editable && !model.completion.current(model.composer) {
+		model.prepareCompletion()
+	}
 	var head, remainder string
-	if !key.Paste && key.Type == tea.KeyEnter && !key.Alt {
+	if !key.Paste && key.Type == tea.KeyEnter && !key.Alt && model.composer.rewind.intent == domain.InputSkillDefault {
 		head, remainder = domain.SplitInputHead(model.composer.text)
-		if model.composer.rewind.intent != domain.InputSkillDefault {
-			head = ""
+		if submit && editable && model.completion.choosesHelp(head) {
+			model.submitHelp(key, remainder)
+			press.local = true
+			return model, nil
 		}
 		if model.handoffEnabled && isHandoffSlash(head) &&
 			(!newline || isBranchSlash(head) && model.composer.cursor == len(model.composer.text)) {
@@ -586,7 +617,6 @@ func (model Model) handleComposerKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return model, nil
 	}
-	model.prepareCompletion()
 	if key.Type == tea.KeyShiftTab && model.workMode.enabled && model.completion.rows == 0 && model.files.rows == 0 {
 		return model.switchWorkMode()
 	}
@@ -1136,6 +1166,8 @@ func (model Model) View() string {
 		return model.modalWorkModeView(model.renderHookTrust())
 	case focusApproval:
 		return model.modalWorkModeView(model.renderApproval())
+	case focusHelp:
+		return model.modalWorkModeView(model.renderHelp())
 	case focusHooks:
 		return model.modalWorkModeView(model.renderHooks())
 	case focusSkills:
@@ -1165,7 +1197,8 @@ func (model Model) View() string {
 			status = "Starting plan implementation…"
 		}
 		if status == "" && model.errorSummary != "" {
-			if head, _ := domain.SplitInputHead(model.composer.text); head == "/rename" || isBranchSlash(head) || head == "/"+rewindCommandName || model.workMode.enabled {
+			head, _ := domain.SplitInputHead(model.composer.text)
+			if head == "/"+helpCommandName || head == "/rename" || isBranchSlash(head) || head == "/"+rewindCommandName || model.workMode.enabled {
 				status = "Error: " + model.errorSummary
 			}
 		}
@@ -1218,8 +1251,9 @@ func (model Model) View() string {
 		view.WriteString(ansi.Hardwrap(model.compactionStatus, model.widthOrDefault(), true))
 		view.WriteByte('\n')
 	}
-	for _, line := range model.effortNoticeLines() {
-		view.WriteString(line)
+	layout := model.auxiliaryLayout(model.candidateRows())
+	for _, line := range model.effortNotice[:layout.effortRows] {
+		view.WriteString(ansi.Truncate(line, model.widthOrDefault(), "…"))
 		view.WriteByte('\n')
 	}
 	if model.reasoning.notice != "" {
@@ -1230,12 +1264,8 @@ func (model Model) View() string {
 	}
 	view.WriteString("\n")
 	lines := model.markdown.lines
-	available := model.transcriptHeight()
-	start := max(0, len(lines)-available)
-	if model.reading.detached {
-		start = min(model.reading.scroll, max(0, len(lines)-available))
-	}
-	lines = lines[start:min(len(lines), start+available)]
+	start, end := model.reading.visibleRange(len(lines), layout.transcriptRows)
+	lines = lines[start:end]
 	if model.reading.notice != "" {
 		view.WriteString(ansi.Truncate(model.reading.notice, model.widthOrDefault(), "…") + "\n")
 	} else if model.reading.newContent {
@@ -1252,8 +1282,7 @@ func (model Model) View() string {
 		_, _ = fmt.Fprintf(&view, "Error: %s\n", model.errorSummary)
 	}
 	view.WriteString("\n")
-	footer := model.renderTaskInline() + model.renderInputs() + model.completion.view + model.files.view + model.composerWorkModeView(model.composer.view(model.chatComposerEditable()))
-	return model.fitChatView(view.String(), footer)
+	return model.fitChatView(view.String(), model.chatFooter(layout))
 }
 
 func (model Model) renderApproval() string {
