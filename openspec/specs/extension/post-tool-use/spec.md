@@ -8,7 +8,7 @@
 
 ### Requirement: PostToolUse only observes durably successful executed mutations
 
-系统 SHALL 仅对 fs.patch、fs.write、process.exec 的真实 execution_started 与成功 result 均确定 durable 后运行 PostToolUse。Exec 正常退出但 exit_code 非零仍沿用既有 ResultSuccess 语义。无匹配不产生 Post facts 或进程。前置拒绝、普通拒绝、准备错误、conflict、cancelled、outcome_uncertain 与未 accepted 预算拒绝 MUST NOT 运行后置命令，已计划项必须明确 skipped。
+系统 SHALL 仅对 fs.patch、fs.write、process.exec 的真实 execution_started 与成功 result 均确定 durable 后运行 PostToolUse。Exec 正常退出但 exit_code 非零仍沿用既有 ResultSuccess 语义。无同步匹配不产生同步 Post facts，无任何匹配不启动进程。前置拒绝、普通拒绝、准备错误、conflict、cancelled、outcome_uncertain 与未 accepted 预算拒绝 MUST NOT 运行成功分支命令，已计划项必须明确 skipped。
 
 检查 outcome 与原结果 SHALL 独立。普通退出失败、超时、输入/输出超限及解析失败只形成检查失败，不撤销原副作用、不更改原 status/code、不生成第二个 tool result 或额外 Hook tool call。取消与 cleanup 不确定保持唯一 owner、资源等待和 turn 收口规则。
 
@@ -23,6 +23,12 @@
 #### Scenario: Do not check a denied or uncertain operation
 - **WHEN** 原调用未成功执行或仅有 started 而无确定 result
 - **THEN** Post 启动次数为零，原调用结果不被检查语义覆盖
+
+仅预先信任的异步成功项 SHALL 在成功结果确定且当前允许派发时进入有界后台。同步和异步均读取同一真实工具结果的受限投影，不向脚本泄露同步 Pre 的模型附加段。后续工作区变化不得改变触发时的工具响应。
+
+#### Scenario: Keep a captured response across later edits
+- **WHEN** 写入结果已确认，异步检查执行期间同一文件又被修改
+- **THEN** stdin 仍描述原写入，后台结果保持原调用归属，不能被当作新写入的验证结论
 
 ### Requirement: PostToolUse receives a bounded stable tool response
 
@@ -46,9 +52,9 @@ stdin SHALL 为最多 512 KiB 的有效 UTF-8 JSON，顶层必填字段恰好为
 
 ### Requirement: Model feedback requires explicit structured disclosure
 
-反馈模式 SHALL 默认 none，只有 Post 声明显式 feedback=model 且相同快照/事件/策略已获独立信任，才能接收模型正文。信任必须在原工具副作用前完成，并明确该正文会发送给 Provider、随 Session 持久化。此授权不扩大普通工具权限。
+反馈模式 SHALL 默认 none，只有 Post 声明显式 feedback=model 且相同快照/事件/策略已获独立信任，才能接收模型正文。同步信任必须在原工具副作用前完成，异步项只能使用事先独立授予的信任，并明确该正文会发送给 Provider、随 Session 持久化。此授权不扩大普通工具权限。
 
-Post exit 0 SHALL 只接受空白、严格空对象，或唯一 hookSpecificOutput 对象，包含 hookEventName=PostToolUse 和非空 UTF-8 additionalContext；原文最多 4 KiB、禁止 NUL。重复/未知字段、null、尾随值、错误事件、decision/continue/改写/async MUST 作为 hook_output_invalid。feedback=none 的非空内容 MUST 拒绝且不持久化，使用 hook_feedback_not_allowed；原始 stderr/普通 stdout 不作为模型正文。所有普通非零退出包括 2 均为 hook_exit_failed，不阻断已成功工具。
+同步 Post exit 0 SHALL 只接受空白、严格空对象，或唯一 hookSpecificOutput 对象，包含 hookEventName=PostToolUse 和非空 UTF-8 additionalContext；原文最多 4 KiB、禁止 NUL。重复/未知字段、null、尾随值、错误事件、decision/continue/改写/async MUST 作为 hook_output_invalid。feedback=none 的非空内容 MUST 拒绝且不持久化，使用 hook_feedback_not_allowed；原始 stderr/普通 stdout 不作为模型正文。所有普通非零退出包括 2 均为 hook_exit_failed，不阻断已成功工具。
 
 #### Scenario: Deliver explicitly selected context
 - **WHEN** 已明确开启并信任的 Post 命令返回合法结构化 additionalContext
@@ -64,7 +70,7 @@ Post exit 0 SHALL 只接受空白、严格空对象，或唯一 hookSpecificOutp
 
 ### Requirement: Frozen feedback retains provenance and complete content
 
-每条被接收反馈 SHALL 具有精确 invocation/plan/event/ordinal/来源关联与独立预算事实，只保存确定通过披露、完整编码和预算验证的字段。模型中的来源标签只含事件、来源种类、合法 Hook id/ordinal 与内容或宿主 code，不含命令、路径、运行身份或时间。反馈 SHALL 为原工具数据，不提升为 system/developer 指令或伪造用户输入。
+每条被接收同步反馈 SHALL 具有精确 invocation/plan/event/ordinal/来源关联与独立预算事实，只保存确定通过披露、完整编码和预算验证的字段。模型中的来源标签只含事件、来源种类、合法 Hook id/ordinal 与内容或宿主 code，不含命令、路径、运行身份或时间。反馈 SHALL 为原工具数据，不提升为 system/developer 指令或伪造用户输入。
 
 每块 MUST 完整接收或全部拒绝，拒绝 code 为 hook_feedback_budget_exceeded；禁止截断指令。已 durable 反馈恢复只复用冻结 bytes，UI 转义不回写正文，未授权输出与诊断正文不保存 artifact。身份错配、预算伪造或内容与证据冲突 MUST 失败关闭。
 
@@ -83,3 +89,9 @@ Post exit 0 SHALL 只接受空白、严格空对象，或唯一 hookSpecificOutp
 #### Scenario: Decode each exact response branch
 - **WHEN** 三能力的 Post stdin 出现缺失必填字段、错误数值类型、错误 exit known/zero 组合或跨能力 metadata
 - **THEN** 当前 strict decoder 拒绝，真实工具结果不变且该 Hook 不执行
+
+异步项 SHALL 只按 extension/async-hooks 交付，不进入上述原工具数据，不产生新的工具调用、重复计费或回填历史。
+
+#### Scenario: Deliver after a closed ticket
+- **WHEN** 原输出已提交后后台检查才返回获准正文
+- **THEN** 原输出和票据不变，只可在后续合法位置独立交付

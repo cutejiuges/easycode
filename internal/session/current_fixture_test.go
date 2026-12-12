@@ -46,6 +46,74 @@ func TestCurrentFixtureCanonicalBytesStayStable(t *testing.T) {
 	}
 }
 
+func TestAsyncCompletionCanEndAnInterruptedTurnOfAnotherOwner(t *testing.T) {
+	lines := bytes.Split(readCurrentFixture(t, "async_context.jsonl"), []byte{'\n'})
+	// 同一实例中先开始新回合，再收到前一回合的第二个后台结束。
+	previous := decodeFixtureRecord(t, lines[4])
+	next := decodeFixtureRecord(t, lines[21])
+	var prefix []byte
+	// 略去独立的手动压缩与后台任务，仅取后续 turn_started。
+	for i, line := range append(lines[:17:17], lines[21]) {
+		if i == 13 {
+			continue
+		}
+		record := decodeFixtureRecord(t, line)
+		if record.TurnID == next.TurnID {
+			record.Payload = previous.Payload
+		}
+		if i > 13 {
+			record.Sequence = uint64(i)
+			record.BatchID = record.Sequence - uint64(record.BatchIndex)
+		}
+		_, data, err := EncodeRecord(record)
+		requireNoError(t, err)
+		prefix = append(append(prefix, data...), '\n')
+	}
+	finish := decodeFixtureRecord(t, lines[13])
+	finish.Sequence, finish.BatchID = 18, 18
+	_, data, err := EncodeRecord(finish)
+	requireNoError(t, err)
+	for _, closed := range []bool{false, true} {
+		content := prefix
+		if closed {
+			content = append(append(content, data...), '\n')
+		}
+		repo, lease := installCurrentFixture(t, content)
+		loaded := loadFixtureJournal(t, context.Background(), lease)
+		plan, err := NewReplayPlanner().Plan(loaded)
+		requireNoError(t, err)
+		if plan.InterruptedTail == nil || plan.InterruptedTail.Sequence != 17 || plan.InterruptedTail.TurnID == finish.TurnID || plan.HasOpenHookRuns() == closed {
+			t.Fatal("physical EOF changed turn recovery")
+		}
+		recovery, err := plan.InterruptedHookRuns(true)
+		requireNoError(t, err)
+		if !closed {
+			if len(recovery) != 1 || recovery[0].TurnID() != finish.TurnID || !bytes.Contains(recovery[0].PayloadBytes(), []byte("outcome_uncertain")) {
+				t.Fatal("lost pending owner")
+			}
+			loaded.Records[16].Payload = next.Payload
+			if _, err := NewReplayPlanner().Plan(loaded); err == nil {
+				t.Fatal("another activation took over an unsettled run")
+			}
+		} else if len(recovery) != 0 {
+			t.Fatal("settled twice")
+		} else {
+			f := replayFixture{t: t, records: loaded.Records, next: loaded.NextSequence}
+			f.appendInitialInputs(next.TurnID)
+			f.appendBatch(mustDraft(t, EventTurnFailed, next.TurnID, TurnFailedPayload{Code: "user_cancelled"}))
+			history := f.loaded()
+			history.historical = &historicalSnapshot{turnStarts: map[uint64]int64{17: 1}}
+			view, err := NewReplayPlanner().Plan(history)
+			requireNoError(t, err)
+			if cuts, _ := view.HistoricalCuts(); len(cuts) != 0 || !view.HasBlockedHookCuts() {
+				t.Fatal("late settlement reopened an invalid historical cut")
+			}
+		}
+		requireNoError(t, lease.Close())
+		requireNoError(t, repo.Close())
+	}
+}
+
 func TestCurrentFixtureContinuesWithoutRewrite(t *testing.T) {
 	prefix := readCurrentFixture(t, "root.jsonl")
 	repository, lease := installCurrentFixture(t, prefix)

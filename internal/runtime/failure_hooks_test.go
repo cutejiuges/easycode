@@ -35,7 +35,7 @@ func TestFailureCancellationAfterResultKeepsRouteAndStartsNoScript(t *testing.T)
 			}
 			r.tools.Patch = postPatchOutcome{tool.ResultError}
 			result, _, err := r.executeApproved(ctx, postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalAllowOnce), runtimeTurnID, inv)
-			state := r.hooks.post[inv.InvocationID()]
+			state := r.toolTurn.toolCalls[inv.InvocationID()].post
 			if result.Status() != tool.ResultError || state.route != domain.PostHookRouteFailure || runner.calls != 0 || state.terminal == nil || r.toolTurn.resultTicket != nil {
 				t.Fatal("cancellation changed route or started script", err)
 			}

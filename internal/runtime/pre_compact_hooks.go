@@ -21,9 +21,9 @@ type preCompactCheck struct {
 }
 
 func (runtime *Runtime) planPreCompact(id domain.CompactionID, scope domain.CompactionScope, preview provider.CompactionPreview) (preCompactCheck, protocol.CompactionFailureCode, error) {
-	snapshot, execution := runtime.captureHookExecution()
+	execution := runtime.captureHookExecution()
 	check := preCompactCheck{hookExecutionConfig: execution}
-	declarations, err := snapshot.PreCompactChecks(scope.Trigger)
+	declarations, err := execution.snapshot.PreCompactChecks(scope.Trigger)
 	if err != nil {
 		cause := domain.HookConfigInvalid
 		if errors.Is(err, domain.HookMatchLimit) {
@@ -77,10 +77,7 @@ func (runtime *Runtime) checkPreCompact(ctx context.Context, id domain.Compactio
 	if !runtime.interactiveApprovals {
 		return outcome.fail(protocol.CompactionFailureHookTrustRequired, domain.HookTrustRequired)
 	}
-	if check.availability != domain.HookOK {
-		return outcome.fail(protocol.CompactionFailureHookFailed, check.availability)
-	}
-	if code := check.runner.Preflight(ctx); code != domain.HookOK {
+	if code := check.preflight(ctx); code != domain.HookOK {
 		if ctx.Err() != nil {
 			return outcome.fail(protocol.CompactionFailureCancelled, domain.HookCancelled)
 		}
@@ -143,14 +140,11 @@ func (runtime *Runtime) checkPreCompact(ctx context.Context, id domain.Compactio
 		}
 		activity := protocol.HookActivityPayload{Target: target, PlanDigest: check.plan.Digest(), Reference: declaration.Reference, State: protocol.HookActivityChecking, Code: domain.HookOK}
 		runtime.publishPreCompactActivity(emit, scope.TurnID, activity)
-		execution, left := runTimedHook(ctx, check.runner, check.now, remaining, identity, declaration, input)
+		reportCheck := runtime.background.trackCheck(identity, declaration)
+		execution, left := check.runTimedHook(ctx, remaining, identity, declaration, input)
 		remaining = left
 		result := execution.Result
 		focus := execution.Feedback.Content()
-		if !validHookExecution(execution, identity, declaration.Reference.Feedback) {
-			result = domain.HookRunResult{Identity: identity, Status: domain.HookUncertain, Code: domain.HookOutcomeUncertain, Origin: "execution"}
-			focus = ""
-		}
 		finished, err := session.NewPreCompactHookFinishedDraft(result, focus)
 		if err == nil {
 			_, err = runtime.commitHookFacts(context.WithoutCancel(ctx), []session.RecordDraft{finished})
@@ -159,6 +153,7 @@ func (runtime *Runtime) checkPreCompact(ctx context.Context, id domain.Compactio
 			runtime.poisoned.Store(true)
 			return outcome.fail(protocol.CompactionFailureSession, domain.HookOutcomeUncertain)
 		}
+		reportCheck(result)
 		outcome.finished++
 		activity.State, activity.Code = protocol.HookActivityState(result.Status), result.Code
 		activity.StdoutBytes, activity.StderrBytes = result.StdoutBytes, result.StderrBytes

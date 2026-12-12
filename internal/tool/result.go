@@ -102,6 +102,7 @@ func (metadata ReadResultMetadata) OutputTruncated() bool   { return metadata.ou
 
 // InvocationResult 是可直接持久化并交给 Provider result codec 的冻结结果。
 type InvocationResult struct {
+	preFeedback      *PreFeedbackSection
 	taskInput        TaskInput
 	taskUpdate       domain.TaskUpdate
 	questionInput    QuestionInput

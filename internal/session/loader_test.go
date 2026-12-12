@@ -99,7 +99,7 @@ func TestLoaderRejectsChecksumSequenceAndIdentityDrift(t *testing.T) {
 	requireNoError(t, err)
 
 	t.Run("checksum", func(t *testing.T) {
-		line := bytes.Replace(encoded, []byte(`"payload":{}`), []byte(`"payload":{"changed":true}`), 1)
+		line := bytes.Replace(encoded, []byte(`"payload":{`), []byte(`"payload":{"changed":true,`), 1)
 		loader, repository := writeRawJournal(t, append(line, '\n'))
 		defer repository.Close()
 		if _, err := loader.Load(context.Background(), testThreadID); err == nil || !strings.Contains(err.Error(), "checksum") {

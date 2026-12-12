@@ -57,7 +57,7 @@ func TestFileInputCrashHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	started, _ := session.NewTurnStartedDraft(turn)
+	started, _ := session.NewTurnStartedDraft(turn, string(turn))
 	if _, err := r.writer.AppendBatch(context.Background(), []session.RecordDraft{started}); err != nil {
 		t.Fatal(err)
 	}

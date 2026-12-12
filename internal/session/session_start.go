@@ -237,7 +237,7 @@ func (p SessionStartClosedPayload) validate() error {
 	switch p.State {
 	case SessionStartApplied:
 		if (p.Code == domain.HookOK || p.Code == domain.HookExecutionBudgetExhausted) &&
-			p.Native != nil && validateNativeCommitPayload(*p.Native) == nil &&
+			p.Native != nil && p.Native.Async == nil && validateNativeCommitPayload(*p.Native) == nil &&
 			len(p.Proofs) > 0 && len(p.Proofs) <= p.Finished && validSessionStartProofList(p.Proofs) {
 			return nil
 		}
@@ -329,6 +329,9 @@ func validateSessionStartRecordShape(record Record) error {
 			return err
 		}
 		if payload.State == SessionStartApplied && payload.Target.Source != domain.SessionStartCompact {
+			if record.BatchSize == 4 && record.BatchIndex == 1 && record.BatchID+1 == record.Sequence {
+				return nil
+			}
 			size = 3
 		}
 	} else if err := decodeKnownRecord(record); err != nil {
@@ -343,10 +346,13 @@ func validateSessionStartRecordShape(record Record) error {
 // validateSessionStartBatchPrefix 校验尾批中每条已经完整读取的真实输入事实。
 func validateSessionStartBatchPrefix(first, next Record) error {
 	if first.EventKind != EventSessionStartHookClosed {
+		if next.EventKind == EventSessionStartHookClosed && (first.EventKind != EventProviderNativeCommit || first.BatchSize != 4 || next.BatchIndex != 1 || next.TurnID != first.TurnID) {
+			return fmt.Errorf("missing async input prefix")
+		}
 		return nil
 	}
 	if next.ParentThreadID == "" && next.TurnID == first.TurnID {
-		switch next.BatchIndex {
+		switch next.BatchIndex - first.BatchIndex {
 		case 1:
 			input, err := DecodeTurnInputsPayload(next)
 			if err == nil && input.Placement == domain.InputInitial && input.TargetSampleIndex == 0 {

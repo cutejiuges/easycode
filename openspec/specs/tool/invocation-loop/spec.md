@@ -215,16 +215,19 @@ Write 的目标/目录检查与候选读取 SHALL 遵循上述 Patch 的 ready d
 
 ### Requirement: Tool turns use a bounded ordered multi-sample loop
 
-一个用户turn SHALL支持最多16个Provider samples和累计最多64个tool calls。completed sample 不含 tool calls 时 SHALL 进入完成边界：合法无 Stop 沿原路径结束，有 Stop 时先保存 sample/usage/plan，检查通过才完成，正常授权阻断则按 Stop 契约继续同 turn；含calls时，Scheduler SHALL按call index把连续`parallel_read`调用组成最大8并发的批次，并把每个`exclusive` Patch、Write、Exec、Question 或 Task 作为前后屏障。Runtime SHALL在到达每个调用或批次时完成其policy；Patch候选准备和所需approval只能在其前序批次结果durable后发生，matching decision收口后才可越过该屏障。结果收集到固定call slot并按call index durable提交全部results和匹配Provider-native outputs，outputs durable后才可开始下一sample。
+一个用户turn SHALL支持最多16个Provider samples和累计最多64个tool calls。completed sample 不含 tool calls 时 SHALL 在 Stop 或最终提交前按 extension/async-hooks 判断本轮唯一一次异步上下文续轮机会。仅在已有合格上下文且预算和预检均允许时同批提交 sample、usage 与异步上下文并继续，不领取 steering、不占用 Stop 续轮额度。其余情况按原完成边界处理，无同步 Stop 时沿原路径结束，有同步 Stop 时先保存 sample/usage/plan，检查通过才完成，正常授权阻断则按 Stop 契约继续同 turn。含 calls 时，Scheduler SHALL按call index把连续`parallel_read`调用组成最大8并发的批次，并把每个`exclusive` Patch、Write、Exec、Question 或 Task 作为前后屏障。Runtime SHALL在到达每个调用或批次时完成其policy；Patch候选准备和所需approval只能在其前序批次结果durable后发生，matching decision收口后才可越过该屏障。结果收集到固定call slot并按call index durable提交全部results和匹配Provider-native outputs，outputs durable后才可开始下一sample。
 
-当前Read、Glob、Grep、ReadArtifact、Skill属于`parallel_read`，Patch、Write、Exec、Question 与 Task 属于 `exclusive`。单个调用的普通执行错误、拒绝、冲突或无匹配结果不得取消independent sibling；`abort`、turn取消或poisoned状态按取消契约收口。goroutine完成顺序、approval响应时间和实际执行时间不得影响Session seq、Provider output顺序、preview bytes或后续请求。超过sample/call上限 SHALL以稳定英文`tool_loop_limit_exceeded`失败，并且已经durable的sample、approval、ledger和outputs不得被删除或改写。
+当前Read、Glob、Grep、ReadArtifact、Skill属于`parallel_read`，Patch、Write、Exec、Question 与 Task 属于 `exclusive`。单个调用的普通执行错误、拒绝、冲突或无匹配结果不得取消independent sibling；`abort`、turn取消或poisoned状态按取消契约收口。同组工具完成顺序、approval 响应时间和实际执行时间不得改变工具事实的相对顺序、Provider output 顺序、preview bytes 或同一已提交历史对应的后续请求。超过sample/call上限 SHALL以稳定英文`tool_loop_limit_exceeded`失败，并且已经durable的sample、approval、ledger和outputs不得被删除或改写。
 
 本条的 exclusive 屏障和串行审批语义 SHALL 同样适用于 Write；不能将非 Patch 调用默认视作 parallel_read。
 
-存在匹配 PreToolUse 时，Patch/Write/Exec SHALL 在同一 exclusive 屏障内先冻结并 durable 保存完整 Hook 计划，串行完成检查，再准备候选与普通审批。Hook 的计划、信任、进程及结果不得越过前序 result 或与后序工具重叠；只读调用不触发本切片 Hook。无匹配时 SHALL 使用该回合模式声明的目录并保持原调度与 facade 契约。单个 Hook denied/error 只阻断原 call slot，后序 independent sibling 仍按原序执行；取消、cleanup 不确定或 writer poison 才停止整个 turn。
+Patch、Write、Exec SHALL 在前序批次结果已提交且预算已结清后，按同一操作快照匹配工具 Hook。单个事件的同步与异步匹配合计最多 8 项，超出时不得截取前八项执行。包含同步控制项的超限组以 hook_match_limit 阻断本次调用。全部异步的超限组跳过并报告安全诊断，交互式调用仍按原权限流程处理。headless 继续按 tool/approval 在候选前拒绝匹配的 mutation，不因跳过后台派发而放行。单次同步门禁拒绝、普通检查错误或超限只影响原 call slot，后序独立调用仍按原序处理。取消、abort、无法确认清理或持久化、已 poisoned 等致命状态按现有规则停止后续准入。只读调用、Question 和 Task 不触发工具 Hook。无匹配时保留该回合模式的目录、调度与 facade 契约。
 
+同一 exclusive 屏障内 SHALL 先冻结匹配的同步 PreToolUse 计划并依序完成门禁，随后冻结同步后置计划及审查信任，再按最终有效输入准备候选和判定权限。只有真实 ask 才运行 PermissionRequest，同步裁决完成后仅在仍需人审时发布普通审批。所有同步检查的计划、信任、执行和结果都不得越过前序结果或与后序工具重叠。同步 Pre、PermissionRequest 与实际选中的同步后置分支共用原调用 30 秒检查执行额度。
 
-匹配 PostToolUse 的调用 SHALL 在同一 exclusive slot 内先冻结计划并审查信任，再沿用普通候选/审批/执行。真实结果先冻结并成功 Sync；成功且真实执行的调用随后串行收口 Post，其他结果将已存在计划标记 skipped。前序 result 已 durable 但 Post 尚未 terminal 时，后序工具、整组 native outputs、steering 与下一 sample MUST 继续等待。Post 普通检查失败不能改写原结果或取消独立 sibling；取消、cleanup 不确定或 writer poison 按既有强制收口规则处理。Pre/Post 对同调用共享 30 秒检查执行预算。未开始的后缀用明确 skipped/cancelled disposition 收口，不伪造超时运行；已准入的普通 Post 错误可继续下一项，未关闭的调用预算 ticket 与未 terminal 的 Post 一样阻止后序 admission。
+真实工具结果 MUST 先冻结并成功 Sync。依实际执行准入及结果，成功时选择 PostToolUse，确定 error 或 conflict 时选择 PostToolUseFailure，其他结果不选择后置执行。存在同步后置计划时，包括分支未匹配在内均须按所选路由收口。同步后置终态或调用预算票据尚未关闭时，后序工具、整组 native outputs、steering 与下一 sample MUST 继续等待。普通后置检查失败不改写原结果、不取消独立调用，可继续下一项。未开始的后缀用明确 skipped/cancelled 状态收口，不伪造超时运行。
+
+异步观察 SHALL 只在对应事件的真实触发点派发，遵循 extension/async-hooks 的独立准入与清理。已接纳的后台任务可与后续工具或采样重叠，不延长同步屏障、不争用已冻结的调用预算。后台结果不得改写参数、权限、后置选择、已提交结果或配对 output，不得把后台进程视作新的模型工具调用。
 
 #### Scenario: Complete a two-sample search turn
 - **WHEN** 首个sample请求Glob与Grep，结果提交后第二个sample返回最终文本且不再调用工具
@@ -296,16 +299,16 @@ Runtime SHALL 在同一 turn owner 持有 tool/result-budget 的纯内存账本�
 - **THEN** 两个问题逐个处理且不重叠，Write 仍需单独批准，所有结果和 outputs 保持原 index
 
 #### Scenario: Keep a hook inside the exclusive barrier
-- **WHEN** 调用组为 Read、Write、Read，Write 命中检查
+- **WHEN** 调用组为 Read、Write、Read，Write 命中同步检查
 - **THEN** 前序 Read result durable 后才可写 Hook plan；Write result durable 前后序 Read 不开始
 - **THEN** Hook 阻断不会创建额外模型 tool call，普通 denied/error 不取消后序独立调用
 
 #### Scenario: Never hook a parallel read
 - **WHEN** 同一 sample 包含 Read、Glob、Grep、Skill 或 ReadArtifact
-- **THEN** 它们保持原并发与来源规则，Hook 计划和进程启动次数为零
+- **THEN** 它们保持原并发与来源规则，工具 Hook 计划和进程启动次数为零
 
 #### Scenario: Hold the barrier after a successful result
-- **WHEN** Read、Write、Read 依次 ready，Write 已保存 success 且 Post 仍运行
+- **WHEN** Read、Write、Read 依次 ready，Write 已保存 success 且同步 Post 仍运行
 - **THEN** 后序 Read、native outputs 和 steering 均不开始，检查收口后仍按原 index 继续
 
 #### Scenario: Preserve success after a failed check
@@ -313,18 +316,34 @@ Runtime SHALL 在同一 turn owner 持有 tool/result-budget 的纯内存账本�
 - **THEN** 只记录检查失败，原 result/status/code 不变且后序独立调用可继续
 
 #### Scenario: Skip post processing for a declined operation
-- **WHEN** 已规划 Post 的调用被普通审批拒绝或 executor 返回 conflict
-- **THEN** 零 Post 进程，计划明确 skipped，再允许后序工具继续
+- **WHEN** 只规划同步 PostToolUse 成功分支的调用被普通审批拒绝或 executor 返回 conflict
+- **THEN** 成功分支零进程，计划按 none 或未匹配的 failure 明确 skipped，再允许后序工具继续
 
 #### Scenario: Finish a post phase without running its suffix
-- **WHEN** 成功调用的前置检查已经消耗全部共用检查预算
+- **WHEN** 成功调用的同步前置检查已经消耗全部共用检查预算，已规划同步后置且没有其他必须运行的审批脚本
 - **THEN** 后置零 started/finished，以 hook_execution_budget_exhausted 记录未启动后缀并关闭预算 ticket，原成功保留
 
 #### Scenario: Publish only durable post details
-- **WHEN** Post plan/started/finished/terminal 批次成功 Sync 并安装查询快照
+- **WHEN** 同步 Post plan/started/finished/terminal 批次成功 Sync 并安装查询快照
 - **THEN** 发布匹配 invocation/event/plan 和递增 detail_sequence 的进程内更新；失败 Sync 不发布，headless 校验后忽略且外部协议不扩张
 
-Stop 自动续轮 SHALL 先按真实阻断项检查独立续轮与下一普通 sample 余量，continued 决定只冻结最终反馈及交付义务；可选自动摘要只处理旧 committed 窗口。反馈单独或与真实用户纠正同批交付 Sync/finalize 后才可继续，首次请求前不再摘要新反馈。第 16 个 sample 的检查仍可通过；正常 model 阻断且没有下一 sample 时以 tool_loop_limit_exceeded 结束，无虚假 continued/claim/摘要。已累计 64 calls 本身不禁止剩余额度内的纯文本 sample；任何新 ready call 仍按原上限拒绝。
+#### Scenario: Count mixed matches before starting a tool
+- **WHEN** 同组首个 Write 在 PreToolUse 下命中五条同步与四条异步声明，后项为独立 Read
+- **THEN** Write 得到唯一 hook_match_limit 结果，该事件零派发，Write 零执行。Read 可继续，两个原生输出按原序提交
+
+#### Scenario: Skip a group of excess observers without granting permission
+- **WHEN** 同一 Exec 仅匹配九条异步 PreToolUse 声明
+- **THEN** 不执行该组任何脚本。交互式宿主仍须逐次人审，headless 仍拒绝且不准备候选
+
+#### Scenario: Allow background work past a completed barrier
+- **WHEN** Write 的同步义务已全部结清，异步 Post 仍在运行，后序 Read 已就绪
+- **THEN** Read 无须等待后台进程，整组完成后可提交原生输出。迟到反馈不得重开 Write 票据
+
+#### Scenario: Preserve a sibling after a permission denial
+- **WHEN** 已有合法 Patch 候选，真实 ask 上的同步 PermissionRequest 拒绝，后序仍有独立调用
+- **THEN** Patch 在原 slot 同批保存拒绝与结果，零工具准入。结清适用的后置计划和预算后继续后序调用
+
+同步 Stop 自动续轮 SHALL 先按真实阻断项检查独立续轮与下一普通 sample 余量，continued 决定只冻结最终反馈及交付义务；可选自动摘要只处理旧 committed 窗口。反馈单独或与真实用户纠正同批交付 Sync/finalize 后才可继续，首次请求前不再摘要新反馈。第 16 个 sample 的检查仍可通过；正常 model 阻断且没有下一 sample 时以 tool_loop_limit_exceeded 结束，无虚假 continued/claim/摘要。已累计 64 calls 本身不禁止剩余额度内的纯文本 sample；任何新 ready call 仍按原上限拒绝。
 
 #### Scenario: Continue a checked answer without a fake tool
 - **WHEN** 无 calls 答复命中正常 model 阻断且队列为 auto A、strict-next B、auto C
@@ -357,7 +376,7 @@ Plan Mode 已准入的五项读取 SHALL 继续遵循既有只读批次、结果
 
 ### Requirement: Execution ledger provides at-most-once automatic execution
 
-自动允许调用的正常路径 SHALL 遵循`ready_durable -> execution_started_durable -> result_durable`；需要审批的调用 SHALL 遵循`ready_durable -> approval_decided_durable -> execution_started_durable -> result_durable`。拒绝路径 SHALL为`ready_durable -> [approval_decided(deny), result(denied)]_durable`且不得出现started。Runtime SHALL在启动任何worker前按调度顺序为每个仍可执行调用单独append/Sync`tool_execution_started`；该append被接受的成功点是该调用的执行接收线性化点。在它之前观察到取消的调用 SHALL被分类为cancelled且不得进入executor；在它之后Runtime MUST恰好调用一次匹配executor，即使turn context已取消。
+自动允许调用的正常路径 SHALL 遵循`ready_durable -> execution_started_durable -> result_durable`；需要审批的调用 SHALL 遵循`ready_durable -> approval_decided_durable -> execution_started_durable -> result_durable`。进入审批的拒绝路径 SHALL 为`ready_durable -> [approval_decided(deny), result(denied)]_durable`且不得出现目标工具 started。同步 Pre 门禁拒绝或候选前匹配超限按原调用写入未执行结果，不伪造普通审批。Runtime SHALL在启动任何工具 worker 前按调度顺序为每个仍可执行调用单独append/Sync`tool_execution_started`；该append被接受的成功点是该调用的执行接收线性化点。在它之前观察到取消的调用 SHALL被分类为cancelled且不得进入executor；在它之后Runtime MUST恰好调用一次匹配executor，即使turn context已取消。
 
 每个exclusive Patch的started只能在其前序结果durable且matching allow fact写入后出现。Runtime SHALL按调度批次执行已started调用并在固定slot收集结果；到达denied/cancelled调用时，该终态也占据原call slot，最终result facts按call index写入。若某次approval、result或started append确定失败，该调用及后续调用不得执行；更早已accepted的调用仍 MUST恰好执行一次。无法确认approval、result或started是否durable的失败 MUST poison Session；恢复阶段不得猜测、重新询问或自动执行。
 
@@ -365,11 +384,11 @@ Plan Mode 已准入的五项读取 SHALL 继续遵循既有只读批次、结果
 
 Write SHALL 与 Patch 使用相同的审批 ledger、accepted started、至多一次执行与三种崩溃补偿边界。恢复不得扫描目录、查询文件存在性、清理暂存项或自动重试 Write。
 
-本条中的 execution started SHALL 专指目标工具，不得兼作 Hook started。已选 Hook MUST 在独立 plan/started/finished/gate facts 中表达；有计划的调用只有 gate continue 后才允许准备候选、普通 approval 或 tool started。Hook started 与工具 started 各有独立的 writer admission/Sync 线性化点：接收前取消零对应 runner 调用，接收后等确定提交结果，只有成功 Sync 才恰好调用一次对应 runner，并传入当前 context。
+本条中的 execution started SHALL 专指目标工具。同步 PreToolUse 使用独立 plan/started/finished/gate 事实，完整 gate continue 后才允许准备候选、普通 approval 或工具 started。同步后置检查使用独立计划、运行与终态。同步 PermissionRequest 的实际运行使用 hook_run_started/finished，在普通审批前收口。受托一次批准仍须同一最终候选的独立 approval fact，Exec 只接受用户逐次批准。各项 started 均有独立的 writer 接收及 Sync 边界，接收前取消零对应 runner 调用，接收后等待确定提交，只有成功 Sync 才恰好调用一次对应 runner 并传入当前 context。
 
-上述 ready/approval/tool-started 恢复矩阵 SHALL 在没有未收口 Hook 门禁时适用；存在 Hook 子状态时，系统 MUST 优先按冻结计划补偿，禁止重新选择或执行检查。Hook started 无 finished 不能被解释为没有外部操作，也不能伪造目标工具 started：必须记录 Hook outcome_uncertain，并让尚未执行工具得到 cancelled/hook_outcome_uncertain 配对结果。正常运行中无法确认 Hook cleanup 或 runner 返回错配结果时 MUST poison Runtime、停止后续副作用并保留唯一清理 owner。
+恢复 SHALL 先按 session/resume 的冻结证据关闭未完成的 Hook 子状态，禁止重新匹配或执行检查。同步 Pre started 缺少 finished 时记录检查不确定，尚未执行的工具获得 cancelled/hook_outcome_uncertain。未闭合的同步后置检查保留原真实结果。PermissionRequest 或异步观察的运行事实不得冒充普通审批、工具 started 或 result。未完成的独立运行仅补记未知，目标工具仍按其真实事实恢复。正常运行中无法确认 Hook cleanup 或 runner 返回错配结果时 MUST poison Runtime，停止后续副作用并保留唯一清理 owner。
 
-已有 durable tool result 的重复消费 MUST 直接复用 frozen result，不得再次请求信任、运行 Hook、重分配预算或执行工具。Hook 的安全摘要 SHALL 进入原有结果预算且最多 1 KiB；预算已不足时不得先运行 Hook 再以丢弃反馈掩盖事实。
+已有 durable tool result 的重复消费 MUST 直接复用冻结结果，不得再次请求信任、派发同步或异步 Hook、重分配预算或执行工具。门禁失败的安全摘要进入原有结果预算且最多 1 KiB。预算已不足时不得先运行门禁再丢弃结果。同步授权上下文另按 tool/result-budget 的固定预留交付，异步交付不得改变调用账本。
 
 #### Scenario: Replay a completed invocation
 - **WHEN** Runtime再次遇到已有durable result的invocation ID
@@ -410,11 +429,11 @@ Write SHALL 与 Patch 使用相同的审批 ledger、accepted started、至多�
 - **THEN** 恢复补偿 outcome_uncertain，文件和目录 executor 调用次数均为零
 
 #### Scenario: Cancel before hook admission
-- **WHEN** Hook plan 已 durable，但 Hook started 尚未被 writer 接收时取消
+- **WHEN** 同步 PreToolUse plan 已 durable，但 Hook started 尚未被 writer 接收时取消
 - **THEN** 对应 Hook runner 与目标工具 executor 调用次数为零，门禁与原 call slot 被取消收口
 
 #### Scenario: Cancel after accepted hook admission
-- **WHEN** Hook started append 已接收后 context 取消，且最终 Sync 成功
+- **WHEN** 同步 PreToolUse started append 已接收后 context 取消，且最终 Sync 成功
 - **THEN** Hook runner 恰好接收一次已取消 context，返回确定取消或清理结果；不要求强行创建 OS 进程
 - **THEN** 目标工具不 started，清理完成前 owner 和 lease 不释放
 
@@ -423,8 +442,16 @@ Write SHALL 与 Patch 使用相同的审批 ledger、accepted started、至多�
 - **THEN** result bytes 与 code 不变，信任请求、Hook 和工具调用次数均不增加
 
 #### Scenario: Recover an uncertain hook without inventing a tool start
-- **WHEN** 只有 Hook started，没有 Hook finished、tool approval 或 tool started
+- **WHEN** 只有同步 PreToolUse started，没有 Hook finished、tool approval 或 tool started
 - **THEN** 本地补偿 Hook 不确定与工具 cancelled/hook_outcome_uncertain，零重跑，旧 turn 失败关闭
+
+#### Scenario: Reconcile a pending approval check without executing the tool
+- **WHEN** PermissionRequest 的 hook_run_started 已保存，但没有 finished、普通审批或工具 started
+- **THEN** 仅补偿检查结果未知，按未审批收口目标调用，零脚本或工具重跑，不恢复委托
+
+#### Scenario: Stop admitting effects after uncertain cleanup
+- **WHEN** 后台进程清理不能确认且后序工具尚未接纳
+- **THEN** Runtime 进入 poisoned 状态，保留已接纳资源的唯一清理责任，不再准入后序工具或新 Provider 请求
 
 任务进度正常路径 SHALL 为 ready_durable -> execution_started_durable -> result_durable，不要求或允许普通 approval。started 的执行接纳只允许计算候选结果，不代表清单已生效。成功 result 请求在 writer 接收前取消时 MUST 不安装新清单，并按原 slot 保存有界取消结果；writer 接收后必须等待确定提交结果，成功 Sync 才应用完整更新，不能因随后取消把已提交结果改为失败或应用两次。未知 durability MUST poison，不能发布可用新状态。错误、取消、预算拒绝与 outcome_uncertain 都不含 applied state。
 
@@ -446,9 +473,9 @@ Write SHALL 与 Patch 使用相同的审批 ledger、accepted started、至多�
 
 每个durable tool call最终 MUST具有一个确定result状态和一个匹配原Provider call ID及call kind的Provider-native output。成功、拒绝、验证/执行错误、冲突、取消和`outcome_uncertain` SHALL使用typed result status与稳定安全的英文code；Provider-specific codec SHALL将按call index冻结的模型preview编码为合法原生function、custom或Anthropic output。
 
-result fact MUST在next sample前durable，并保存模型实际接收的完整有界preview bytes与capability对应的非敏感typed metadata；不得保存或分派result codec revision。resume MUST从该fact重建output，不得重新执行工具、读取/搜索文件、应用patch、生成diff或按新预算重算。若results已durable而output commit尚未durable，恢复 SHALL从已保存的完整call group按call index生成output commit；若output commit已durable，则不得重复追加。补偿完成后resume MUST以一个`turn_failed`结束旧turn，且不得自动继续Provider sample。
+result fact MUST 在 next sample 前 durable，保存原结果完整有界 preview bytes、适用的同步 Pre 独立段及 capability 对应的非敏感 typed metadata，不得保存或分派 result codec revision。原生 output 按原结果、合格 Pre 段和已选同步后置反馈的顺序组成，迟到的异步反馈不能写回该 output。resume MUST 从这些冻结事实重建 output，不得重新执行工具、读取/搜索文件、应用patch、生成diff或按新预算重算。若results已durable而output commit尚未durable，恢复 SHALL从已保存的完整call group按call index生成output commit；若output commit已durable，则不得重复追加。补偿完成后resume MUST以一个`turn_failed`结束旧turn，且不得自动继续Provider sample。
 
-Write SHALL 复用以上 result/output 冻结语义。完整 Write 参数由 ready/native 调用保存；result 只保存紧凑结果。Read observation 不进入 result、原生 output 或恢复逻辑。
+Write SHALL 复用以上 result/output 冻结语义。完整 Write 参数由 ready/native 调用保存，原结果保留紧凑摘要，适用的改写说明与 Pre 段遵循各自来源及预算。Read observation 不进入 result、原生 output 或恢复逻辑。
 
 #### Scenario: Resume between results and output commit
 - **WHEN** 一个异构调用组的全部results已durable但进程在Provider-native output commit前退出
@@ -457,6 +484,10 @@ Write SHALL 复用以上 result/output 冻结语义。完整 Write 参数由 rea
 #### Scenario: Resume between result and output commit
 - **WHEN** 单个Read或Patch result已durable但进程在Provider-native output commit前退出
 - **THEN** resume使用完全相同的preview bytes和wire kind完成output commit，且不再次访问workspace
+
+#### Scenario: Restore ordered synchronous context once
+- **WHEN** 原结果、同步 Pre 段和所选 Post 反馈已保存，原生 outputs 尚未提交，另有已结束但未交付的异步检查
+- **THEN** 仅用冻结工具内容按序补齐原 call 的一个 output，异步正文不拼回旧结果，恢复不重跑、不重复计费
 
 #### Scenario: Pair a patch conflict
 - **WHEN** Patch executor返回`patch_conflict`
@@ -510,13 +541,13 @@ Task success SHALL 使用最多 1 KiB 的固定格式英文计数确认 preview�
 
 ### Requirement: Command execution is an exclusive durable invocation
 
-`process.exec` SHALL作为`exclusive`屏障参与既有有序多sample循环。Runtime MUST等待前序parallel-read批次及其results durable后才准备命令候选和请求approval；matching allow fact与execution started依次durable后才可启动进程；命令result durable后才可准入后续调用或提交Provider-native output。进程执行不得与Patch/Write、另一Exec或任意后序调用重叠。
+`process.exec` SHALL作为`exclusive`屏障参与既有有序多sample循环。Runtime MUST等待前序parallel-read批次及其results durable后才准备命令候选和请求approval；用户对最终候选的单次 allow fact 与 execution started 依次 durable 后才可启动目标进程。命令 result、适用的同步后置终态与预算结清后才可准入后续调用或提交 Provider-native output。命令执行不得与 Patch/Write、另一 Exec 或任意后序工具调用重叠。独立异步观察不持有 Exec 屏障，也不得成为启动依据。
 
 恢复 SHALL NOT重新批准或执行命令：ready且没有approval的Exec关闭为`cancelled/session_interrupted_before_approval`；allow fact后没有started的Exec关闭为`cancelled/session_interrupted_before_execution`；started而没有result的Exec关闭为`outcome_uncertain`。每种补偿 MUST占据原call slot并产生匹配Provider output。
 
 #### Scenario: Enforce an Exec barrier
 - **WHEN** 一个Exec位于两个只读批次之间
-- **THEN** Runtime等待前序结果durable，批准并独占执行Exec，再等待其result durable后准入后序批次
+- **THEN** Runtime等待前序结果durable，取得人审批准并独占执行 Exec，再等待其 result durable 和同步义务结清后准入后序批次
 
 #### Scenario: Recover an accepted command without a result
 - **WHEN** journal包含Exec execution started但没有result

@@ -22,10 +22,11 @@ func (c Code) Error() string { return string(c) }
 
 // Options 声明每个消费者的权限策略；回调只用于显式故障注入，不在锁内调用。
 type Options struct {
-	RejectWritableFrom string
-	Consistent         bool
-	BeforeOpen         func(string)
-	AfterRead          func()
+	RejectWritableFrom     string
+	RejectWritableRelative bool
+	Consistent             bool
+	BeforeOpen             func(string)
+	AfterRead              func()
 }
 
 // Read 显式打开一次常规文件并从同一描述符检查与读取。

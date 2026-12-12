@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"easycode/internal/domain"
+	"easycode/internal/extension/plugin"
+	"slices"
 )
 
 func hookConfig(id, matcher, command string) string {
@@ -282,11 +284,107 @@ func TestUserPromptSubmitConfigUsesUnfilteredFrozenOrder(t *testing.T) {
 	}
 	for _, invalid := range []string{
 		strings.Replace(prompt, `"hooks"`, `"matcher":"*","hooks"`, 1),
-		strings.Replace(explicit, `"none"`, `"model"`, 1),
+		strings.Replace(explicit, `"none"`, `"blind"`, 1),
 		strings.Replace(prompt, `"first"`, `"stop-check"`, 1),
 	} {
 		if _, err := decodeConfig(domain.HookSourceUser, []byte(strings.Replace(withPrompt, prompt, invalid, 1))); err == nil {
 			t.Fatal("accepted an invalid prompt declaration")
+		}
+	}
+}
+
+func TestPluginCaptureKeepsBindingsAndSourceEligibility(t *testing.T) {
+	ctx, root, home := context.Background(), t.TempDir(), t.TempDir()
+	user := filepath.Join(home, ".config/easycode/hooks.json")
+	permission := strings.Replace(hookConfig("check", "Write", "true"), "PreToolUse", "PermissionRequest", 1)
+	putHookConfig(t, user, permission)
+	source := func(id string) string {
+		dir := t.TempDir()
+		putHookConfig(t, filepath.Join(dir, ".easycode-plugin/plugin.json"), `{"name":"`+id+`","hooks":"./hooks.json"}`)
+		putHookConfig(t, filepath.Join(dir, "hooks.json"), permission)
+		return dir
+	}
+	a, b := source("a"), source("b")
+	capture := func(opts plugin.Options, dirs ...string) ([]domain.HookDeclaration, []string) {
+		t.Helper()
+		s := plugin.NewSources(opts)
+		defer s.Close(ctx)
+		if _, _, err := s.Load(ctx, root, dirs); err != nil {
+			t.Fatal(err)
+		}
+		frozen, bad, err := NewLoader().Capture(ctx, root, home, s.HookFiles())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return frozen.Declarations(), bad
+	}
+	first, bad := capture(plugin.Options{}, b, a, a)
+	again, _ := capture(plugin.Options{}, a, b)
+	if len(bad) > 0 || len(first) != 3 || !slices.Equal(first, again) || !first[0].Delegatable || first[1].Delegatable || first[1].Reference.PluginID != "a" || first[2].Reference.PluginID != "b" || first[1].Reference.Key() == first[2].Reference.Key() {
+		t.Fatal("unstable plugin selection or authority")
+	}
+	clash, _ := capture(plugin.Options{}, a, b, source("b"))
+	if len(clash) != 2 || clash[1].Reference.PluginID != "a" {
+		t.Fatal("conflicting plugin accepted")
+	}
+	if err := os.Link(user, filepath.Join(root, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(b, "hooks.json"), 0660); err != nil {
+		t.Fatal(err)
+	}
+	ds, bad := capture(plugin.Options{}, b)
+	if len(ds) != 1 || ds[0].Delegatable || ds[0].Reference != first[0].Reference || !slices.Equal(bad, []string{"b"}) {
+		t.Fatal("unsafe binding or linked delegation")
+	}
+	if err := os.Remove(filepath.Join(root, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(a, "hooks.json")
+	ds, bad = capture(plugin.Options{BeforeOpen: func(current string) {
+		if current == "hooks.json" {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(user, path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}}, a)
+	if len(ds) != 1 || !slices.Equal(bad, []string{"a"}) {
+		t.Fatal("followed swapped declaration")
+	}
+	// 同一用户文件即使没有硬链接，也不能作为原生插件的声明别名获得代批。
+	rootPlugin := filepath.Dir(user)
+	putHookConfig(t, filepath.Join(rootPlugin, ".easycode-plugin/plugin.json"), `{"name":"alias","hooks":"./hooks.json"}`)
+	ds, bad = capture(plugin.Options{}, rootPlugin)
+	if len(ds) != 2 || len(bad) > 0 || ds[0].Delegatable {
+		t.Fatal("cross-source alias delegated")
+	}
+	var commands []string
+	for i := 0; i < domain.MaxHooksPerSource; i++ {
+		commands = append(commands, fmt.Sprintf(`{"id":"c%d","type":"command","command":"true"}`, i))
+	}
+	full := `{"hooks":{"Stop":[{"hooks":[` + strings.Join(commands, ",") + `]}]}}`
+	putHookConfig(t, user, full)
+	putHookConfig(t, filepath.Join(root, ".easycode/hooks.json"), full)
+	ds, bad = capture(plugin.Options{}, source("overflow"))
+	if len(ds) != domain.MaxHooks || !slices.Equal(bad, []string{"overflow"}) {
+		t.Fatal("merged limit was not atomic")
+	}
+
+}
+
+func TestConfigNormalizesModeAndEnd(t *testing.T) {
+	mixed := `{"hooks":{"SessionEnd":[{"matcher":"exit","hooks":[{"id":"end","type":"command","command":"true"}]}],"PreToolUse":[{"matcher":"*","hooks":[{"id":"pre","type":"command","command":"true","feedback":"model","async":true}]}]}}`
+	a, err := decodeConfig(domain.HookSourceUser, []byte(mixed))
+	b, other := decodeConfig(domain.HookSourceUser, []byte(strings.Replace(mixed, `"async":true`, `"async":false`, 1)))
+	if err != nil || other != nil || len(a) != 2 || len(b) != 2 || !a[0].Reference.Async || a[1].Reference.TimeoutSeconds != 1 || a[0].Reference.Fingerprint == b[0].Reference.Fingerprint || a[1].Reference.Revision == b[1].Reference.Revision {
+		t.Fatal("mode not bound", err, other)
+	}
+	for _, change := range [][2]string{{`"end"`, `"end","async":false`}, {`"async":true`, `"async":null`}, {"PreToolUse", "PermissionRequest"}, {"PreToolUse", "Stop"}} {
+		if _, err := decodeConfig(domain.HookSourceUser, []byte(strings.Replace(mixed, change[0], change[1], 1))); err == nil {
+			t.Fatal("invalid mode accepted")
 		}
 	}
 }

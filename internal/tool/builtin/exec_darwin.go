@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"easycode/internal/domain"
 	"easycode/internal/executor/process"
 	"easycode/internal/tool"
 	"golang.org/x/sys/unix"
@@ -32,6 +33,18 @@ func newPlatformProcessLauncher(workspace *Workspace, environment CommandEnviron
 }
 
 func commandSandboxProfile(plan SandboxPlan) string {
+	if plan.Revision() == domain.HookDelegatedSandboxPolicy {
+		// 只允许受保护的系统命令及其必要资源，不包含普通检查的工作区和本地软件目录。
+		return `(version 1)
+(deny default)
+(allow process-fork)
+(allow process-exec (subpath "/bin") (subpath "/usr/bin"))
+(allow signal (target same-sandbox))
+(allow sysctl-read)
+(allow file-read-metadata (literal "/usr") (literal "/System"))
+(allow file-read* (literal "/") (literal "/private/var/select/sh") (literal "/dev/null") (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/lib") (subpath "/System/Library"))
+`
+	}
 	var reads, writes strings.Builder
 	for _, root := range plan.ReadRoots() {
 		reads.WriteString(" (subpath " + strconv.Quote(root) + ")")
@@ -80,6 +93,15 @@ func (launcher *darwinProcessLauncher) startSpec(ctx context.Context, spec comma
 	if err != nil {
 		return nil, err
 	}
+	env := append(append([]string(nil), launcher.environment.entries...), "HOME="+plan.Workspace(), "TMPDIR="+plan.TemporaryDirectory(), "GOCACHE="+plan.CacheDirectory())
+	return launcher.startBound(ctx, spec, node.handle, plan, env)
+}
+
+// startBound 仅接收本次授权策略选定的目录、只读计划和环境，复用准入屏障与进程回收。
+func (launcher *darwinProcessLauncher) startBound(ctx context.Context, spec commandLaunchSpec, directory *os.File, plan SandboxPlan, env []string) (process.Handle, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if launcher.environment.executable == "" {
 		return nil, process.SandboxUnavailable
 	}
@@ -115,7 +137,7 @@ func (launcher *darwinProcessLauncher) startSpec(ctx context.Context, spec comma
 		}
 	}()
 	unix.CloseOnExec(queue)
-	command.Env = append(append([]string(nil), launcher.environment.entries...), "HOME="+plan.Workspace(), "TMPDIR="+plan.TemporaryDirectory(), "GOCACHE="+plan.CacheDirectory())
+	command.Env = env
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	outRead, outWrite, err := os.Pipe()
 	if err != nil {
@@ -130,7 +152,7 @@ func (launcher *darwinProcessLauncher) startSpec(ctx context.Context, spec comma
 	// sandbox初始化诊断接到空设备，只有已启动的受限shell才把fd6接为用户stderr。
 	// 因而启动失败的宿主路径不会进入瞬态progress或最终工具结果。
 	command.Stdout = outWrite
-	command.ExtraFiles = []*os.File{node.handle, gateRead, readyWrite, errWrite}
+	command.ExtraFiles = []*os.File{directory, gateRead, readyWrite, errWrite}
 	var inRead, inWrite *os.File
 	inputOwned := true
 	if spec.pipeInput {

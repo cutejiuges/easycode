@@ -466,6 +466,7 @@ func openChatResourcesWithSnapshot(
 	}
 	cleanup.add(queries.Close)
 	restored := resumeThreadID != "" || hooks.branch != nil
+	journal := hooks.recovery.journalForRecovery(assembled.writer)
 	runtimeInstance, err := chatRuntime.New(assembled.conversation, chatRuntime.Config{
 		InitialSessionTitle: assembled.title,
 		InitialTaskProgress: assembled.tasks,
@@ -473,10 +474,10 @@ func openChatResourcesWithSnapshot(
 		TextOutputStore:     artifactOutputStore{store: artifactStore},
 		ToolHistory:         queries,
 		HookHistory:         queries,
-		SessionStartHistory: queries,
+		NativeBatchHistory:  queries,
 		StopHistory:         queries,
 		SessionID:           assembled.identity.SessionID, ThreadID: assembled.identity.ThreadID,
-		Journal: hooks.recovery.journalForRecovery(assembled.writer), ContextProfile: contextProfile, CachePolicy: settings.Cache, RestoredCacheBaseline: restored,
+		Journal: journal, ContextProfile: contextProfile, CachePolicy: settings.Cache, RestoredCacheBaseline: restored,
 		ProviderWire:         binding.wire,
 		ToolBinding:          toolBinding,
 		InteractiveQuestions: hooks.interactiveApprovals,
@@ -502,6 +503,9 @@ func openChatResourcesWithSnapshot(
 			return nil, err
 		}
 		assembled.history = assembled.conversation.ProjectHistory()
+	}
+	if err := appendHookClosures(ctx, journal, assembled.hookRecovery); err != nil {
+		return nil, fault.Wrap(fault.CodeSessionWrite, "close interrupted async hook failed", err)
 	}
 	hooks.recovery.finishJournalRecovery()
 	if extensions == nil {

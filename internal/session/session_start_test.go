@@ -110,7 +110,7 @@ func TestSessionStartStartupCannotFollowAnEarlierActivationOrInput(t *testing.T)
 				prefix = appendStartupTestRecord(t, prefix, planRecord, draft)
 			}
 			target := domain.SessionStartTarget{Source: domain.SessionStartStartup, TurnID: "00000000-0010-7000-8000-000000000010"}
-			started, err := NewTurnStartedDraft(target.TurnID)
+			started, err := NewTurnStartedDraft(target.TurnID, string(target.TurnID))
 			requireNoError(t, err)
 			next, err := buildSessionStartPlan(sessionStartPlanFields{Target: target, Checks: plan.checks})
 			requireNoError(t, err)
@@ -207,4 +207,68 @@ func appendRecoveryRecord(t *testing.T, prefix LoadResult, draft RecordDraft, wa
 	}
 	records := append(append([]Record(nil), prefix.Records...), record)
 	return finalLoadResult(prefix.Identity, records, testThreadID, RepairReport{})
+}
+
+func TestAsyncContextRejectsReplayAndRepairsOnlyUncommittedPrefix(t *testing.T) {
+	content := readCurrentFixture(t, "async_context.jsonl")
+	lines := bytes.Split(content, []byte{'\n'})
+	prefix := append(bytes.Join(lines[:33], []byte{'\n'}), '\n')
+	repo, lease := installCurrentFixture(t, prefix)
+	defer repo.Close()
+	defer lease.Close()
+	ctx := context.Background()
+	loaded := loadFixtureJournal(t, ctx, lease)
+	planner := NewReplayPlanner()
+	plan, err := planner.Plan(loaded)
+	if err != nil || !loaded.NeedsRepair() || loaded.NextSequence != 31 || plan.InterruptedSessionStart == nil || len(plan.NativeCommits) != 4 || len(plan.SampleUsages) != 2 || plan.NativeCommits[2].Role != domain.NativeCommitAsyncHookContext {
+		t.Fatal("torn four-record delivery retained a partial context or dropped a committed continuation", err)
+	}
+	// 在第二条准入处截断，排除后续 finished 错配造成的误判。
+	candidate := LoadResult{Identity: loaded.Identity, Records: append([]Record(nil), loaded.Records[:13]...), NextSequence: 14}
+	_, err = planner.Plan(candidate)
+	requireNoError(t, err)
+	repeated, err := DecodeHookRunStarted(candidate.Records[7])
+	requireNoError(t, err)
+	repeated.Identity, err = domain.NewIndependentHookIdentity(repeated.Identity.Target, repeated.Reference, repeated.ActivationID, 1)
+	requireNoError(t, err)
+	duplicate, err := NewHookRunStartedDraft(candidate.Records[12].TurnID, repeated)
+	requireNoError(t, err)
+	candidate.Records[12].Payload = duplicate.PayloadBytes()
+	if _, err := planner.Plan(candidate); err == nil {
+		t.Fatal("a new ordinal disguised duplicate admission of the same declaration")
+	}
+	// 新实例首次对话前的手动压缩可贡献异步上下文；目标再换实例即失效。
+	changed := loaded
+	changed.Records = append([]Record(nil), loaded.Records...)
+	turn := &changed.Records[21]
+	turn.Payload = loaded.Records[4].Payload
+	if _, err := planner.Plan(finalLoadResult(loaded.Identity, changed.Records[:22], testThreadID, RepairReport{})); err == nil {
+		t.Fatal("turn reused a retired activation after manual compression")
+	}
+	other, err := NewTurnStartedDraft(turn.TurnID, string(turn.TurnID))
+	requireNoError(t, err)
+	turn.Payload = other.PayloadBytes()
+	if _, err := planner.Plan(changed); err == nil {
+		t.Fatal("torn delivery reused manual compression feedback from another activation")
+	}
+	first, err := DecodeNativeCommitPayload(loaded.Records[11])
+	requireNoError(t, err)
+	tail := loaded.repair.inputs.async
+	next, err := DecodeNativeCommitPayload(tail[0])
+	requireNoError(t, err)
+	original := next.Async.Receipts[0]
+	for _, corrupt := range []func(*domain.AsyncHookReceipt){
+		func(v *domain.AsyncHookReceipt) { *v = first.Async.Receipts[0] },
+		func(v *domain.AsyncHookReceipt) { v.ActivationID = string(tail[0].TurnID) },
+		func(v *domain.AsyncHookReceipt) { v.Digest = domain.HookDigest(nil) },
+	} {
+		next.Async.Receipts[0] = original
+		corrupt(&next.Async.Receipts[0])
+		draft, err := NewProviderNativeCommitDraft(tail[0].TurnID, next)
+		requireNoError(t, err)
+		tail[0].Payload = draft.PayloadBytes()
+		if _, err := planner.Plan(loaded); err == nil {
+			t.Fatal("torn batch concealed impossible async evidence")
+		}
+	}
 }

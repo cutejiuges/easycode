@@ -90,7 +90,7 @@ func (v PostHookSelection) validate(result InvocationResult, feedback []domain.F
 		}
 	}
 	text, err := RenderPostFeedback(feedback)
-	if err != nil || len(text) > v.plan.Reservation {
+	if err != nil || len(text)+result.PreFeedbackBytes() > v.plan.Reservation {
 		return errors.New("post hook output feedback budget mismatch")
 	}
 	return nil

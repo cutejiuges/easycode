@@ -35,7 +35,7 @@ func buildApprovalFact(request tool.ApprovalRequest, invocation tool.Invocation,
 	}
 	return session.NewToolApprovalDecidedDraft(request.TurnID(), session.ToolApprovalDecidedPayload{
 		RequestID: request.RequestID(), InvocationID: invocation.InvocationID(), Fingerprint: request.Fingerprint(),
-		Outcome: resolution.outcome, Feedback: resolution.feedback, Source: resolution.source, Metadata: metadata,
+		Hook: resolution.hook, Outcome: resolution.outcome, Feedback: resolution.feedback, Source: resolution.source, Metadata: metadata,
 	})
 }
 
@@ -62,7 +62,7 @@ func (runtime *Runtime) commitApprovalDenial(ctx context.Context, emit Emitter, 
 		runtime.poisoned.Store(true)
 		return tool.InvocationResult{}, false, fault.Wrap(fault.CodeSessionWrite, "persist "+label+" denial failed", err)
 	}
-	if err := runtime.commitResultBudget(result); err != nil {
+	if err := runtime.commitResultBudget(result, resultRecordSequence(records)); err != nil {
 		runtime.poisoned.Store(true)
 		return tool.InvocationResult{}, false, err
 	}
@@ -75,7 +75,7 @@ func (runtime *Runtime) commitApprovalDenial(ctx context.Context, emit Emitter, 
 
 // executeWithApproval 持久化唯一审批决定，之后由独立的 started 门禁接纳执行。
 func (runtime *Runtime) executeWithApproval(ctx context.Context, emit Emitter, request tool.ApprovalRequest, invocation tool.Invocation, policy tool.PolicyDecision, label string, action exclusiveAction) (tool.InvocationResult, bool, error) {
-	resolution, err := runtime.decideApproval(ctx, emit, request, policy)
+	resolution, err := runtime.decideApproval(ctx, emit, request, invocation, policy)
 	if err != nil {
 		return tool.InvocationResult{}, false, err
 	}
@@ -88,6 +88,9 @@ func (runtime *Runtime) executeWithApproval(ctx context.Context, emit Emitter, r
 	}
 	if err := runtime.commitApprovalDecision(ctx, fact, label); err != nil {
 		return tool.InvocationResult{}, false, err
+	}
+	if resolution.hook != nil {
+		runtime.recordDelegatedApproval(*resolution.hook)
 	}
 	if resolution.outcome == tool.ApprovalOutcomeAllowSession {
 		runtime.approvals.grant(request.Capability()).Store(true)
@@ -188,7 +191,7 @@ func (runtime *Runtime) executeApproved(ctx context.Context, emit Emitter, turnI
 		if err := runtime.persistToolResult(context.WithoutCancel(ctx), turnID, &result); err != nil {
 			return tool.InvocationResult{}, false, err
 		}
-		if err := runtime.runPostHooks(ctx, turnID, invocation, result, state); err != nil {
+		if err := runtime.runPostHooks(ctx, turnID, invocation, result); err != nil {
 			return result, false, err
 		}
 		if prepareErr != nil {
@@ -203,7 +206,7 @@ func (runtime *Runtime) executeApproved(ctx context.Context, emit Emitter, turnI
 		if err := runtime.persistToolResult(context.WithoutCancel(ctx), turnID, &result); err != nil {
 			return tool.InvocationResult{}, false, err
 		}
-		if err := runtime.runPostHooks(ctx, turnID, invocation, result, state); err != nil {
+		if err := runtime.runPostHooks(ctx, turnID, invocation, result); err != nil {
 			return result, false, err
 		}
 		return result, false, nil
@@ -248,7 +251,7 @@ func (runtime *Runtime) executeApproved(ctx context.Context, emit Emitter, turnI
 	if result.Validate() != nil || runtime.poisoned.Load() || runtime.journal.Poisoned() {
 		return result, aborted, err
 	}
-	if postErr := runtime.runPostHooks(ctx, turnID, invocation, result, state); postErr != nil {
+	if postErr := runtime.runPostHooks(ctx, turnID, invocation, result); postErr != nil {
 		return result, aborted, postErr
 	}
 	return result, aborted, err

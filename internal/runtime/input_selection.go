@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"easycode/internal/codec"
 	"easycode/internal/domain"
@@ -33,6 +34,13 @@ func (s *toolTurnState) resetResultTicket() {
 
 // toolExecutionCall 由唯一 turn owner 持有，最多保留本 turn 已准入的真实调用。
 type toolExecutionCall struct {
+	// 同一真实调用的 Pre、审批与两种互斥 Post 共用一个时间额度和一次执行准入。
+	hookConfig     hookExecutionConfig
+	hookRemaining  time.Duration
+	post           *postHookCall
+	permission     []domain.HookDeclaration
+	postChecks     []domain.HookDeclaration
+	preFeedback    []domain.HookFeedbackCandidate
 	origin         tool.ToolCallOrigin
 	original       tool.Invocation
 	sourceDigest   string
@@ -61,7 +69,7 @@ func (r *Runtime) registerToolCall(origin tool.ToolCallOrigin, inv tool.Invocati
 	if err != nil {
 		return err
 	}
-	r.toolTurn.toolCalls[inv.InvocationID()] = &toolExecutionCall{origin: origin, original: inv.Clone(), sourceDigest: digest, resultOrigin: tool.InputResultExecution}
+	r.toolTurn.toolCalls[inv.InvocationID()] = &toolExecutionCall{hookRemaining: 30 * time.Second, origin: origin, original: inv.Clone(), sourceDigest: digest, resultOrigin: tool.InputResultExecution}
 	return nil
 }
 func (r *Runtime) executionCall(turn domain.TurnID, inv tool.Invocation) (*toolExecutionCall, error) {
@@ -159,9 +167,6 @@ func (r *Runtime) registerExecutionAdmission(inv tool.Invocation, sequence uint6
 		return tool.ExecutionAdmission{}, err
 	}
 	state.admission = admission
-	if post := r.hooks.post[inv.InvocationID()]; post != nil {
-		post.admission = admission
-	}
 	if r.toolHistory != nil {
 		if err := r.toolHistory.ToolStarted(inv.InvocationID(), admission); err != nil {
 			r.poisoned.Store(true)
@@ -205,5 +210,4 @@ func (state *toolExecutionCall) cachedResult() (tool.InvocationResult, error) {
 // resetToolTurn 只在 turn 退役或会话 owner 已停止时释放调用事实缓存。
 func (r *Runtime) resetToolTurn() {
 	r.toolTurn.toolCalls = make(map[tool.InvocationID]*toolExecutionCall)
-	r.resetHookTurn()
 }

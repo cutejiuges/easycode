@@ -7,12 +7,15 @@ import (
 
 	"easycode/internal/context/projectinstructions"
 	"easycode/internal/domain"
+	"easycode/internal/extension"
 	"easycode/internal/extension/plugin"
 	"easycode/internal/extension/skill"
 	"easycode/internal/fault"
+	chatRuntime "easycode/internal/runtime"
 	"easycode/internal/session"
 	"easycode/internal/session/artifact"
 	"easycode/internal/tool/builtin"
+	"slices"
 )
 
 // chatEnvironment 由终端宿主持有，直到最后一个借用它的会话完成清理。
@@ -32,7 +35,7 @@ type chatExtensions struct {
 	skills *skill.Local
 	owner  *plugin.Sources
 	views  []domain.PluginListEntry
-	hooks  domain.HookSnapshot
+	hooks  *chatRuntime.HookCatalog
 }
 
 func projectInstructionSnapshot(cwd string, environment *chatEnvironment) (domain.ProjectInstructionsSnapshot, error) {
@@ -109,17 +112,53 @@ func loadChatExtensions(ctx context.Context, source *skill.Local, layout *artifa
 	if err != nil {
 		return nil, err
 	}
+	files := pluginSources.HookFiles()
+	load := options.loadHooks
+	capture := func(ctx context.Context) (domain.HookSnapshot, []string, error) {
+		return loadChatHookSnapshot(ctx, cwd, home, files, load)
+	}
+	initial, invalid, err := capture(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// 配置错误隔离整个插件，禁止先发布其技能再仅丢弃有问题的检查。
+	for i, v := range pluginViews {
+		if slices.Contains(invalid, v.ID) {
+			pluginViews[i].Code = "plugin_hooks_invalid"
+		}
+	}
+	contributions = slices.DeleteFunc(contributions, func(c extension.Contribution) bool {
+		return slices.Contains(invalid, c.Source.Directory)
+	})
 	if err := source.Load(ctx, cwd, home, contributions, pluginViews); err != nil {
 		return nil, err
 	}
-	views, err := pluginList(pluginViews, source.PluginSummaries())
+	summaries := source.PluginSummaries()
+	for _, summary := range summaries {
+		if summary.RootInvalid {
+			invalid = append(invalid, summary.ID)
+		}
+	}
+	files = slices.DeleteFunc(files, func(f extension.PluginHook) bool { return slices.Contains(invalid, f.ID) })
+	ds := slices.DeleteFunc(initial.Declarations(), func(d domain.HookDeclaration) bool { return slices.Contains(invalid, d.Reference.PluginID) })
+	initial, err = domain.NewHookSnapshot(ds, initial.Diagnostics())
 	if err != nil {
 		return nil, err
 	}
-	hooks, err := loadChatHookSnapshot(ctx, cwd, home, options)
+	counts := make(map[string]int, len(files))
+	for _, f := range files {
+		counts[f.ID] = 0
+	}
+	for _, d := range ds {
+		if id := d.Reference.PluginID; id != "" {
+			counts[id]++
+		}
+	}
+	views, err := pluginList(pluginViews, summaries, counts)
 	if err != nil {
 		return nil, err
 	}
+	hooks := chatRuntime.NewHookCatalog(initial, capture)
 	return &chatExtensions{skills: source, owner: pluginSources, views: views, hooks: hooks}, nil
 }
 

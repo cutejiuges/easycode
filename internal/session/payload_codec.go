@@ -39,7 +39,11 @@ func DecodeThreadMetaPayload(record Record) (ThreadMetaPayload, error) {
 
 // DecodeTurnStartedPayload 严格解码并验证 turn_started 当前 payload。
 func DecodeTurnStartedPayload(record Record) (TurnStartedPayload, error) {
-	return decodeKnownPayload[TurnStartedPayload](record, EventTurnStarted)
+	v, err := decodeKnownPayload[TurnStartedPayload](record, EventTurnStarted)
+	if err != nil || domain.ValidateUUIDv7(v.ActivationID) != nil {
+		return v, fmt.Errorf("invalid turn activation")
+	}
+	return v, nil
 }
 
 // DecodeNativeCommitPayload 严格解码并验证 provider_native_commit 当前 payload。
@@ -50,6 +54,9 @@ func DecodeNativeCommitPayload(record Record) (NativeCommitPayload, error) {
 	}
 	if err := validateNativeCommitPayload(payload); err != nil {
 		return NativeCommitPayload{}, err
+	}
+	if payload.Async != nil && !validAsyncRecord(record, *payload.Async) {
+		return NativeCommitPayload{}, fmt.Errorf("invalid async delivery placement")
 	}
 	payload.Payload = append(json.RawMessage(nil), payload.Payload...)
 	return payload, nil
@@ -233,10 +240,11 @@ func DecodeToolApprovalDecidedPayload(record Record) (ToolApprovalDecidedPayload
 	return payload, nil
 }
 func validateToolApprovalDecidedPayload(payload ToolApprovalDecidedPayload) error {
-	if !payload.Source.Valid() || payload.Metadata.Validate() != nil ||
+	if !payload.validHookSource() || !payload.Source.Valid() || payload.Metadata.Validate() != nil ||
 		(payload.Source == ApprovalSourceHeadless && payload.Outcome != tool.ApprovalOutcomeDeny) ||
 		(payload.Source == ApprovalSourceInterruption && payload.Outcome != tool.ApprovalOutcomeAbort) ||
-		(payload.Source == ApprovalSourceSessionGrant && payload.Outcome != tool.ApprovalOutcomeAllowFromSession) {
+		(payload.Source == ApprovalSourceSessionGrant) != (payload.Outcome == tool.ApprovalOutcomeAllowFromSession) ||
+		payload.Outcome == tool.ApprovalOutcomeAllowSession && payload.Source != ApprovalSourceInteractive {
 		return fmt.Errorf("tool approval source or metadata is invalid")
 	}
 	if !payload.RequestID.Valid() || !payload.InvocationID.Valid() || !payload.Fingerprint.Valid() || !payload.Outcome.Valid() || len(payload.Feedback) > tool.MaxApprovalFeedbackBytes || !utf8.ValidString(payload.Feedback) || (payload.Outcome != tool.ApprovalOutcomeDeny && payload.Feedback != "") {
@@ -301,6 +309,9 @@ func searchPayloadSaving(payload ToolCallResultPayload) *tool.ArtifactSaving {
 }
 
 func validateToolCallResultPayload(payload ToolCallResultPayload) error {
+	if p := payload.PreFeedback; p != nil && (!payload.Capability.RequiresApproval() || p.Validate() != nil) {
+		return fmt.Errorf("invalid pre feedback payload")
+	}
 	if payload.Capability != tool.CapabilityTaskProgress && payload.TaskMetadata != nil {
 		return fmt.Errorf("unexpected task metadata")
 	}
@@ -340,6 +351,13 @@ func (payload ToolCallResultPayload) Domain(invocation tool.Invocation) (tool.In
 }
 
 func decodeResultPayload(payload ToolCallResultPayload, invocation tool.Invocation) (tool.InvocationResult, error) {
+	r, err := decodeBaseResult(payload, invocation)
+	if err != nil || payload.PreFeedback == nil {
+		return r, err
+	}
+	return r.WithPreFeedback(payload.PreFeedback)
+}
+func decodeBaseResult(payload ToolCallResultPayload, invocation tool.Invocation) (tool.InvocationResult, error) {
 	if payload.Capability != tool.CapabilityTaskProgress && payload.TaskMetadata != nil {
 		return tool.InvocationResult{}, fmt.Errorf("unexpected task metadata")
 	}
@@ -742,6 +760,9 @@ func validateThreadMetaPayload(payload ThreadMetaPayload) error {
 }
 
 func validateNativeCommitPayload(payload NativeCommitPayload) error {
+	if payload.Async != nil && payload.Async.Validate() != nil {
+		return fmt.Errorf("invalid async hook delivery")
+	}
 	if !payload.Provider.Valid() || strings.TrimSpace(payload.Wire) == "" ||
 		len(payload.Payload) == 0 || len(payload.Payload) > MaxRecordBytes || !codec.Valid(payload.Payload) {
 		return fmt.Errorf("provider native commit payload is invalid")
@@ -795,6 +816,12 @@ func decodeKnownRecord(record Record) error {
 		_, err := DecodeToolHookGatePlanned(record)
 		return err
 
+	case EventHookRunStarted:
+		_, err := DecodeHookRunStarted(record)
+		return err
+	case EventHookRunFinished:
+		_, err := DecodeHookRunFinished(record)
+		return err
 	case EventHookExecutionStarted:
 		_, err := DecodeHookExecutionStarted(record)
 		return err

@@ -251,11 +251,12 @@ func TestPromptSubmitChecksApprovedPlanOnceAsLiteralDefaultInput(t *testing.T) {
 
 type promptWriteFaultJournal struct {
 	fakeJournal
+	async     bool
 	intercept func(context.Context, []session.RecordDraft) ([]session.Record, error)
 }
 
 func (j *promptWriteFaultJournal) AppendBatch(ctx context.Context, drafts []session.RecordDraft) ([]session.Record, error) {
-	if drafts[0].EventKind() == session.EventTurnInputsCommitted {
+	if !j.async && drafts[0].EventKind() == session.EventTurnInputsCommitted || j.async && len(drafts) == 3 && drafts[1].EventKind() == session.EventSampleUsage && drafts[2].EventKind() == session.EventProviderNativeCommit {
 		return j.intercept(ctx, drafts)
 	}
 	return j.fakeJournal.AppendBatch(ctx, drafts)
@@ -312,16 +313,29 @@ func TestPromptSubmitSeparatesDenialsFromNativeWriterOutcome(t *testing.T) {
 			r, _, requests := newStopRuntimeFixture(t, j)
 			denied := runtimeInputs("deny before native write")[0]
 			allowed, _ := domain.NewUserInput("01900000-0000-7000-8000-000000000002", "accepted for native write")
-			runner := &fakeHookRunner{onRun: func(_ context.Context, id domain.HookRunIdentity) domain.HookRunResult {
-				result := domain.HookRunResult{Identity: id, Status: domain.HookContinue, Code: domain.HookOK, ExitKnown: true, CleanupConfirmed: true, Origin: "execution"}
-				if target, _ := id.Target.UserPromptSubmit(); target.InputID == denied.ID() {
-					result.Status, result.Code, result.ExitCode = domain.HookBlock, domain.HookDenied, 2
+			declaration, err := domain.NewUserPromptSubmitHookDeclaration(domain.HookSourceUser, domain.HookFeedbackModel, domain.HookDigest(nil), "context", "true", 5)
+			requireNoError(t, err)
+			runner := promptTestRunner(func(_ context.Context, id domain.HookRunIdentity, _ domain.HookInput) domain.HookExecution {
+				v := probeSuccess(id)
+				target, _ := id.Target.UserPromptSubmit()
+				if id.Ordinal == 0 {
+					v.Feedback, _ = domain.NewHookFeedbackCandidate("context for " + string(target.InputID))
+				} else if target.InputID == denied.ID() {
+					v.Result.Status, v.Result.Code, v.Result.ExitCode = domain.HookBlock, domain.HookDenied, 2
 				}
-				return result
-			}}
-			installPromptTestHook(t, r, runner)
+				return v
+			})
+			installPromptTestHook(t, r, runner, declaration)
 			control := &promptResolutionFixture{inputs: make(map[domain.InputID]protocol.InputState)}
-			err := r.runTurn(ctx, []domain.UserInput{denied, allowed}, r.profile, control, hookTrustEmitter(t, r, protocol.HookTrustSession, nil))
+			err = r.runTurn(ctx, []domain.UserInput{denied, allowed}, r.profile, control, hookTrustEmitter(t, r, protocol.HookTrustSession, nil))
+			for _, batch := range j.snapshot() {
+				for _, draft := range batch {
+					if bytes.Contains(draft.PayloadBytes(), []byte("context for "+string(denied.ID()))) ||
+						(bytes.Contains(draft.PayloadBytes(), []byte("context for "+string(allowed.ID()))) != (draft.EventKind() == session.EventProviderNativeCommit && tc.want == protocol.InputCommitted)) {
+						t.Fatal("prompt context escaped its accepted native input")
+					}
+				}
+			}
 			if err == nil || control.inputs[denied.ID()] != protocol.InputReturned || control.inputs[allowed.ID()] != tc.want || requests.Load() != 0 {
 				t.Fatal("check result and native write result were conflated", err, control.inputs, requests.Load())
 			}
@@ -329,5 +343,105 @@ func TestPromptSubmitSeparatesDenialsFromNativeWriterOutcome(t *testing.T) {
 				t.Fatal("uncertain native commit did not stop the session", err)
 			}
 		})
+	}
+}
+
+// enqueueFixtureFeedback 在指定 writer 屏障设置已就绪内容，不依赖后台完成时序。
+func enqueueFixtureFeedback(t *testing.T, r *Runtime, ordinal int, text string) {
+	t.Helper()
+	activation, err := r.hookActivation()
+	requireNoError(t, err)
+	declaration, err := domain.NewHookCommand(domain.HookReference{Source: domain.HookSourceUser, Event: domain.HookUserPromptSubmit, Feedback: domain.HookFeedbackModel, Revision: domain.HookDigest(nil), ID: "async", TimeoutSeconds: 5, Async: true}, domain.NewUserPromptSubmitHookScope(), "true")
+	requireNoError(t, err)
+	target, _ := domain.NewUserPromptSubmitHookTarget(domain.PromptSubmitTarget{TurnID: runtimeTurnID, InputID: runtimeInputs("input")[0].ID()})
+	id, err := domain.NewIndependentHookIdentity(target, declaration.Reference, activation, ordinal)
+	requireNoError(t, err)
+	item := domain.AsyncHookItem{Reference: declaration.Reference, RunID: id.RunID, ActivationID: activation, Sequence: uint64(ordinal + 5), Text: text}
+	size := len(item.ModelText())
+	r.background.ready = append(r.background.ready, readyFeedback{item, runtimeTurnID, size})
+	r.background.bytes += size
+}
+
+func TestAsyncContinuationCancellationAtWriterAdmission(t *testing.T) {
+	for _, family := range []domain.ProviderFamily{domain.ProviderOpenAI, domain.ProviderAnthropic} {
+		for _, position := range []string{"before", "after"} {
+			t.Run(string(family)+"/"+position, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				j := &promptWriteFaultJournal{async: true}
+				r, requests := newHookProviderFixture(t, j, family, nil, func(int) string { return "answer" })
+				j.hook = func(drafts []session.RecordDraft) {
+					if drafts[0].EventKind() == session.EventTurnInputsCommitted {
+						enqueueFixtureFeedback(t, r, 0, "context")
+					}
+				}
+				j.intercept = func(ctx context.Context, drafts []session.RecordDraft) ([]session.Record, error) {
+					if position == "before" {
+						cancel()
+						return nil, ctx.Err()
+					}
+					records, err := j.fakeJournal.AppendBatch(ctx, drafts)
+					cancel()
+					return records, err
+				}
+				err := r.runFixtureTurn(ctx, runtimeInputs("input"), func(protocol.Event) {})
+				batches := j.snapshot()
+				if !errors.Is(err, context.Canceled) || requests.Load() != 1 || r.poisoned.Load() || batches[len(batches)-1][0].EventKind() != session.EventTurnFailed {
+					t.Fatal("cancellation started another sample or lost terminal", err, requests.Load())
+				}
+				history := r.conversation.ProjectHistory().Turns[0].Messages
+				if position == "before" {
+					if len(batches) != 3 || len(history) != 1 {
+						t.Fatal("unaccepted sample or async context escaped")
+					}
+				} else if len(batches) != 4 || len(batches[2]) != 3 || len(history) != 3 || history[1].Text != "answer" || history[2].Async == nil || len(r.readyHookFeedback()) != 0 {
+					t.Fatal("accepted sample, usage and context did not finalize together")
+				}
+			})
+		}
+	}
+}
+
+func TestAsyncContinuationKeepsStopBudgetAndLeavesLateContextQueued(t *testing.T) {
+	j := &fakeJournal{}
+	r, runner, requests := newStopRuntimeFixture(t, j)
+	j.hook = func(drafts []session.RecordDraft) {
+		if drafts[0].EventKind() == session.EventTurnInputsCommitted {
+			enqueueFixtureFeedback(t, r, 0, "first")
+		}
+		if len(drafts) == 3 && drafts[2].EventKind() == session.EventProviderNativeCommit {
+			enqueueFixtureFeedback(t, r, 1, "late")
+		}
+	}
+	err := r.runFixtureTurn(context.Background(), runtimeInputs("input"), hookTrustEmitter(t, r, protocol.HookTrustSession, nil))
+	if err != nil || requests.Load() != 4 || len(runner.inputs) != 3 || runner.inputs[0].Active() || !runner.inputs[1].Active() || runner.inputs[2].Sample().SampleIndex != 3 {
+		t.Fatal("async sample consumed stop budget or repeated", err, requests.Load(), len(runner.inputs))
+	}
+	if pending := r.readyHookFeedback(); len(pending) != 1 || pending[0].Text != "late" {
+		t.Fatal("late feedback was consumed twice")
+	}
+}
+
+func TestAsyncBudgetRejectsExtensionWithoutDiscardingStopCandidate(t *testing.T) {
+	j := &fakeJournal{}
+	r, requests := newHookProviderFixture(t, j, domain.ProviderAnthropic, nil, func(int) string { return "candidate" })
+	_, runner, _ := installStopFixture(t, r, requests)
+	runner.run = func(_ context.Context, id domain.HookRunIdentity, _ domain.HookDeclaration) domain.HookExecution {
+		return probeSuccess(id)
+	}
+	j.hook = func(drafts []session.RecordDraft) {
+		if drafts[0].EventKind() == session.EventTurnInputsCommitted {
+			enqueueFixtureFeedback(t, r, 0, "optional context")
+		}
+	}
+	trust := hookTrustEmitter(t, r, protocol.HookTrustSession, nil)
+	err := r.runFixtureTurn(context.Background(), runtimeInputs("input"), func(event protocol.Event) {
+		if event.Kind == protocol.EventAssistantTextDelta {
+			r.budget, _ = contextplan.NewBudget(1, 0, 0)
+		}
+		trust(event)
+	})
+	if err != nil || requests.Load() != 1 || len(runner.inputs) != 1 || runner.inputs[0].Active() || len(r.readyHookFeedback()) != 0 {
+		t.Fatal("oversized extension interrupted ordinary stop", err, requests.Load())
 	}
 }

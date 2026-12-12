@@ -303,6 +303,7 @@ func (plan ToolRecoveryPlan) Validate() error {
 
 // ReplayPlan 是创建 Provider Conversation 前的不可变语义恢复计划。
 type ReplayPlan struct {
+	pendingHookRuns         []*hookRun
 	InterruptedPromptSubmit *PromptSubmitRecoveryPlan
 	InterruptedSessionStart *SessionStartRecoveryPlan
 	Stops                   []ReplayedStop
@@ -340,6 +341,7 @@ type ReplayMetadata struct {
 
 type replayAccumulator struct {
 	ReplayPlan
+	runs               hookRunLedger
 	projectHistory     bool
 	nativeRevision     uint64
 	promptSubmitInputs map[domain.InputID]struct{}
@@ -430,7 +432,7 @@ func replay(ctx context.Context, loaded LoadResult, projectHistory bool) (Replay
 		return ReplayPlan{}, err
 	}
 
-	plan := replayAccumulator{projectHistory: projectHistory, ReplayPlan: ReplayPlan{
+	plan := replayAccumulator{projectHistory: projectHistory, runs: newHookRunLedger(), ReplayPlan: ReplayPlan{
 		Identity: identity, SessionMetadata: sessionMetadata, ThreadMetadata: threadMetadata,
 		NativeCommits: make([]NativeCommitRecord, 0), SampleUsages: make([]SampleUsageRecord, 0),
 		Turns: make([]ReplayedTurn, 0), NextSequence: loaded.NextSequence, Repair: loaded.Repair,
@@ -472,6 +474,24 @@ func replay(ctx context.Context, loaded LoadResult, projectHistory bool) (Replay
 			}
 		}
 
+		if batch[0].EventKind == EventHookRunStarted || batch[0].EventKind == EventHookRunFinished {
+			if len(batch) != 1 || sessionStart.open != nil || compaction.postCompact != nil || active != nil && active.promptSubmit.open() {
+				return ReplayPlan{}, replayCorrupt("hook run in protected prefix")
+			}
+			if err := plan.runs.accept(batch[0], active, &compaction); err != nil {
+				return ReplayPlan{}, err
+			}
+			if active != nil {
+				active.lastSequence = batch[0].Sequence
+			}
+			compaction.sessionStartTarget = domain.SessionStartTarget{}
+			continue
+		}
+		if batch[0].EventKind == EventThreadForked {
+			if err := plan.runs.fork(); err != nil {
+				return ReplayPlan{}, err
+			}
+		}
 		if active != nil && active.promptSubmit.open() {
 			if err := active.promptSubmit.accept(batch); err != nil {
 				return ReplayPlan{}, err
@@ -491,6 +511,13 @@ func replay(ctx context.Context, loaded LoadResult, projectHistory bool) (Replay
 			if err := compaction.accept(&plan, batch, active); err != nil {
 				return ReplayPlan{}, err
 			}
+			if compaction.postCompact == nil && compaction.sessionStartTarget.Source == domain.SessionStartCompact {
+				t := compaction.sessionStartTarget
+				op, _ := domain.NewCompactionHookTarget(t.CompactionID, t.Scope)
+				start, _ := domain.NewSessionStartHookTarget(t)
+				plan.runs.targets[op] = t.Scope.TurnID
+				plan.runs.targets[start] = t.Scope.TurnID
+			}
 			if active != nil {
 				active.lastSequence = batch[0].Sequence
 			}
@@ -501,6 +528,29 @@ func replay(ctx context.Context, loaded LoadResult, projectHistory bool) (Replay
 		}
 		if compaction.postCompact != nil {
 			return ReplayPlan{}, replayCorrupt("turn record overlaps post-compact observation")
+		}
+		if batch[0].EventKind == EventProviderNativeCommit && (len(batch) == 1 || batch[1].EventKind != EventSampleUsage) {
+			commit, err := DecodeNativeCommitPayload(batch[0])
+			if err != nil {
+				return ReplayPlan{}, err
+			}
+			if commit.Async != nil {
+				if err := validateAsyncPrefix(active, batch[0], *commit.Async, sessionStart.open != nil); err != nil {
+					return ReplayPlan{}, err
+				}
+				if err := acceptAsyncCommit(&plan, active, batch[0], commit); err != nil {
+					return ReplayPlan{}, err
+				}
+				batch = batch[1:]
+				if len(batch) == 0 {
+					active.inputAtSample = true
+					compaction.sessionStartTarget = domain.SessionStartTarget{}
+					continue
+				}
+				if sessionStart.open != nil && batch[0].EventKind != EventSessionStartHookClosed || sessionStart.open == nil && batch[0].EventKind != EventTurnInputsCommitted {
+					return ReplayPlan{}, replayCorrupt("async delivery is not followed by its input")
+				}
+			}
 		}
 		if sessionStart.open != nil {
 			closed, err := sessionStart.open.accept(&plan, active, batch, seenInputs)
@@ -573,13 +623,18 @@ func replay(ctx context.Context, loaded LoadResult, projectHistory bool) (Replay
 			if active != nil || len(batch) != 1 || batch[0].TurnID == "" {
 				return ReplayPlan{}, replayCorrupt("turn_started placement is invalid")
 			}
-			if _, decodeErr := DecodeTurnStartedPayload(batch[0]); decodeErr != nil {
+			started, decodeErr := DecodeTurnStartedPayload(batch[0])
+			if decodeErr != nil || plan.runs.activations[batch[0].TurnID] != "" {
 				return ReplayPlan{}, replayCorrupt("turn_started payload is invalid")
 			}
-			if plan.historical != nil {
-				plan.historical.begin(batch[0], plan.hasCommittedInput)
+			if err := plan.runs.activate(started.ActivationID); err != nil {
+				return ReplayPlan{}, err
 			}
-			active = &activeReplayTurn{
+			if plan.historical != nil {
+				plan.historical.begin(batch[0], plan.hasCommittedInput, len(plan.runs.pending) != 0)
+			}
+			plan.runs.activations[batch[0].TurnID] = started.ActivationID
+			active = &activeReplayTurn{runs: &plan.runs, activationID: started.ActivationID,
 				turnID: batch[0].TurnID, startSequence: batch[0].Sequence, lastSequence: batch[0].Sequence,
 				providerCallIDs: make(map[tool.ProviderCallID]struct{}),
 				artifacts:       &artifacts, taskProgress: taskProgress,
@@ -660,7 +715,7 @@ func replay(ctx context.Context, loaded LoadResult, projectHistory bool) (Replay
 		return ReplayPlan{}, replayCorrupt("final thread segment identity does not match journal")
 	}
 	if loaded.repair != nil {
-		if err := plan.validateTornPromptInputAssociations(active, loaded.repair.inputs, seenInputs, sessionStart.open != nil, compaction.active != nil || compaction.postCompact != nil); err != nil {
+		if err := plan.validateTornPromptInputAssociations(active, loaded.repair.inputs, seenInputs, sessionStart.open, compaction.active != nil || compaction.postCompact != nil); err != nil {
 			return ReplayPlan{}, err
 		}
 	}
@@ -699,6 +754,7 @@ func replay(ctx context.Context, loaded LoadResult, projectHistory bool) (Replay
 		return ReplayPlan{}, artifacts.err
 	}
 	if projectHistory {
+		plan.pendingHookRuns = plan.runs.pending
 		plan.Tools, err = projectToolHistory(toolSamples)
 		if err != nil {
 			return ReplayPlan{}, err
@@ -708,6 +764,8 @@ func replay(ctx context.Context, loaded LoadResult, projectHistory bool) (Replay
 }
 
 type activeReplayTurn struct {
+	runs                 *hookRunLedger
+	activationID         string
 	artifacts            *artifactReplay
 	taskProgress         *replayedTaskProgress
 	stop                 *ReplayedStop
@@ -720,6 +778,7 @@ type activeReplayTurn struct {
 	autoCompactedSample  bool
 	sessionStartChecked  bool
 	initialInputs        bool
+	asyncContinued       bool
 	inputAtSample        bool
 	turnID               domain.TurnID
 	startSequence        uint64
@@ -737,7 +796,7 @@ func acceptSampleBatch(plan *replayAccumulator, active *activeReplayTurn, batch 
 		return false, replayCorrupt("sample batch placement is invalid")
 	}
 	commit, err := DecodeNativeCommitPayload(batch[0])
-	if err != nil {
+	if err != nil || commit.Async != nil {
 		return false, replayCorrupt("provider native commit payload is invalid")
 	}
 	usagePayload, err := DecodeSampleUsagePayload(batch[1])
@@ -757,6 +816,25 @@ func acceptSampleBatch(plan *replayAccumulator, active *activeReplayTurn, batch 
 		})
 	}
 	active.promptSubmit = nil
+	if len(batch) == 3 && batch[2].EventKind == EventProviderNativeCommit {
+		after, err := DecodeNativeCommitPayload(batch[2])
+		if err != nil || after.Async == nil || after.Async.Placement != domain.AsyncContinuation || active.asyncContinued || len(active.providerCallIDs) >= tool.MaxBudgetCalls || after.Async.SampleIndex != active.nextSampleIndex+1 {
+			return false, replayCorrupt("invalid async continuation sample")
+		}
+		if err := acceptAsyncCommit(plan, active, batch[2], after); err != nil {
+			return false, err
+		}
+		active.asyncContinued = true
+		active.nextSampleIndex++
+		active.toolOutputsCommitted = false
+		active.inputAtSample = true
+		active.autoCompactedSample = false
+		return false, nil
+	}
+	if len(batch) == 3 && (batch[2].EventKind == EventTurnStopHookPlanned || batch[2].EventKind == EventTurnCompleted) {
+		target, _ := domain.NewStopHookTarget(domain.AssistantSampleReference{TurnID: active.turnID, SampleIndex: active.nextSampleIndex})
+		plan.runs.targets[target] = active.turnID
+	}
 	if len(batch) == 3 && batch[2].EventKind == EventTurnStopHookPlanned {
 		if err := beginStopCheck(active, batch[2]); err != nil {
 			return false, err
@@ -792,6 +870,11 @@ func acceptSampleBatch(plan *replayAccumulator, active *activeReplayTurn, batch 
 		}
 		if _, exists := active.providerCallIDs[invocation.ProviderCallID()]; exists {
 			return false, replayCorrupt("provider call ID is duplicated")
+		}
+		if invocation.Capability().RequiresApproval() {
+			target, _ := domain.NewToolHookTarget(string(invocation.InvocationID()), domain.HookCapability(invocation.Capability()))
+			plan.runs.targets[target] = active.turnID
+			plan.runs.tools[string(invocation.InvocationID())] = &toolHookFacts{}
 		}
 		seenInvocations[invocation.InvocationID()] = struct{}{}
 		active.providerCallIDs[invocation.ProviderCallID()] = struct{}{}
@@ -964,6 +1047,18 @@ func (active *activeReplayTurn) acceptApproval(batch []Record) error {
 				return replayCorrupt("tool approval crossed an unfinished call")
 			}
 		}
+		if err := active.runs.tools[string(payload.InvocationID)].acceptDecision(*call, payload); err != nil {
+			return err
+		}
+		if payload.Hook != nil && payload.Outcome == tool.ApprovalOutcomeDeny {
+			if len(batch) != 2 {
+				return replayCorrupt("permission denial lacks result")
+			}
+			result, err := DecodeToolCallResultPayload(batch[1])
+			if err != nil || result.Code != string(payload.Hook.Code) {
+				return replayCorrupt("permission denial result mismatch")
+			}
+		}
 		call.ApprovalSequence = batch[0].Sequence
 		call.ApprovalOutcome = payload.Outcome
 		call.CandidateFingerprint = payload.Fingerprint
@@ -1012,7 +1107,8 @@ func (active *activeReplayTurn) acceptResult(record Record) error {
 		}
 		proofCall := *call
 		proofCall.Result = result
-		if _, proofErr := proofCall.InputResultEvidence(); proofErr != nil {
+		evidence, proofErr := proofCall.InputResultEvidence()
+		if proofErr != nil {
 			return replayCorrupt("tool result input evidence is invalid")
 		}
 		if call.Hooks != nil && call.Hooks.Decision == nil {
@@ -1051,9 +1147,23 @@ func (active *activeReplayTurn) acceptResult(record Record) error {
 		if active.budget == nil {
 			return replayCorrupt("tool result has no budget owner")
 		}
-		if call.PostHooks != nil {
-			if active.budgetTicket == nil || active.budgetTicket.CommitBase(result.Budget()) != nil {
-				return replayCorrupt("post hook base budget mismatch")
+		hasPre := call.Hooks != nil && domain.ModelFeedbackCount(call.Hooks.Plan.Hooks) > 0 && result.Budget().Reason() != tool.BudgetRecovery
+		if call.PostHooks != nil || hasPre {
+			var post *domain.PostHookPlan
+			ticket := active.budgetTicket
+			if call.PostHooks != nil {
+				post = &call.PostHooks.Plan
+			} else {
+				ticket, err = active.budget.Reserve(result.Capability(), true)
+				if err != nil {
+					return replayCorrupt("pre feedback reservation failed")
+				}
+			}
+			if ticket == nil || evidence.ValidatePreBudget(result, ticket.Reservation(), post) != nil || ticket.CommitBase(result.Budget()) != nil || result.PreFeedbackBytes() > 0 && ticket.CommitFeedback(record.Sequence, result.PreFeedbackBytes()) != nil {
+				return replayCorrupt("tool hook result budget mismatch")
+			}
+			if post == nil && ticket.Close() != nil {
+				return replayCorrupt("pre feedback closure failed")
 			}
 		} else {
 			allowance, err := active.budget.Allowance(result.Capability())
@@ -1068,6 +1178,19 @@ func (active *activeReplayTurn) acceptResult(record Record) error {
 		call.State = ReplayedToolCallResult
 		call.ResultSequence = record.Sequence
 		call.Result = result
+		if result.Capability().RequiresApproval() {
+			f := active.runs.tools[string(result.InvocationID())]
+			if f.request != "" && !f.decided {
+				if result.Status() != tool.ResultCancelled || result.Code() != "session_interrupted_before_approval" || len(f.checks) > 0 && f.checks[len(f.checks)-1].Result == nil {
+					return replayCorrupt("permission check skipped approval")
+				}
+			}
+			route, err := tool.SelectPostHookRoute(result, evidence.Admission())
+			if err != nil {
+				return replayCorrupt("invalid background post route")
+			}
+			f.route = route
+		}
 		active.artifacts.accept(result)
 		if active.taskProgress != nil {
 			active.taskProgress.accept(*call)
@@ -1092,7 +1215,7 @@ func validAllowedBeforeStartResult(result tool.InvocationResult) bool {
 }
 
 func validExclusiveUnapprovedResult(call ReplayedToolCall, result tool.InvocationResult) bool {
-	if result.Status() == tool.ResultError || result.Status() == tool.ResultCancelled || validPostTrustResult(call, result) || validHookDeniedResult(call, result) {
+	if result.Status() == tool.ResultError || result.Status() == tool.ResultCancelled || result.Status() == tool.ResultDenied && result.Code() == string(domain.HookTrustRequired) && call.Invocation.Capability().RequiresApproval() || validPostTrustResult(call, result) || validHookDeniedResult(call, result) {
 		return true
 	}
 	switch call.Invocation.Capability() {

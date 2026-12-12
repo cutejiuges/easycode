@@ -64,6 +64,7 @@ func (l *Local) loadPlugins(ctx context.Context, contributions []extension.Contr
 			}
 		}
 		if rootCode != "" {
+			summary.RootInvalid = true
 			summary.Status = domain.PluginUnavailable
 			if rootCode == "plugin_unsupported_layout" {
 				summary.Status = domain.PluginInvalid

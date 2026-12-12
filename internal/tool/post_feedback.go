@@ -8,16 +8,16 @@ import (
 
 const (
 	MaxPostFeedbackBytes    = 16 << 10
-	PostFeedbackNoticeBytes = 512
+	PostFeedbackNoticeBytes = domain.HookFeedbackNoticeBytes
 )
 
 type postFeedbackItem struct {
-	Event   domain.HookEvent  `json:"event"`
-	Source  domain.HookSource `json:"source"`
-	ID      string            `json:"id"`
-	Ordinal int               `json:"ordinal"`
-	Content string            `json:"content,omitempty"`
-	Code    domain.HookCode   `json:"code,omitempty"`
+	Event   domain.HookEvent `json:"event"`
+	Source  string           `json:"source"`
+	ID      string           `json:"id"`
+	Ordinal int              `json:"ordinal"`
+	Content string           `json:"content,omitempty"`
+	Code    domain.HookCode  `json:"code,omitempty"`
 }
 
 // RenderPostFeedback 只组合已验证且非空的冻结项，顺序由调用事实确定。
@@ -30,7 +30,7 @@ func RenderPostFeedback(items []domain.FrozenHookFeedback) (string, error) {
 		if v.Kind == domain.HookFeedbackEmpty {
 			continue
 		}
-		item := postFeedbackItem{Event: v.Identity.Event, Source: v.Reference.Source, ID: v.Reference.ID, Ordinal: v.Identity.Ordinal}
+		item := postFeedbackItem{Event: v.Identity.Event, Source: v.Reference.SourceID(), ID: v.Reference.ID, Ordinal: v.Identity.Ordinal}
 		if v.Kind == domain.HookFeedbackContent {
 			item.Content = v.Content
 		} else {
@@ -45,7 +45,7 @@ func RenderPostFeedback(items []domain.FrozenHookFeedback) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	text := "\n\n<post_tool_use_feedback>\n" + string(b) + "\n</post_tool_use_feedback>"
+	text := domain.PostFeedbackStart + string(b) + domain.PostFeedbackEnd
 	if len(text) > MaxPostFeedbackBytes {
 		return "", errors.New("post feedback exceeds limit")
 	}
@@ -62,9 +62,12 @@ func PostFeedbackAvailable(plan domain.PostHookBranch, reservation int) bool {
 }
 
 // FreezePostFeedback 保留前序事实和后续提示槽；正文只能整块接受或拒绝。
-func FreezePostFeedback(postPlan domain.PostHookPlan, prior []domain.FrozenHookFeedback, result domain.HookRunResult, candidate domain.HookFeedbackCandidate) (domain.HookFinished, error) {
+func FreezePostFeedback(postPlan domain.PostHookPlan, prior []domain.FrozenHookFeedback, result domain.HookRunResult, candidate domain.HookFeedbackCandidate, preBytes int) (domain.HookFinished, error) {
 	plan, matched := postPlan.Branch(result.Identity.Event)
-	reservation := postPlan.Reservation
+	reservation := postPlan.Reservation - preBytes
+	if preBytes < 0 || reservation < 0 || preBytes > 0 && postPlan.PreSlots == 0 {
+		return domain.HookFinished{}, domain.HookConfigInvalid
+	}
 	ordinal := len(prior)
 	id, err := domain.NewPostHookRunIdentity(postPlan, result.Identity.Event, ordinal)
 	if err != nil || !matched || !plan.Event.Post() || result.Identity != id {
@@ -81,7 +84,7 @@ func FreezePostFeedback(postPlan domain.PostHookPlan, prior []domain.FrozenHookF
 		return domain.HookFinished{}, err
 	}
 	empty, _ := domain.NewFrozenHookFeedback(id, ref, domain.HookFeedbackEmpty, "", domain.HookOK, 0)
-	if ref.Feedback == domain.HookFeedbackNone || !PostFeedbackAvailable(plan, reservation) || result.Origin == "recovery" {
+	if ref.Feedback == domain.HookFeedbackNone || plan.Delivery != domain.HookDeliveryAvailable || !PostFeedbackAvailable(plan, reservation) || result.Origin == "recovery" {
 		return domain.NewHookFinished(result, empty)
 	}
 	if candidate.Empty() && result.Status == domain.HookContinue {

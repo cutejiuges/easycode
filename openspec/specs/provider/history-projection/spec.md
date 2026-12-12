@@ -37,6 +37,13 @@
 
 已提交的 SessionStart 上下文 SHALL 独立标识来源并保留原生提交顺序。startup/resume 上下文位于实际所属语义 turn 的第一条真实 initial 输入之前。compact 上下文 SHALL 以有序的 checkpoint 关联项投影，自动来源可关联实际作用域，手动来源以真实 CompactionID 和 checkpoint 位置锚定。语义 turn 始终使用真实身份，来源项保存获准且已提交的规范模型正文及其来源。上下文 MUST NOT 变成真实用户消息、用户召回条目、Stop 反馈或助手 sample。只有已应用的 native 内容产生该语义项。
 
+已提交的 async_hook_context SHALL 在实际交付的 turn、目标采样位置和原生顺序上投影为独立 Hook 上下文，保留事件、声明与来源运行关联。同步 UserPromptSubmit 上下文 SHALL 作为对应 InputID 的独立来源附件呈现。PreToolUse 模型反馈只属于配对工具输出。三者均不得改写用户原文或 assistant 文本，不得进入用户召回、分支候选标题或 Stop 的助手正文。待交付结果、运行摘要与授权凭据不生成正文。严禁由展示字节重建请求。
+
+#### Scenario: Distinguish delivered checks from user and assistant text
+
+- **WHEN** 上一回合的异步检查在下一条真实输入前交付，该输入还带有同步检查附件
+- **THEN** 在线与离线投影都在目标回合先显示独立异步来源，再保留原输入及其附件关联。用户召回只含原文，Stop 只读取目标 sample 的 assistant 可见正文
+
 #### Scenario: Keep the initial input association intact
 - **WHEN** 已保存的 startup 或 resume 上下文和带有 Skill 或文件附件的首个真实输入同批提交
 - **THEN** 语义历史保持上下文、用户及后续助手项的顺序，既有 InputID、Skill 和文件附件只关联真实输入
@@ -151,7 +158,7 @@ Provider RequestCompiler、原生 resume 和未来 Session 恢复 MUST 继续消
 - **WHEN** 宿主显示压缩摘要
 - **THEN** 使用独立压缩边界和摘要详情，不生成假的用户 InputID、turn 或 assistant completion
 
-有效窗口 SHALL 在已安装原生摘要之后及其后的真实历史之前，保留本 checkpoint 已提交的 compact 上下文。真实 turn 内的 startup/resume 上下文按原生位置参与有效窗口。后续 checkpoint 覆盖的旧上下文退出有效窗口，完整历史仍保留真实来源与位置供读取。既有 /resume 预览继续只选择真实用户及 assistant 文本，SessionStart 上下文不占正文或条数预算。
+有效窗口 SHALL 在已安装原生摘要之后及其后的真实历史之前，保留本 checkpoint 已提交的 compact 上下文。真实 turn 内的 startup/resume、异步上下文和同步输入附件按原生位置参与有效窗口，按模型实际收到的包装计量且每段只计一次。后续 checkpoint 覆盖的旧上下文退出有效窗口，完整历史仍保留真实来源与位置供读取。既有 /resume 预览继续只选择真实用户及 assistant 文本，SessionStart 和异步上下文及同步 Hook 附件不占预览正文或条数预算。
 
 #### Scenario: Project a compacted window after both sources
 - **WHEN** 首轮普通自动压缩后依次保存本 checkpoint 的 compact 上下文、当次 resume 上下文和真实输入

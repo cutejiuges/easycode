@@ -22,6 +22,7 @@ func ValidateDirectories(dirs []string) error {
 
 type manifest struct {
 	ID, Kind, Version, Description string
+	Hooks                          string
 	Roots                          []string
 	Default                        bool
 }

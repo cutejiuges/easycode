@@ -26,6 +26,7 @@ type manifestFields struct {
 	Repository  string          `json:"repository,omitempty"`
 	License     string          `json:"license,omitempty"`
 	Keywords    []string        `json:"keywords,omitempty"`
+	Hooks       *string         `json:"hooks,omitempty"`
 	Skills      json.RawMessage `json:"skills,omitempty"`
 	Schema      string          `json:"$schema,omitempty"`
 	Extensions  json.RawMessage `json:"extensions,omitempty"`
@@ -86,6 +87,12 @@ func parseManifest(data []byte, kind string) (manifest, error) {
 			return m, sourceError("plugin_manifest_invalid")
 		}
 	}
+	if wire.Hooks != nil {
+		if !validRoot(*wire.Hooks) || strings.ContainsAny(*wire.Hooks, "*$?[]{}%~") {
+			return m, sourceError("plugin_manifest_invalid")
+		}
+		m.Hooks = (*wire.Hooks)[2:]
+	}
 	m.Description = wire.Description
 	m.Roots, m.Default, err = parseRoots(wire.Skills)
 	return m, err
@@ -117,7 +124,11 @@ func validateManifestMembers(members map[string]json.RawMessage, kind string) er
 			if kind != "agentplugins" {
 				return sourceError("plugin_unsupported_field")
 			}
-		case "hooks", "mcpServers", "mcp_servers", "agents", "commands", "outputStyles", "lspServers", "apps":
+		case "hooks":
+			if kind != "easycode" {
+				return sourceError("plugin_unsupported_contribution")
+			}
+		case "mcpServers", "mcp_servers", "agents", "commands", "outputStyles", "lspServers", "apps":
 			return sourceError("plugin_unsupported_contribution")
 		default:
 			return sourceError("plugin_unsupported_field")
@@ -126,6 +137,10 @@ func validateManifestMembers(members map[string]json.RawMessage, kind string) er
 	return nil
 }
 func bounded(value string, limit int) bool { return utf8.ValidString(value) && len(value) <= limit }
+
+func validRoot(value string) bool {
+	return strings.HasPrefix(value, "./") && domain.ValidateSkillResource(value[2:]) == nil && strings.Count(value[2:], "/") < 128
+}
 
 func parseRoots(raw json.RawMessage) ([]string, bool, error) {
 	if len(raw) == 0 {
@@ -142,7 +157,7 @@ func parseRoots(raw json.RawMessage) ([]string, bool, error) {
 		return nil, false, sourceError("plugin_root_limit")
 	}
 	for i, root := range roots {
-		if !strings.HasPrefix(root, "./") || len(root) > 4098 || domain.ValidateSkillResource(root[2:]) != nil || len(strings.Split(root[2:], "/")) > 128 {
+		if !validRoot(root) {
 			return nil, false, sourceError("plugin_manifest_invalid")
 		}
 		roots[i] = root[2:]

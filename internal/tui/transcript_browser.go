@@ -582,6 +582,16 @@ func (model Model) handleTranscriptBrowserKey(key tea.KeyMsg) (tea.Model, tea.Cm
 	return model, nil
 }
 
+func savedContextTitle(item protocol.TranscriptListItem) string {
+	switch item.Kind {
+	case domain.TranscriptSessionStartContext:
+		return "SessionStart (" + string(item.SessionStartSource) + ") · Saved model context"
+	case domain.TranscriptPromptContext, domain.TranscriptAsyncHookContext:
+		return item.Text
+	}
+	return ""
+}
+
 func (model Model) renderTranscriptBrowser() string {
 	b := model.browser
 	width, visible := max(8, model.width-4), max(1, model.height-8)
@@ -607,8 +617,8 @@ func (model Model) renderTranscriptBrowser() string {
 					text += " · live"
 				}
 			}
-			if item.Kind == domain.TranscriptSessionStartContext {
-				text = "SessionStart (" + string(item.SessionStartSource) + ") · Saved model context"
+			if contextTitle := savedContextTitle(item.TranscriptListItem); contextTitle != "" {
+				text = contextTitle
 			}
 			if item.Kind == domain.TranscriptCall {
 				text = string(item.Activity.Tool) + " · " + item.Activity.Status + " · " + item.Activity.Summary
@@ -630,8 +640,8 @@ func (model Model) renderTranscriptBrowser() string {
 	}
 	item := b.items[b.selected]
 	title := string(item.Kind)
-	if item.Kind == domain.TranscriptSessionStartContext {
-		title = "SessionStart (" + string(item.SessionStartSource) + ") · Saved model context"
+	if contextTitle := savedContextTitle(item.TranscriptListItem); contextTitle != "" {
+		title = contextTitle
 	}
 	if item.Kind == domain.TranscriptReasoning && item.Reasoning != nil {
 		title = "Reasoning · " + reasoningSourceLabel(item.Reasoning.Source)
@@ -740,7 +750,7 @@ func (model Model) renderTranscriptBrowser() string {
 		headers[i] = truncateRunes(headers[i], width)
 	}
 	navigation := "←/→: input/result/saved · PgUp/PgDn: page"
-	if origin := inheritedOutputOrigin(item.TranscriptListItem); item.Kind == domain.TranscriptSessionStartContext {
+	if origin := inheritedOutputOrigin(item.TranscriptListItem); savedContextTitle(item.TranscriptListItem) != "" {
 		navigation = "↑/↓: scroll · PgUp/PgDn: page"
 	} else if origin.Valid() {
 		navigation = "←/→: input/result · PgUp/PgDn: page"
