@@ -70,7 +70,9 @@ func (runtime *Runtime) runPostCompact(ctx context.Context, target domain.HookTa
 	}
 	// 交接同一份已验证快照，避免宿主通知重算失败后仍进入审查。
 	if runtime.snapshotPublisher != nil {
-		runtime.snapshotPublisher(runtimePublication{event: installed, snapshot: snapshot, cacheSnapshot: runtime.cache.snapshot})
+		runtime.snapshotPublisher(runtimePublication{
+			event: installed, snapshot: snapshot, cacheSnapshot: runtime.cache.snapshot, threadUsage: runtime.threadUsage,
+		})
 	} else {
 		emit(installed)
 	}

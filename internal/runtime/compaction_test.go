@@ -24,6 +24,8 @@ type compactionConversation struct {
 	candidateTokens uint64
 	revision        uint64
 	generationErr   error
+	zeroUsage       bool
+	prepared        *provider.PreparedCompaction
 	entered         chan struct{}
 	release         <-chan struct{}
 	cleanupRelease  <-chan struct{}
@@ -112,7 +114,13 @@ func (conversation *compactionConversation) RunCompaction(ctx context.Context, i
 	footprint, _ := domain.NewNativeHistoryFootprint(domain.ProviderOpenAI, conversation.revision+1, tokens)
 	usage, _ := domain.NewSampleUsage(domain.KnownUsageMetric(50000), domain.UnknownUsageMetric(), domain.NotApplicableUsageMetric(), domain.KnownUsageMetric(10), domain.UnknownUsageMetric())
 	provenance, _ := provider.NewNativeCommitEnvelope(domain.ProviderOpenAI, "responses", []byte(`{"usage":10}`))
-	return provider.NewPreparedCompaction(checkpoint, view, footprint, usage, provenance, syntheticRequestReceipt(domain.RequestSummary), func() { conversation.installed.Store(true) }, func() { conversation.discarded.Add(1) })
+	if conversation.zeroUsage {
+		zero := domain.KnownUsageMetric(0)
+		usage, _ = domain.NewSampleUsage(zero, zero, zero, zero, zero)
+		provenance, _ = provider.NewNativeCommitEnvelope(domain.ProviderOpenAI, "responses", []byte(`{"usage":0}`))
+	}
+	conversation.prepared, err = provider.NewPreparedCompaction(checkpoint, view, footprint, usage, provenance, syntheticRequestReceipt(domain.RequestSummary), func() { conversation.installed.Store(true) }, func() { conversation.discarded.Add(1) })
+	return conversation.prepared, err
 }
 
 func TestCompactionDurableOrderAndCancellation(t *testing.T) {
@@ -121,12 +129,15 @@ func TestCompactionDurableOrderAndCancellation(t *testing.T) {
 		failAt                int
 		cancelAfterCompletion bool
 		generationFailure     bool
+		finalizeFailure       bool
 		noReduction           bool
 	}{
+		{name: "finalize after durable completion fails", finalizeFailure: true},
 		{name: "success"}, {name: "cancel after admitted completion", cancelAfterCompletion: true}, {name: "started sync failure", failAt: 1}, {name: "completion sync failure", failAt: 2}, {name: "generation failure", generationFailure: true}, {name: "no reduction", noReduction: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			conversation := newCompactionConversation()
+			conversation.zeroUsage = test.cancelAfterCompletion
 			if test.generationFailure {
 				conversation.generationErr = errors.New("private response and credential")
 			}
@@ -141,6 +152,9 @@ func TestCompactionDurableOrderAndCancellation(t *testing.T) {
 					t.Error("network before started Sync")
 				}
 				if drafts[0].EventKind() == session.EventCompactionCompleted {
+					if test.finalizeFailure {
+						requireNoError(t, conversation.prepared.Discard())
+					}
 					if conversation.installed.Load() {
 						t.Error("installed before completion Sync")
 					}
@@ -150,13 +164,15 @@ func TestCompactionDurableOrderAndCancellation(t *testing.T) {
 				}
 			}
 			runtime := newTestRuntime(t, conversation, journal)
+			runtime.threadUsage.Samples.Add(testRuntimeUsage(t))
+			prior := runtime.threadUsage
 			admission, code := runtime.preflightCompaction("")
 			if code != "" {
 				t.Fatal(code)
 			}
 			var events []protocol.Event
 			err := runtime.runCompaction(ctx, "01900000-0000-7000-8000-000000000009", admission, func(event protocol.Event) { events = append(events, event) })
-			success := test.failAt == 0 && !test.generationFailure && !test.noReduction
+			success := test.failAt == 0 && !test.generationFailure && !test.noReduction && !test.finalizeFailure
 			if (err == nil) != success || conversation.installed.Load() != success {
 				t.Fatalf("success=%t installed=%t err=%v", success, conversation.installed.Load(), err)
 			}
@@ -164,15 +180,34 @@ func TestCompactionDurableOrderAndCancellation(t *testing.T) {
 				t.Fatal("missing unique terminal")
 			}
 			terminal := events[len(events)-1]
+			usage := runtime.threadUsage
+			if usage.Samples != prior.Samples || usage.Samples.Count() != 1 ||
+				usage.Compactions.Count()+usage.FailedCompactions.Count()+usage.UnavailableCompactions > 1 {
+				t.Fatal("compaction changed sample ownership or counted twice")
+			}
 			if success {
+				if usage.Compactions.Count() != 1 {
+					t.Fatal("installed checkpoint not counted")
+				}
+				if test.cancelAfterCompletion {
+					window, err := runtime.contextSnapshot()
+					total, sumErr := usage.Compactions.Total()
+					if err != nil || sumErr != nil || total.Output() != domain.KnownUsageMetric(0) || window.Total.Tokens == nil || *window.Total.Tokens == 0 {
+						t.Fatal("reported zero replaced local context estimate")
+					}
+				}
 				if terminal.Kind != protocol.EventCompactionCompleted || len(journal.snapshot()) != 2 {
 					t.Fatal("completion ordering failed")
 				}
 			} else {
 				failure, err := protocol.DecodeCompactionFailed(terminal)
 				requireNoError(t, err)
-				if failure.Durable != (test.failAt == 0) {
+				if failure.Durable != (test.failAt == 0 && !test.finalizeFailure) {
 					t.Fatal("incorrect durability claim")
+				}
+				if !failure.Durable && *usage != *prior || test.noReduction && usage.FailedCompactions.Count() != 1 ||
+					test.generationFailure && usage.UnavailableCompactions != 1 {
+					t.Fatal("failure counted outside its durable evidence group")
 				}
 				if (failure.UsageState == "observed") != (test.noReduction || test.failAt == 2) {
 					t.Fatal("incorrect failure usage availability")

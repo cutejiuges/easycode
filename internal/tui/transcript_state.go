@@ -41,7 +41,7 @@ func (model Model) initialTranscriptQuery() tea.Cmd {
 // LoadInitialTranscript 显式取得目标首个有界主线页，失败时不得提供可接管的模型。
 func (model Model) LoadInitialTranscript(ctx context.Context) (Model, error) {
 	thread := model.browser.thread
-	if !thread.Valid() || model.tasks.threadID != thread || !model.tasks.sessionID.Valid() || model.browser.queries == nil || model.outputs == nil {
+	if !model.scope.valid() || model.scope.threadID != thread || model.browser.queries == nil || model.outputs == nil {
 		return Model{}, fmt.Errorf("resumed conversation is not ready")
 	}
 	page, err := model.browser.queries.ListTranscript(ctx, mainTranscriptQuery(thread, 0))

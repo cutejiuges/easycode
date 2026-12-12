@@ -69,7 +69,7 @@ func TestBranchArtifactHistoryKeepsOutputAuthorityWithItsProducer(t *testing.T) 
 	const excluded = "source follow-up after command"
 	appEffortTurn(t, source, excluded, false)
 	waitCompactionIdle(t, source)
-	branch := activateHistoricalBranchFixture(t, ctx, owner, source, candidates, excluded)
+	branch := activateHistoricalBranchFixture(t, ctx, owner, source, candidates, 1, excluded)
 	branchThread := branch.identity.ThreadID
 	list := branchArtifactList(t, ctx, branch)
 	if len(list) != 1 || list[0].Preview != inherited.Preview ||

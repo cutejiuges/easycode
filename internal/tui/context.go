@@ -54,40 +54,39 @@ func parseContextCommand(word, remainder string) (localContextCommand, error) {
 }
 
 func (model Model) submitContextCommand(command localContextCommand) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
 	if command.kind == protocol.CommandQueryCache {
-		return model.submitCacheCommand()
+		target, ok := model.session.(cacheSession)
+		if !ok {
+			model.errorSummary = "invalid_command: cache control is unavailable"
+			return model, nil
+		}
+		cmd = model.startPanelQuery(command.kind, target.QueryCache)
+	} else {
+		target, ok := model.session.(contextSession)
+		if !ok {
+			model.errorSummary = "invalid_command: context control is unavailable"
+			return model, nil
+		}
+		if command.kind == protocol.CommandQueryContext {
+			cmd = model.startPanelQuery(command.kind, target.QueryContext)
+		} else {
+			model.panelQuery.clear()
+			ctx := model.submitContext
+			cmd = func() tea.Msg {
+				if _, err := target.CompactContext(ctx, command.instructions); err != nil {
+					return submissionFailedMsg{err: err}
+				}
+				return nil
+			}
+		}
 	}
-	target, ok := model.session.(contextSession)
-	if !ok {
-		model.errorSummary = "invalid_command: context control is unavailable"
-		return model, nil
-	}
-	model.queryOperationGeneration = model.effortOperationGeneration
-	model.queryGeneration++
-	model.queryRequestID = protocol.RequestID(fmt.Sprintf("tui-context-%d", model.queryGeneration))
-	model.queryKind = command.kind
 	snapshot := model.composer
 	model.pending = &snapshot
 	model.pendingContext = command.kind
 	model.state = stateSubmitting
 	model.errorSummary = ""
-	ctx, requestID := model.submitContext, model.queryRequestID
-	generation := model.queryGeneration
-	return model, func() tea.Msg {
-		var err error
-		if command.kind == protocol.CommandQueryContext {
-			_, err = target.QueryContext(ctx, requestID)
-		} else {
-			_, err = target.CompactContext(ctx, command.instructions)
-		}
-		if err != nil {
-			if command.kind == protocol.CommandQueryContext {
-				return cacheQueryFailedMsg{generation: generation, err: err}
-			}
-			return submissionFailedMsg{err: err}
-		}
-		return nil
-	}
+	return model, cmd
 }
 
 func (model Model) cancelActiveCompaction() tea.Cmd {
@@ -115,7 +114,7 @@ func (model Model) projectContextResult(result protocol.CommandResult) (tea.Mode
 	if result.CommandKind() == protocol.CommandCancelCompaction {
 		return model, nil
 	}
-	if (result.CommandKind() == protocol.CommandQueryCache || result.CommandKind() == protocol.CommandQueryContext) && result.RequestID() != model.queryRequestID {
+	if (result.CommandKind() == protocol.CommandQueryCache || result.CommandKind() == protocol.CommandQueryContext) && result.RequestID() != model.panelQuery.id {
 		return model, nil
 	}
 	if model.pending == nil || model.pendingContext != result.CommandKind() {
@@ -124,9 +123,6 @@ func (model Model) projectContextResult(result protocol.CommandResult) (tea.Mode
 	if result.Status() == protocol.CommandStatusAccepted {
 		if result.CommandKind() != protocol.CommandQueryCache {
 			model.composer.history.add(model.pending.text)
-		}
-		if result.CommandKind() == protocol.CommandQueryCache || result.CommandKind() == protocol.CommandQueryContext {
-			model.queryRequestID = result.RequestID()
 		}
 		model.composer.clear()
 		if result.CommandKind() == protocol.CommandCompactContext {
@@ -339,9 +335,7 @@ func (model Model) handleContextPanelKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key.Type == tea.KeyEsc || key.Type == tea.KeyCtrlC {
 		model.contextPanel = nil
 		model.cachePanel = nil
-		model.queryGeneration++
-		model.queryRequestID = ""
-		model.queryKind = ""
+		model.panelQuery.clear()
 		if key.Type == tea.KeyCtrlC {
 			return model.handleCancelKey()
 		}

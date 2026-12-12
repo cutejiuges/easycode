@@ -92,12 +92,16 @@ func TestSessionBranchPreservesNativeContinuation(t *testing.T) {
 			setAppWorkMode(t, ctx, source, domain.WorkModePlan, "branch-source-plan")
 			appEffortSet(t, source, "branch-source-effort", appEffortChoice(t, "low"))
 			durable := readSwitchJournal(t, sourcePath)
+			root := queryFixtureStatus(t, ctx, source, "status-source")
+			if root.ParentThreadID != "" || root.WorkMode != domain.WorkModePlan || root.Usage.Samples.Count != 5 || root.Usage.Compactions.Count != 1 {
+				t.Fatal("root status did not count the full thread across compaction and tools")
+			}
 			const currentFile = "CHANGED_AFTER_FROZEN_READ\n"
 			writeAppTestFile(t, file, []byte(currentFile), 0600)
 			for range 6 {
 				<-requests
 			}
-			branch := activateHistoricalBranchFixture(t, ctx, owner, source, candidates, rewindPrompt)
+			branch := activateHistoricalBranchFixture(t, ctx, owner, source, candidates, 1, rewindPrompt)
 			if branch.identity.SessionID != source.identity.SessionID || branch.identity.ThreadID == source.identity.ThreadID ||
 				count.Load() != 6 || !bytes.Equal(readSwitchJournal(t, sourcePath), durable) {
 				t.Fatal("branch identity, source bytes or request count differ")
@@ -122,7 +126,7 @@ func TestSessionBranchPreservesNativeContinuation(t *testing.T) {
 				t.Fatal("branch did not seal the exact committed source prefix")
 			}
 			// 使用同一分支 ID 的独立副本比对续写，副本所在仓库没有源 journal。
-			copyRoot, _ := installThreadFixture(t, seed, branch.identity.ThreadID)
+			copyRoot, copyPath := installThreadFixture(t, seed, branch.identity.ThreadID)
 			preview, _, err := previewSession(ctx, copyRoot, branch.identity.ThreadID, defaultPreviewDependencies())
 			if err != nil || preview.Title != "Original (Branch)" || preview.ParentThreadID != source.identity.ThreadID || len(preview.Messages) < 4 {
 				t.Fatalf("independent branch preview failed: %+v %v", preview, err)
@@ -148,6 +152,12 @@ func TestSessionBranchPreservesNativeContinuation(t *testing.T) {
 				branchContext.Sources[1].Revision != ordinaryContext.Sources[1].Revision {
 				t.Fatal("branch inherited Plan Mode or lost the restored native footprint")
 			}
+			// 只在恢复副本上插入查询，用另一侧的实际续写验证请求和缓存不变。
+			initial := queryFixtureStatus(t, ctx, restarted, "status-seed")
+			if initial.ParentThreadID != source.identity.ThreadID || initial.Window == nil || !reflect.DeepEqual(initial.Window.Total, branchContext.Total) ||
+				initial.Usage.Samples.Count != 0 || initial.Usage.Compactions.Count != 0 || count.Load() != 6 || !bytes.Equal(readSwitchJournal(t, copyPath), seed) {
+				t.Fatal("status mutated a branch, lost its window or counted inherited usage")
+			}
 			confirmTitle(t, ctx, branch.session, "branch-rename-child", "Renamed alternative")
 			for _, current := range []*chatResources{branch, restarted} {
 				appEffortTurn(t, current, "continue branch explicitly", false)
@@ -160,6 +170,11 @@ func TestSessionBranchPreservesNativeContinuation(t *testing.T) {
 			}
 			assertRequestFingerprintEqual(t, left, right)
 			checkSwitchedNativeOrder(t, family, left)
+			sample := queryFixtureStatus(t, ctx, restarted, "status-continued").Usage.Samples
+			if sample.Count != 1 || sample.Usage == nil || sample.Usage.Output.Value == nil || *sample.Usage.Output.Value != 40 ||
+				sample.Usage.ReasoningOutput.Value == nil || *sample.Usage.ReasoningOutput.Value != 30 {
+				t.Fatal("branch continuation did not record exactly one sample with reasoning")
+			}
 			first, second := switchCacheSnapshot(t, ctx, branch), switchCacheSnapshot(t, ctx, restarted)
 			if first.StableFingerprint == "" || first.StableFingerprint != second.StableFingerprint ||
 				first.LastSample == nil || second.LastSample == nil ||
@@ -183,6 +198,17 @@ func TestSessionBranchPreservesNativeContinuation(t *testing.T) {
 			}
 			compactForSwitch(t, ctx, branch)
 			waitCompactionIdle(t, branch)
+			compacted := queryFixtureStatus(t, ctx, branch, "status-compacted")
+			if compacted.Usage.Samples.Count != 3 || compacted.Usage.Compactions.Count != 1 {
+				t.Fatal("branch compaction changed the scope of thread usage")
+			}
+			if family == domain.ProviderOpenAI {
+				child := activateHistoricalBranchFixture(t, ctx, owner, branch, candidates, 3, "update branch tasks")
+				nested := queryFixtureStatus(t, ctx, child, "status-nested")
+				if nested.ParentThreadID != branch.identity.ThreadID || nested.Usage.Samples.Count != 0 || nested.Usage.Compactions.Count != 0 {
+					t.Fatal("nested branch did not reset at the latest fork")
+				}
+			}
 			owner.Stop()
 			if err := owner.Wait(); err != nil {
 				t.Fatal(err)
@@ -194,6 +220,9 @@ func TestSessionBranchPreservesNativeContinuation(t *testing.T) {
 			}
 			if got := switchTaskSnapshot(t, ctx, reopened); !updated.Equal(got) || count.Load() != 11 {
 				t.Fatal("branch compaction lost task progress or ran a model during recovery")
+			}
+			if got := queryFixtureStatus(t, ctx, reopened, "status-reopened"); got.ParentThreadID != source.identity.ThreadID || !reflect.DeepEqual(got.Usage, compacted.Usage) {
+				t.Fatal("reopening the branch changed its parent or recorded usage")
 			}
 			if !bytes.Equal(readSwitchJournal(t, sourcePath), durable) || reopened.title != "Renamed alternative" {
 				t.Fatal("branch continuation changed source journal or failed to persist its own title")
@@ -276,9 +305,9 @@ func startBranchFixture(t *testing.T, ctx context.Context, cfg config.Config, pa
 	return owner, source, candidates
 }
 
-func activateHistoricalBranchFixture(t *testing.T, ctx context.Context, owner *pickerOwner, source *chatResources, candidates <-chan *chatResources, prompt string) *chatResources {
+func activateHistoricalBranchFixture(t *testing.T, ctx context.Context, owner *pickerOwner, source *chatResources, candidates <-chan *chatResources, browseID uint64, prompt string) *chatResources {
 	t.Helper()
-	browse := tui.PickerRequest{ID: 1, Operation: tui.PickerRewind, Source: source.identity.ThreadID}
+	browse := tui.PickerRequest{ID: browseID, Operation: tui.PickerRewind, Source: source.identity.ThreadID}
 	if !owner.Submit(browse) {
 		t.Fatal("rewind browse admission failed")
 	}
@@ -287,7 +316,7 @@ func activateHistoricalBranchFixture(t *testing.T, ctx context.Context, owner *p
 		t.Fatalf("rewind list failed: %+v", list)
 	}
 	entry := list.RewindEntries[len(list.RewindEntries)-1]
-	request := tui.PickerRequest{ID: 2, Operation: tui.PickerBranch, Source: browse.Source, BrowseID: browse.ID, RewindSelection: entry.RewindSelection}
+	request := tui.PickerRequest{ID: browse.ID + 1, Operation: tui.PickerBranch, Source: browse.Source, BrowseID: browse.ID, RewindSelection: entry.RewindSelection}
 	branch, activated := finishBranchFixture(t, ctx, owner, request, candidates)
 	if activated.RewindDraft.Text != prompt {
 		t.Fatal("activation did not return the verified prompt")
@@ -380,7 +409,7 @@ func TestSessionBranchStartsOpenAIWebSocketWithoutSourceCursor(t *testing.T) {
 	if previous := <-requests; !bytes.Contains(previous, []byte(`"previous_response_id":"resp-1"`)) {
 		t.Fatal("source failed to establish an incremental cursor")
 	}
-	branch := activateHistoricalBranchFixture(t, ctx, owner, source, candidates, "original follow-up")
+	branch := activateHistoricalBranchFixture(t, ctx, owner, source, candidates, 1, "original follow-up")
 	appEffortTurn(t, branch, "branch question", false)
 	body := <-requests
 	key, _ := domain.ThreadCacheKey(branch.identity.ThreadID)

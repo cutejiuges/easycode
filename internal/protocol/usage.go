@@ -12,7 +12,7 @@ type UsageMetricPayload struct {
 	Value *uint64                 `json:"value,omitempty"`
 }
 
-// UsagePayload 是当前 turn_completed 事件发布的 turn usage。
+// UsagePayload 统一承载归一化采样和聚合后的五项用量。
 type UsagePayload struct {
 	InputUncached   UsageMetricPayload `json:"input_uncached"`
 	CacheRead       UsageMetricPayload `json:"cache_read"`
@@ -26,6 +26,10 @@ func NewUsagePayload(usage domain.SampleUsage) (UsagePayload, error) {
 	if err := usage.Validate(); err != nil {
 		return UsagePayload{}, fmt.Errorf("turn usage is invalid: %w", err)
 	}
+	return validatedUsagePayload(usage), nil
+}
+
+func validatedUsagePayload(usage domain.SampleUsage) UsagePayload {
 	fields := usage.Fields()
 	return UsagePayload{
 		InputUncached:   UsageMetricPayload(fields.InputUncached),
@@ -33,7 +37,7 @@ func NewUsagePayload(usage domain.SampleUsage) (UsagePayload, error) {
 		CacheWrite:      UsageMetricPayload(fields.CacheWrite),
 		Output:          UsageMetricPayload(fields.Output),
 		ReasoningOutput: UsageMetricPayload(fields.ReasoningOutput),
-	}, nil
+	}
 }
 
 // Domain 校验 DTO 并转换为不可变领域值。

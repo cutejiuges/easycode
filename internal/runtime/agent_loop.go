@@ -50,6 +50,7 @@ type AgentLoop struct {
 	effortSnapshot     func(domain.SessionID, domain.ThreadID, protocol.EffortSnapshotPayload) (protocol.Event, error)
 	config             AgentLoopConfig
 	interactiveStopped <-chan struct{}
+	hostLifetimeDone   <-chan struct{}
 
 	claims      chan inputClaimRequest
 	resolutions chan inputResolution
@@ -145,11 +146,13 @@ func (loop *AgentLoop) submitRequest(ctx context.Context, request loopCommandReq
 			return protocol.CommandResult{}, fault.New(fault.CodeInvalidInput, "work mode control requires an interactive host")
 		}
 		request.cancelled = ctx.Done()
-	case protocol.CommandApprovePlan:
+	case protocol.CommandQueryStatus, protocol.CommandApprovePlan:
 		if loop == nil || request.hostStopped == nil || request.hostStopped != loop.interactiveStopped {
-			return protocol.CommandResult{}, fault.New(fault.CodeInvalidInput, "plan approval requires the current interactive host")
+			return protocol.CommandResult{}, fault.New(fault.CodeInvalidInput, "command requires the current interactive host")
 		}
-		request.cancelled = ctx.Done()
+		if request.command.Kind() == protocol.CommandApprovePlan {
+			request.cancelled = ctx.Done()
+		}
 	}
 	if loop == nil || loop.state.Load() != agentLoopRunning {
 		return protocol.CommandResult{}, fault.New(fault.CodeTurnFailed, "agent loop is not running")
@@ -333,6 +336,7 @@ type agentLoopRunState struct {
 	cacheSnapshotErr   error
 	contextSnapshot    protocol.ContextMetricsPayload
 	contextSnapshotErr error
+	threadUsage        *domain.ThreadUsage
 	loop               *AgentLoop
 	ctx                context.Context
 	mode               loopMode
@@ -361,6 +365,18 @@ func newAgentLoopRunState(loop *AgentLoop, ctx context.Context) *agentLoopRunSta
 func (state *agentLoopRunState) completeRequest(requestID protocol.RequestID) {
 	delete(state.outstanding, requestID)
 	state.recent.add(requestID)
+}
+
+// finishQuery 在关联项构造成功后才接纳只读查询，保证回执先于对应快照。
+func (state *agentLoopRunState) finishQuery(request loopCommandRequest, snapshot protocol.ControlItem, snapshotErr error) {
+	result, err := protocol.NewAcceptedCommandResult(request.command, protocol.CommandDispositionQueried)
+	if snapshotErr != nil || err != nil {
+		state.reject(request, protocol.ControlErrorInvalidCommand, true)
+		return
+	}
+	state.emitResult(request, result)
+	state.loop.outputs <- snapshot
+	state.completeRequest(request.command.RequestID())
 }
 
 func (state *agentLoopRunState) emitResult(request loopCommandRequest, result protocol.CommandResult) {
@@ -447,6 +463,23 @@ func (state *agentLoopRunState) activeChannels() (<-chan runtimePublication, <-c
 	return state.active.worker.events, state.active.worker.finished
 }
 
+func (state *agentLoopRunState) acceptInteractiveControl(request loopCommandRequest) bool {
+	select {
+	case <-request.cancelled:
+		request.result <- loopCommandResponse{err: fault.New(fault.CodeUserCancelled, "command admission was cancelled")}
+		state.completeRequest(request.command.RequestID())
+	case <-request.hostStopped:
+		state.reject(request, protocol.ControlErrorSessionClosing, true)
+	case <-state.loop.hostLifetimeDone:
+		state.reject(request, protocol.ControlErrorSessionClosing, true)
+	case <-state.runContextDone:
+		state.reject(request, protocol.ControlErrorSessionClosing, true)
+	default:
+		return true
+	}
+	return false
+}
+
 func (state *agentLoopRunState) handleCommand(request loopCommandRequest) {
 	requestID := request.command.RequestID()
 	if _, duplicate := state.outstanding[requestID]; duplicate || state.recent.contains(requestID) {
@@ -487,6 +520,8 @@ func (state *agentLoopRunState) handleCommand(request loopCommandRequest) {
 		state.renameSession(request)
 	case protocol.CommandQueryTasks:
 		state.queryTasks(request)
+	case protocol.CommandQueryStatus:
+		state.queryStatus(request)
 	case protocol.CommandQueryEffort, protocol.CommandSetEffort:
 		state.controlEffort(request)
 	case protocol.CommandQueryCache:
@@ -704,8 +739,7 @@ func (state *agentLoopRunState) handleTurnEvent(publication runtimePublication, 
 		return
 	}
 	if !protocol.IsTransientPresentation(event.Kind) {
-		state.contextSnapshot, state.contextSnapshotErr = publication.snapshot, publication.snapshotErr
-		state.cacheSnapshot = publication.cacheSnapshot
+		state.installPublication(publication)
 	}
 	if event.Kind == protocol.EventTurnStarted {
 		state.active.turnID = event.TurnID

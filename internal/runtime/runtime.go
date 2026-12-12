@@ -62,6 +62,8 @@ type Config struct {
 	ArtifactReferences        *tool.ArtifactReferences
 	SessionID                 domain.SessionID
 	ThreadID                  domain.ThreadID
+	ParentThreadID            domain.ThreadID
+	ThreadUsage               domain.ThreadUsage
 	Journal                   Journal
 	GenerateTurnID            TurnIDGenerator
 	GenerateInvocationID      InvocationIDGenerator
@@ -117,6 +119,8 @@ type Runtime struct {
 	journal                      Journal
 	sessionID                    domain.SessionID
 	threadID                     domain.ThreadID
+	parentThreadID               domain.ThreadID
+	threadUsage                  *domain.ThreadUsage
 	newTurnID                    TurnIDGenerator
 	newInvocationID              InvocationIDGenerator
 	profile                      contextplan.ProviderProfile
@@ -144,7 +148,8 @@ func New(conversation provider.Conversation, config Config) (*Runtime, error) {
 	if err := domain.WithDefaultCachePolicy(config.CachePolicy).ValidateFamily(conversation.Family()); err != nil {
 		return nil, err
 	}
-	if !config.SessionID.Valid() || !config.ThreadID.Valid() {
+	if !config.SessionID.Valid() || !config.ThreadID.Valid() || config.ParentThreadID != "" &&
+		(!config.ParentThreadID.Valid() || config.ParentThreadID == config.ThreadID) {
 		return nil, fault.New(fault.CodeTurnFailed, "runtime session identity is invalid")
 	}
 	if config.InitialSessionTitle != "" && config.InitialSessionTitle.Validate() != nil {
@@ -217,7 +222,10 @@ func New(conversation provider.Conversation, config Config) (*Runtime, error) {
 			return nil, fault.New(fault.CodeInvalidConfiguration, "artifact references are invalid")
 		}
 	}
+	usage := config.ThreadUsage
 	return &Runtime{
+		parentThreadID:         config.ParentThreadID,
+		threadUsage:            &usage,
 		initialSessionTitle:    config.InitialSessionTitle,
 		tasks:                  taskProgressProjection{state: config.InitialTaskProgress.Clone()},
 		autoCompactionPolicy:   config.AutoCompactionPolicy,
@@ -323,19 +331,19 @@ func (runtime *Runtime) runTurn(ctx context.Context, inputs []domain.UserInput, 
 			return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, inspectErr)
 		}
 		if len(ready) == 0 {
-			usages = append(usages, usage)
 			check, err := runtime.completionCheck(domain.AssistantSampleReference{TurnID: turnID, SampleIndex: uint32(sampleIndex)}, stopBudget)
 			if err != nil {
 				discardPreparedSample(sample)
 				return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, err)
 			}
 			if check == nil {
-				return runtime.commitFinalSample(ctx, emit, turnID, sample, usages)
+				return runtime.commitFinalSample(ctx, emit, turnID, sample, usage, usages)
 			}
-			if err := runtime.commitStopSample(ctx, turnID, sample, check); err != nil {
+			if err := runtime.commitStopSample(ctx, turnID, sample, usage, check); err != nil {
 				runtime.emitFailure(emit, turnID, err)
 				return err
 			}
+			usages = append(usages, usage)
 			continued, err := runtime.runStopCheck(ctx, emit, check, &stopBudget, usages)
 			if !continued {
 				if err != nil && check.state.Decision == nil {
@@ -758,44 +766,17 @@ func (runtime *Runtime) commitFinalSample(
 	emit Emitter,
 	turnID domain.TurnID,
 	sample *provider.PreparedSample,
-	usages []domain.SampleUsage,
+	usage domain.SampleUsage,
+	previous []domain.SampleUsage,
 ) error {
 	defer discardPreparedSample(sample)
-	observation, err := runtime.sampleObservation(sample)
+	batch, err := runtime.prepareSampleBatch(turnID, sample, usage, 1)
 	if err != nil {
 		return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, err)
 	}
-	envelope, err := sample.Envelope()
-	if err != nil {
-		failure := fault.Wrap(fault.CodeStreamProtocol, "provider prepared sample is invalid", err)
-		return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, failure)
-	}
-	envelope, err = envelope.Clone()
-	if err != nil {
-		failure := fault.Wrap(fault.CodeStreamProtocol, "provider prepared sample is invalid", err)
-		return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, failure)
-	}
-	usage, err := sample.Usage()
-	if err != nil {
-		failure := fault.Wrap(fault.CodeStreamProtocol, "provider prepared usage is invalid", err)
-		return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, failure)
-	}
-	turnUsage, err := domain.AggregateSampleUsage(usages)
+	turnUsage, err := domain.AggregateSampleUsage(append(previous, usage))
 	if err != nil {
 		failure := fault.Wrap(fault.CodeStreamProtocol, "turn usage is invalid", err)
-		return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, failure)
-	}
-	commitDraft, err := session.NewProviderNativeCommitDraft(turnID, session.NativeCommitPayload{
-		Provider: envelope.Family(), Wire: envelope.Wire(),
-		Payload: envelope.Payload(),
-	})
-	if err != nil {
-		failure := fault.Wrap(fault.CodeStreamProtocol, "provider native commit is invalid", err)
-		return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, failure)
-	}
-	usageDraft, err := session.NewSampleUsageDraft(turnID, usage)
-	if err != nil {
-		failure := fault.Wrap(fault.CodeStreamProtocol, "sample usage is invalid", err)
 		return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, failure)
 	}
 	completedDraft, err := session.NewTurnCompletedDraft(turnID)
@@ -808,31 +789,13 @@ func (runtime *Runtime) commitFinalSample(
 		failure := fault.Wrap(fault.CodeStreamProtocol, "turn completion is invalid", err)
 		return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, failure)
 	}
-	records, err := runtime.journal.AppendBatch(context.WithoutCancel(ctx), []session.RecordDraft{commitDraft, usageDraft, completedDraft})
+	batch.drafts = append(batch.drafts, completedDraft)
+	records, err := runtime.commitSampleBatch(ctx, batch, "persist completed turn failed")
 	if err != nil {
-		runtime.sampleWriteFailed()
-		discardPreparedSample(sample)
-		failure := fault.Wrap(fault.CodeSessionWrite, "persist completed turn failed", err)
-		runtime.poisoned.Store(true)
-		runtime.emitFailure(emit, turnID, failure)
-		return failure
+		runtime.emitFailure(emit, turnID, err)
+		return err
 	}
-	if err := runtime.sampleDurable(records[0].Sequence); err != nil {
-		runtime.poisoned.Store(true)
-		failure := fault.Wrap(fault.CodeStreamProtocol, "durable sample identity is invalid", err)
-		runtime.emitFailure(emit, turnID, failure)
-		return failure
-	}
-	if err := sample.Finalize(); err != nil {
-		failure := fault.Wrap(fault.CodeStreamProtocol, "finalize prepared sample failed", err)
-		runtime.poisoned.Store(true)
-		runtime.emitFailure(emit, turnID, failure)
-		return failure
-	}
-	runtime.commitSampleObservation(observation)
-	turnPayload, _ := protocol.NewUsagePayload(turnUsage)
-	runtime.cache.snapshot.LastTurn = &turnPayload
-	runtime.publishCacheSnapshot()
+	runtime.publishTurnUsage(turnUsage)
 	if runtime.toolHistory != nil {
 		if err := runtime.toolHistory.NativeCommitted(records[0].Sequence, nil); err != nil {
 			runtime.poisoned.Store(true)
@@ -855,83 +818,46 @@ func (runtime *Runtime) commitCallSample(
 	usage domain.SampleUsage,
 	seenInvocationIDs map[tool.InvocationID]struct{},
 ) ([]tool.Invocation, error) {
+	defer discardPreparedSample(sample)
 	if runtime.operationProfile.WorkMode() == domain.WorkModePlan {
 		for _, call := range ready {
 			if !tool.PlanModeAllows(call.Capability()) {
-				discardPreparedSample(sample)
 				return nil, fault.New(fault.CodeStreamProtocol, "tool call is not allowed in plan mode")
 			}
 		}
 	}
-	observation, err := runtime.sampleObservation(sample)
+	batch, err := runtime.prepareSampleBatch(turnID, sample, usage, len(ready))
 	if err != nil {
-		discardPreparedSample(sample)
 		return nil, err
 	}
-	envelope, err := sample.Envelope()
-	if err != nil {
-		discardPreparedSample(sample)
-		return nil, fault.Wrap(fault.CodeStreamProtocol, "provider prepared sample is invalid", err)
-	}
-	commitDraft, err := session.NewProviderNativeCommitDraft(turnID, session.NativeCommitPayload{
-		Provider: envelope.Family(), Wire: envelope.Wire(), Payload: envelope.Payload(),
-	})
-	if err != nil {
-		discardPreparedSample(sample)
-		return nil, fault.Wrap(fault.CodeStreamProtocol, "provider native commit is invalid", err)
-	}
-	usageDraft, err := session.NewSampleUsageDraft(turnID, usage)
-	if err != nil {
-		discardPreparedSample(sample)
-		return nil, fault.Wrap(fault.CodeStreamProtocol, "sample usage is invalid", err)
-	}
 	invocations := make([]tool.Invocation, len(ready))
-	drafts := make([]session.RecordDraft, 0, len(ready)+2)
-	drafts = append(drafts, commitDraft, usageDraft)
 	for index, call := range ready {
 		if runtime.tools.Policy.Decide(call) == tool.PolicyDeny {
-			discardPreparedSample(sample)
 			return nil, fault.New(fault.CodeTurnFailed, "tool call is denied")
 		}
 		invocationID, generateErr := runtime.newInvocationID()
 		if generateErr != nil || !invocationID.Valid() {
-			discardPreparedSample(sample)
 			return nil, fault.New(fault.CodeTurnFailed, "tool invocation identity generation failed")
 		}
 		if _, duplicate := seenInvocationIDs[invocationID]; duplicate {
-			discardPreparedSample(sample)
 			return nil, fault.New(fault.CodeTurnFailed, "tool invocation identity is duplicated")
 		}
 		seenInvocationIDs[invocationID] = struct{}{}
 		invocation, invocationErr := tool.NewInvocation(invocationID, call)
 		if invocationErr != nil {
-			discardPreparedSample(sample)
 			return nil, fault.New(fault.CodeStreamProtocol, "provider ready call is invalid")
 		}
 		readyDraft, draftErr := session.NewToolCallReadyDraft(turnID, invocation, sampleIndex, uint32(index))
 		if draftErr != nil {
-			discardPreparedSample(sample)
 			return nil, fault.Wrap(fault.CodeStreamProtocol, "tool ready fact is invalid", draftErr)
 		}
 		invocations[index] = invocation
-		drafts = append(drafts, readyDraft)
+		batch.drafts = append(batch.drafts, readyDraft)
 	}
-	records, err := runtime.journal.AppendBatch(context.WithoutCancel(ctx), drafts)
+	records, err := runtime.commitSampleBatch(ctx, batch, "persist tool call sample failed")
 	if err != nil {
-		runtime.sampleWriteFailed()
-		discardPreparedSample(sample)
-		runtime.poisoned.Store(true)
-		return nil, fault.Wrap(fault.CodeSessionWrite, "persist tool call sample failed", err)
+		return nil, err
 	}
-	if err := runtime.sampleDurable(records[0].Sequence); err != nil {
-		runtime.poisoned.Store(true)
-		return nil, fault.Wrap(fault.CodeStreamProtocol, "durable sample identity is invalid", err)
-	}
-	if err := sample.Finalize(); err != nil {
-		runtime.poisoned.Store(true)
-		return nil, fault.Wrap(fault.CodeStreamProtocol, "finalize prepared sample failed", err)
-	}
-	runtime.commitSampleObservation(observation)
 	runtime.publishCacheSnapshot()
 	for index, invocation := range invocations {
 		origin, err := tool.NewToolCallOrigin(runtime.sessionID, runtime.threadID, turnID, sampleIndex, uint32(index))

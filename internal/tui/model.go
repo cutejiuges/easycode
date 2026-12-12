@@ -70,6 +70,7 @@ const (
 
 // Model 保存纯 UI 投影状态，不依赖 Provider 或 transport。
 type Model struct {
+	scope                     chatScope
 	handoffEnabled            bool
 	handoffIntent             *chatHandoffIntent
 	branchNotice              string
@@ -78,7 +79,6 @@ type Model struct {
 	handoffNoticeScroll       int
 	quitRequested             bool
 	effortOperationGeneration uint64
-	queryOperationGeneration  uint64
 	effortGeneration          uint64
 	effortFeedback            *effortFeedback
 	effortSelection           *effortSelectionObservation
@@ -108,9 +108,8 @@ type Model struct {
 	skillsOpen              bool
 	plugins                 pluginBrowser
 	skillSelection          int
-	queryGeneration         uint64
-	queryRequestID          protocol.RequestID
-	queryKind               protocol.CommandKind
+	panelQuery              panelQuery
+	statusPanel             sessionStatusPanel
 	cachePanel              *protocol.CacheSnapshotPayload
 	cacheScroll             int
 	pendingContext          protocol.CommandKind
@@ -274,6 +273,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			model.recalledSend = rewindBack
 		}
 		model.contextScroll = min(model.contextScroll, model.contextScrollLimit())
+		model.resizeStatusPanel()
 		model.composer.resize(value.Width, value.Height)
 		model.restoreTaskPanelAnchor(taskAnchor)
 		if model.question != nil {
@@ -286,6 +286,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return next, tea.Batch(cmd, waitForControl(model.outputs))
 	case eventStreamClosedMsg:
 		model.outputs = nil
+		model.closeStatusPanel()
 		model.clearPromptHookPresentation()
 		model.sessionStartControlClosed = model.compaction.sessionStart.present() || model.sessionStart.pending()
 		failure := "session_failed: session control stream closed"
@@ -377,10 +378,15 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		model.effortFeedback = nil
 		model.errorSummary = safeErrorSummary(value.err)
 		return model, nil
-	case cacheQueryFailedMsg:
-		if value.generation != model.queryGeneration {
+	case panelQueryFailedMsg:
+		if value.id != model.panelQuery.id {
 			return model, nil
 		}
+		if model.panelQuery.kind == protocol.CommandQueryStatus {
+			model.failStatusQuery(value.id)
+			return model, nil
+		}
+		model.panelQuery.clear()
 		return model.failSubmission(submissionFailedMsg{err: value.err})
 	case tea.KeyMsg:
 		return model.handleKey(value)
@@ -442,6 +448,8 @@ func (model Model) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return model.handleHookTrustKey(key)
 	case focusApproval:
 		return model.handleApprovalKey(key)
+	case focusStatus:
+		return model.handleStatusKey(key)
 	case focusHooks:
 		return model.handleHooksKey(key)
 	case focusSkills:
@@ -453,9 +461,7 @@ func (model Model) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		model.pending = nil
 		model.pendingContext = ""
-		model.queryRequestID = ""
-		model.queryKind = ""
-		model.queryGeneration++
+		model.panelQuery.clear()
 		model.refreshState()
 		if key.Type == tea.KeyEsc {
 			return model, nil
@@ -551,7 +557,7 @@ func (model Model) handleComposerKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if model.composer.rewind.intent != domain.InputSkillDefault {
 			head = ""
 		}
-		if model.handoffEnabled && isHandoffSlash(head) &&
+		if model.handoffEnabled && isHandoffSlash(head) && !model.completion.replacesHead(head) &&
 			(!newline || isBranchSlash(head) && model.composer.cursor == len(model.composer.text)) {
 			return model.submitHandoff(head, remainder)
 		}
@@ -596,7 +602,7 @@ func (model Model) handleComposerKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return model, nil
 	}
-	if submit {
+	if submit && !model.completion.replacesHead(head) {
 		if head == "/"+planCommandName && model.workMode.enabled {
 			model.completion.suppress(completionCancelled)
 			return model.submitPlanCommand(remainder)
@@ -626,6 +632,9 @@ func (model Model) handleComposerKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if model.handoffEnabled && isHandoffSlash(head) {
 				model.restoreComposer(originalDraft)
 				return model.submitHandoff(head, remainder)
+			}
+			if isStatusSlash(head) {
+				model.restoreComposer(originalDraft)
 			}
 			next, command := model.submitComposer(head, remainder)
 			updated := next.(Model)
@@ -697,12 +706,14 @@ func (model Model) submitComposer(head, remainder string) (tea.Model, tea.Cmd) {
 			return model, nil
 		}
 		return model.submitEffortCommand(command)
-	case "/tasks", "/plugins", "/hooks", "/skills":
+	case "/tasks", "/plugins", "/hooks", "/skills", "/" + statusCommandName, "/" + usageCommandName:
 		if strings.TrimSpace(remainder) != "" {
 			model.errorSummary = "invalid_command: " + head + " does not accept arguments"
 			return model, nil
 		}
 		switch head {
+		case "/" + statusCommandName, "/" + usageCommandName:
+			return model.openStatusPanel(head)
 		case "/tasks":
 			return model.queryTasks(true)
 		case "/plugins":
@@ -1136,6 +1147,8 @@ func (model Model) View() string {
 		return model.modalWorkModeView(model.renderHookTrust())
 	case focusApproval:
 		return model.modalWorkModeView(model.renderApproval())
+	case focusStatus:
+		return model.modalWorkModeView(model.renderStatusPanel())
 	case focusHooks:
 		return model.modalWorkModeView(model.renderHooks())
 	case focusSkills:

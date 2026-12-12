@@ -469,6 +469,8 @@ func openChatResourcesWithSnapshot(
 	runtimeInstance, err := chatRuntime.New(assembled.conversation, chatRuntime.Config{
 		InitialSessionTitle: assembled.title,
 		InitialTaskProgress: assembled.tasks,
+		ParentThreadID:      assembled.parentThreadID,
+		ThreadUsage:         assembled.threadUsage,
 		ArtifactReferences:  artifactReferences,
 		TextOutputStore:     artifactOutputStore{store: artifactStore},
 		ToolHistory:         queries,

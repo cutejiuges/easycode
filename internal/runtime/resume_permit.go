@@ -51,9 +51,8 @@ func (p *ResumePermit) Release(ctx context.Context) error {
 func (session *ChatSession) Live() bool {
 	session.mu.Lock()
 	live, loop, cancelled := session.started && !session.closed && session.interactive, session.loop, session.runCancelled
-	lifetimeDone := session.lifetimeDone
 	session.mu.Unlock()
-	return live && !resumeSignalClosed(lifetimeDone) && !resumeSignalClosed(cancelled) && resumeSignalClosed(loop.ready) &&
+	return live && !resumeSignalClosed(loop.hostLifetimeDone) && !resumeSignalClosed(cancelled) && resumeSignalClosed(loop.ready) &&
 		loop.state.Load() == agentLoopRunning && !session.runtime.poisoned.Load() && !session.runtime.journal.Poisoned()
 }
 
@@ -175,7 +174,7 @@ func (state *agentLoopRunState) clearResumePermit() {
 
 func allowsCommandDuringResume(kind protocol.CommandKind) bool {
 	switch kind {
-	case protocol.CommandQueryCache, protocol.CommandQueryContext, protocol.CommandQueryEffort, protocol.CommandQueryTasks, protocol.CommandShutdown:
+	case protocol.CommandQueryCache, protocol.CommandQueryContext, protocol.CommandQueryEffort, protocol.CommandQueryTasks, protocol.CommandQueryStatus, protocol.CommandShutdown:
 		return true
 	default:
 		return false

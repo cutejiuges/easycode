@@ -14,12 +14,12 @@ Session/native/checkpoint envelope 均不含格式版本字段；headless JSONL 
 
 `internal/codec` 从固定 Sonic 配置值编码，不读取可替换的第三方默认 codec。封闭 JSON 对象拒绝重复键、大小写别名、未知字段、尾随内容和有损 Unicode。工具缺省参数保留默认值，显式 null 失败；持久化 record 按 json 标签要求非 omitempty 字段存在，标量与对象不接受 null，当前 nil 集合仍允许编码为 null。自定义联合 decoder 负责分支字段；Provider opaque 原生项保留独立扩展规则和原始字节。
 
-TUI 与一次性 headless 由显式 `ChatSession.Start` 启动 AgentLoop adapter；stream-json 由 StreamRunner 启动同一 AgentLoop 内核，在返回前完成 join。ChatSession 不再直接启动 RunTurn。宿主退出先停止投递、排空控制输出并等待 worker、loop、dispatcher，应用随后关闭 Provider 的活动及空闲连接，再释放 writer、workspace、repository。等待超时保留错误，transport 取消登记的活动请求，由 SSE owner 关闭实际 body；lease 保留至最终清理完成。重复资源关闭等待同一个完成信号并保留最终错误。
+TUI 调用 `ChatSession.StartInteractive` 注册交互宿主，再与一次性 headless 共用 `ChatSession.Start` 启动 AgentLoop。stream-json 由 StreamRunner 启动同一 AgentLoop 内核，在返回前完成 join。宿主退出先停止投递、排空控制输出并等待 worker、loop、dispatcher，应用随后关闭 Provider 的活动及空闲连接，再释放 writer、workspace、repository。等待超时保留错误，transport 取消登记的活动请求，由 SSE owner 关闭实际 body。lease 保留至最终清理完成。重复资源关闭等待同一个完成信号并保留最终错误。
 
 Runtime 的有序调度、实例审批状态和独占执行骨架分别位于 `tool_scheduler.go`、`approval.go`、`exclusive.go`。骨架持有强类型策略，统一 started 接收、结果关联验证与 durable 收口；各工具保留候选、安全和展示规则。架构守卫覆盖 tool 核心 API、codec 越界及构造器可解析调用链；动态接口与第三方实现另由边界生命周期测试验证。
 
 > 状态：持续演进
-> 更新时间：2026-11-06
+> 更新时间：2026-12-13
 > 适用范围：EasyCode CLI、Agent Runtime、Provider、工具、扩展系统、会话存储和 TUI
 
 ## 1. 背景与目标
@@ -431,6 +431,20 @@ Plugin/MCP 动态目录和 world-state 来源尚未实现，其失效规则应�
 Runtime 在实际采样前冻结同一 ContextPlan 的有界元数据，收据在 append 前验证，Sync/finalize 后发布给单 owner。候选预检与查询不推进观测；摘要独立计量，失败后保留已提交 sample，不伪造成功 turn。恢复显示 restored_baseline，不重建进程外历史统计。状态只保存固定六来源与最近三项观测，编码上限 64 KiB。
 
 Anthropic input_tokens 是 uncached 输入；OpenAI total 包含 cached 子集，只有二者 known 才相减。使用统一 input_uncached/cache_read/cache_write/output/reasoning_output 的 known、unknown、not_applicable。所有适用输入分量已知、和无溢出且大于零才计算 cache_read_ratio；N/A 不贡献数值，unknown 不作零。cache_read>0 才表示观察到读取；相同指纹不证明命中。无已解释客户端变化的读取降低只显示 unexplained_cache_read_drop，不确定推断 TTL 或驱逐。费用、累计遥测和实际远端收益未验证。
+
+#### 当前线程用量
+
+`/usage` 使用 [ThreadUsage](../../internal/domain/usage.go) 按组累计五项归一化指标。普通回答、工具调用与 Stop 续轮共用[采样提交逻辑](../../internal/runtime/sample_commit.go)，在原生历史安装成功后更新线程用量与缓存观测。累计用量、`/cache` 的近期观测和 `/context` 的当前窗口估算各自独立。计数沿用已有 [Session 记录](../../internal/session/types.go)，不新增 JSONL、checkpoint 或 Catalog 字段。
+
+| 已保存的记录 | 运行时计入时点 | 归属 |
+| --- | --- | --- |
+| `sample_usage` | 与原生采样同批 Sync 并完成 finalize | 普通采样，包括工具和 Stop 续轮。后续失败或取消保留已提交部分，`turn_completed` 不重复计量 |
+| `compaction_completed` | checkpoint 同步并安装新窗口 | 成功压缩。手动和自动压缩共用该组，普通采样累计值保留 |
+| `compaction_failed` | 失败记录确认写入 | 有用量时计入失败压缩组，即使所有指标未知。无用量时只增加无观测次数 |
+
+各组以固定空间累计。某项指标只要出现过未知值，累计结果即为未知，即使已知部分溢出。所有记录中均不适用的指标仍标为不适用。溢出只影响所在组。缓存读取比例由组内累计值计算。例如未缓存输入 400、缓存读取 1,600、缓存写入 0 时为 80.0%，写入量未知时比例不可用。推理输出已计入输出。
+
+恢复时逐条核验[采样](../../internal/app/sample_usage_restore.go)与[压缩](../../internal/app/compaction_restore.go)的原生证据，包括继承的历史。核验期间只在局部变量中累计已确认的本线程用量，完整回放通过后才交给运行时。预览只做核验。根线程从头累计，分支只取最后一次 [`thread_forked`](../../internal/session/thread_fork.go) 的 `source_seq` 之后的采样和压缩终态。中断压缩补写失败记录成功后才计数。Sync 成功但本地安装失败时，当前实例停止写入，恢复按已验证记录计入一次。
 
 ### 6.8 缓存测试门槛
 
@@ -889,7 +903,7 @@ marketplace、安装/更新、插件脚本/Hook/MCP/Agent/commands 贡献、热�
 
 ### 13.2 当前视图与剩余目标
 
-当前提供用户/assistant 流式 Markdown、代码/表格/原文阅读、紧凑工具主线、前台 Shell 进度、完整 Patch/Write/Exec 批准、结构化问卷、Hook 浏览/信任、context/cache 面板、压缩边界、Ctrl+O 分页详情、会话命名、启动和聊天内恢复选择器，以及历史回合分支。视图保持无 I/O，按需查询由宿主处理并用身份/generation 拒绝迟到响应。
+当前提供用户/assistant 流式 Markdown、代码/表格/原文阅读、紧凑工具主线、前台 Shell 进度、完整 Patch/Write/Exec 批准、结构化问卷、Hook 浏览/信任、上下文与缓存面板、会话状态与用量面板、压缩边界、Ctrl+O 分页详情、会话命名、启动和聊天内恢复选择器，以及历史回合分支。视图保持无 I/O，按需查询由宿主处理并用身份/generation 拒绝迟到响应。
 
 启动 thinking/display/summary 与普通输出配置已经实现，effort 由 thread owner 为每次操作捕获，`/context` 展示来源与当前捕获；其余运行中推理切换、后台任务、渐进 patch delta、MCP elicitation、Subagent/task 与跨祖先段或回合内切点尚未实现。测试中使用真实 PTY 验收界面，不表示模型命令工具支持 PTY。
 
@@ -903,6 +917,14 @@ marketplace、安装/更新、插件脚本/Hook/MCP/Agent/commands 贡献、热�
 
 Model 的渲染、按键与补全共用焦点判定。问卷、Hook 信任及审批优先于只读面板，保留被覆盖面板的位置与草稿。composer 先处理显式换行和反斜杠续行，再处理补全或 slash 提交。内部 Runtime 控制消息只执行一次补全、Markdown 与查询后处理。普通活动 turn 期间可编辑并 Enter 自动追加。ChatSession 的交互模式只有一个长期 Outputs 消费者，Append 接收强类型 InputDraft，返回不是正式 transcript 事实。pending 快照冻结到 admission response：拒绝保留正文/光标/历史，接受后记入 recall 并清空草稿；只有 UserInputCommitted 才将对应 InputID 的正文移入 transcript。Up（空草稿首行）/普通 Esc 原子取回 queued 项，Ctrl+C 或无 queued 的 Esc 按界面已显示的 turn 身份定向停止。只读面板打开时 Ctrl+C 仍提交一次停止。Ctrl+R 逐条取回 returned，Ctrl+D 逐条丢弃，不自动执行。状态副本与 returned 共用 64 条/16 MiB 本地保留额度，uncertain 不允许取回重试。布局与用户 transcript 的控制字符只在显示副本转义，实际输入除 TUI 的 CRLF/CR → LF 外保真；headless 保留原换行。
 
+#### 会话状态与用量面板
+
+沿用 Claude Code 的双入口页签交互，借鉴 Codex 对窗口和累计用量的区分。每次打开由当前交互宿主通过 [ChatSession.QueryStatus](../../internal/runtime/status.go) 提交一次 `query_status`。AgentLoop 读取同一次发布的窗口与线程用量，补入普通请求的工作模式、当前操作捕获的 effort 和后续选择值，依序发出接纳回执和同一 RequestID 的 `status_snapshot`。窗口观测失败时仍可查看累计用量。查询不重算请求、不读取文件、不访问 Provider，也不进入外部 stream-json v1。
+
+[协议](../../internal/protocol/status.go)规定载荷和完整事件均不得超过 32 KiB。常规模型标识可读，超长或格式不符的值只保留 SHA-256 摘要。状态、任务、方案审阅和转录使用[聊天宿主身份](../../internal/tui/chat_scope.go)。状态、上下文和缓存共用[面板查询](../../internal/tui/panel_query.go)的请求编号与失效规则，压缩命令独立提交。
+
+版本和已确认标题由 [TUI](../../internal/tui/session_status.go) 在打开时冻结。完整命令打开后清空，改选不同首词时按可见高亮分派，保留原稿和光标。切页、滚动和缩放共用一份快照。审批、问卷和 Hook 审查结束后回到原页。Esc 只关闭，Ctrl+C 按当前活动身份请求取消。
+
 #### 同轮输入与持久化边界
 
 AgentLoop 单 owner 管理 auto/strict-next 共用 FIFO；strict-next 每条独立 turn，自动前缀可共享初始 turn。只有完整工具 outputs durable/finalize 后、下一 sample 前可以 claim 自动前缀，16 samples/64 calls 上限不重置。每条独立 InputID，RequestID 只用于控制响应，实际 turn 身份由 claim 决定。
@@ -914,7 +936,7 @@ Provider 当前 native kind 封闭为 `user_inputs`/`sample`/`tool_outputs`/`hoo
 input-only 崩溃尾部先在本地 durable 收口；工具安全点的 steering 尾部复用现有工具补偿路径，不重跑工具或自动联网。内存队列与 returned tray 不持久化，重启不猜测未保存输入。外部 headless JSONL 仍为 v1，自动 admission 增加 entry_id，input.status 不含正文；一次性 text/JSON 过滤新增内部输入事件。
 
 
-已实现多行、字素编辑、显式 decoded paste 与有界历史；原始终端缓冲/RuneError 的框架限制见 README。当前本地命令为 `/cache`、`/context`、`/compact [instructions]`、`/effort [level|auto|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan [off]`，显式 Skill 使用 `/<name>` / `$name`。已支持命令和显式 Skill 的首词补全；尚无 `/help`、`/clear`、`/model`、`/provider`、`/permissions`、`/mcp`、`/agents`、`/cost`、`/doctor`；`easycode resume` 是独立 CLI 入口。
+已实现多行、字素编辑、显式 decoded paste 与有界历史。原始终端缓冲和 RuneError 的限制见[踩坑记录](../roadmap/pitfall-log.md)。当前本地命令为 `/status`、`/usage`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level|auto|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan [off]`、`/plan review`，显式 Skill 使用 `/<name>` / `$name`。已支持命令和显式 Skill 的首词补全。尚无 `/help`、`/clear`、`/model`、`/provider`、`/permissions`、`/mcp`、`/agents`、`/cost`、`/doctor`。`easycode resume` 是独立 CLI 入口。
 
 `/rewind` 只向终端投影有界摘要和回合编号。确认先创建分支，源 owner 完成关闭并激活目标后，才将原始用户正文作为临时草稿放入编辑框。未编辑时普通提交键只打开默认返回的发送确认。实际编辑或主动选择原样发送后，强类型输入草稿依据原首词是否保留，选择普通分派、正文或显式 Skill 解释。新输入按当前工作区和权限准备附件，冷恢复使用普通空编辑框。 [终端选择器](../../internal/tui/rewind_picker.go) · [草稿回填](../../internal/tui/rewind_draft.go) · [输入契约](../../internal/domain/file_mentions.go)
 

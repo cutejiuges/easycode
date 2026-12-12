@@ -15,6 +15,7 @@ const (
 	focusContext
 	focusPlugins
 	focusTasks
+	focusStatus
 	focusTranscript
 	focusTitle
 	focusPlanReview
@@ -33,6 +34,8 @@ func (model Model) focus() chatFocus {
 		return focusHookTrust
 	case model.approval != nil:
 		return focusApproval
+	case model.statusPanel.phase != statusClosed:
+		return focusStatus
 	case model.hooks.open:
 		return focusHooks
 	case model.skillsOpen:

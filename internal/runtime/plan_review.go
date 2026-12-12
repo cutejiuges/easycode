@@ -89,7 +89,7 @@ func (state *agentLoopRunState) startApprovedPlan(request loopCommandRequest, in
 		state.reject(request, protocol.ControlErrorInvalidCommand, true)
 		return
 	}
-	if !state.acceptWorkModeControl(request) {
+	if !state.acceptInteractiveControl(request) {
 		return
 	}
 	state.selectedProfile = profile

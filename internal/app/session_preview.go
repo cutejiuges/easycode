@@ -76,7 +76,7 @@ func previewSession(ctx context.Context, root string, thread domain.ThreadID, de
 	if err != nil || binding.wire != meta.ProviderWire {
 		return result, false, fmt.Errorf("stored history source is unsupported")
 	}
-	if err := validateSampleUsageEvidence(ctx, binding.history, plan); err != nil {
+	if err := validateSampleUsageEvidence(ctx, binding.history, plan, nil); err != nil {
 		return result, false, err
 	}
 	records, err := orderedRestoreRecords(ctx, plan)
@@ -84,7 +84,7 @@ func previewSession(ctx context.Context, root string, thread domain.ThreadID, de
 		return result, false, err
 	}
 	view, err := binding.history.ProjectStoredHistory(ctx, provider.HistorySource{ThreadID: thread, Family: meta.Provider, Wire: meta.ProviderWire, Model: meta.Model}, records, func(checkpoints provider.CheckpointReader) error {
-		return validateCompactionUsageEvidence(ctx, binding.history, checkpoints, plan)
+		return validateCompactionUsageEvidence(ctx, binding.history, checkpoints, plan, nil)
 	})
 	if err != nil {
 		return result, false, err

@@ -148,12 +148,14 @@ func (model Model) workModeLine(hint bool) string {
 			label += instruction
 		}
 	}
-	return label + "\n"
+	return label
 }
 
 func (model Model) composerWorkModeView(view string) string {
 	if renderedChatRows(view) < model.heightOrDefault() {
-		return view + model.workModeLine(true)
+		if status := model.workModeLine(true); status != "" {
+			return view + status + "\n"
+		}
 	}
 	return view
 }

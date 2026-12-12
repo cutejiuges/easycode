@@ -1,0 +1,100 @@
+package protocol
+
+import (
+	"math"
+	"strings"
+	"testing"
+
+	"easycode/internal/domain"
+)
+
+func TestStatusQueryRestrictsScopeAndPreservesIndependentUsage(t *testing.T) {
+	session, thread, turn := taskScopeForTest()
+	command, err := NewQueryStatusCommand("status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewAcceptedCommandResult(command, CommandDispositionUpdated); err == nil {
+		t.Fatal("read-only query admitted as an update")
+	}
+	command.text = "extra"
+	if command.ValidateForAdmission() == nil {
+		t.Fatal("query accepted unrelated text")
+	}
+
+	var usage domain.ThreadUsage
+	unknown := domain.UnknownUsageMetric()
+	missing, _ := domain.NewSampleUsage(unknown, unknown, unknown, unknown, unknown)
+	usage.FailedCompactions.Add(missing)
+	usage.UnavailableCompactions = 1
+	large, _ := domain.NewSampleUsage(domain.KnownUsageMetric(math.MaxUint64), unknown, unknown, unknown, unknown)
+	usage.Samples.Add(large)
+	usage.Samples.Add(large)
+	tokens := uint64(95000)
+	p := StatusSnapshotPayload{
+		Model: "org/model:tag", WorkMode: domain.WorkModePlan, Effort: effortFixture(), Usage: NewThreadUsagePayload(usage),
+		Window: &StatusWindowPayload{
+			Total:            ContextEstimatePayload{Method: "test", State: domain.TokenEstimateEstimated, Tokens: &tokens},
+			WindowConfigured: true, Window: 100000, ReservedOutput: 8000, SafetyMargin: 2000, BudgetState: "over_limit",
+		},
+	}
+	event, err := NewStatusSnapshot(session, thread, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewCorrelatedStatusItem("status", event); err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecodeStatusSnapshot(event)
+	failed := got.Usage.FailedCompactions
+	if err != nil || got.Model != p.Model || got.Window == nil || got.Usage.Samples != (StatusUsageGroup{Count: 2, State: StatusUsageOverflow}) ||
+		got.Usage.Compactions != (StatusUsageGroup{State: StatusUsageEmpty}) || got.Usage.UnavailableCompactions != 1 ||
+		failed.Count != 1 || failed.State != StatusUsageObserved || failed.Usage == nil || failed.Usage.Output.State != domain.UsageMetricUnknown {
+		t.Fatal("status query lost observation boundaries", err)
+	}
+
+	raw := string(event.Payload)
+	for _, invalid := range []string{
+		strings.Replace(raw, `"count":0,`, "", 1),
+		strings.Replace(raw, `"count":0`, `"count":1`, 1),
+		strings.Replace(raw, `"count":2`, `"count":2,"count":2`, 1),
+		strings.Replace(raw, `"pending":false`, `"pending":null`, 1),
+		strings.Replace(raw, `"observed"`, `"overflow"`, 1),
+		strings.Replace(raw, `"window_available":true`, `"window_available":false`, 1),
+		strings.Replace(raw, "over_limit", "within_limit", 1),
+		strings.Replace(raw, p.Model, "../config", 1),
+		strings.Replace(raw, `"method":"test"`, `"method":"../private/path"`, 1),
+		strings.NewReplacer(`"output":{"state":"unknown"}`, `"output":{"state":"known","value":0}`,
+			`"reasoning_output":{"state":"unknown"}`, `"reasoning_output":{"state":"known","value":1}`).Replace(raw),
+		`{"extra":0,` + raw[1:],
+		`{"parent_thread_id":"` + string(thread) + `",` + raw[1:],
+		strings.Replace(raw, "test", strings.Repeat("a", MaxStatusSnapshotBytes-len(raw)), 1),
+		strings.Repeat(" ", MaxStatusSnapshotBytes) + raw,
+	} {
+		bad := event
+		bad.Payload = []byte(invalid)
+		if bad.Validate() == nil {
+			t.Fatal("invalid status snapshot accepted")
+		}
+	}
+	event.TurnID = turn
+	if _, err := NewCorrelatedTurnItem("status", event); err == nil {
+		t.Fatal("status snapshot became a turn event")
+	}
+}
+
+func TestStatusHidesUnsafeModelBeforeEncoding(t *testing.T) {
+	session, thread, _ := taskScopeForTest()
+	for _, model := range []string{"https://unit.invalid/api?name=value", "../other", "tag\x1b[2J", "a\u202eb", strings.Repeat("m", 513)} {
+		event, err := NewStatusSnapshot(session, thread, StatusSnapshotPayload{
+			Model: model, WorkMode: domain.WorkModeDefault, Effort: effortFixture(), Usage: NewThreadUsagePayload(domain.ThreadUsage{}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := DecodeStatusSnapshot(event)
+		if err != nil || got.Model != "sha256:"+domain.ContentFingerprint([]byte(model)) || got.Window != nil || strings.Contains(string(event.Payload), model) {
+			t.Fatal("unsafe model escaped status projection", err)
+		}
+	}
+}

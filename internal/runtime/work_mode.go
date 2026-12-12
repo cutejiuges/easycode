@@ -58,7 +58,7 @@ func (state *agentLoopRunState) setWorkMode(request loopCommandRequest) {
 		state.reject(request, protocol.ControlErrorInvalidCommand, true)
 		return
 	}
-	if !state.acceptWorkModeControl(request) {
+	if !state.acceptInteractiveControl(request) {
 		return
 	}
 	// 所有确认值均已验证，交换后不撤回已接纳的设置。
@@ -96,19 +96,4 @@ func (state *agentLoopRunState) workModeConfirmation(requestID protocol.RequestI
 		return protocol.ControlItem{}, err
 	}
 	return protocol.NewCorrelatedContextItem(requestID, event)
-}
-
-func (state *agentLoopRunState) acceptWorkModeControl(request loopCommandRequest) bool {
-	select {
-	case <-request.cancelled:
-		request.result <- loopCommandResponse{err: fault.New(fault.CodeUserCancelled, "command admission was cancelled")}
-		state.completeRequest(request.command.RequestID())
-	case <-request.hostStopped:
-		state.reject(request, protocol.ControlErrorSessionClosing, true)
-	case <-state.runContextDone:
-		state.reject(request, protocol.ControlErrorSessionClosing, true)
-	default:
-		return true
-	}
-	return false
 }

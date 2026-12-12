@@ -439,6 +439,7 @@ func (m StartupModel) receiveChat(message scopedChatMessage) (tea.Model, tea.Cmd
 		if m.phase == shellChat && (m.chat.title.request != nil || m.chat.title.closed || m.chat.workMode.pending != nil || m.chat.planReview.waiting()) {
 			return m.updateChat(value)
 		}
+		m.chat.closeStatusPanel()
 		return m.stop(1, "Conversation control closed unexpectedly")
 	default:
 		return m.updateChat(value)

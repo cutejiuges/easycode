@@ -60,25 +60,9 @@ func (r *Runtime) completionCheck(sample domain.AssistantSampleReference, budget
 	return &stopCheck{state: session.ReplayedStop{Plan: plan}, declarations: ds, runner: runner, workspace: workspace, availability: availability, now: now}, nil
 }
 
-func (r *Runtime) commitStopSample(ctx context.Context, turn domain.TurnID, sample *provider.PreparedSample, check *stopCheck) error {
+func (r *Runtime) commitStopSample(ctx context.Context, turn domain.TurnID, sample *provider.PreparedSample, usage domain.SampleUsage, check *stopCheck) error {
 	defer discardPreparedSample(sample)
-	observation, err := r.sampleObservation(sample)
-	if err != nil {
-		return err
-	}
-	envelope, err := sample.Envelope()
-	if err != nil {
-		return err
-	}
-	usage, err := sample.Usage()
-	if err != nil {
-		return err
-	}
-	native, err := session.NewProviderNativeCommitDraft(turn, session.NativeCommitPayload{Provider: envelope.Family(), Wire: envelope.Wire(), Payload: envelope.Payload()})
-	if err != nil {
-		return err
-	}
-	used, err := session.NewSampleUsageDraft(turn, usage)
+	batch, err := r.prepareSampleBatch(turn, sample, usage, 1)
 	if err != nil {
 		return err
 	}
@@ -86,21 +70,11 @@ func (r *Runtime) commitStopSample(ctx context.Context, turn domain.TurnID, samp
 	if err != nil {
 		return err
 	}
-	records, err := r.journal.AppendBatch(context.WithoutCancel(ctx), []session.RecordDraft{native, used, planned})
+	batch.drafts = append(batch.drafts, planned)
+	records, err := r.commitSampleBatch(ctx, batch, "persist completion sample failed")
 	if err != nil {
-		r.sampleWriteFailed()
-		r.poisoned.Store(true)
-		return fault.New(fault.CodeSessionWrite, "persist completion sample failed")
-	}
-	if err := r.sampleDurable(records[0].Sequence); err != nil {
-		r.poisoned.Store(true)
 		return err
 	}
-	if err := sample.Finalize(); err != nil {
-		r.poisoned.Store(true)
-		return fault.New(fault.CodeStreamProtocol, "finalize completion sample failed")
-	}
-	r.commitSampleObservation(observation)
 	if r.toolHistory != nil {
 		if err := r.toolHistory.NativeCommitted(records[0].Sequence, nil); err != nil {
 			r.poisoned.Store(true)
@@ -125,13 +99,14 @@ func (r *Runtime) decideStop(ctx context.Context, emit Emitter, check *stopCheck
 	}
 	drafts := append(prefix, draft)
 	var terminal protocol.Event
+	var turnUsage domain.SampleUsage
 	var failure error
 	if disposition == domain.StopPassed {
-		usage, err := domain.AggregateSampleUsage(usages)
+		turnUsage, err = domain.AggregateSampleUsage(usages)
 		if err != nil {
 			return false, err
 		}
-		terminal, err = protocol.NewTurnCompleted(usage)
+		terminal, err = protocol.NewTurnCompleted(turnUsage)
 		if err != nil {
 			return false, err
 		}
@@ -173,10 +148,7 @@ func (r *Runtime) decideStop(ctx context.Context, emit Emitter, check *stopCheck
 	}
 	if disposition != domain.StopContinued {
 		if disposition == domain.StopPassed {
-			usage, _ := domain.AggregateSampleUsage(usages)
-			payload, _ := protocol.NewUsagePayload(usage)
-			r.cache.snapshot.LastTurn = &payload
-			r.publishCacheSnapshot()
+			r.publishTurnUsage(turnUsage)
 		}
 		emit(r.decorate(terminal, p.Sample().TurnID))
 	}
