@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -124,8 +125,22 @@ func TestSessionBranchPreservesNativeContinuation(t *testing.T) {
 				<-requests
 			}
 			branch := activateHistoricalBranchFixture(t, ctx, owner, source, candidates, rewindPrompt)
-			if end := source.session.HookEntries()[0].Activity; end.Phase != "completed" || end.Detail != "branch" || branch.session.HookEntries()[0].State != "untrusted" {
+			if end := source.session.HookEntries()[0].Activity; end.Phase != "completed" || end.Detail != "branch" {
 				t.Fatal("branch did not retire the adopted source independently", end)
+			}
+			// 只有源实例注入了测试执行器。分支使用本机执行器，仅继承声明，不继承信任和运行状态。
+			fresh := branch.session.HookEntries()
+			if len(fresh) != len(checks) {
+				t.Fatalf("branch retained %d of %d hook declarations", len(fresh), len(checks))
+			}
+			for i, entry := range fresh {
+				want := domain.HookListEntry{Declaration: checks[i].Declaration, State: "untrusted", Code: domain.HookOK}
+				if runtime.GOOS == "linux" {
+					want.State, want.Code = "unsupported", domain.HookUnsupported
+				}
+				if entry != want {
+					t.Fatalf("unexpected branch hook %d: state=%s code=%s", i, entry.State, entry.Code)
+				}
 			}
 			if branch.identity.SessionID != source.identity.SessionID || branch.identity.ThreadID == source.identity.ThreadID ||
 				count.Load() != 6 || !bytes.Equal(readSwitchJournal(t, sourcePath), durable) {
