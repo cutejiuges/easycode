@@ -225,14 +225,8 @@ func (r *Runtime) deliverStopContinuation(ctx context.Context, emit Emitter, che
 		resolve(protocol.InputUncertain, protocol.InputReasonUncertain)
 		return fault.New(fault.CodeSessionWrite, "finalize stop delivery failed")
 	}
-	var nativeSequences []uint64
-	for _, record := range records {
-		if record.EventKind == session.EventProviderNativeCommit {
-			nativeSequences = append(nativeSequences, record.Sequence)
-		}
-	}
 	if r.stopHistory != nil {
-		if err := r.stopHistory.StopFeedbackCommitted(nativeSequences); err != nil {
+		if err := r.stopHistory.StopFeedbackCommitted(nativeSequences(records)); err != nil {
 			r.poisoned.Store(true)
 			resolve(protocol.InputUncertain, protocol.InputReasonUncertain)
 			return err
@@ -245,6 +239,7 @@ func (r *Runtime) deliverStopContinuation(ctx context.Context, emit Emitter, che
 		emit(inputEvents[i])
 	}
 	r.emitTranscriptCommit(turn, records[len(records)-1].Sequence)
+	submitted := pending
 	resolve(protocol.InputCommitted, "")
 	check.state.DeliverySequence = records[0].Sequence
 	check.state.DetailSequence = records[len(records)-1].Sequence
@@ -253,6 +248,9 @@ func (r *Runtime) deliverStopContinuation(ctx context.Context, emit Emitter, che
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if err := r.dispatchPromptChecks(ctx, turn, index, submitted); err != nil {
+		return err
 	}
 	return priorErr
 }

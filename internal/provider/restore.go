@@ -12,6 +12,7 @@ import (
 type RestoreRecord struct {
 	feedback     *domain.StopFeedback
 	sessionStart *SessionStartMetadata
+	async        *domain.AsyncHookDelivery
 	toolOutputs  []tool.ModelOutput
 	readyCalls   []tool.Invocation
 	readyResults []tool.InvocationResult
@@ -33,11 +34,18 @@ func NewInputRestoreRecord(association domain.InputAssociation, envelope NativeC
 	if err != nil {
 		return RestoreRecord{}, err
 	}
-	a, err := domain.NewInputAssociation(association.TurnID(), association.Placement(), association.SampleIndex(), association.IDs())
+	return RestoreRecord{turnID: association.TurnID(), role: domain.NativeCommitUserInputs, association: association, envelope: cloned}, nil
+}
+
+// NewAsyncRestoreRecord 绑定已验证的交付凭据及真实模型增量。
+func NewAsyncRestoreRecord(delivery domain.AsyncHookDelivery, envelope NativeCommitEnvelope) (RestoreRecord, error) {
+	record, err := newRestoreRecord(delivery.TurnID, domain.NativeCommitAsyncHookContext, envelope)
 	if err != nil {
 		return RestoreRecord{}, err
 	}
-	return RestoreRecord{turnID: a.TurnID(), role: domain.NativeCommitUserInputs, association: a, envelope: cloned}, nil
+	cloned := delivery.Clone()
+	record.async = &cloned
+	return record, record.Validate()
 }
 
 // NewSampleRestoreRecord 创建模型 sample 的恢复记录。
@@ -94,13 +102,14 @@ func (record RestoreRecord) Association() (domain.InputAssociation, bool) {
 	if record.role != domain.NativeCommitUserInputs {
 		return domain.InputAssociation{}, false
 	}
-	a := record.association
-	copy, err := domain.NewInputAssociation(a.TurnID(), a.Placement(), a.SampleIndex(), a.IDs())
-	return copy, err == nil
+	return record.association, record.association.Validate() == nil
 }
 
 // Validate 拒绝零值或不匹配的恢复角色。
 func (record RestoreRecord) Validate() error {
+	if (record.role == domain.NativeCommitAsyncHookContext) != (record.async != nil) || record.async != nil && (record.async.TurnID != record.turnID || record.async.Validate() != nil) {
+		return fmt.Errorf("invalid async context restore evidence")
+	}
 	if (record.role == domain.NativeCommitSessionStartContext) != (record.sessionStart != nil) {
 		return fmt.Errorf("unrelated session start restore evidence")
 	}
@@ -219,7 +228,7 @@ func (record RestoreRecord) Validate() error {
 		if record.association.Validate() != nil || record.association.TurnID() != record.turnID {
 			return fmt.Errorf("restore input association is invalid")
 		}
-	case domain.NativeCommitSample, domain.NativeCommitToolOutputs, domain.NativeCommitHookFeedback:
+	case domain.NativeCommitSample, domain.NativeCommitToolOutputs, domain.NativeCommitHookFeedback, domain.NativeCommitAsyncHookContext:
 		if record.association.TurnID() != "" {
 			return fmt.Errorf("restore record has unrelated input association")
 		}

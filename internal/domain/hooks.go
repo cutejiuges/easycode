@@ -12,25 +12,35 @@ import (
 )
 
 const (
-	MaxHookConfigBytes    = 64 << 10
-	MaxHookCommandBytes   = 8 << 10
-	MaxHookInputBytes     = 512 << 10
-	MaxHookOutputBytes    = 16 << 10
-	MaxHookMatches        = 8
-	HookShellPolicy       = "posix-sh-nonlogin"
-	HookEnvironmentPolicy = "minimal-command-environment"
-	HookSandboxPolicy     = "darwin-hook-workspace-readonly-offline"
+	MaxHookConfigBytes  = 64 << 10
+	MaxHookCommandBytes = 8 << 10
+	MaxHookInputBytes   = 512 << 10
+	MaxHookOutputBytes  = 16 << 10
+	// HookOutputOverflowBytes 只表示观测量超限，不累计无界输出。
+	HookOutputOverflowBytes    = MaxHookOutputBytes + 1
+	MaxHookMatches             = 8
+	MaxHooksPerSource          = 32
+	MaxHooks                   = 64
+	HookShellPolicy            = "posix-sh-nonlogin"
+	HookEnvironmentPolicy      = "minimal-command-environment"
+	HookSandboxPolicy          = "darwin-hook-workspace-readonly-offline"
+	HookDelegatedSandboxPolicy = "darwin-hook-delegated-offline"
+	HookDelegatedPath          = "PATH=/usr/bin:/bin"
+	HookDelegatedLocale        = "LC_ALL=C"
 )
 
-// HookSource 是不含宿主路径的两种配置来源。
+// HookSource 是不含宿主路径的配置来源。
 type HookSource string
 
 const (
 	HookSourceUser    HookSource = "user"
 	HookSourceProject HookSource = "project"
+	HookSourcePlugin  HookSource = "plugin"
 )
 
-func (s HookSource) Valid() bool { return s == HookSourceUser || s == HookSourceProject }
+func (s HookSource) Valid() bool {
+	return s == HookSourceUser || s == HookSourceProject || s == HookSourcePlugin
+}
 
 // HookCapability 只描述当前实际接入的三项独占能力。
 type HookCapability string
@@ -97,6 +107,7 @@ func (m HookMatcher) String() string {
 type HookCode string
 
 const (
+	HookQueueFull                HookCode = "hook_queue_full"
 	HookStopLimitExceeded        HookCode = "stop_hook_limit_exceeded"
 	HookSampleLimitExceeded      HookCode = "tool_loop_limit_exceeded"
 	HookStopInterrupted          HookCode = "session_interrupted_before_stop_hook"
@@ -131,7 +142,7 @@ const (
 func (c HookCode) Error() string { return string(c) }
 func (c HookCode) Valid() bool {
 	switch c {
-	case HookStopLimitExceeded, HookSampleLimitExceeded, HookStopInterrupted, HookFeedbackEncodingFailed, HookOK, HookConfigInvalid, HookInputLimit, HookMatchLimit, HookPlanLimit, HookTrustRequired, HookTrustDenied,
+	case HookQueueFull, HookStopLimitExceeded, HookSampleLimitExceeded, HookStopInterrupted, HookFeedbackEncodingFailed, HookOK, HookConfigInvalid, HookInputLimit, HookMatchLimit, HookPlanLimit, HookTrustRequired, HookTrustDenied,
 		HookDenied, HookExitFailed, HookStartFailed, HookOutputInvalid, HookOutputLimit, HookIOFailed,
 		HookTimedOut, HookUnsupported, HookSandboxUnavailable, HookCancelled, HookOutcomeUncertain, HookInterrupted,
 		HookPostInterrupted, HookFeedbackNotAllowed, HookFeedbackBudgetExceeded, HookExecutionBudgetExhausted, HookToolNotSuccessful, HookEventUnmatched:
@@ -146,6 +157,8 @@ type HookReference struct {
 	Event          HookEvent          `json:"event"`
 	Feedback       HookFeedbackPolicy `json:"feedback"`
 	Source         HookSource         `json:"source"`
+	PluginID       string             `json:"plugin_id,omitempty"`
+	Async          bool               `json:"async,omitempty"`
 	Revision       string             `json:"source_revision"`
 	ID             string             `json:"id"`
 	Fingerprint    string             `json:"command_fingerprint"`
@@ -157,21 +170,30 @@ func NewHookReference(source HookSource, event HookEvent, feedback HookFeedbackP
 	return r, r.Validate()
 }
 func (r HookReference) Validate() error {
-	if !r.Feedback.ValidFor(r.Event) || !r.Source.Valid() || !ValidHookDigest(r.Revision) || ValidateSkillName(r.ID) != nil ||
+	if !r.Feedback.ValidMode(r.Event, r.Async) || !r.Source.Valid() || (r.Source == HookSourcePlugin && ValidateSkillName(r.PluginID) != nil || r.Source != HookSourcePlugin && r.PluginID != "") || !ValidHookDigest(r.Revision) || ValidateSkillName(r.ID) != nil ||
 		!ValidHookDigest(r.Fingerprint) || r.TimeoutSeconds < 1 || r.TimeoutSeconds > 30 {
 		return HookConfigInvalid
 	}
 	return nil
 }
+
+// SourceID 在插件间区分同名声明；不包含绝对路径。
+func (r HookReference) SourceID() string {
+	if r.Source == HookSourcePlugin {
+		return string(r.Source) + ":" + r.PluginID
+	}
+	return string(r.Source)
+}
 func (r HookReference) Key() string {
-	return string(r.Source) + ":" + r.Revision + ":" + string(r.Event) + ":" + string(r.Feedback) + ":" + r.ID + ":" + r.Fingerprint
+	return r.SourceID() + ":" + strconv.FormatBool(r.Async) + ":" + r.Revision + ":" + string(r.Event) + ":" + string(r.Feedback) + ":" + r.ID + ":" + r.Fingerprint
 }
 
 // HookDeclaration 只在当前进程保存受审查的命令，不进入 Session。
 type HookDeclaration struct {
-	Reference HookReference `json:"reference"`
-	Scope     HookScope     `json:"scope"`
-	Command   string        `json:"command"`
+	Reference   HookReference `json:"reference"`
+	Scope       HookScope     `json:"scope"`
+	Command     string        `json:"command"`
+	Delegatable bool          `json:"-"`
 }
 
 func NewHookDeclaration(source HookSource, event HookEvent, feedback HookFeedbackPolicy, revision, id string, matcher HookMatcher, command string, timeout int) (HookDeclaration, error) {
@@ -208,29 +230,54 @@ func NewUserPromptSubmitHookDeclaration(source HookSource, feedback HookFeedback
 }
 
 func newScopedHookDeclaration(source HookSource, event HookEvent, feedback HookFeedbackPolicy, revision, id string, scope HookScope, command string, timeout int) (HookDeclaration, error) {
-	if !feedback.ValidFor(event) || !source.Valid() || !ValidHookDigest(revision) || ValidateSkillName(id) != nil || !scope.ValidFor(event) ||
-		strings.TrimSpace(command) == "" || len(command) > MaxHookCommandBytes || !utf8.ValidString(command) || strings.ContainsRune(command, 0) || timeout < 1 || timeout > 30 {
+	return NewHookCommand(HookReference{Source: source, Event: event, Feedback: feedback, Revision: revision, ID: id, TimeoutSeconds: timeout}, scope, command)
+}
+
+// NewHookCommand 根据规范来源及实际执行策略计算指纹，委托资格仅在安全读取后另行设置。
+func NewHookCommand(ref HookReference, scope HookScope, command string) (HookDeclaration, error) {
+	if !scope.ValidFor(ref.Event) || strings.TrimSpace(command) == "" || len(command) > MaxHookCommandBytes || !utf8.ValidString(command) || strings.ContainsRune(command, 0) {
 		return HookDeclaration{}, HookConfigInvalid
 	}
 	w := struct {
 		Event                       HookEvent          `json:"event"`
 		Feedback                    HookFeedbackPolicy `json:"feedback"`
 		Source                      HookSource         `json:"source"`
+		PluginID                    string             `json:"plugin_id,omitempty"`
+		Async                       bool               `json:"async,omitempty"`
 		ID                          string             `json:"id"`
 		Scope                       HookScope          `json:"scope"`
 		Command                     string             `json:"command"`
 		Timeout                     int                `json:"timeout"`
 		Shell, Environment, Sandbox string
-	}{event, feedback, source, id, scope, command, timeout, HookShellPolicy, HookEnvironmentPolicy, HookSandboxPolicy}
+	}{ref.Event, ref.Feedback, ref.Source, ref.PluginID, ref.Async, ref.ID, scope, command, ref.TimeoutSeconds, HookShellPolicy, HookEnvironmentPolicy, HookSandboxPolicy}
+	d := HookDeclaration{Reference: ref, Scope: scope, Command: command}
+	if d.FileApprovalOnly() {
+		// 资格取决于实际来源文件；普通信任与委托共用的内容身份不依赖该动态结果。
+		w.Environment += "|" + HookDelegatedPath + "|" + HookDelegatedLocale
+		w.Sandbox += "|" + HookDelegatedSandboxPolicy
+	}
 	b, err := codec.MarshalStable(w)
 	if err != nil {
 		return HookDeclaration{}, HookConfigInvalid
 	}
-	return HookDeclaration{HookReference{Event: event, Feedback: feedback, Source: source, Revision: revision, ID: id, Fingerprint: HookDigest(b), TimeoutSeconds: timeout}, scope, command}, nil
+	ref.Fingerprint = HookDigest(b)
+	if err := ref.Validate(); err != nil {
+		return HookDeclaration{}, err
+	}
+	d.Reference = ref
+	return d, nil
 }
+
+// FileApprovalOnly 排除通配、混合命令和异步声明；文件归属仍须配置加载器验证。
+func (d HookDeclaration) FileApprovalOnly() bool {
+	r := d.Reference
+	m, ok := d.Scope.ToolMatcher()
+	return r.Source == HookSourceUser && r.Event == HookPermissionRequest && !r.Async && ok && !m.Matches(HookExec)
+}
+
 func (d HookDeclaration) Validate() error {
-	v, err := newScopedHookDeclaration(d.Reference.Source, d.Reference.Event, d.Reference.Feedback, d.Reference.Revision, d.Reference.ID, d.Scope, d.Command, d.Reference.TimeoutSeconds)
-	if err != nil || v != d {
+	v, err := NewHookCommand(d.Reference, d.Scope, d.Command)
+	if err != nil || v.Reference != d.Reference || d.Delegatable && !d.FileApprovalOnly() {
 		return HookConfigInvalid
 	}
 	return nil
@@ -262,7 +309,7 @@ func NewHookPlan(invocation string, capability HookCapability, refs []HookRefere
 	if refs[0].Event.targetKind() != HookTargetToolCall {
 		return HookPlan{}, HookConfigInvalid
 	}
-	if err := validateHookReferences(refs[0].Event, refs); err != nil {
+	if err := ValidateHookReferences(refs[0].Event, refs); err != nil {
 		return HookPlan{}, err
 	}
 	p := HookPlan{invocation, refs[0].Event, capability, append([]HookReference(nil), refs...), ""}
@@ -273,20 +320,53 @@ func NewHookPlan(invocation string, capability HookCapability, refs []HookRefere
 	p.Digest = HookDigest(b)
 	return p, nil
 }
-func validateHookReferences(event HookEvent, refs []HookReference) error {
-	seen := make(map[string]bool)
-	revisions := make(map[HookSource]string)
-	projectSeen := false
+
+// ValidateHookReferences 核对单个同步计划内的来源次序、修订和声明唯一性。
+func ValidateHookReferences(event HookEvent, refs []HookReference) error {
+	return validateOrderedChecks(event, refs, false)
+}
+
+// ValidateBackgroundReferences 检查已经接纳的异步子序列，允许未获信任的声明缺席。
+func ValidateBackgroundReferences(event HookEvent, refs []HookReference) error {
+	return validateOrderedChecks(event, refs, true)
+}
+func validateOrderedChecks(event HookEvent, refs []HookReference, async bool) error {
+	if len(refs) > MaxHookMatches {
+		return HookConfigInvalid
+	}
+	var order hookOrder
 	for _, r := range refs {
-		key := string(r.Source) + ":" + r.ID
-		if r.Validate() != nil || r.Event != event || seen[key] || (revisions[r.Source] != "" && revisions[r.Source] != r.Revision) || projectSeen && r.Source == HookSourceUser {
+		if r.Validate() != nil || r.Event != event || r.Async != async || !order.accept(r) {
 			return HookConfigInvalid
 		}
-		seen[key] = true
-		revisions[r.Source] = r.Revision
-		projectSeen = projectSeen || r.Source == HookSourceProject
 	}
 	return nil
+}
+
+// hookOrder 基于完整来源身份比较；同一来源的原数组次序由装载阶段冻结。
+type hookOrder struct {
+	last  HookReference
+	count int
+	seen  map[string]bool
+}
+
+func (o *hookOrder) accept(r HookReference) bool {
+	if r.SourceID() != o.last.SourceID() {
+		if (r.Source == HookSourceUser && o.last.Source != "") || (o.last.Source == HookSourcePlugin && (r.Source != HookSourcePlugin || r.PluginID <= o.last.PluginID)) {
+			return false
+		}
+		o.count = 0
+		o.seen = make(map[string]bool)
+	} else if o.last.Revision != r.Revision {
+		return false
+	}
+	if o.seen[r.ID] || o.count >= MaxHooksPerSource {
+		return false
+	}
+	o.seen[r.ID] = true
+	o.last = r
+	o.count++
+	return true
 }
 func (p HookPlan) Clone() HookPlan { p.Hooks = append([]HookReference(nil), p.Hooks...); return p }
 func (p HookPlan) Validate() error {
@@ -306,6 +386,7 @@ func DecodeHookPlan(b []byte) (HookPlan, error) {
 
 // HookRunIdentity 精确关联一次检查；ordinal 来源于已冻结计划。
 type HookRunIdentity struct {
+	Async      bool       `json:"async,omitempty"`
 	Event      HookEvent  `json:"event"`
 	Target     HookTarget `json:"target"`
 	PlanDigest string     `json:"plan_digest"`
@@ -391,81 +472,83 @@ func (s HookOutcome) ValidCode(c HookCode) bool {
 
 // HookRunResult 只包含允许持久化的执行统计，永不持有输出正文。
 type HookRunResult struct {
-	Identity         HookRunIdentity `json:"identity"`
-	Status           HookOutcome     `json:"status"`
-	Code             HookCode        `json:"code"`
-	ExitKnown        bool            `json:"exit_known"`
-	ExitCode         int             `json:"exit_code"`
-	TimedOut         bool            `json:"timed_out"`
-	Cancelled        bool            `json:"cancelled"`
-	StdoutBytes      int64           `json:"stdout_bytes"`
-	StderrBytes      int64           `json:"stderr_bytes"`
-	CleanupConfirmed bool            `json:"cleanup_confirmed"`
-	Origin           string          `json:"origin"`
+	Permission       HookPermissionDecision `json:"permission,omitempty"`
+	Identity         HookRunIdentity        `json:"identity"`
+	Status           HookOutcome            `json:"status"`
+	Code             HookCode               `json:"code"`
+	ExitKnown        bool                   `json:"exit_known"`
+	ExitCode         int                    `json:"exit_code"`
+	TimedOut         bool                   `json:"timed_out"`
+	Cancelled        bool                   `json:"cancelled"`
+	StdoutBytes      int64                  `json:"stdout_bytes"`
+	StderrBytes      int64                  `json:"stderr_bytes"`
+	CleanupConfirmed bool                   `json:"cleanup_confirmed"`
+	Origin           string                 `json:"origin"`
 }
 
 func NewHookRunResult(r HookRunResult) (HookRunResult, error) { return r, r.Validate() }
 func (r HookRunResult) Validate() error {
-	if r.Identity.Validate() != nil || !r.Status.ValidCode(r.Code) || r.StdoutBytes < 0 || r.StderrBytes < 0 ||
-		(!r.ExitKnown && r.ExitCode != 0) || r.ExitCode < -1 || r.ExitCode > 255 || (r.Origin != "execution" && r.Origin != "recovery") {
+	if r.Identity.Validate() != nil || !r.Status.ValidCode(r.Code) || !r.Permission.validFor(r.Identity.Event, r.Status) ||
+		r.StdoutBytes < 0 || r.StderrBytes < 0 || r.StdoutBytes > HookOutputOverflowBytes || r.StderrBytes > HookOutputOverflowBytes ||
+		!r.ExitKnown && r.ExitCode != 0 || r.ExitCode < -1 || r.ExitCode > 255 {
 		return HookConfigInvalid
 	}
-	if r.Identity.Event.Post() && r.Status == HookBlock || r.Identity.Event == HookPreToolUse && (r.Code == HookFeedbackNotAllowed || r.Code == HookFeedbackBudgetExceeded) {
+	event := r.Identity.Event
+	if (r.Identity.Async || event.Observer()) && (r.Status == HookBlock || r.Permission != "" || event == HookSessionEnd && r.Identity.Async) {
 		return HookConfigInvalid
 	}
-	if r.Identity.Event == HookPreCompact && r.Origin != "execution" {
-		return HookConfigInvalid
-	}
-	if r.Identity.Event == HookPostCompact && !r.validPostCompactResult() {
-		return HookConfigInvalid
-	}
-	if r.Identity.Event == HookSessionStart && !r.validSessionStartResult() {
-		return HookConfigInvalid
-	}
-	if r.Identity.Event == HookUserPromptSubmit && !r.validUserPromptSubmitResult() {
-		return HookConfigInvalid
-	}
-	if r.Origin == "recovery" && (r.Status != HookUncertain || r.ExitKnown || r.TimedOut || r.Cancelled || r.StdoutBytes != 0 || r.StderrBytes != 0 || r.CleanupConfirmed) {
-		return HookConfigInvalid
-	}
-	if r.Status == HookBlock && r.Code != HookDenied || r.Status == HookCancel && r.Code != HookCancelled || r.Code == HookConfigInvalid || r.Code == HookMatchLimit || r.Code == HookTrustRequired || r.Code == HookTrustDenied || r.Code == HookInterrupted {
-		return HookConfigInvalid
-	}
-	if r.Status != HookUncertain && !r.CleanupConfirmed {
-		return HookConfigInvalid
-	}
-	if r.Status == HookContinue && (!r.ExitKnown || r.ExitCode != 0 || r.TimedOut || r.Cancelled) {
-		return HookConfigInvalid
-	}
-	if r.Code == HookTimedOut && !r.TimedOut || r.Code == HookCancelled && !r.Cancelled {
-		return HookConfigInvalid
-	}
-	if r.Cancelled && r.Status != HookCancel && r.Status != HookUncertain || r.TimedOut && r.Code != HookTimedOut && r.Status != HookCancel && r.Status != HookUncertain {
-		return HookConfigInvalid
-	}
-	switch r.Code {
-	case HookDenied:
-		if !r.ExitKnown || r.ExitCode != 0 && r.ExitCode != 2 {
+	switch r.Origin {
+	case "recovery":
+		// 同步压缩用自己的关闭记录，纯观察从不恢复。
+		if event.Observer() || !r.Identity.Async && (event == HookPreCompact || event == HookPostCompact) ||
+			r.Status != HookUncertain || r.ExitKnown || r.TimedOut || r.Cancelled || r.StdoutBytes != 0 || r.StderrBytes != 0 || r.CleanupConfirmed {
 			return HookConfigInvalid
 		}
-		if r.Identity.Event == HookPreCompact && r.ExitCode != 0 {
+	case "execution":
+		if !r.validExecutionEvidence() {
 			return HookConfigInvalid
 		}
-	case HookExitFailed:
-		if !r.ExitKnown || r.ExitCode == 0 || r.ExitCode == 2 && (r.Identity.Event == HookPreToolUse || r.Identity.Event == HookStop || r.Identity.Event == HookUserPromptSubmit) {
-			return HookConfigInvalid
-		}
-	case HookOutputInvalid:
-		if !r.ExitKnown || r.ExitCode != 0 {
-			return HookConfigInvalid
-		}
-	case HookStartFailed, HookUnsupported, HookInputLimit:
-		if r.ExitKnown || r.StdoutBytes != 0 || r.StderrBytes != 0 {
-			return HookConfigInvalid
-		}
+	default:
+		return HookConfigInvalid
 	}
 	return nil
 }
+
+// validExecutionEvidence 与进程所有者使用同一优先级。高优先级原因可以同时伴随超限和退出码。
+func (r HookRunResult) validExecutionEvidence() bool {
+	switch {
+	case !r.CleanupConfirmed:
+		return r.Code == HookOutcomeUncertain
+	case r.Cancelled:
+		return r.Code == HookCancelled
+	case r.TimedOut:
+		return r.Code == HookTimedOut
+	case r.StdoutBytes == HookOutputOverflowBytes || r.StderrBytes == HookOutputOverflowBytes:
+		return r.Code == HookOutputLimit
+	}
+
+	event := r.Identity.Event
+	denyOnTwo := !r.Identity.Async && (event == HookPreToolUse || event == HookPermissionRequest || event == HookStop || event == HookUserPromptSubmit)
+	switch r.Code {
+	case HookOK:
+		return r.ExitKnown && r.ExitCode == 0
+	case HookDenied:
+		return r.ExitKnown && (denyOnTwo && (r.ExitCode == 0 || r.ExitCode == 2) || event == HookPreCompact && r.ExitCode == 0)
+	case HookExitFailed:
+		return r.ExitKnown && r.ExitCode != 0 && !(r.ExitCode == 2 && denyOnTwo)
+	case HookOutputInvalid, HookFeedbackNotAllowed:
+		return r.ExitKnown && r.ExitCode == 0 && (r.Identity.Async || event != HookPostCompact)
+	case HookFeedbackBudgetExceeded:
+		return !r.Identity.Async && event.Post() && r.ExitKnown && r.ExitCode == 0
+	case HookStartFailed, HookUnsupported, HookInputLimit:
+		return (r.Code != HookInputLimit || r.Identity.Async || event != HookUserPromptSubmit) && !r.ExitKnown && r.StdoutBytes == 0 && r.StderrBytes == 0
+	case HookSandboxUnavailable, HookIOFailed:
+		return true
+	default:
+		return false
+	}
+}
+
 func DecodeHookRunResult(b []byte) (HookRunResult, error) {
 	var r HookRunResult
 	if len(b) > MaxHookConfigBytes || codec.UnmarshalRecord(b, &r) != nil {
@@ -535,6 +618,8 @@ type HookListEntry struct {
 	Declaration HookDeclaration
 	State       string
 	Code        HookCode
+	Delegated   bool
+	Activity    HookActivitySummary
 }
 
 // HookSnapshot 持有不可变配置；授权由 Runtime 另行持有。
@@ -544,27 +629,20 @@ type HookSnapshot struct {
 }
 
 func NewHookSnapshot(ds []HookDeclaration, diagnostics []HookDiagnostic) (HookSnapshot, error) {
-	if len(ds) > 64 || len(diagnostics) > 2 {
+	if len(ds) > MaxHooks || len(diagnostics) > 2 {
 		return HookSnapshot{}, HookConfigInvalid
 	}
-	seen := make(map[string]bool)
+	var order hookOrder
 	counts := make(map[HookSource]int)
-	revisions := make(map[HookSource]string)
-	projectSeen := false
 	for _, d := range ds {
-		k := string(d.Reference.Source) + ":" + d.Reference.ID
-		source := d.Reference.Source
-		counts[source]++
-		if d.Validate() != nil || seen[k] || counts[source] > 32 || source == HookSourceUser && projectSeen || revisions[source] != "" && revisions[source] != d.Reference.Revision {
+		if d.Validate() != nil || !order.accept(d.Reference) {
 			return HookSnapshot{}, HookConfigInvalid
 		}
-		projectSeen = projectSeen || source == HookSourceProject
-		revisions[source] = d.Reference.Revision
-		seen[k] = true
+		counts[d.Reference.Source]++
 	}
 	diagnosticSeen := make(map[HookSource]bool)
 	for _, d := range diagnostics {
-		if !d.Source.Valid() || d.Code != HookConfigInvalid || diagnosticSeen[d.Source] || counts[d.Source] != 0 {
+		if !d.Source.Valid() || d.Source == HookSourcePlugin || d.Code != HookConfigInvalid || diagnosticSeen[d.Source] || counts[d.Source] != 0 {
 			return HookSnapshot{}, HookConfigInvalid
 		}
 		diagnosticSeen[d.Source] = true
@@ -580,6 +658,21 @@ func (s HookSnapshot) Diagnostics() []HookDiagnostic {
 func (s HookSnapshot) Clone() HookSnapshot {
 	s.declarations = s.Declarations()
 	s.diagnostics = s.Diagnostics()
+	return s
+}
+
+// Enabled 按本次激活的停用项过滤，完整快照仍供审查与恢复使用。
+func (s HookSnapshot) Enabled(disabled map[string]bool) HookSnapshot {
+	if len(disabled) == 0 {
+		return s
+	}
+	ds := make([]HookDeclaration, 0, len(s.declarations))
+	for _, d := range s.declarations {
+		if !disabled[d.Reference.Key()] {
+			ds = append(ds, d)
+		}
+	}
+	s.declarations = ds
 	return s
 }
 func (s HookSnapshot) Match(event HookEvent, cap HookCapability) ([]HookDeclaration, error) {
@@ -625,19 +718,8 @@ func (s HookSnapshot) compactionChecks(event HookEvent, trigger CompactionTrigge
 }
 
 func (s HookSnapshot) match(event HookEvent, matches func(HookScope) bool) ([]HookDeclaration, error) {
-	if len(s.diagnostics) > 0 {
-		return nil, HookConfigInvalid
-	}
-	var out []HookDeclaration
-	for _, d := range s.declarations {
-		if d.Reference.Event == event && (matches == nil || matches(d.Scope)) {
-			out = append(out, d)
-		}
-	}
-	if len(out) > MaxHookMatches {
-		return nil, HookMatchLimit
-	}
-	return out, nil
+	checks, _, err := s.selectModes(event, matches, true)
+	return checks, err
 }
 
 // HookSummary 仅由已验证标识生成不含脚本正文的模型反馈。
@@ -645,7 +727,7 @@ func HookSummary(ref HookReference, cap HookCapability, code HookCode) string {
 	if ref.Validate() != nil || !cap.Valid() || !code.Valid() {
 		return "Hook stopped: hook_config_invalid"
 	}
-	return fmt.Sprintf("Hook %s:%s stopped %s: %s. Detailed hook output was not recorded.", ref.Source, ref.ID, cap, code)
+	return fmt.Sprintf("Hook %s:%s stopped %s: %s. Detailed hook output was not recorded.", ref.SourceID(), ref.ID, cap, code)
 }
 
 // Target 返回工具计划的真实目标；无效计划返回不可执行的零值。

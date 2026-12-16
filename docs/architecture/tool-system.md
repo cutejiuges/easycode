@@ -18,9 +18,9 @@ Runtime 的实例 pending 状态与 AgentLoop owner 接收 `resolve_user_questio
 
 ## PostToolUse 与 PostToolUseFailure 后置检查
 
-后置计划与全部命令信任先于候选/普通审批，真实 result 先 Sync，Post 再在同一 exclusive 屏障执行。检查普通错误不改写原工具成功/失败，也不取消独立 sibling，取消/cleanup uncertain 才停止后续工具。成功 stdin 从真实 Patch/Write/Exec metadata 构造；失败 stdin 只从原结果 code 生成安全错误摘要，二者均不读取 preview 或 artifact；Post exit 2 是错误，不是门禁拒绝。
+同步后置计划与后置命令信任先于候选/普通审批，真实 result 先 Sync，Post 再在同一 exclusive 屏障执行。检查普通错误不改写原工具成功/失败，也不取消独立 sibling，取消/cleanup uncertain 才停止后续工具。成功 stdin 从真实 Patch/Write/Exec metadata 构造；失败 stdin 只从原结果 code 生成安全错误摘要，二者均不读取 preview 或 artifact；Post exit 2 是错误，不是门禁拒绝。
 
-工具层拥有 canonical 反馈包装、4 KiB 单项/16 KiB 最终限制、失败提示预留及调用级预算 ticket；domain 的冻结值不依赖 tool。只有 model 且已信任的 additionalContext 能成为 `ModelOutput` 的独立尾部，Provider 只负责原生配对。无任何后置匹配或所有分支均为 feedback=none 时保持原工具输出 bytes；只要任一分支配置 model，即使 route=none、所选事件未配置或 model 返回空输出，也保留 A−R 冻结预览。每段按 Sync 后的 sequence 计费，terminal durable 后只退休一次调用。
+工具层负责规范反馈包装、4 KiB 单项与 16 KiB 共享上限、失败提示预留及调用级预算 ticket。同步 Pre 和两个可能的 Post 分支只预留一次 R。`pre_slots` 记录前置保底位，`pre_actual` 记录实际消耗。只有信任且显式授权的 `additionalContext` 能作为 `ModelOutput` 的独立反馈，先前置、后实际命中的后置。没有模型反馈预留时保留原工具输出额度。即使后置未匹配或返回空反馈，也不会把冻结的 A−R 额度重新扩大。每段按 Sync 后的 sequence 计费，terminal 持久化后只退休一次调用。Provider 保持原生调用配对、顺序和实际结果状态。
 
 Session 独立保存 Post plan、finished 前缀和 completed terminal；后序 start/result/output/steering 不得跨越屏障。恢复零重跑，下一项未 started 不伪造 uncertain finished。详情与原工具真实终态正交，后置批次刷新有序快照；实现与证据见[PostToolUse 变更](../../openspec/changes/archive/2026-11-08-add-post-tool-use-command-hooks/design.md)。
 
@@ -28,9 +28,18 @@ Session 独立保存 Post plan、finished 前缀和 completed terminal；后序 
 
 ## PreToolUse 执行前门禁
 
-当前 user/project command Hook 只匹配 Patch/Write/Exec，在现有 exclusive 屏障内、候选准备和普通审批前运行；Question、Skill 与其他只读能力不触发。Hook 信任是按当前 Runtime/Session/workspace/来源 revision/命令指纹保存的独立内存状态，不能从工具批准、问卷回答或恢复记录推导。headless 匹配项以 `hook_trust_required` 拒绝，无匹配保持普通审批规则。
+用户、项目和原生插件的工具 Hook 仅匹配 Patch、Write、Exec，在 exclusive 屏障内运行。Question、Skill 和只读工具不触发这些事件。信任按 Runtime、Session、工作区、来源 revision 与声明指纹隔离，不能从工具批准、问卷或恢复历史推导。headless 遇到匹配的工具 Hook 时以 `hook_trust_required` 拒绝该调用。仅匹配 PermissionRequest 或仅匹配后台命令时也遵循这一规则，不启动脚本或授予审批。
 
-Exec/Hook 共享 `internal/executor/process` 的单次接收、stdin/双流、退出观察、原组清理和最终 Wait；业务保留各自输出与安全策略。Hook 在 Darwin 使用只读工作区/禁网，Exec 为可写工作区/禁网；两个来源与进程启动都没有不安全 fallback。Hook 四类 facts 独立于目标工具 started，冻结计划与原子收口使恢复仅补偿、不重跑。完整配置与界面规则见[总体架构 12.1](overall-architecture.md#121-当前-pretooluse-命令-hook)和 [Hook 主规格](../../openspec/specs/extension/command-hooks/spec.md)。
+Exec/Hook 共享 `internal/executor/process` 的单次接收、stdin/双流、退出观察、原组清理和最终 Wait；业务保留各自输出与安全策略。普通 Hook 在 Darwin 使用只读工作区/禁网，Exec 为可写工作区/禁网；来源与进程启动均没有不安全 fallback。前置门禁四类 facts 独立于目标工具 started，冻结计划与原子收口使恢复仅补偿、不重跑。完整配置与界面规则见[总体架构 12.1](overall-architecture.md#121-当前-pretooluse-命令-hook)。
+
+### 前置建议与独立审批
+
+1. `PreToolUse` 串行接收上一个已提交的候选。`hookSpecificOutput.updatedInput` 必须完整，最终候选重新验证路径、参数和审批指纹。`permissionDecision=deny` 需要独立的非空 `permissionDecisionReason`，退出 2 同样拒绝。`allow` 只表达建议。任一 `ask` 均强制人工审批，不能被其他允许建议、会话授权或委托覆盖。
+2. 先校验策略。仍需审批时，交互宿主才把请求身份和最终候选交给 `PermissionRequest`。正常退出 0 并返回空输出或空对象表示继续普通审批。`{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny"}}}` 可拒绝本次审批。检查失败或信任拒绝同样关闭。`allow` 只有满足下面的委托条件才可能成为批准。
+3. 仅限用户级、同步、范围仅含 Patch 或 Write 的可信声明，且用户配置 FD 必须可验证本人归属、单链接和无其他来源别名。空闲时在 `/hooks` 另行委托。受托命令只读系统资源和 stdin，不能读工作区、插件或用户脚本，也不能联网。在所有检查通过且没有强制人审时，最早的有效允许只批准本次候选，不创建 grant。Exec 每次都由用户决定。
+4. `tool_approval_decided` 以 `decision_source=hook` 和 `hook` 证据绑定计划、序位与代码。`hook_run_started` 和 `hook_run_finished` 记录真实的 PermissionRequest 运行。恢复核对证据、请求身份及最终指纹，不重做决定或运行脚本。
+
+后台前置只见原始 O，后台审批只观察真实待决请求，二者不能改变执行。同步前置反馈注明所检查入参与最终入参是否一致。异步前置和后置的受权上下文经独立 `async_hook_context` 交付，不挤占同步工具结果预算。真实成功与确定失败各用自己的后置分支，不能借反馈改写工具结果。
 
 ## 命令输出存储与查询
 
@@ -66,7 +75,7 @@ Session/native/checkpoint 均为唯一当前无版本格式。headless JSONL 保
 
 `runtime/exclusive.go` 持有 typed strategy，统一 Patch/Write/Exec 的 started admission、执行一次、关联验证与结果持久化。started 接收前取消不调用 executor；接收后等待确定提交结果，只有成功 Sync 后才执行。健康取消不 poison，无法确认 durable 结果才 poison。
 
-Patch/Write grant 仅满足各自 capability 的 ask，不覆盖 deny，且只在 allow_session fact 成功 Sync 后安装。Exec 保持每次单次 ask，不接收 grant。批准来源反映 policy、interactive、headless、session grant 或 interruption。
+Patch/Write grant 仅满足各自 capability 的 ask，不覆盖 deny 或前置强制人审，且只在 allow_session fact 成功 Sync 后安装。Exec 保持每次单次 ask，不接收 grant。批准来源反映 policy、interactive、headless、session grant、hook 或 interruption。
 
 执行结果必须匹配 invocation ID、Provider call ID、capability、wire kind 与候选 metadata。错配或非法结果保存为原调用的 outcome_uncertain/invalid_tool_result，停止后续副作用并按模型顺序取消剩余调用；健康 journal 仍完成 native output pairing 与唯一失败 terminal，不重试执行。
 
@@ -224,7 +233,7 @@ Policy 输入是不可变调用描述和当前安全上下文，输出强类型�
 - `ask`：生成权限请求，等待宿主答复。
 - `deny`：生成稳定的机器错误码和 Provider-native 拒绝结果。
 
-当前 Patch/Write 支持单次或本 Runtime 的各自 session grant，Exec 只有单次批准；不写配置，不跨恢复。持久规则与批准时改写命令/路径/patch 均未实现，未来需要独立 OpenSpec；改写候选不能继承旧批准。
+当前 Patch/Write 支持单次或本 Runtime 的各自 session grant（受托命令只可批准单次），Exec 只有单次批准；不写配置，不跨恢复。持久规则与批准时改写命令/路径/patch 均未实现，未来需要独立 OpenSpec；改写候选不能继承旧批准。
 
 三个工具共用一个审批收口流程。Runtime 在同一准入边界验证关联身份、候选指纹和实际提供的选项。Stop、interrupt 或 shutdown 与用户决定竞争，先接纳的结果不可改写。显式 Exec Abort 的来源为 `interactive`，内部中断为 `interruption`。批准事实成功 Sync 后才能安装 grant，执行仍独立等待 started 成功 Sync。只有已发布的审批请求收到对应 resolved。
 
@@ -435,7 +444,9 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 | 高频参数 delta | 否 | 可节流发布 | 不作为恢复事实 |
 | 高频 stdout/stderr chunk | 默认否 | 可节流发布 | 完整内容按 artifact 策略处理 |
 | 模型预览字节与截断元数据 | 是 | 可投影 | 恢复必须精确复用 |
-| Hook 计划/started/finished/gate | 是 | `hook_activity`；信任请求/响应仅瞬态 | Hook started 不等于目标工具 started |
+| 同步前后置计划、运行和门禁 | 是 | `hook_activity`，信任请求和响应仅瞬态 | Hook started 不等于工具 started |
+| 同步审批与后台工具检查 | `hook_run_started`、`hook_run_finished` | `/hooks` 最近状态 | 只配对真实准入，不重放脚本 |
+| 六种纯观察 | 否 | 当前实例内存状态 | 不进入原生历史或模型请求 |
 | Question 题目/冻结答案 | 复用 ready/result | `user_question_requested/resolved` | 未提交草稿不保存，回答不授权 |
 | UI 展开、焦点、spinner | 否 | 本地状态 | 不进入协议与缓存 |
 
@@ -476,7 +487,7 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 - TUI 命令/Skill 首词补全只读取冻结展示元数据并编辑草稿，不调用 `skill.read` 或加载正文；正式提交继续使用原有显式附件准备与来源校验。没有新增模型工具、执行权限或持久化字段，见[输入补全规格](../../openspec/specs/tui/input-completion/spec.md)。
 - MCP tools：属于 P6 的远程 catalog、trust、认证和动态 schema 能力。
 - Agent/Subagent：属于 P7 的 thread、budget、completion envelope 和取消传播能力。
-- PreToolUse/PostToolUse/PostToolUseFailure command Hooks 已交付；其余 Hook、Plugins 与热加载属于 P6 后续范围，不能借 Tool callback 绕过 manifest/trust 和权限边界。
+- 已接入四种工具命令 Hook、其余生命周期事件、独立信任与文件委托、受限原生插件声明和手动重载。P6 后续包括 MCP、自动热加载与其他[事件缺口](../roadmap/capability-status.md#hook-后续缺口)。
 - 完整跨平台 sandbox 矩阵：P8；P3 只实现已验证平台能力并对其他平台失败关闭。
 
 ## 14. 推荐的 OpenSpec 纵向切片

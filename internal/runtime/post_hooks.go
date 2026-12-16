@@ -2,18 +2,17 @@ package runtime
 
 import (
 	"context"
+	"errors"
+
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/protocol"
 	"easycode/internal/session"
 	"easycode/internal/tool"
-	"errors"
-	"time"
 )
 
 type postHookCall struct {
 	plan           domain.PostHookPlan
-	admission      tool.ExecutionAdmission
 	route          domain.PostHookRoute
 	stopCode       domain.HookCode
 	declarations   []domain.HookDeclaration
@@ -25,33 +24,21 @@ type postHookCall struct {
 }
 
 func (r *Runtime) preparePostHooks(ctx context.Context, emit Emitter, turn domain.TurnID, inv tool.Invocation) (*postHookCall, domain.HookCode, error) {
-	r.hooks.mu.Lock()
-	snapshot, runner := r.hooks.snapshot.Clone(), r.hooks.runner
-	r.hooks.mu.Unlock()
-	if runner == nil {
+	call := r.toolTurn.toolCalls[inv.InvocationID()]
+	ds := call.postChecks
+	preSlots := 0
+	if call.pre != nil {
+		preSlots = domain.ModelFeedbackCount(call.pre.Plan.Hooks)
+	}
+	if len(ds) == 0 && preSlots == 0 {
 		return nil, domain.HookOK, nil
 	}
-	var ds []domain.HookDeclaration
-	for _, event := range []domain.HookEvent{domain.HookPostToolUse, domain.HookPostToolUseFailure} {
-		matched, err := snapshot.Match(event, domain.HookCapability(inv.Capability()))
-		if err != nil {
-			code := domain.HookConfigInvalid
-			if hookCode, ok := err.(domain.HookCode); ok {
-				code = hookCode
-			}
-			return nil, code, err
-		}
-		ds = append(ds, matched...)
-	}
-	if len(ds) == 0 {
-		return nil, domain.HookOK, nil
-	}
-	if r.interactiveApprovals {
-		if code := runner.Preflight(ctx); code != domain.HookOK {
+	if len(ds) > 0 && r.interactiveApprovals {
+		if code := call.hookConfig.preflight(ctx); code != domain.HookOK {
 			return nil, code, nil
 		}
 	}
-	model := false
+	model := preSlots > 0
 	for _, d := range ds {
 		model = model || d.Reference.Feedback == domain.HookFeedbackModel
 	}
@@ -69,7 +56,10 @@ func (r *Runtime) preparePostHooks(ctx context.Context, emit Emitter, turn domai
 	r.toolTurn.resultTicket = ticket
 	r.toolTurn.resultTicketInvocation = inv.InvocationID()
 	r.toolTurn.resultTicketCapability = inv.Capability()
-	r.toolTurn.resultTicketPost = true
+	r.toolTurn.resultTicketPost = len(ds) > 0
+	if len(ds) == 0 {
+		return nil, domain.HookOK, nil
+	}
 	var branches []domain.PostHookBranch
 	for _, event := range []domain.HookEvent{domain.HookPostToolUse, domain.HookPostToolUseFailure} {
 		var refs []domain.HookReference
@@ -81,13 +71,13 @@ func (r *Runtime) preparePostHooks(ctx context.Context, emit Emitter, turn domai
 		if len(refs) == 0 {
 			continue
 		}
-		branch, err := domain.NewPostHookBranch(event, refs, ticket.Reservation())
+		branch, err := domain.NewPostHookBranch(event, refs, max(0, ticket.Reservation()-domain.PreFeedbackMinimum(preSlots)))
 		if err != nil {
 			return nil, domain.HookConfigInvalid, err
 		}
 		branches = append(branches, branch)
 	}
-	plan, err := domain.NewPostHookPlan(string(inv.InvocationID()), domain.HookCapability(inv.Capability()), branches, allowance, ticket.Reservation())
+	plan, err := domain.NewPostHookPlan(string(inv.InvocationID()), domain.HookCapability(inv.Capability()), branches, allowance, ticket.Reservation(), preSlots)
 	if err != nil {
 		return nil, domain.HookConfigInvalid, err
 	}
@@ -109,7 +99,7 @@ func (r *Runtime) preparePostHooks(ctx context.Context, emit Emitter, turn domai
 		}
 		return nil, code, err
 	}
-	r.hooks.post[inv.InvocationID()] = state
+	call.post = state
 	if !r.interactiveApprovals {
 		return state, domain.HookTrustRequired, nil
 	}
@@ -129,15 +119,12 @@ func (r *Runtime) preparePostHooks(ctx context.Context, emit Emitter, turn domai
 	return state, domain.HookOK, nil
 }
 
-func (r *Runtime) postHookInput(turn domain.TurnID, inv tool.Invocation, result tool.InvocationResult) (domain.HookInput, error) {
-	r.hooks.mu.Lock()
-	workspace := r.hooks.workspace
-	r.hooks.mu.Unlock()
+func (r *Runtime) postHookInput(turn domain.TurnID, inv tool.Invocation, result tool.InvocationResult, workspace string) (domain.HookInput, error) {
 	base, err := r.hookInput(turn, inv, workspace)
 	if err != nil {
 		return domain.HookInput{}, err
 	}
-	if state := r.hooks.post[inv.InvocationID()]; state != nil && state.route == domain.PostHookRouteFailure {
+	if result.Status() == tool.ResultError || result.Status() == tool.ResultConflict {
 		return domain.NewFailureHookInput(base.SessionID, base.ThreadID, base.TurnID, base.ToolUseID, base.ToolName, base.CWD, base.Input, result.Code())
 	}
 	var response domain.HookToolResponse
@@ -171,7 +158,7 @@ func postFeedback(state *postHookCall) []domain.FrozenHookFeedback {
 	}
 	return feedback
 }
-func postSuffix(state *postHookCall, code domain.HookCode) ([]domain.FrozenHookFeedback, error) {
+func postSuffix(state *postHookCall, code domain.HookCode, preBytes int) ([]domain.FrozenHookFeedback, error) {
 	prior := postFeedback(state)
 	suffix := make([]domain.FrozenHookFeedback, 0)
 	for i := len(state.finished); i < len(state.branch().Hooks); i++ {
@@ -190,7 +177,7 @@ func postSuffix(state *postHookCall, code domain.HookCode) ([]domain.FrozenHookF
 		}
 		prior = append(prior, f)
 		after, err := tool.RenderPostFeedback(prior)
-		if err != nil || len(after) > state.plan.Reservation {
+		if err != nil || len(after)+preBytes > state.plan.Reservation {
 			return nil, errors.New("post hook suffix reservation violated")
 		}
 		f.BudgetDelta = len(after) - len(before)
@@ -204,7 +191,7 @@ func (r *Runtime) completePostHooks(ctx context.Context, turn domain.TurnID, res
 	suffix := []domain.FrozenHookFeedback{}
 	if origin == "execution" && state.branch().Event.Post() && state.trusted && state.branch().Delivery == domain.HookDeliveryAvailable {
 		var err error
-		suffix, err = postSuffix(state, code)
+		suffix, err = postSuffix(state, code, result.PreFeedbackBytes())
 		if err != nil {
 			return err
 		}
@@ -214,7 +201,7 @@ func (r *Runtime) completePostHooks(ctx context.Context, turn domain.TurnID, res
 	if err != nil {
 		return err
 	}
-	budget, err := domain.NewPostHookBudget(state.plan.Allowance, state.plan.Reservation, result.Budget().ActualBytes(), len(text))
+	budget, err := domain.NewPostHookBudget(state.plan.Allowance, state.plan.Reservation, result.Budget().ActualBytes(), result.PreFeedbackBytes(), len(text))
 	if err != nil {
 		return err
 	}
@@ -273,19 +260,46 @@ func (r *Runtime) completePostHooks(ctx context.Context, turn domain.TurnID, res
 	return nil
 }
 
-func (r *Runtime) runPostHooks(ctx context.Context, turn domain.TurnID, inv tool.Invocation, result tool.InvocationResult, state *postHookCall) error {
-	if state == nil || state.terminal != nil {
+// runPostHooks 只按已提交的准入和结果选择一次分支。同步与后台读取同一份冻结输入。
+func (r *Runtime) runPostHooks(ctx context.Context, turn domain.TurnID, inv tool.Invocation, result tool.InvocationResult) error {
+	call := r.toolTurn.toolCalls[inv.InvocationID()]
+	post := call.post
+	if post != nil && post.terminal != nil {
 		return nil
 	}
-	complete := func(disposition domain.PostHookDisposition, code domain.HookCode, prefix []session.RecordDraft) error {
-		return r.completePostHooks(ctx, turn, result, state, disposition, code, "execution", prefix)
-	}
-	route, err := tool.SelectPostHookRoute(result, state.admission)
+	route, err := tool.SelectPostHookRoute(result, call.admission)
 	if err != nil {
 		return err
 	}
-	state.route = route
-	if route == domain.PostHookRouteNone {
+	if post != nil {
+		post.route = route
+	}
+	event, selected := route.Event()
+	cfg := call.hookConfig
+	async := selected && r.interactiveApprovals && cfg.snapshot.HasAsync(event)
+	var input domain.HookInput
+	var inputErr error
+	if selected && ctx.Err() == nil && (async || post != nil && len(post.branch().Hooks) > 0) {
+		input, inputErr = r.postHookInput(turn, inv, result, cfg.workspace)
+	}
+	if post != nil {
+		if err := r.runSynchronousPost(ctx, turn, result, call, input, inputErr); err != nil {
+			return err
+		}
+	}
+	if !async || ctx.Err() != nil || inputErr != nil {
+		return nil
+	}
+	target, _ := domain.NewToolHookTarget(string(inv.InvocationID()), domain.HookCapability(inv.Capability()))
+	return r.dispatchAsync(ctx, cfg, target, input, nil)
+}
+
+func (r *Runtime) runSynchronousPost(ctx context.Context, turn domain.TurnID, result tool.InvocationResult, call *toolExecutionCall, input domain.HookInput, inputErr error) error {
+	state := call.post
+	complete := func(disposition domain.PostHookDisposition, code domain.HookCode, prefix []session.RecordDraft) error {
+		return r.completePostHooks(ctx, turn, result, state, disposition, code, "execution", prefix)
+	}
+	if state.route == domain.PostHookRouteNone {
 		code := domain.HookToolNotSuccessful
 		if state.stopCode == domain.HookTrustDenied || state.stopCode == domain.HookTrustRequired {
 			code = state.stopCode
@@ -304,28 +318,13 @@ func (r *Runtime) runPostHooks(ctx context.Context, turn domain.TurnID, inv tool
 		}
 		return fault.Wrap(fault.CodeUserCancelled, "post hook cancelled", ctx.Err())
 	}
-	input, err := r.postHookInput(turn, inv, result)
-	if ctx.Err() != nil {
-		if err := complete(domain.PostHookCancelled, domain.HookCancelled, nil); err != nil {
-			return err
-		}
-		return fault.Wrap(fault.CodeUserCancelled, "post hook cancelled", ctx.Err())
-	}
-	if err != nil {
-		if errors.Is(err, domain.HookInputLimit) {
+	if inputErr != nil {
+		if errors.Is(inputErr, domain.HookInputLimit) {
 			return complete(domain.PostHookSkipped, domain.HookInputLimit, nil)
 		}
-		return err
+		return inputErr
 	}
-	r.hooks.mu.Lock()
-	runner, now := r.hooks.runner, r.hooks.now
-	r.hooks.mu.Unlock()
-	remaining := r.hooks.remaining[inv.InvocationID()]
-	if remaining == 0 {
-		if _, exists := r.hooks.remaining[inv.InvocationID()]; !exists {
-			remaining = 30 * time.Second
-		}
-	}
+	remaining := call.hookRemaining
 	declarations := make([]domain.HookDeclaration, 0, len(state.branch().Hooks))
 	for _, d := range state.declarations {
 		if d.Reference.Event == state.event() {
@@ -345,7 +344,7 @@ func (r *Runtime) runPostHooks(ctx context.Context, turn domain.TurnID, inv tool
 		d := declarations[ordinal]
 		id, _ := domain.NewPostHookRunIdentity(state.plan, state.event(), ordinal)
 		started, _ := session.NewHookExecutionStartedDraft(turn, id)
-		if err = r.appendPostFacts(ctx, turn, state, protocol.PostHookStarted, []session.RecordDraft{started}); err != nil {
+		if err := r.appendPostFacts(ctx, turn, state, protocol.PostHookStarted, []session.RecordDraft{started}); err != nil {
 			if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && !r.journal.Poisoned() {
 				if completeErr := complete(domain.PostHookCancelled, domain.HookCancelled, nil); completeErr != nil {
 					return completeErr
@@ -354,13 +353,11 @@ func (r *Runtime) runPostHooks(ctx context.Context, turn domain.TurnID, inv tool
 			return err
 		}
 		r.emitHookActivity(turn, protocol.HookActivityPayload{Target: state.plan.Target(), PlanDigest: state.plan.Digest, Reference: d.Reference, State: "checking", Code: domain.HookOK})
-		execution, left := runTimedHook(ctx, runner, now, remaining, id, d, input)
+		reportCheck := r.background.trackCheck(id, d)
+		execution, left := call.hookConfig.runTimedHook(ctx, remaining, id, d, input)
 		remaining = left
-		r.hooks.remaining[inv.InvocationID()] = remaining
-		if !validHookExecution(execution, id, d.Reference.Feedback) {
-			execution = domain.HookExecution{Result: domain.HookRunResult{Identity: id, Status: domain.HookUncertain, Code: domain.HookOutcomeUncertain, Origin: "execution"}}
-		}
-		frozen, err := tool.FreezePostFeedback(state.plan, postFeedback(state), execution.Result, execution.Feedback)
+		call.hookRemaining = remaining
+		frozen, err := tool.FreezePostFeedback(state.plan, postFeedback(state), execution.Result, execution.Feedback, result.PreFeedbackBytes())
 		if err != nil {
 			return err
 		}
@@ -398,6 +395,7 @@ func (r *Runtime) runPostHooks(ctx context.Context, turn domain.TurnID, inv tool
 		if !final {
 			r.emitHookActivity(turn, protocol.HookActivityPayload{Target: state.plan.Target(), PlanDigest: state.plan.Digest, Reference: d.Reference, State: protocol.HookActivityState(resultStatus), Code: frozen.Result.Code, StdoutBytes: frozen.Result.StdoutBytes, StderrBytes: frozen.Result.StderrBytes})
 		}
+		reportCheck(frozen.Result)
 		if resultStatus == domain.HookUncertain {
 			r.poisoned.Store(true)
 			return fault.New(fault.CodeSessionWrite, "post hook cleanup is uncertain")

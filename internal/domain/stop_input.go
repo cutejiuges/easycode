@@ -86,6 +86,9 @@ func (v HookInput) MatchesTarget(target HookTarget) bool {
 	if v.Validate() != nil || !target.ValidFor(v.Event) {
 		return false
 	}
+	if v.observation != nil {
+		return v.observation.target == target
+	}
 	switch v.Event {
 	case HookStop:
 		sample, ok := target.AssistantSample()
@@ -122,7 +125,15 @@ func (v HookInput) hasToolFields() bool {
 
 // MarshalJSON 根据已校验事件选择封闭输入形状。
 func (v HookInput) MarshalJSON() ([]byte, error) {
+	if v.Event.Observer() || v.observation != nil {
+		if err := v.Validate(); err != nil {
+			return nil, err
+		}
+		return append([]byte(nil), v.observation.bytes...), nil
+	}
 	switch v.Event {
+	case HookPermissionRequest:
+		return v.permissionBytes()
 	case HookStop:
 		if err := v.validateStop(); err != nil {
 			return nil, err
@@ -135,7 +146,7 @@ func (v HookInput) MarshalJSON() ([]byte, error) {
 	case HookUserPromptSubmit:
 		return v.promptSubmitBytes()
 	}
-	if v.stop != nil || v.compaction != nil || v.sessionStart != nil || v.promptSubmit != nil {
+	if v.permission != nil || v.stop != nil || v.compaction != nil || v.sessionStart != nil || v.promptSubmit != nil {
 		return nil, HookConfigInvalid
 	}
 	type toolInput HookInput

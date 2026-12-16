@@ -232,7 +232,9 @@
   {
     "package": "easycode/internal/runtime",
     "tests": [
-      "TestHookShutdownRetainsTurnUntilRunnerCleanup"
+      "TestHookShutdownRetainsTurnUntilRunnerCleanup",
+      "TestAsyncHookAdmissionAndShutdown",
+      "TestIdleLoopSettlesBackgroundWithoutSampling"
     ],
     "reason": "关键并发、提交取消与资源所有权"
   },

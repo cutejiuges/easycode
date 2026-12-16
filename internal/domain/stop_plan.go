@@ -68,7 +68,7 @@ func (v StopPlan) Validate() error {
 	}
 	switch v.kind {
 	case StopPlanChecks:
-		if len(v.checks) < 1 || len(v.checks) > MaxHookMatches || v.code != "" || validateHookReferences(HookStop, v.checks) != nil {
+		if len(v.checks) < 1 || len(v.checks) > MaxHookMatches || v.code != "" || ValidateHookReferences(HookStop, v.checks) != nil {
 			return HookConfigInvalid
 		}
 	case StopPlanUnavailable:

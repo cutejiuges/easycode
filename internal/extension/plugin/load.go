@@ -46,6 +46,7 @@ func (s *Sources) Load(ctx context.Context, cwd string, dirs []string) (views []
 		}
 	}()
 	var roots []loadedRoot
+	var hooks []extension.PluginHook
 	defer func() {
 		for _, root := range roots {
 			if root.file != nil {
@@ -96,6 +97,10 @@ func (s *Sources) Load(ctx context.Context, cwd string, dirs []string) (views []
 			continue
 		}
 		opener := &sourceOpener{owner: s, root: r.file, identity: r.identity, rootPath: r.path, manifestPath: r.selected, digest: r.digest, roots: append([]string(nil), r.manifest.Roots...)}
+		if r.manifest.Hooks != "" {
+			opener.hookPath = r.manifest.Hooks
+			hooks = append(hooks, extension.PluginHook{ID: r.manifest.ID, Read: opener.readHooks})
+		}
 		contributions = append(contributions, extension.Contribution{Source: r.manifest.source(), Revision: r.manifest.revision(), Roots: append([]string(nil), r.manifest.Roots...), Default: r.manifest.Default, Opener: opener})
 	}
 	if err := guard.check(ctx); err != nil {
@@ -104,6 +109,7 @@ func (s *Sources) Load(ctx context.Context, cwd string, dirs []string) (views []
 	s.mu.Lock()
 	closing := s.closing
 	if !closing {
+		s.hooks = hooks
 		for i := range roots {
 			if roots[i].view.Code == "" {
 				s.roots = append(s.roots, roots[i].file)
@@ -163,4 +169,11 @@ func (s *Sources) loadRoot(ctx context.Context, dir string, argument int) loaded
 	}
 	r.view.Code = "plugin_manifest_missing"
 	return r
+}
+
+// HookFiles 返回经冲突检查、按插件 ID 排序的显式绑定；使用者只可重读这些文件。
+func (s *Sources) HookFiles() []extension.PluginHook {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]extension.PluginHook(nil), s.hooks...)
 }

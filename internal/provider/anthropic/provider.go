@@ -152,7 +152,7 @@ func (conversation *Conversation) samplingHistory() (nativeWindowSnapshot, bool)
 		return nativeWindowSnapshot{}, false
 	}
 	last, ok := provider.LastNativeConversationEntry(window.Entries)
-	return window, ok && (last.Kind == nativeHistoryUserInputs || last.Kind == nativeHistoryToolOutputs || last.Kind == nativeHistoryHookFeedback)
+	return window, ok && (last.Kind == nativeHistoryUserInputs || last.Kind == nativeHistoryToolOutputs || last.Kind == nativeHistoryHookFeedback || last.Kind == nativeHistoryAsyncContext)
 }
 
 func (conversation *Conversation) openSamplingPlan(window nativeWindowSnapshot, input provider.TurnInput, catalog tool.CatalogSnapshot) (func(context.Context) (provider.SampleStream, error), error) {
@@ -215,11 +215,9 @@ func (conversation *Conversation) sampleStream(turn domain.TurnID, catalog tool.
 			if err != nil {
 				return nil, err
 			}
-			prepared, err := provider.NewPreparedSample(envelope, usage, receipt, presentation, func() {
+			prepared, err := conversation.inputPreparation().PrepareSample(entry, envelope, usage, receipt, presentation, func() {
 				conversation.baseline = baseline
 				conversation.nextReason = domain.ResetNone
-				conversation.history.Append(entry)
-				conversation.operations.ResolvePrepared()
 			}, conversation.operations.ResolvePrepared, reducer.readyCalls()...)
 			if err != nil {
 				return nil, fault.Wrap(fault.CodeStreamProtocol, "Anthropic completed sample cannot be prepared", err)

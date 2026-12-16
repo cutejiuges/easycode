@@ -253,13 +253,14 @@ func TestSessionStartRetainsActivationOnInputPreflightAndOmitsOverBudgetContext(
 	if err := plain.Discard(); !ok || err != nil {
 		t.Fatal("failed to measure plain input", err)
 	}
+	enqueueFixtureFeedback(t, r, 0, "pending asynchronous context")
 	r.budget, err = contextplan.NewBudget(tokens+1, 0, 0)
 	requireNoError(t, err)
 	ctx := context.Background()
 	denied := r.commitInitialInputs(ctx, runtimeTurnID, runtimeInputs(strings.Repeat("oversized first attempt ", 2000)), nil, func(event protocol.Event) {
 		t.Fatal("a locally rejected input dispatched activity", event.Kind)
 	})
-	if !denied.preflightRejected || r.sessionStartSource != domain.SessionStartResume || len(journal.snapshot()) != 0 {
+	if !denied.preflightRejected || len(r.readyHookFeedback()) != 1 || r.sessionStartSource != domain.SessionStartResume || len(journal.snapshot()) != 0 {
 		t.Fatal("input rejection consumed or dispatched the activation", denied.err)
 	}
 	var skipped bool
@@ -274,7 +275,7 @@ func TestSessionStartRetainsActivationOnInputPreflightAndOmitsOverBudgetContext(
 		}
 	})
 	history := conversation.ProjectHistory()
-	if result.err != nil || !result.committed || !skipped || r.sessionStartSource != "" || len(history.Turns) != 1 ||
+	if result.err != nil || !result.committed || !skipped || len(r.readyHookFeedback()) != 0 || r.sessionStartSource != "" || len(history.Turns) != 1 ||
 		len(history.Turns[0].Messages) != 1 || history.Turns[0].Messages[0].Text != inputs[0].Text() {
 		t.Fatalf("budget fallback lost the original input or admitted extra context: %+v", result)
 	}

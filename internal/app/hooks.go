@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"easycode/internal/domain"
+	"easycode/internal/extension"
 	"easycode/internal/extension/hook"
 	chatRuntime "easycode/internal/runtime"
 	"easycode/internal/session/artifact"
@@ -35,21 +36,21 @@ func (b hookArtifactBoundary) Run(ctx context.Context, id domain.HookRunIdentity
 	}
 	return b.runner.Run(ctx, id, d, input, timeout)
 }
-func loadChatHookSnapshot(ctx context.Context, cwd, home string, hooks chatResourceHooks) (domain.HookSnapshot, error) {
-	load := hooks.loadHooks
-	if load == nil {
-		load = hook.NewLoader().Load
+func loadChatHookSnapshot(ctx context.Context, cwd, home string, files []extension.PluginHook, load func(context.Context, string, string) (domain.HookSnapshot, error)) (domain.HookSnapshot, []string, error) {
+	if load != nil {
+		s, err := load(ctx, cwd, home)
+		return s, nil, err
 	}
-	return load(ctx, cwd, home)
+	return hook.NewLoader().Capture(ctx, cwd, home, files)
 }
 
-func installChatHooks(ctx context.Context, r *chatRuntime.Runtime, workspace *builtin.Workspace, layout *artifact.Layout, cwd string, snapshot domain.HookSnapshot, hooks chatResourceHooks) error {
+func installChatHooks(ctx context.Context, r *chatRuntime.Runtime, workspace *builtin.Workspace, layout *artifact.Layout, cwd string, catalog *chatRuntime.HookCatalog, hooks chatResourceHooks) error {
 	var runner chatRuntime.HookRunner
 	var err error
 	if hooks.newHookRunner != nil {
-		runner, err = hooks.newHookRunner(workspace, builtin.OpenCommandEnvironment(), hook.ParseExecution)
+		runner, err = hooks.newHookRunner(workspace, builtin.OpenCommandEnvironment(), hook.ParseCommand)
 	} else {
-		runner, err = builtin.NewHookRunner(workspace, builtin.OpenCommandEnvironment(), hook.ParseExecution)
+		runner, err = builtin.NewHookRunner(workspace, builtin.OpenCommandEnvironment(), hook.ParseCommand)
 	}
 	if err != nil {
 		return err
@@ -59,5 +60,5 @@ func installChatHooks(ctx context.Context, r *chatRuntime.Runtime, workspace *bu
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return r.InstallHooks(snapshot, boundary, cwd, availability)
+	return r.InstallHookCatalog(catalog, boundary, cwd, availability)
 }

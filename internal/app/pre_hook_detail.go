@@ -39,7 +39,13 @@ func preHookDetail(entry session.ToolHistoryEntry) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&text, "\n\nSaved candidate C%d · %s:%s · %s (%s)\ninput %s · stdout %d bytes · stderr %d bytes\n", i+1, f.Feedback.Reference.Source, f.Feedback.Reference.ID, f.Result.Status, f.Result.Code, f.InputEffect.AfterDigest(), f.Result.StdoutBytes, f.Result.StderrBytes)
+		fmt.Fprintf(&text, "\n\nSaved candidate C%d · %s:%s · %s (%s)\nstdout %d bytes · stderr %d bytes\n", i+1, f.Feedback.Reference.SourceID(), f.Feedback.Reference.ID, f.Result.Status, f.Result.Code, f.Result.StdoutBytes, f.Result.StderrBytes)
+		switch f.Result.Permission {
+		case domain.HookPermissionAsk:
+			text.WriteString("Human review requested.\n")
+		case domain.HookPermissionAllow:
+			text.WriteString("Suggested allow. This is not an approval.\n")
+		}
 		encoded, err = input.MarshalJSON()
 		if err != nil {
 			return "", err
@@ -57,6 +63,20 @@ func preHookDetail(entry session.ToolHistoryEntry) (string, error) {
 			return "", err
 		}
 		text.Write(encoded)
+		if feedback := entry.Result.PreFeedback(); feedback != nil {
+			fmt.Fprintf(&text, "\n\nPreToolUse model feedback · %s", feedback.Delivery)
+			for _, item := range feedback.Items {
+				relation := "checked input differs from E"
+				if item.Matches {
+					relation = "checked input matches E"
+				}
+				content := item.Content
+				if item.Code != "" {
+					content = string(item.Code)
+				}
+				fmt.Fprintf(&text, "\n%s:%s · %s\n%s", item.Source, item.ID, relation, content)
+			}
+		}
 		if entry.Admission.Sequence() == 0 {
 			text.WriteString("\nTool not admitted; ordinary permission still applies.")
 		} else {

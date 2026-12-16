@@ -294,7 +294,7 @@ func TestSessionServiceInterruptedCompensationFailureDoesNotBecomeUsable(t *test
 		t.Fatal(err)
 	}
 	turnID, _ := domain.GenerateTurnID()
-	startedDraft, err := session.NewTurnStartedDraft(turnID)
+	startedDraft, err := session.NewTurnStartedDraft(turnID, string(turnID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ func TestSessionServiceInterruptedAppendFailureReleasesLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	startedDraft, err := session.NewTurnStartedDraft(turnID)
+	startedDraft, err := session.NewTurnStartedDraft(turnID, string(turnID))
 	if err != nil {
 		t.Fatal(err)
 	}

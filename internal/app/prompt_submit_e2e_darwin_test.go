@@ -32,10 +32,11 @@ func TestPromptSubmitDualProviderSteeringStopAndCanonicalRestore(t *testing.T) {
 			writeAppTestFile(t, filepath.Join(workspace, "evidence.txt"), []byte(fileBody), 0600)
 			const output = "PRIVATE_PROMPT_HOOK_OUTPUT"
 			const feedback = "frozen stop feedback"
-			promptScript := `payload=$(cat); case "$payload" in *` + fileBody + `*) exit 1;; *BLOCK_*) printf ` + output + `; printf ` + output + ` >&2; exit 2;; esac`
+			const promptContext = "authorized prompt data"
+			promptScript := `payload=$(cat); case "$payload" in *` + fileBody + `*) exit 1;; *BLOCK_*) printf ` + output + `; printf ` + output + ` >&2; exit 2;; *"next unchanged prompt"*) exit 0;; *) printf '%s' '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"` + promptContext + `"}}';; esac`
 			stopScript := `payload=$(cat); case "$payload" in *'"stop_hook_active":false'*'prompt stop candidate'*) printf '%s' '{"decision":"block","reason":"` + feedback + `"}' ;; esac`
 			body, err := codec.MarshalStable(map[string]any{"hooks": map[string]any{
-				"UserPromptSubmit": []map[string]any{{"hooks": []map[string]any{{"id": "submit", "type": "command", "command": promptScript}}}},
+				"UserPromptSubmit": []map[string]any{{"hooks": []map[string]any{{"id": "submit", "type": "command", "command": promptScript, "feedback": "model"}}}},
 				"Stop":             []map[string]any{{"hooks": []map[string]any{{"id": "finish", "type": "command", "command": stopScript, "feedback": "model"}}}},
 			}})
 			if err != nil {
@@ -127,6 +128,7 @@ func TestPromptSubmitDualProviderSteeringStopAndCanonicalRestore(t *testing.T) {
 							}
 							if request.Declaration.Reference.Event == domain.HookStop {
 								rejected[appendText(live, "BLOCK_STOP_CORRECTION")] = true
+								appendText(live, "accepted stop correction")
 							}
 							if err := live.session.ResolveHookTrust(ctx, event.TurnID, request, protocol.HookTrustSession); err != nil {
 								t.Fatal(err)
@@ -144,8 +146,17 @@ func TestPromptSubmitDualProviderSteeringStopAndCanonicalRestore(t *testing.T) {
 			for len(wire) < len(recorder.snapshot()) {
 				wire = append(wire, <-requests)
 			}
-			if len(wire) != 4 || len(final) != 6 || len(rejected) != 3 || final[first] != protocol.InputCommitted || !bytes.Contains(wire[0], []byte(fileBody)) || !bytes.Contains(wire[3], []byte(feedback)) {
+			if len(wire) != 4 || len(final) != 7 || len(rejected) != 3 || final[first] != protocol.InputCommitted || !bytes.Contains(wire[0], []byte(fileBody)) || !bytes.Contains(wire[3], []byte(feedback)) {
 				t.Fatal("lost accepted input, file evidence, or native Stop feedback", len(wire), len(final), len(rejected))
+			}
+			for i, want := range []int{1, 3, 3, 4} {
+				if bytes.Count(wire[i], []byte(promptContext)) != want {
+					t.Fatalf("request %d lost or duplicated prompt attachment", i)
+				}
+			}
+			if bytes.Index(wire[0], []byte(fileBody)) >= bytes.Index(wire[0], []byte(promptContext)) ||
+				bytes.Index(wire[3], []byte("accepted stop correction")) <= bytes.Index(wire[3], []byte(feedback)) {
+				t.Fatal("prompt metadata changed file or Stop correction order")
 			}
 			_, afterAlpha, found := bytes.Cut(wire[1], []byte("accepted alpha"))
 			if !found || !bytes.Contains(afterAlpha, []byte("accepted omega")) {

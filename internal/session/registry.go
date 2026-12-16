@@ -12,6 +12,7 @@ const (
 type Placement string
 
 const (
+	PlacementHookRun            Placement = "hook_run"
 	PlacementCompactionStart    Placement = "compaction_start"
 	PlacementCompactionHook     Placement = "compaction_hook"
 	PlacementCompactionTerminal Placement = "compaction_terminal"
@@ -32,6 +33,8 @@ type Descriptor struct {
 
 func descriptorByKind(kind EventKind) (Descriptor, bool) {
 	switch kind {
+	case EventHookRunStarted, EventHookRunFinished:
+		return Descriptor{Kind: kind, Cardinality: CardinalityMany, Placement: PlacementHookRun}, true
 	case EventSessionStartHookPlanned, EventSessionStartHookStarted, EventSessionStartHookFinished, EventSessionStartHookClosed:
 		return Descriptor{Kind: kind, Cardinality: CardinalityMany, Placement: PlacementSessionStartHook}, true
 	case EventPromptSubmitHookPlanned, EventPromptSubmitHookDecided, EventPromptSubmitHookClosed,

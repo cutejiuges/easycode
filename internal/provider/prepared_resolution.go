@@ -25,12 +25,18 @@ func (r *preparedResolution) resolve(finalize bool) error {
 	if r == nil || r.finalize == nil || r.discard == nil {
 		return fmt.Errorf("native commit is invalid")
 	}
+	if finalize {
+		return r.resolveWith(r.finalize)
+	}
+	return r.resolveWith(nil)
+}
+func (r *preparedResolution) resolveWith(commit func()) error {
 	if !r.state.CompareAndSwap(0, 3) {
 		<-r.resolved
 		return fmt.Errorf("native commit is already resolved")
 	}
-	if finalize {
-		r.finalize()
+	if commit != nil {
+		commit()
 		r.state.Store(1)
 	} else {
 		r.discard()

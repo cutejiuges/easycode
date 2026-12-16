@@ -69,6 +69,43 @@ func TestPostCompactReplayPreservesCheckpointAndStopAcrossRecovery(t *testing.T)
 			t.Fatalf("current fixture record is not canonical: %v", err)
 		}
 	}
+
+	// Stop 尚欠一次反馈时仅允许真实自动压缩准入；交付后可派发该轮的异步 Stop。
+	start, err := DecodeCompactionStartedPayload(loaded.Records[11])
+	requireNoError(t, err)
+	compact, _ := domain.NewCompactionHookTarget(start.ID, start.Scope)
+	stop, _ := domain.NewStopHookTarget(domain.AssistantSampleReference{TurnID: testTurnID})
+	admission := func(event domain.HookEvent, target domain.HookTarget) RecordDraft {
+		t.Helper()
+		ref, _ := domain.NewHookReference(domain.HookSourceUser, event, domain.HookFeedbackNone, domain.HookDigest(nil), "observe", domain.HookDigest(nil), 5)
+		ref.Async = true
+		id, err := domain.NewIndependentHookIdentity(target, ref, string(testThreadID), 0)
+		requireNoError(t, err)
+		draft, err := NewHookRunStartedDraft(testTurnID, HookRunStarted{ActivationID: string(testThreadID), Identity: id, Reference: ref})
+		requireNoError(t, err)
+		return draft
+	}
+	f := replayFixture{t: t, records: loaded.Records[:12:12], next: 13}
+	f.appendBatch(admission(domain.HookPreCompact, compact))
+	if plan, err := planner.Plan(f.loaded()); err != nil || !plan.HasOpenHookRuns() || plan.InterruptedCompaction == nil {
+		t.Fatal("lost pre-compact admission during pending Stop feedback", err)
+	}
+	f = replayFixture{t: t, records: loaded.Records, next: loaded.NextSequence}
+	f.appendBatch(admission(domain.HookPostCompact, compact))
+	early := f
+	early.appendBatch(admission(domain.HookStop, stop))
+	if _, err := planner.Plan(early.loaded()); err == nil {
+		t.Fatal("accepted asynchronous Stop before feedback delivery")
+	}
+	rows := bytes.Split(readCurrentFixture(t, "stop_compound.jsonl"), []byte{'\n'})
+	feedback, err := DecodeNativeCommitPayload(decodeFixtureRecord(t, rows[11]))
+	requireNoError(t, err)
+	f.appendBatch(mustDraft(t, EventProviderNativeCommit, testTurnID, feedback))
+	f.appendBatch(admission(domain.HookStop, stop))
+	plan, err := planner.Plan(f.loaded())
+	if err != nil || plan.StopRecovery == nil || plan.StopRecovery.State().PendingFeedback() || !plan.HasOpenHookRuns() {
+		t.Fatal("late checks broke the delivered Stop prefix", err)
+	}
 }
 
 func TestPostCompactReplayRejectsInvalidCompleteFactsBeforeRepair(t *testing.T) {

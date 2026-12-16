@@ -15,6 +15,7 @@ type promptSubmitReplay struct {
 	last        domain.HookRunResult
 	batchReject domain.HookCode
 	passed      []domain.InputID
+	attachments []domain.PromptReceipt
 	closed      PromptSubmitCloseState
 }
 
@@ -124,6 +125,12 @@ func (check *promptSubmitReplay) acceptDecision(record Record) error {
 		return replayCorrupt("prompt submit decision does not match its execution prefix")
 	}
 	if value.Code == domain.HookOK {
+		for _, proof := range value.Attachments {
+			if proof.Ordinal >= check.ordinal || check.plan.fields.Checks[proof.Ordinal] != proof.Reference {
+				return replayCorrupt("prompt attachment has no authorized declaration")
+			}
+		}
+		check.attachments = append(check.attachments, value.Attachments...)
 		check.passed = append(check.passed, value.Target.InputID)
 	}
 	check.input++
@@ -137,7 +144,7 @@ func (check *promptSubmitReplay) validDecision(code domain.HookCode) bool {
 		return (check.last.Status == domain.HookError || check.last.Status == domain.HookBlock) && code == check.last.Code
 	}
 	if check.ordinal == len(check.plan.fields.Checks) {
-		return code == domain.HookOK
+		return code == domain.HookOK || code == domain.HookInputLimit && slices.ContainsFunc(check.plan.fields.Checks, func(ref domain.HookReference) bool { return ref.Feedback == domain.HookFeedbackModel })
 	}
 	if check.batchReject != "" {
 		return code == check.batchReject
@@ -202,14 +209,21 @@ func (plan *replayAccumulator) acceptPromptSubmitInputs(active *activeReplayTurn
 	return nil
 }
 
-// tornInputAssociations 只保留可见的关联行及其批次首种类，不保留原生内容。
+// tornInputAssociations 只保留可能影响尾部修复的输入关联及异步批次前缀。
 type tornInputAssociations struct {
 	firstKind EventKind
+	async     []Record
 	records   []Record
 }
 
 func collectTornInputAssociations(batch []Record) tornInputAssociations {
 	var result tornInputAssociations
+	if len(batch) > 0 && batch[0].EventKind == EventProviderNativeCommit {
+		commit, err := DecodeNativeCommitPayload(batch[0])
+		if err != nil || commit.Async != nil || len(batch) > 1 && batch[1].EventKind == EventSessionStartHookClosed {
+			result.async = slices.Clone(batch)
+		}
+	}
 	for _, record := range batch {
 		if record.EventKind == EventTurnInputsCommitted {
 			result.firstKind = batch[0].EventKind
@@ -219,7 +233,11 @@ func collectTornInputAssociations(batch []Record) tornInputAssociations {
 	return result
 }
 
-func (plan *replayAccumulator) validateTornPromptInputAssociations(active *activeReplayTurn, tail tornInputAssociations, seen map[domain.InputID]struct{}, sessionStartOpen, compactionOpen bool) error {
+func (plan *replayAccumulator) validateTornPromptInputAssociations(active *activeReplayTurn, tail tornInputAssociations, seen map[domain.InputID]struct{}, activation *sessionStartReplay, compactionOpen bool) error {
+	if len(tail.async) > 0 {
+		return plan.validateTornAsync(active, tail.async, activation, compactionOpen, seen)
+	}
+	sessionStartOpen := activation != nil
 	if len(plan.promptSubmitInputs) == 0 {
 		return nil
 	}

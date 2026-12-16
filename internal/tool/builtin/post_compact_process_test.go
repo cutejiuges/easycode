@@ -32,9 +32,9 @@ func TestPostCompactProcessClassifiesOnlyExitAndOwnedFaults(t *testing.T) {
 		{"uncertainty before cancellation", process.Result{Uncertain: true, Cancelled: true}, 0, domain.HookOutcomeUncertain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			execution := classifyHookExecution(id, domain.HookFeedbackNone, tc.owned, body, int64(len(body)), tc.stderrBytes, hook.ParseExecution, domain.HookRewriteContext{})
+			execution := classifyHookExecution(id, domain.HookFeedbackNone, tc.owned, body, int64(len(body)), tc.stderrBytes, hook.ParseCommand, domain.HookRewriteContext{})
 			result := execution.Result
-			if result.Validate() != nil || result.Code != tc.code || result.StderrBytes != min(tc.stderrBytes, domain.PostCompactOverflowBytes) ||
+			if result.Validate() != nil || result.Code != tc.code || result.StderrBytes != min(tc.stderrBytes, domain.HookOutputOverflowBytes) ||
 				!execution.Feedback.Empty() || !execution.Replacement.Empty() {
 				t.Fatalf("incorrect post-check result: %+v", execution)
 			}
@@ -43,8 +43,8 @@ func TestPostCompactProcessClassifiesOnlyExitAndOwnedFaults(t *testing.T) {
 	passed := domain.HookRunResult{Identity: id, Status: domain.HookContinue, Code: domain.HookOK, ExitKnown: true, CleanupConfirmed: true, Origin: "execution"}
 	for _, forged := range []domain.HookRunResult{
 		{Identity: id, Status: domain.HookBlock, Code: domain.HookDenied, ExitKnown: true, CleanupConfirmed: true, Origin: "execution"},
-		{Identity: id, Status: domain.HookContinue, Code: domain.HookOK, ExitKnown: true, StdoutBytes: domain.PostCompactOverflowBytes, CleanupConfirmed: true, Origin: "execution"},
-		{Identity: id, Status: domain.HookContinue, Code: domain.HookOK, ExitKnown: true, StderrBytes: domain.PostCompactOverflowBytes, CleanupConfirmed: true, Origin: "execution"},
+		{Identity: id, Status: domain.HookContinue, Code: domain.HookOK, ExitKnown: true, StdoutBytes: domain.HookOutputOverflowBytes, CleanupConfirmed: true, Origin: "execution"},
+		{Identity: id, Status: domain.HookContinue, Code: domain.HookOK, ExitKnown: true, StderrBytes: domain.HookOutputOverflowBytes, CleanupConfirmed: true, Origin: "execution"},
 		{Identity: id, Status: domain.HookUncertain, Code: domain.HookOutcomeUncertain, Origin: "recovery"},
 	} {
 		if forged.Validate() == nil {

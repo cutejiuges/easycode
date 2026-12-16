@@ -315,7 +315,7 @@ func isCorrelatedContextEvent(event Event) bool {
 
 func validCommandKind(kind CommandKind) bool {
 	switch kind {
-	case CommandResolveUserQuestion, CommandResolveHookTrust, CommandResetHookTrust, CommandQueryEffort,
+	case CommandResolveUserQuestion, CommandResolveHookTrust, CommandManageHooks, CommandQueryEffort,
 		CommandQueryTasks, CommandSetEffort, CommandSetWorkMode, CommandApprovePlan, CommandRenameSession, CommandQueryCache,
 		CommandQueryContext, CommandCompactContext, CommandCancelCompaction, CommandSubmitConversationalInput,
 		CommandRetractInputs, CommandStopTurn, CommandSubmitInput, CommandInterrupt, CommandShutdown, CommandResolveToolApproval:
@@ -347,7 +347,7 @@ func dispositionMatches(kind CommandKind, disposition CommandDisposition) bool {
 		return disposition == CommandDispositionInterrupting
 	case CommandShutdown:
 		return disposition == CommandDispositionClosing
-	case CommandResolveUserQuestion, CommandResolveToolApproval, CommandResolveHookTrust, CommandResetHookTrust:
+	case CommandResolveUserQuestion, CommandResolveToolApproval, CommandResolveHookTrust, CommandManageHooks:
 		return disposition == CommandDispositionResolving
 	default:
 		return false

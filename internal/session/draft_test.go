@@ -18,7 +18,7 @@ func mustDraft(t testing.TB, kind EventKind, turnID domain.TurnID, payload any) 
 	case EventThreadMeta:
 		draft, err = NewThreadMetaDraft(payload.(ThreadMetaPayload))
 	case EventTurnStarted:
-		draft, err = NewTurnStartedDraft(turnID)
+		draft, err = NewTurnStartedDraft(turnID, string(turnID))
 	case EventProviderNativeCommit:
 		draft, err = NewProviderNativeCommitDraft(turnID, payload.(NativeCommitPayload))
 	case EventSampleUsage:

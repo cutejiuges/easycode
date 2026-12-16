@@ -6,7 +6,11 @@ import (
 	"easycode/internal/domain"
 )
 
-func TestUserPromptSubmitOutputIsOnlyLocalControl(t *testing.T) {
+func TestUserPromptSubmitOutputSeparatesControlAndAuthorizedContext(t *testing.T) {
+	parsed := ParseExecution(domain.HookUserPromptSubmit, domain.HookFeedbackModel, 0, []byte(`{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":" visible "}}`), domain.HookRewriteContext{})
+	if parsed.Code != domain.HookOK || parsed.Feedback.Content() != " visible " {
+		t.Fatal("authorized context lost")
+	}
 	for _, tc := range []struct {
 		exit   int
 		stdout string
@@ -23,7 +27,7 @@ func TestUserPromptSubmitOutputIsOnlyLocalControl(t *testing.T) {
 		{0, `{"decision":"block","decision":"block"}`, domain.HookOutputInvalid},
 		{0, `{"decision":"approve"}`, domain.HookOutputInvalid},
 		{0, `{"continue":false,"stopReason":"private"}`, domain.HookOutputInvalid},
-		{0, `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"private"}}`, domain.HookOutputInvalid},
+		{0, `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"private"}}`, domain.HookFeedbackNotAllowed},
 		{0, `{"decision":"block"}{}`, domain.HookOutputInvalid},
 		{0, "private", domain.HookOutputInvalid},
 		{0, "\xff", domain.HookOutputInvalid},

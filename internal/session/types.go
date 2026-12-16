@@ -32,6 +32,8 @@ const (
 	EventToolPostHookPlanned      EventKind = "tool_post_hook_planned"
 	EventToolPostHookCompleted    EventKind = "tool_post_hook_completed"
 	EventToolHookGatePlanned      EventKind = "tool_hook_gate_planned"
+	EventHookRunStarted           EventKind = "hook_run_started"
+	EventHookRunFinished          EventKind = "hook_run_finished"
 	EventHookExecutionStarted     EventKind = "hook_execution_started"
 	EventHookExecutionFinished    EventKind = "hook_execution_finished"
 	EventToolHookGateDecided      EventKind = "tool_hook_gate_decided"
@@ -121,13 +123,16 @@ type ThreadMetaPayload struct {
 }
 
 // TurnStartedPayload 表示当前文本 turn 已 durable 开始。
-type TurnStartedPayload struct{}
+type TurnStartedPayload struct {
+	ActivationID string `json:"activation_id"`
+}
 
 // NativeCommitPayload 保存 Provider-owned opaque 原生历史增量。
 type NativeCommitPayload struct {
-	Provider domain.ProviderFamily `json:"provider"`
-	Wire     string                `json:"wire"`
-	Payload  json.RawMessage       `json:"payload"`
+	Async    *domain.AsyncHookDelivery `json:"async_delivery,omitempty"`
+	Provider domain.ProviderFamily     `json:"provider"`
+	Wire     string                    `json:"wire"`
+	Payload  json.RawMessage           `json:"payload"`
 }
 
 // ReadInputPayload 保存可严格恢复的Read输入。
@@ -196,6 +201,7 @@ type ToolCallReadyPayload struct {
 
 // ToolApprovalDecidedPayload 保存批准决定的durable关联事实。
 type ToolApprovalDecidedPayload struct {
+	Hook         *ApprovalHookEvidence     `json:"hook,omitempty"`
 	RequestID    tool.ApprovalRequestID    `json:"request_id"`
 	InvocationID tool.InvocationID         `json:"invocation_id"`
 	Fingerprint  tool.CandidateFingerprint `json:"fingerprint"`
@@ -274,6 +280,7 @@ type PatchResultMetadataPayload struct {
 
 // ToolCallResultPayload 保存无需重新执行即可恢复的冻结结果。
 type ToolCallResultPayload struct {
+	PreFeedback          *tool.PreFeedbackSection     `json:"pre_feedback,omitempty"`
 	TaskMetadata         *TaskResultPayload           `json:"task_metadata,omitempty"`
 	QuestionMetadata     *tool.QuestionResultMetadata `json:"question_metadata,omitempty"`
 	SkillMetadata        *SkillResultPayload          `json:"skill_metadata,omitempty"`
@@ -340,7 +347,8 @@ type TurnFailedPayload struct {
 }
 
 type recordPayload interface {
-	domain.StopPlan | domain.StopDecision | domain.HookPlan | domain.HookRunIdentity | domain.HookFinished | domain.PostHookPlan | domain.PostHookTerminal | domain.HookGateDecision |
+	HookRunStarted | HookRunFinished |
+		domain.StopPlan | domain.StopDecision | domain.HookPlan | domain.HookRunIdentity | domain.HookFinished | domain.PostHookPlan | domain.PostHookTerminal | domain.HookGateDecision |
 		CompactionStartedPayload | CompactionCompletedPayload | CompactionFailedPayload | PreCompactHookFinishedPayload | PreCompactHookDecidedPayload |
 		domain.HookRunResult | PostCompactHookClosedPayload | sessionStartPlanWire | SessionStartFinishedPayload | SessionStartClosedPayload |
 		TurnInputsPayload | promptSubmitPlanWire | PromptSubmitDecision | promptSubmitClosure |

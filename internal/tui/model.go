@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -70,6 +71,8 @@ const (
 
 // Model 保存纯 UI 投影状态，不依赖 Provider 或 transport。
 type Model struct {
+	reminder                  reminder
+	idleTurn                  domain.TurnID
 	handoffEnabled            bool
 	handoffIntent             *chatHandoffIntent
 	branchNotice              string
@@ -220,6 +223,9 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = tea.Batch(cmd, updated.scheduleHydration())
 		}
 	}
+	if notice := updated.updateReminder(message, time.Now()); notice != nil {
+		cmd = tea.Batch(cmd, notice)
+	}
 	return updated, cmd
 }
 
@@ -234,8 +240,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return model, nil
 	case hookTrustFailedMsg:
 		if model.hookTrust != nil && model.hookTrust.request.RequestID == value.request && model.hookTrust.turn == value.turn &&
-			model.hookTrust.request.Target == value.target && !model.compaction.cancelling &&
-			!(model.cancelling && model.hookTrust.request.Declaration.Reference.Event == domain.HookSessionStart) {
+			model.hookTrust.request.Target == value.target && !model.compaction.cancelling && !model.cancelling {
 			model.hookTrust.submitted = false
 			model.errorSummary = safeErrorSummary(value.err)
 		}
@@ -245,17 +250,13 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			model.errorSummary = value.summary
 		}
 		return model, nil
-	case hookResetMsg:
-		if !model.hooks.open || model.hooks.generation != value.generation {
-			return model, nil
-		}
-		if value.err != nil {
-			model.errorSummary = safeErrorSummary(value.err)
-		} else {
-			model.hooks.entries = append([]domain.HookListEntry(nil), value.entries...)
+	case hookRefreshMsg:
+		if model.hooks.open && value.epoch == model.hooks.epoch {
+			return model.refreshHooks()
 		}
 		return model, nil
-
+	case hookResultMsg:
+		return model.receiveHookResult(value)
 	case transcriptHydration:
 		return model.receiveHydration(value)
 	case mainTranscriptReply:
@@ -1110,6 +1111,7 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 		}
 	}
 	if terminal {
+		model.idleTurn = event.TurnID
 		model.question = nil
 
 		model.hookTrust = nil
@@ -1125,6 +1127,17 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 
 // View 渲染确定性的聊天投影和已准备的多行输入布局。
 func (model Model) View() string {
+	view := model.chatView()
+	if text := model.noticeText(); text != "" {
+		_, tail, found := strings.Cut(view, "\n")
+		if found {
+			return ansi.Truncate(text, model.widthOrDefault(), "…") + "\n" + tail
+		}
+		return ansi.Truncate(text, model.widthOrDefault(), "…")
+	}
+	return view
+}
+func (model Model) chatView() string {
 	switch model.focus() {
 	case focusClosed:
 		return model.renderSessionTitleClosed()

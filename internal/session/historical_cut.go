@@ -115,21 +115,24 @@ func (writer *JournalWriter) readHistorySnapshot(ctx context.Context, nextSequen
 }
 
 type historicalCutCollector struct {
-	snapshot *historicalSnapshot
-	active   HistoricalCut
-	cuts     []HistoricalCut
-	number   uint64
-	next     int
-	more     bool
+	snapshot       *historicalSnapshot
+	active         HistoricalCut
+	blocked        bool
+	hasBlockedCuts bool
+	cuts           []HistoricalCut
+	number         uint64
+	next           int
+	more           bool
 }
 
-func (history *historicalCutCollector) begin(record Record, hasCommittedInput bool) {
+func (history *historicalCutCollector) begin(record Record, hasCommittedInput, openRuns bool) {
 	offset, ok := history.snapshot.turnStarts[record.Sequence]
 	if !ok {
 		return
 	}
 	history.number++
 	if hasCommittedInput {
+		history.blocked = openRuns
 		history.active = HistoricalCut{
 			tip: history.snapshot.tip, turn: record.TurnID, number: history.number, sequence: record.Sequence - 1, bytes: offset,
 		}
@@ -147,6 +150,11 @@ func (history *historicalCutCollector) bindInput(ids []domain.InputID, sequence 
 func (history *historicalCutCollector) finish() {
 	cut := history.active
 	history.active = HistoricalCut{}
+	if history.blocked {
+		history.blocked = false
+		history.hasBlockedCuts = history.hasBlockedCuts || cut.input != ""
+		return
+	}
 	if cut.input == "" {
 		return
 	}
@@ -157,6 +165,11 @@ func (history *historicalCutCollector) finish() {
 	history.cuts[history.next] = cut
 	history.next = (history.next + 1) % historicalCutLimit
 	history.more = true
+}
+
+// HasBlockedHookCuts 报告当前线程是否有原本合格的历史切点因未结算的检查而被排除。
+func (plan ReplayPlan) HasBlockedHookCuts() bool {
+	return plan.historical != nil && plan.historical.hasBlockedCuts
 }
 
 // HistoricalCuts 返回最近的合格切点，按回合开始顺序排列。第二个返回值指示是否尚有更早切点。

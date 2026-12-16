@@ -225,6 +225,9 @@ func (o *pickerOwner) run(ctx context.Context) {
 	defer close(o.done)
 	defer close(o.results)
 	state := pickerRun{owner: o, current: o.initial}
+	if state.current != nil && state.current.runtime != nil {
+		state.current.runtime.ActivateHooks()
+	}
 	o.initial = nil
 	defer func() {
 		o.Stop()
@@ -558,6 +561,13 @@ func (s *pickerRun) activate(ctx context.Context) bool {
 	candidate.cancel()
 	s.permit = nil
 	source := s.current
+	if source != nil && source.runtime != nil {
+		reason := "resume"
+		if candidate.execution.result.Request.Operation == tui.PickerBranch {
+			reason = "branch"
+		}
+		source.runtime.RetireHooks(reason)
+	}
 	s.current = nil
 	if err := closePickerResources(source); err != nil {
 		o.finalErr = err
@@ -574,6 +584,9 @@ func (s *pickerRun) activate(ctx context.Context) bool {
 		return false
 	}
 	s.current = candidate.execution.resources
+	if s.current != nil && s.current.runtime != nil {
+		s.current.runtime.ActivateHooks()
+	}
 	s.candidate = nil
 	s.recovery = nil
 	o.mu.Lock()

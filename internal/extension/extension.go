@@ -51,7 +51,14 @@ type PluginSource struct {
 type PluginSummary struct {
 	ID          string
 	Status      domain.PluginStatus
+	RootInvalid bool
 	Available   int
 	Diagnostics []domain.PluginDiagnostic
 	Omitted     int
+}
+
+// PluginHook 仅允许重读已绑定的单个声明文件，不向调用方提供根目录和自由路径。
+type PluginHook struct {
+	ID   string
+	Read func(context.Context) (localfile.Content, error)
 }

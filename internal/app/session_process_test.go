@@ -31,7 +31,7 @@ func TestSessionServiceResumeAcrossProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	startedDraft, err := session.NewTurnStartedDraft(completedTurnID)
+	startedDraft, err := session.NewTurnStartedDraft(completedTurnID, string(completedTurnID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestSessionServiceResumeAcrossProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	startedDraft, err = session.NewTurnStartedDraft(turnID)
+	startedDraft, err = session.NewTurnStartedDraft(turnID, string(turnID))
 	if err != nil {
 		t.Fatal(err)
 	}

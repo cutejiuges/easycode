@@ -13,6 +13,7 @@ type UserInputPreparer interface {
 
 // PreparedUserInputs 持有已验证的输入关联及恰好一次提交生命周期。
 type PreparedUserInputs struct {
+	asyncExtension
 	association domain.InputAssociation
 	commit      *preparedNativeCommit
 	preview     InputPreview
@@ -21,10 +22,6 @@ type PreparedUserInputs struct {
 // NewPreparedUserInputs 创建显式提交/丢弃的用户输入增量。
 func NewPreparedUserInputs(association domain.InputAssociation, envelope NativeCommitEnvelope, finalize, discard func(), preview InputPreview) (*PreparedUserInputs, error) {
 	if err := association.Validate(); err != nil {
-		return nil, err
-	}
-	association, err := domain.NewInputAssociation(association.TurnID(), association.Placement(), association.SampleIndex(), association.IDs())
-	if err != nil {
 		return nil, err
 	}
 	commit, err := newPreparedNativeCommit(envelope, finalize, discard)
@@ -42,8 +39,7 @@ func (inputs *PreparedUserInputs) Association() (domain.InputAssociation, error)
 	if inputs == nil || inputs.commit == nil || !inputs.commit.resolution.pending() {
 		return domain.InputAssociation{}, fmt.Errorf("prepared user inputs are not pending")
 	}
-	a := inputs.association
-	return domain.NewInputAssociation(a.TurnID(), a.Placement(), a.SampleIndex(), a.IDs())
+	return inputs.association, nil
 }
 
 // Envelope 返回独立原生提交副本。

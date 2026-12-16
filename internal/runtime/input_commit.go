@@ -79,9 +79,11 @@ type preparedInputCommit struct {
 		Discard() error
 		Finalized() bool
 	}
-	drafts   []session.RecordDraft
-	events   []protocol.Event
-	revision uint64
+	drafts       []session.RecordDraft
+	events       []protocol.Event
+	revision     uint64
+	previewAsync previewAsync
+	index        uint32
 }
 
 func (commit preparedInputCommit) discard() error {
@@ -105,6 +107,8 @@ func (runtime *Runtime) prepareInputCommit(turnID domain.TurnID, index uint32, i
 		return commit, fault.New(fault.CodeTurnFailed, "user input preparation failed")
 	}
 	commit.change = prepared
+	commit.index = index
+	commit.previewAsync = prepared.PreviewAsync
 	defer func() {
 		if resultErr != nil {
 			_ = commit.discard()
@@ -160,7 +164,25 @@ func resolveInputCommit(control turnInputControl, turnID domain.TurnID, inputs [
 
 func (runtime *Runtime) commitPreparedInputs(ctx context.Context, turnID domain.TurnID, inputs []domain.UserInput, resolve func(protocol.InputState, protocol.InputReason), emit Emitter, commit preparedInputCommit, attempt *sessionStartAttempt) inputCommitResult {
 	defer func() { _ = commit.discard() }()
-	records, err := runtime.journal.AppendBatch(ctx, commit.drafts)
+	var records []session.Record
+	var err error
+	if attempt == nil {
+		err = runtime.drainHookWork(ctx)
+	}
+	var selection asyncSelection
+	if err == nil {
+		placement := domain.AsyncInitial
+		if commit.index > 0 {
+			placement = domain.AsyncAfterTools
+		}
+		selection, err = runtime.selectAsync(ctx, turnID, commit.index, placement, commit.drafts, commit.previewAsync)
+		if selection.change != nil {
+			commit.change, commit.drafts, commit.revision = selection.change, selection.drafts, selection.revision
+		}
+	}
+	if err == nil {
+		records, err = runtime.journal.AppendBatch(ctx, commit.drafts)
+	}
 	if err != nil {
 		if runtime.journal.Poisoned() {
 			runtime.poisoned.Store(true)
@@ -181,6 +203,7 @@ func (runtime *Runtime) commitPreparedInputs(ctx context.Context, turnID domain.
 		}
 		return inputCommitResult{err: fault.Wrap(fault.CodeSessionWrite, "persist user input failed", err)}
 	}
+	runtime.resolveHookFeedback(selection.items, true)
 	if err := commit.change.Finalize(); err != nil || len(records) != len(commit.drafts) {
 		runtime.poisoned.Store(true)
 		resolve(protocol.InputUncertain, protocol.InputReasonUncertain)
@@ -188,7 +211,9 @@ func (runtime *Runtime) commitPreparedInputs(ctx context.Context, turnID domain.
 	}
 	last := records[len(records)-1].Sequence
 	if attempt != nil {
-		err = runtime.sessionStartCommitted(emit, *attempt, []uint64{records[0].Sequence, last}, commit.revision)
+		err = runtime.sessionStartCommitted(emit, *attempt, nativeSequences(records), commit.revision)
+	} else if selection.change != nil && runtime.nativeBatchHistory != nil {
+		err = runtime.nativeBatchHistory.NativeBatchCommitted(nativeSequences(records))
 	} else if runtime.toolHistory != nil {
 		err = runtime.toolHistory.NativeCommitted(last, nil)
 	}

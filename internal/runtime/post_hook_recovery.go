@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+
 	"easycode/internal/domain"
 	"easycode/internal/session"
 	"easycode/internal/tool"
@@ -13,23 +14,13 @@ func (r *Runtime) reconcilePostHooks(ctx context.Context, turn domain.TurnID, ca
 		return false, nil
 	}
 	g := call.PostHooks
-	var admission tool.ExecutionAdmission
-	if call.StartedSequence > 0 {
-		var err error
-		admission, err = tool.NewExecutionAdmission(call.Invocation.InvocationID(), call.StartedSequence)
-		if err != nil {
-			return false, err
-		}
-	}
-	route, err := tool.SelectPostHookRoute(result, admission)
+	owner := r.toolTurn.toolCalls[call.Invocation.InvocationID()]
+	route, err := tool.SelectPostHookRoute(result, owner.admission)
 	if err != nil {
 		return false, err
 	}
-	state := &postHookCall{admission: admission, route: route, plan: g.Plan.Clone(), finished: append([]domain.HookFinished(nil), g.Finished...), history: g.Clone()}
-	if r.hooks.post == nil {
-		r.hooks.post = make(map[tool.InvocationID]*postHookCall)
-	}
-	r.hooks.post[call.Invocation.InvocationID()] = state
+	state := &postHookCall{route: route, plan: g.Plan.Clone(), finished: append([]domain.HookFinished(nil), g.Finished...), history: g.Clone()}
+	owner.post = state
 	if g.Terminal != nil {
 		terminal := g.Terminal.Clone()
 		state.terminal = &terminal

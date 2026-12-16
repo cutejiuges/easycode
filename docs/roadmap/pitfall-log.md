@@ -2,6 +2,13 @@
 
 > 本文按事件发生时记录事实，不作为当前功能清单。版本数字、工具数量、平台验收和当时未实现项需结合后续条目与[当前能力清单](capability-status.md)阅读；当前内部格式没有 canary/schema_version 等版本门禁。
 
+### [P5/P6][2026-12-13] 命令身份、重载与交接
+
+- 相对根 FD 打开清单和声明时，绝对路径的 `RejectWritableFrom` 不适用。改用 `RejectWritableRelative`，校验实际打开的目录和文件。单链接也可能由不同来源路径指向同一 FD 身份，文件代批资格还要排除项目和插件别名。
+- 重载只改变来源快照，不能把每个实例的信任和停用状态放进共享目录。空闲许可覆盖整个候选读取和发布过程。拒绝过期回包，撤销时清除还没交付的反馈，已提交历史保持不变。
+- `errors.Join(err, nil)` 会更换原始错误值。为关停追加 Hook 清理时，只有确实存在清理错误才合并，避免正常交接的 `context.Canceled` 被宿主误报为运行失败。
+- 校验用例见 `internal/extension/hook/config_test.go`、`internal/app/picker_owner_test.go`、`internal/app/chat_resume_e2e_test.go` 和 `internal/tui/hooks_test.go`。
+
 ### [P2/P5][2026-11-24] 分支发布与终端接管分别确认
 
 - 暂存成功和目录 Sync 只能证明持有对象的写入。分支发布还需要检查从已验证根到 UUID 日期目录和正式文件名的定位，并在持有同一目标 lease 时完成确认。
@@ -63,7 +70,7 @@
 - 现象：摘要独立覆盖输出上限、禁用工具并追加指导，但原 evidence 从普通 sampling 路径重编译，输入 hash 与请求属性可能描述错误的用途。
 - 根因：编译 body 和产生 receipt 分别取普通配置，手写缓存/WS 派生结构也容易漏掉新增字段。
 - 修复：两家各自持有原生用途计划，从同一执行计划导出 body/properties/输入 hash；摘要保留冻结推理策略，manual budget 与摘要上限冲突时在 started 前拒绝。logical input hash 包含指导但排除 Anthropic marker，与 committed source digest 分开。
-- 验证：两家 `reasoning_request_test.go` 固定请求/证据和 stale source、OpenAI `websocket_test.go` full/incremental/fallback、`internal/app/reasoning_auto_compaction_test.go` 工具后的真实摘要与预算拒绝。
+- 两家 Provider 的 `reasoning_request_test.go` 固定请求与来源证据，OpenAI 的 `websocket_test.go` 覆盖全量、增量与回退。工具往返和自动压缩恢复见 `internal/app/reasoning_e2e_test.go` 及 `internal/app/auto_compaction_test.go`。
 
 ### [P1/P2][2026-11-08] 空推理正文不能替代计量事实
 
@@ -845,7 +852,7 @@
 
 - 根因：流式文本、SDK 终态、writer admission 和 durable Sync 是不同边界，任一提前切窗都会使取消或恢复后请求分叉。
 - 处理：独立摘要 consumer 拒绝 refusal/incomplete/工具调用；候选先检查缩减与预算，completed Sync 后复用 prepared finalize。summary-native 包装进入窗口，生成 reasoning/raw usage 仅留作 provenance；完整 transcript 不切除。
-- 回归：双 Provider `compaction_stream_test.go`、`compaction_test.go`、`steering_test.go`；`internal/runtime/compaction_test.go`；`internal/app/compaction_fixture_test.go` 与 `compaction_headless_test.go`。
+- 双 Provider 的 `compaction_test.go` 与 `steering_test.go` 覆盖压缩和追加输入。持久化顺序及恢复等价性见 `internal/runtime/compaction_test.go` 和 `internal/app/compaction_e2e_test.go`。
 - 取消：120 秒期限使用可控注入验证；shutdown 超时仍等待唯一 cleanup owner。输出断管通过下一次写失败观测，不把 stdin EOF 当作操作取消。
 
 
@@ -856,7 +863,7 @@
 - 处理：由同一 turn worker 冻结 claim，丢弃候选后摘要，再重建同 InputID/正文；每目标 sample 一次额度。Replay 验证初始提交前或完整工具 outputs 后的 scope，成功 Sync 后切窗且取消不回滚。
 - 失败：摘要失败与普通任务失败分别投影；确定收口后旧窗口仍可请求才继续。相同来源抑制之外，连续失败必须跨 revision 累积，否则每轮新输入会绕过熔断。任务最终失败后 queued auto 必须返还，不能被启动成下一任务。
 - 缓存：checkpoint scope 决定自动接续包装，恢复校验同一包装；native 原生 item 顺序、opaque reasoning 与稳定目录不转换。
-- 回归：`internal/runtime/auto_compaction_test.go`、`internal/app/auto_compaction_test.go`、双 Provider `compaction_test.go`/`compaction_stream_test.go`、`internal/app/compaction_fixture_test.go`、`internal/session/compaction_process_test.go`。固定 fixture 在测试外更新，不能在测试中用当前 encoder 生成事实源。
+- 自动压缩回归见 `internal/runtime/pre_compact_hooks_test.go` 和 `internal/app/auto_compaction_test.go`。当前固定样本的校验和恢复见 `internal/session/current_fixture_test.go`、`internal/session/post_compact_replay_test.go`。固定 fixture 在测试外更新，不能在测试中用当前 encoder 生成事实源。
 
 
 ### [P2][2026-11-01] 唯一当前格式不需要版本门禁
@@ -953,7 +960,7 @@
 - 详情：工具 terminal 后仍可合法检查；完成或跳过要产生聚合投影。post_hook_committed 在快照安装后刷新 post_hooks source，sequence 进入页键并推进 generation，旧页不能覆盖新正文。
 - 主线：仅保存瞬态 HookActivity 会使 native outputs 提交后的查询重建或 resume 丢失检查状态。list 增加与 invocation/detail_sequence 绑定的 typed PostHook 聚合摘要，不含正文与原始统计；双 Provider actual transport、恢复查询及 TUI hydration 回归覆盖该窗口。toolClosed 还必须拒绝全部迟到 Pre 活动，而非仅拒绝 checking，避免旧 deny 覆盖 Post 终态。
 - 终端：answer 文本可早于最后 native commit 完成显示，PTY 验收不能假定最新列表的固定行号；应在已加载列表中识别稳定工具位置。
-- 回归：`internal/session/post_hook_fixture_test.go`、`post_hook_replay_test.go`，`internal/runtime/post_hooks_test.go`，两家 `post_output_test.go` 与 OpenAI `post_websocket_test.go`，`internal/app/post_hook_e2e_darwin_test.go`、`hook_resume_test.go`、`post_hook_query_test.go`，`internal/tui/post_hook_commit_test.go`；真实终端使用 `scripts/smoke-hooks.py --event PostToolUse`。详见[归档验收](../../openspec/changes/archive/2026-11-08-add-post-tool-use-command-hooks/verification.md)和[归档核对](../../openspec/changes/archive/2026-11-08-add-post-tool-use-command-hooks/archive.md)。
+- 当前回归见 `internal/session/hook_fixture_test.go`、`internal/runtime/post_hooks_test.go`、两家 Provider 的 `post_output_test.go`、`internal/app/post_hook_e2e_darwin_test.go` 和 `internal/app/hook_resume_test.go`。真实终端使用 `scripts/smoke-hooks.py --event PostToolUse`。详见[归档验收](../../openspec/changes/archive/2026-11-08-add-post-tool-use-command-hooks/verification.md)和[归档核对](../../openspec/changes/archive/2026-11-08-add-post-tool-use-command-hooks/archive.md)。
 
 
 ## PostToolUseFailure 的准入、选择与取消
@@ -962,7 +969,7 @@
 - 当前取消只能阻止启动，不能把已经保存的原 error 改选 none。所选分支缺失固定 unmatched，无运行统计、反馈和伪后缀；恢复沿用同一纯选择。
 - 两个备选分支的反馈提示槽不能相加，调用只预留一次 R；未选择分支需要 model 时，原 base 仍为 A−R。分支不复制 invocation/capability，terminal 保存 route，中性通知不保存固定 event。
 - Sync 失败后仅阻止新 turn 不够，缓存调用也需要 poisoned 门禁。新增故障注入覆盖计划、原结果、started/finished/terminal 前后 Sync 失败及缓存重入，原工具结果与副作用保持唯一。
-- 回归入口：domain/failure_hook_test.go 与 post_branch_test.go、tool/post_selection_test.go、runtime/failure_hooks_test.go 与 failure_recovery_test.go、session/post_hook_fixture_test.go、两家 failure_output_test.go 与 OpenAI post_websocket_test.go、app/failure_hook_e2e_darwin_test.go 与 hook_resume_test.go、tui/post_hook_commit_test.go。上述路径均位于 internal/。真实终端使用 scripts/smoke-hooks.py --event PostToolUseFailure，验收见[记录](../../openspec/changes/archive/2026-11-11-add-post-tool-use-failure-hooks/verification.md)。
+- 当前回归见 `internal/runtime/failure_hooks_test.go`、`internal/session/hook_fixture_test.go`、两家 Provider 的 `post_output_test.go` 和 `internal/app/failure_hook_e2e_darwin_test.go`。真实终端使用 `scripts/smoke-hooks.py --event PostToolUseFailure`。验收见[记录](../../openspec/changes/archive/2026-11-11-add-post-tool-use-failure-hooks/verification.md)。
 
 - 全量 race 暴露了已确认停止组的多余信号：输出超限先于退出观察时，owner 即使 probe 已返回 false 仍发送 TERM，Darwin 对已退出组的 EPERM 会伪造 cleanup uncertain。现在仅在组仍活跃或探测失败时启动 TERM/KILL；信号与自然退出并发时，由最终原组探测、唯一 Wait 和流收口确认结果，仍活跃/探测失败/Wait 或排空不确定继续失败关闭。`executor/process/owner_test.go` 通过先 I/O、后退出的通道屏障证明停止组绝不接收信号；原真实 18 KiB 输出断言保持，50 轮 race 重复通过。阻塞 I/O 的假进程显式按运行/交付退出转换状态，永久信号失败的假进程保留活跃组，原清理不确定断言保持。该路径未放宽真实清理不确定的优先级。
 
@@ -971,7 +978,7 @@
 
 - 2026-11-11 独立回归发现：合法命令中较多的少于号在 canonical JSON 中按六字节转义，完整审查消息超过原来的 16 KiB 假设；AgentLoop 错判控制事件，导致原回合取消，实际反馈预算检查尚未开始。
 - 修复：信任请求 decoder 预算由 8 KiB 原始命令的最坏六倍转义加有界元数据导出；原始限制、未知字段拒绝、默认拒绝及精确声明身份不放宽。三事件最大命令往返和实际端到端编码预算拒绝同时回归，不用截断命令或缩小用例掩盖失败。
-- 证据：internal/protocol/hooks_test.go、internal/app/failure_hook_e2e_darwin_test.go、internal/app/post_branch_regression_darwin_test.go；[本轮独立回归](../../openspec/changes/archive/2026-11-11-add-post-tool-use-failure-hooks/regression-2026-11-11.md)。
+- 当前的信任请求编码和真实失败反馈回归见 `internal/protocol/compaction_presentation_test.go` 和 `internal/app/failure_hook_e2e_darwin_test.go`。原始场景见[本轮独立回归](../../openspec/changes/archive/2026-11-11-add-post-tool-use-failure-hooks/regression-2026-11-11.md)。
 
 
 ### [测试][2026-11-11] 共用测试 helper 被平台标签隐藏
@@ -991,7 +998,7 @@
 - Go flag.Value.Set 返回错误会自动回显原值。收集器仅保留安全分类，Parse 后拒绝；String/帮助不显示已配置路径，应用入口也复核参数。
 - /plug 补全进入浏览器后取消，应恢复真实补全前草稿并沿用当前窗口尺寸；/skills 选择 plugins 等保留名必须填 $name。真实 PTY 还发现窄屏会截断返回/停止提示，现用紧凑提示并覆盖 28×10 和 8×2。
 - 来源 revision 不等于请求内容 fingerprint。只改插件版本或 sidecar interface 注解可以改变私有绑定，但相同 Content/有效 metadata 应保持 wire、footprint 和历史内容指纹；请求不能注入 digest 强制失效。
-- 回归：internal/extension/plugin/source_owner_test.go、internal/extension/skill/plugin_safety_test.go、internal/app/plugin_freeze_test.go、plugins_test.go、plugin_websocket_test.go、两家 plugin_restore_test.go、internal/context/plugin_skills_test.go、internal/tui/plugins_test.go 与 scripts/plugins-smoke.py。完整矩阵见[验收记录](../../openspec/changes/archive/2026-11-13-add-local-plugin-skills/verification.md)。
+- 当前回归见 `internal/extension/plugin/source_owner_test.go`、`internal/extension/skill/plugin_safety_test.go`、`internal/app/plugins_test.go`、`internal/app/picker_owner_test.go`、两家 Provider 的 `plugin_restore_test.go`、`internal/tui/hooks_test.go` 和 `scripts/plugins-smoke.py`。完整矩阵见[验收记录](../../openspec/changes/archive/2026-11-13-add-local-plugin-skills/verification.md)。
 
 ## [Hooks][2026-11-13] Stop 决定、交付和首次消费必须分开
 
@@ -999,18 +1006,18 @@
 - 处理：sample/usage/plan 先原子保存；最后 finished/continued 冻结最终字节，形成独立交付义务。prepared 候选先 discard，摘要只看旧窗口；随后以一个 owner 原子交付一/两个 native entry。用户候选超限可返还，已接受反馈不能抛弃。交付到首个目标请求之间禁止再压缩。
 - 取消与恢复：continued 接纳前取消保存真实结果和 cancelled 决定；接纳后取消仍本地交付。复合用户输入只能由带取消的 admission 接收，未接纳返还，已 Sync 不返还，不确定 poison。恢复先收口摘要，再纯编码冻结反馈并结束旧回合，重复崩溃不重跑脚本、不重新渲染或计费。
 - 集成回归：Stop finished 不能写入以 invocation 为键的工具 Hook 索引；复合 finalize 后宿主必须一次发布两个 native sequence；压缩来源 digest 必须纳入已交付反馈。精确 sample 投影保留空白/空答复并排除全部 opaque，不能从最后非空 transcript 猜测。
-- 证据：runtime/stop_fault_test.go、stop_compaction_test.go、stop_input_test.go；session/stop_fixture_test.go；两家 stop_hook_cache_test.go；app/stop_hook_compaction_test.go、stop_hook_resume_test.go；tui/stop_hook_history_test.go（上述 Go 路径均位于 internal/）。真实 PTY 使用 scripts/stop-hook-smoke.py，[验收记录](../../openspec/changes/archive/2026-11-13-add-stop-command-hooks/verification.md)保存平台与检查结果。
+- 当前回归见 `internal/runtime/stop_fault_test.go`、`internal/runtime/stop_hooks_test.go`、`internal/session/hook_fixture_test.go`、两家 Provider 的 `stop_hook_cache_test.go`、`internal/app/stop_hook_compaction_test.go`、`internal/app/stop_hook_resume_test.go` 和 `internal/tui/stop_hook_history_test.go`。真实终端使用 `scripts/stop-hook-smoke.py`。[验收记录](../../openspec/changes/archive/2026-11-13-add-stop-command-hooks/verification.md)保存平台与检查结果。
 
 
 ## PreToolUse 改写的表示、选择和准入不能混用
 
 2026-11-14，`add-pre-tool-use-input-rewrite`：
 
-- 原始 stdout 在 16 KiB 内不代表规范输入合格。Sonic EscapeHTML 探针的原始 Write 输出为 12,108 bytes，规范对象为 72,039 bytes。分别限制 raw、canonical、finished、stdin、模型说明和 UI 编码，不能用字符数或前一种表示的长度替代。精确边界与 fuzz 见 `internal/domain/hook_input_rewrite_test.go`、`internal/domain/hook_input_effect_test.go`、`internal/extension/hook/input_rewrite_test.go`。
-- 同能力不等于同来源语义。Edit 单项子串与 apply_patch 有界 LF 行 profile 必须从 O 的真实 wire 导出，保存、恢复和反向适配共享纯规则。候选 C 不是 E；后项拒绝不能把部分 C 的目标塞入结果 metadata。固定合法/损坏样本及 repair 前 bytes 不变见 `internal/session/hook_input_rewrite_test.go`。
+- 原始 stdout 在 16 KiB 内不代表规范输入合格。Sonic EscapeHTML 探针的原始 Write 输出为 12,108 bytes，规范对象为 72,039 bytes。分别限制 raw、canonical、finished、stdin、模型说明和 UI 编码，不能用字符数或前一种表示的长度替代。当前编码和输出回归见 `internal/domain/hook_encoding_test.go` 和 `internal/extension/hook/output_test.go`。
+- 同能力不等于同来源语义。Edit 单项子串与 apply_patch 有界 LF 行 profile 必须从 O 的真实 wire 导出，保存、恢复和反向适配共享纯规则。候选 C 不是 E；后项拒绝不能把部分 C 的目标塞入结果 metadata。固定样本损坏校验和崩溃恢复见 `internal/session/hook_fixture_test.go` 和 `internal/runtime/hook_input_rewrite_recovery_test.go`。
 - 完整 E 不能无条件前缀到每个结果。准入前的低预算、Post 信任拒绝或取消只需要有界短说明；实际 started Sync 才是共享准入证据，不能从 success/code、正文标签或 Post state 猜测。`internal/runtime/hook_input_rewrite_boundaries_test.go` 覆盖取消交界、单 ticket 和安装/Sync 故障。
 - 原生历史仍保存 O，结果和审批使用 E。两家 native 恢复需要同时验证完整原 ready 与输出证明，不能接受 E 冒充原 sample；用 `internal/provider/openai/hook_input_rewrite_test.go` 与 `internal/provider/anthropic/hook_input_rewrite_test.go` 固定 request/cache bytes。
-- 新的计划活动会先于信任请求。测试等待 runner 时必须先响应真实 trust，不能把第一条 checking 当作已经启动脚本；完成 gate 的真实 sequence 才能覆盖中间候选。`internal/app/pre_hook_history_test.go` 与 `internal/tui/hook_input_rewrite_test.go` 验证长原输入分页、旧页隔离、阅读锚点和窄屏停用批准。
+- 新的计划活动会先于信任请求。测试等待 runner 时必须先响应真实 trust，不能把第一条 checking 当作已经启动脚本；完成 gate 的真实 sequence 才能覆盖中间候选。改参和审批交互回归见 `internal/app/hook_input_rewrite_e2e_darwin_test.go` 和 `scripts/input-rewrite-smoke.py`。
 - 用同一 invocation ID 测试第二次会话内授权会命中合法幂等缓存。第二次业务调用必须使用新 ID 和同样候选内容，不得为了测试 grant 清空生产缓存或移除重复副作用保护。
 
 - domain 接纳的替换必须能按同一 canonical 参数往返到 tool。Exec 的根目录是显式空串，`.` 不是合法规范路径；在 parser/profile 层拒绝，避免把脚本输入错误误归类为 runner 不确定。反向适配后重新投影比较完整输入，不允许构造器静默默认化。

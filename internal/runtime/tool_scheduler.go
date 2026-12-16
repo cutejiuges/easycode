@@ -29,9 +29,8 @@ func (runtime *Runtime) scheduleToolCalls(ctx context.Context, turnID domain.Tur
 				err = fault.Wrap(fault.CodeUserCancelled, "turn was aborted", context.Canceled)
 			}
 			call := runtime.toolTurn.toolCalls[invocation.InvocationID()]
-			post := runtime.hooks.post[invocation.InvocationID()]
 			// 前序尚未持久收口时，保留可恢复的前缀及触发失败的原始错误。
-			if result.Validate() != nil || call == nil || !call.hasResult || (post != nil && post.terminal == nil) || runtime.journal.Poisoned() {
+			if result.Validate() != nil || call == nil || !call.hasResult || (call.post != nil && call.post.terminal == nil) || runtime.journal.Poisoned() {
 				return nil, err
 			}
 			for next := index + 1; next < len(invocations); next++ {

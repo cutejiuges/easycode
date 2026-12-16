@@ -80,13 +80,12 @@ func TestResumePermitSerializesPreparationAndDirectControls(t *testing.T) {
 		t.Fatal("reserved source started input preparation")
 	default:
 	}
-	if err := source.ResetHookTrust(ctx, declaration.Reference); err == nil {
+	target := protocol.HookControl{Action: protocol.HookReset, Expected: source.HookView().Version, Reference: declaration.Reference}
+	direct, err := protocol.NewManageHooksCommand("direct-reserved", target)
+	requireNoError(t, err)
+	if _, err := source.ManageHooks(ctx, direct); err == nil {
 		t.Fatal("direct hook reset bypassed the reservation")
 	}
-	target, err := protocol.NewHookTrustTarget(value.sessionID, value.threadID, declaration.Reference)
-	requireNoError(t, err)
-	direct, err := protocol.NewResetHookTrustCommand("direct-reserved", target)
-	requireNoError(t, err)
 	result, err := source.loop.Submit(ctx, direct)
 	requireNoError(t, err)
 	assertRejectedCode(t, result, protocol.ControlErrorSessionBusy)

@@ -203,6 +203,14 @@ func TestAgentLoopTargetedInterruptIsRaceSafe(t *testing.T) {
 	conversation.cancelObserved = cancelObserved
 	conversation.cancelRelease = cancelRelease
 	loop := newControlledAgentLoop(t, conversation, &fakeJournal{})
+	var interrupts int
+	installProbes(t, loop.runtime, func(ctx context.Context, id domain.HookRunIdentity, _ domain.HookInput, budget time.Duration) domain.HookExecution {
+		if ctx.Err() != nil || budget > time.Second {
+			t.Error("interrupt did not use independent deadline")
+		}
+		interrupts++
+		return probeSuccess(id)
+	}, probeDeclaration(t, domain.HookInterrupt, false))
 	runDone := startAgentLoop(t, loop)
 	submitLoopCommand(t, loop, "interrupt-input-1", "first")
 	firstCall := receiveInvocation(t, conversation.calls)
@@ -254,6 +262,9 @@ func TestAgentLoopTargetedInterruptIsRaceSafe(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := drainControlItems(loop.Outputs())
+	if interrupts != 1 {
+		t.Fatal("expected one accepted interrupt", interrupts)
+	}
 	if terminalCount(items, "interrupt-input-2") != 1 || conversation.maxActive.Load() != 1 {
 		t.Fatalf("terminal counts are invalid: %#v", items)
 	}

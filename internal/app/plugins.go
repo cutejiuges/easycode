@@ -6,7 +6,7 @@ import (
 )
 
 // pluginList 在 Skill 最终纳入后一次生成展示值，不重新发现来源。
-func pluginList(sources []extension.PluginSource, summaries []extension.PluginSummary) ([]domain.PluginListEntry, error) {
+func pluginList(sources []extension.PluginSource, summaries []extension.PluginSummary, counts map[string]int) ([]domain.PluginListEntry, error) {
 	byID := make(map[string]extension.PluginSummary, len(summaries))
 	for _, summary := range summaries {
 		byID[summary.ID] = summary
@@ -28,6 +28,9 @@ func pluginList(sources []extension.PluginSource, summaries []extension.PluginSu
 			summary := byID[source.ID]
 			entry.Status, entry.Available, entry.Omitted = summary.Status, summary.Available, summary.Omitted
 			entry.Diagnostics = append([]domain.PluginDiagnostic(nil), summary.Diagnostics...)
+			n, ok := counts[source.ID]
+			entry.HookBinding = ok
+			entry = entry.WithHookCount(n)
 		}
 		remaining := 256 - diagnostics
 		if len(entry.Diagnostics) > remaining {

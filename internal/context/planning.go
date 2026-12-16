@@ -598,6 +598,9 @@ func estimateSemanticHistory(history domain.SemanticHistoryView) (domain.TokenEs
 				}
 				text += "\n" + rendered
 			}
+			for _, attachment := range message.Prompt {
+				text += attachment.ModelText()
+			}
 			value, _ := estimate.String(text).Tokens()
 			tokens = estimate.SaturatingAdd(tokens, value)
 		}
@@ -629,6 +632,9 @@ func semanticContent(history domain.SemanticHistoryView) ([]semanticContentMessa
 					return nil, err
 				}
 				messages = append(messages, semanticContentMessage{Kind: semanticFileAttachment, Role: message.Role, Text: rendered})
+			}
+			for _, attachment := range message.Prompt {
+				messages = append(messages, semanticContentMessage{Kind: semanticPromptContext, Role: message.Role, Text: attachment.ModelText()})
 			}
 		}
 	}
@@ -730,5 +736,6 @@ type semanticContentKind string
 const (
 	semanticText            semanticContentKind = "text"
 	semanticSkillAttachment semanticContentKind = "skill_attachment"
+	semanticPromptContext   semanticContentKind = "prompt_context"
 	semanticFileAttachment  semanticContentKind = "file_attachment"
 )

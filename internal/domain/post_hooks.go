@@ -13,6 +13,39 @@ const (
 	HookDeliveryUnavailable HookFeedbackDelivery = "budget_unavailable"
 )
 
+// ModelFeedbackCount 计算同一计划中显式获准披露的同步声明数。
+func ModelFeedbackCount(refs []HookReference) int {
+	count := 0
+	for _, ref := range refs {
+		if ref.Feedback == HookFeedbackModel && !ref.Async {
+			count++
+		}
+	}
+	return count
+}
+
+const (
+	HookFeedbackNoticeBytes = 512
+	PreFeedbackStart        = "\n\n<pre_tool_use_feedback>\n"
+	PreFeedbackEnd          = "\n</pre_tool_use_feedback>"
+	PostFeedbackStart       = "\n\n<post_tool_use_feedback>\n"
+	PostFeedbackEnd         = "\n</post_tool_use_feedback>"
+)
+
+func PreFeedbackMinimum(models int) int {
+	if models <= 0 {
+		return 0
+	}
+	return models*HookFeedbackNoticeBytes + len(PreFeedbackStart+"[]"+PreFeedbackEnd)
+}
+func (v PostHookBranch) Minimum() int {
+	models := ModelFeedbackCount(v.Hooks)
+	if models == 0 {
+		return 0
+	}
+	return models*HookFeedbackNoticeBytes + len(PostFeedbackStart+"[]"+PostFeedbackEnd)
+}
+
 // PostHookBranch 只保存一个可能事件的声明及披露状态，不复制调用归属。
 type PostHookBranch struct {
 	Event    HookEvent            `json:"event"`
@@ -25,15 +58,9 @@ func NewPostHookBranch(event HookEvent, refs []HookReference, reservation int) (
 		return PostHookBranch{}, HookConfigInvalid
 	}
 	v := PostHookBranch{Event: event, Hooks: append([]HookReference(nil), refs...), Delivery: HookDeliveryNone}
-	models := 0
-	for _, ref := range refs {
-		if ref.Feedback == HookFeedbackModel {
-			models++
-		}
-	}
-	if models > 0 {
+	if floor := v.Minimum(); floor > 0 {
 		v.Delivery = HookDeliveryUnavailable
-		if reservation >= models*512+len("\n\n<post_tool_use_feedback>\n[]\n</post_tool_use_feedback>") {
+		if reservation >= floor {
 			v.Delivery = HookDeliveryAvailable
 		}
 	}
@@ -44,7 +71,7 @@ func (v PostHookBranch) Validate() error {
 	if !v.Event.Post() || len(v.Hooks) == 0 || len(v.Hooks) > MaxHookMatches {
 		return HookConfigInvalid
 	}
-	if err := validateHookReferences(v.Event, v.Hooks); err != nil {
+	if err := ValidateHookReferences(v.Event, v.Hooks); err != nil {
 		return err
 	}
 	model := false
@@ -72,6 +99,7 @@ func DecodePostHookBranch(b []byte) (PostHookBranch, error) {
 
 // PostHookPlan 在执行前冻结全部可能分支与唯一预算，不持有命令或授权凭据。
 type PostHookPlan struct {
+	PreSlots     int              `json:"pre_slots,omitempty"`
 	InvocationID string           `json:"invocation_id"`
 	Capability   HookCapability   `json:"capability"`
 	Branches     []PostHookBranch `json:"branches"`
@@ -80,8 +108,8 @@ type PostHookPlan struct {
 	Digest       string           `json:"digest"`
 }
 
-func NewPostHookPlan(invocation string, capability HookCapability, branches []PostHookBranch, allowance, reservation int) (PostHookPlan, error) {
-	v := PostHookPlan{InvocationID: invocation, Capability: capability, Branches: branches, Allowance: allowance, Reservation: reservation}.Clone()
+func NewPostHookPlan(invocation string, capability HookCapability, branches []PostHookBranch, allowance, reservation, preSlots int) (PostHookPlan, error) {
+	v := PostHookPlan{PreSlots: preSlots, InvocationID: invocation, Capability: capability, Branches: branches, Allowance: allowance, Reservation: reservation}.Clone()
 	b, err := codec.MarshalStable(v)
 	if err != nil {
 		return v, err
@@ -96,24 +124,27 @@ func (v PostHookPlan) Validate() error {
 	if !v.Capability.Valid() || len(v.Branches) < 1 || len(v.Branches) > 2 || v.Allowance < 1024 || v.Allowance > 256<<10 {
 		return HookConfigInvalid
 	}
-	model := false
-	revisions := make(map[HookSource]string)
+	if v.PreSlots < 0 || v.PreSlots > MaxHookMatches {
+		return HookConfigInvalid
+	}
+	model := v.PreSlots > 0
+	revisions := make(map[string]string)
 	seen := make(map[string]bool)
 	for i, branch := range v.Branches {
 		if branch.Validate() != nil || i > 0 && (v.Branches[i-1].Event != HookPostToolUse || branch.Event != HookPostToolUseFailure) {
 			return HookConfigInvalid
 		}
-		expected, err := NewPostHookBranch(branch.Event, branch.Hooks, v.Reservation)
+		expected, err := NewPostHookBranch(branch.Event, branch.Hooks, max(0, v.Reservation-PreFeedbackMinimum(v.PreSlots)))
 		if err != nil || branch.Delivery != expected.Delivery {
 			return HookConfigInvalid
 		}
 		for _, ref := range branch.Hooks {
-			key := string(ref.Source) + ":" + ref.ID
-			if seen[key] || revisions[ref.Source] != "" && revisions[ref.Source] != ref.Revision {
+			key := ref.SourceID() + ":" + ref.ID
+			if seen[key] || revisions[ref.SourceID()] != "" && revisions[ref.SourceID()] != ref.Revision {
 				return HookConfigInvalid
 			}
 			seen[key] = true
-			revisions[ref.Source] = ref.Revision
+			revisions[ref.SourceID()] = ref.Revision
 			model = model || ref.Feedback == HookFeedbackModel
 		}
 	}
@@ -152,6 +183,9 @@ func (v PostHookPlan) Branch(event HookEvent) (PostHookBranch, bool) {
 
 // ModelFeedback 表示任一可能分支需要前置预留。
 func (v PostHookPlan) ModelFeedback() bool {
+	if v.PreSlots > 0 {
+		return true
+	}
 	for _, b := range v.Branches {
 		for _, ref := range b.Hooks {
 			if ref.Feedback == HookFeedbackModel {
@@ -181,6 +215,7 @@ const (
 
 // PostHookBudget 保存调用最终额度证据，必须与原结果和反馈逐项交叉核验。
 type PostHookBudget struct {
+	PreActual      int `json:"pre_actual,omitempty"`
 	Allowance      int `json:"allowance"`
 	Reserved       int `json:"reserved"`
 	BaseAllowance  int `json:"base_allowance"`
@@ -189,12 +224,12 @@ type PostHookBudget struct {
 	Released       int `json:"released"`
 }
 
-func NewPostHookBudget(allowance, reserved, baseActual, feedbackActual int) (PostHookBudget, error) {
-	v := PostHookBudget{allowance, reserved, allowance - reserved, baseActual, feedbackActual, reserved - feedbackActual}
+func NewPostHookBudget(allowance, reserved, baseActual, preActual, feedbackActual int) (PostHookBudget, error) {
+	v := PostHookBudget{preActual, allowance, reserved, allowance - reserved, baseActual, feedbackActual, reserved - preActual - feedbackActual}
 	return v, v.Validate()
 }
 func (v PostHookBudget) Validate() error {
-	if v.Allowance < 1024 || v.Allowance > 256<<10 || v.Reserved < 0 || v.Reserved > 16<<10 || v.BaseAllowance != v.Allowance-v.Reserved || v.BaseAllowance < 1024 || v.BaseActual < 0 || v.BaseActual > v.BaseAllowance || v.FeedbackActual < 0 || v.FeedbackActual > v.Reserved || v.Released != v.Reserved-v.FeedbackActual {
+	if v.Allowance < 1024 || v.Allowance > 256<<10 || v.Reserved < 0 || v.Reserved > 16<<10 || v.BaseAllowance != v.Allowance-v.Reserved || v.BaseAllowance < 1024 || v.BaseActual < 0 || v.BaseActual > v.BaseAllowance || v.FeedbackActual < 0 || v.PreActual < 0 || v.PreActual > v.Reserved || v.FeedbackActual > v.Reserved-v.PreActual || v.Released != v.Reserved-v.FeedbackActual-v.PreActual {
 		return HookConfigInvalid
 	}
 	return nil

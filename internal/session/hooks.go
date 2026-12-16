@@ -34,8 +34,11 @@ func validHookDeniedResult(call ReplayedToolCall, result tool.InvocationResult) 
 		return false
 	}
 }
+func sharedHookExecution(id domain.HookRunIdentity) bool {
+	return !id.Async && (id.Event == domain.HookPreToolUse || id.Event.Post() || id.Event == domain.HookStop || id.Event == domain.HookUserPromptSubmit)
+}
 func NewHookExecutionStartedDraft(turn domain.TurnID, id domain.HookRunIdentity) (RecordDraft, error) {
-	if !turn.Valid() || id.Event == domain.HookPreCompact || id.Validate() != nil {
+	if !turn.Valid() || !sharedHookExecution(id) || id.Validate() != nil {
 		return RecordDraft{}, fmt.Errorf("invalid hook execution start")
 	}
 	if !hookTargetMatchesTurn(id.Target, turn) {
@@ -44,7 +47,7 @@ func NewHookExecutionStartedDraft(turn domain.TurnID, id domain.HookRunIdentity)
 	return encodeDraft(EventHookExecutionStarted, "", turn, id)
 }
 func NewHookExecutionFinishedDraft(turn domain.TurnID, r domain.HookFinished) (RecordDraft, error) {
-	if !turn.Valid() || r.Validate() != nil {
+	if !turn.Valid() || !sharedHookExecution(r.Result.Identity) || r.Validate() != nil {
 		return RecordDraft{}, fmt.Errorf("invalid hook execution result")
 	}
 	if !hookTargetMatchesTurn(r.Result.Identity.Target, turn) {
@@ -73,8 +76,8 @@ func DecodeHookExecutionStarted(record Record) (domain.HookRunIdentity, error) {
 	if err != nil {
 		return v, err
 	}
-	if v.Event == domain.HookPreCompact {
-		return v, fmt.Errorf("compaction hook requires a dedicated start record")
+	if !sharedHookExecution(v) {
+		return v, fmt.Errorf("hook requires a dedicated start record")
 	}
 	if !hookTargetMatchesTurn(v.Target, record.TurnID) {
 		return v, fmt.Errorf("hook start target mismatch")
@@ -94,7 +97,7 @@ func DecodeHookExecutionFinished(record Record) (domain.HookFinished, error) {
 	if err != nil {
 		return v, err
 	}
-	if !hookTargetMatchesTurn(v.Result.Identity.Target, record.TurnID) {
+	if !sharedHookExecution(v.Result.Identity) || !hookTargetMatchesTurn(v.Result.Identity.Target, record.TurnID) {
 		return v, fmt.Errorf("hook result target mismatch")
 	}
 	if v.Result.Identity.Event == domain.HookUserPromptSubmit {
@@ -110,7 +113,8 @@ func hookTargetMatchesTurn(target domain.HookTarget, turn domain.TurnID) bool {
 	if prompt, ok := target.UserPromptSubmit(); ok {
 		return prompt.TurnID == turn
 	}
-	return true
+	_, _, ok := target.ToolCall()
+	return ok
 }
 func DecodeToolHookGateDecided(record Record) (domain.HookGateDecision, error) {
 	if record.EventKind != EventToolHookGateDecided {
@@ -241,8 +245,11 @@ func (active *activeReplayTurn) acceptHookBatch(batch []Record) error {
 		if err != nil {
 			return err
 		}
-		if call.Hooks != nil || string(p.Capability) != string(call.Invocation.Capability()) {
+		if call.Hooks != nil || active.reviewing(p.InvocationID) || string(p.Capability) != string(call.Invocation.Capability()) {
 			return replayCorrupt("duplicate or mismatched hook plan")
+		}
+		if err := active.runs.tools[p.InvocationID].recordChecks(p.Hooks...); err != nil {
+			return err
 		}
 		call.Hooks = &ReplayedHookGate{Plan: p.Clone(), PlanSequence: first.Sequence}
 		call.preDetailSequence = first.Sequence

@@ -28,7 +28,7 @@ type HookTrustRequestedPayload struct {
 }
 
 func (p HookTrustRequestedPayload) Validate() error {
-	if !validUUIDv7Text(p.RequestID) || !domain.ValidHookDigest(p.PlanDigest) || p.Declaration.Validate() != nil || !p.Target.ValidFor(p.Declaration.Reference.Event) {
+	if p.Declaration.Reference.Async || p.Declaration.Reference.Event.Observer() || !validUUIDv7Text(p.RequestID) || !domain.ValidHookDigest(p.PlanDigest) || p.Declaration.Validate() != nil || !p.Target.ValidFor(p.Declaration.Reference.Event) {
 		return fmt.Errorf("invalid hook trust request")
 	}
 	if _, cap, ok := p.Target.ToolCall(); ok && !p.Declaration.Scope.Matches(cap) {
@@ -93,30 +93,68 @@ func (r HookTrustResponse) Validate() error {
 	return nil
 }
 
-// HookTrustTarget 只用于空闲时清除当前实例授权，不创建执行身份。
-type HookTrustTarget struct {
-	SessionID domain.SessionID     `json:"session_id"`
-	ThreadID  domain.ThreadID      `json:"thread_id"`
-	Reference domain.HookReference `json:"reference"`
+// HookAction 只允许空闲实例对单条声明操作，重载的目标为整个快照。
+type HookAction string
+
+const (
+	HookReviewTrust HookAction = "trust"
+	HookReviewDeny  HookAction = "deny"
+	HookReset       HookAction = "reset"
+	HookDisable     HookAction = "disable"
+	HookEnable      HookAction = "enable"
+	HookDelegate    HookAction = "delegate"
+	HookRevoke      HookAction = "revoke"
+	HookReload      HookAction = "reload"
+)
+
+// HookGeneration 区分同一线程多次激活和同一实例内不同的管理视图。
+type HookGeneration struct {
+	Activation string `json:"activation"`
+	Generation uint64 `json:"generation"`
 }
 
-func NewHookTrustTarget(session domain.SessionID, thread domain.ThreadID, ref domain.HookReference) (HookTrustTarget, error) {
-	v := HookTrustTarget{session, thread, ref}
-	return v, v.Validate()
+// HookView 是交互宿主读取的瞬态快照，不参与 Session。
+type HookView struct {
+	Version HookGeneration
+	Entries []domain.HookListEntry
+	Busy    bool
 }
-func (t HookTrustTarget) Validate() error {
-	if !t.SessionID.Valid() || !t.ThreadID.Valid() || t.Reference.Validate() != nil {
-		return fmt.Errorf("invalid hook trust target")
+
+// HookControl 在接纳与提交时均须与当前快照核对。
+type HookControl struct {
+	Expected  HookGeneration       `json:"expected"`
+	Action    HookAction           `json:"action"`
+	Reference domain.HookReference `json:"reference,omitempty"`
+}
+
+func (t HookControl) Validate() error {
+	if !domain.ValidHookDigest(t.Expected.Activation) || t.Expected.Generation == 0 {
+		return fmt.Errorf("invalid hook generation")
 	}
-	return nil
+	switch t.Action {
+	case HookReviewTrust, HookReviewDeny, HookReset, HookDisable, HookEnable, HookDelegate, HookRevoke:
+		return t.Reference.Validate()
+	case HookReload:
+		if t.Reference == (domain.HookReference{}) {
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid hook operation")
+}
+
+// HookReceipt 的来源仅为安全 ID，拒绝和取消不会带出命令或底层路径。
+type HookReceipt struct {
+	RequestID RequestID
+	Expected  HookGeneration
+	Sources   []string
 }
 
 func NewResolveHookTrustCommand(id RequestID, r HookTrustResponse) (Command, error) {
 	c := Command{kind: CommandResolveHookTrust, requestID: id, hookTrust: r}
 	return c, c.Validate()
 }
-func NewResetHookTrustCommand(id RequestID, t HookTrustTarget) (Command, error) {
-	c := Command{kind: CommandResetHookTrust, requestID: id, hookTarget: t}
+func NewManageHooksCommand(id RequestID, t HookControl) (Command, error) {
+	c := Command{kind: CommandManageHooks, requestID: id, hookControl: t}
 	return c, c.Validate()
 }
 func DecodeResolveHookTrustCommand(id RequestID, b []byte) (Command, error) {
@@ -126,15 +164,15 @@ func DecodeResolveHookTrustCommand(id RequestID, b []byte) (Command, error) {
 	}
 	return NewResolveHookTrustCommand(id, r)
 }
-func DecodeResetHookTrustCommand(id RequestID, b []byte) (Command, error) {
-	var t HookTrustTarget
+func DecodeManageHooksCommand(id RequestID, b []byte) (Command, error) {
+	var t HookControl
 	if len(b) > 16<<10 || codec.UnmarshalRecord(b, &t) != nil {
-		return Command{}, fmt.Errorf("invalid hook reset command")
+		return Command{}, fmt.Errorf("invalid hook management command")
 	}
-	return NewResetHookTrustCommand(id, t)
+	return NewManageHooksCommand(id, t)
 }
 func (c Command) HookTrustResponse() HookTrustResponse { return c.hookTrust }
-func (c Command) HookTrustTarget() HookTrustTarget     { return c.hookTarget }
+func (c Command) HookControl() HookControl             { return c.hookControl }
 
 func NewHookTrustRequested(p HookTrustRequestedPayload) (Event, error) {
 	if p.Validate() != nil {

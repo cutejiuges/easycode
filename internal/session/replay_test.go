@@ -255,3 +255,106 @@ func (fixture *replayFixture) appendInitialInputs(turnID domain.TurnID) {
 	}
 	fixture.appendBatch(draft, mustDraft(fixture.t, EventProviderNativeCommit, turnID, NativeCommitPayload{Provider: domain.ProviderOpenAI, Wire: "responses", Payload: json.RawMessage(`{"kind":"user_inputs"}`)}))
 }
+
+func TestPermissionReplayRequiresMatchingCompletedDelegation(t *testing.T) {
+	const activation = "018f1d8a-7b5c-7def-8abc-456789abcdef"
+	in, _ := tool.NewWriteInput("note", "new")
+	ready, _ := tool.NewWriteReadyCall("write-1", in)
+	inv, err := tool.NewInvocation("01890f3e-7bcd-7abc-8abc-0123456789ac", ready)
+	requireNoError(t, err)
+	matcher, _ := domain.ParseHookMatcher("Write")
+	declaration, _ := domain.NewHookDeclaration(domain.HookSourceUser, domain.HookPermissionRequest, domain.HookFeedbackNone, domain.HookDigest(nil), "review", matcher, "true", 5)
+	plan, _ := domain.NewHookPlan(string(inv.InvocationID()), domain.HookWrite, []domain.HookReference{declaration.Reference})
+	id, _ := domain.NewHookRunIdentity(plan, 0)
+	metadata, _ := NewApprovalMetadata(inv)
+	for _, phase := range []string{"approved", "candidate", "declaration", "missing-start", "unfinished", "trust-only", "missing-approval", "after-denial"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newReplayFixture(t)
+			f.appendMetadata()
+			start, _ := NewTurnStartedDraft(testTurnID, activation)
+			f.appendBatch(start)
+			f.appendInitialInputs(testTurnID)
+			f.appendBatch(mustDraft(t, EventProviderNativeCommit, testTurnID, validNativeCommit()), mustDraft(t, EventSampleUsage, testTurnID, testSampleUsage(t)), mustReadyDraftForReplay(t, inv, 0, 0))
+			target := HookApprovalTarget{RequestID: "01890f3e-7bcd-7abc-8abc-0123456789ae", Fingerprint: domain.HookDigest([]byte("candidate")), Delegated: phase != "trust-only"}
+			ref := declaration.Reference
+			if phase == "declaration" {
+				ref.ID = "other"
+			}
+			if phase != "missing-start" {
+				d, err := NewHookRunStartedDraft(testTurnID, HookRunStarted{ActivationID: activation, Identity: id, Reference: ref, Approval: &target})
+				requireNoError(t, err)
+				f.appendBatch(d)
+			}
+			if phase != "unfinished" {
+				result := domain.HookRunResult{Identity: id, Origin: "execution", ExitKnown: true, CleanupConfirmed: true, Status: domain.HookContinue, Code: domain.HookOK, Permission: domain.HookPermissionAllow}
+				if phase == "after-denial" {
+					result.Status, result.Code, result.Permission = domain.HookBlock, domain.HookDenied, ""
+				}
+				d, err := NewHookRunFinishedDraft(testTurnID, HookRunFinished{ActivationID: activation, Result: result})
+				requireNoError(t, err)
+				f.appendBatch(d)
+			}
+			if phase != "missing-approval" {
+				if phase == "candidate" {
+					target.Fingerprint = domain.HookDigest(nil)
+				}
+				proof, _ := NewApprovalHookEvidence(plan, 0, domain.HookOK)
+				p := ToolApprovalDecidedPayload{RequestID: tool.ApprovalRequestID(target.RequestID), InvocationID: inv.InvocationID(), Metadata: metadata, Fingerprint: tool.CandidateFingerprint(target.Fingerprint), Source: ApprovalSourceHook, Outcome: tool.ApprovalOutcomeAllowOnce, Hook: &proof}
+				d, err := NewToolApprovalDecidedDraft(testTurnID, p)
+				requireNoError(t, err)
+				f.appendBatch(d)
+			}
+			replay, err := NewReplayPlanner().Plan(f.loaded())
+			if phase != "approved" && phase != "missing-approval" {
+				if err == nil {
+					t.Fatal("accepted unverifiable delegation")
+				}
+				return
+			}
+			requireNoError(t, err)
+			call := replay.ToolRecovery.Calls()[0]
+			if call.State != ReplayedToolCallReady || (call.ApprovalSequence != 0) != (phase == "approved") {
+				t.Fatal("recovery elevated or lost approval")
+			}
+		})
+	}
+}
+
+func TestLateAsyncToolChecksUseOriginalTurnAndResult(t *testing.T) {
+	const activation = "018f1d8a-7b5c-7def-8abc-456789abcdee"
+	inv := replayExecInvocation(t)
+	f := newReplayFixture(t)
+	f.appendMetadata()
+	start, _ := NewTurnStartedDraft(testTurnID, activation)
+	f.appendBatch(start)
+	f.appendInitialInputs(testTurnID)
+	f.appendBatch(mustDraft(t, EventProviderNativeCommit, testTurnID, validNativeCommit()), mustDraft(t, EventSampleUsage, testTurnID, testSampleUsage(t)), mustReadyDraftForReplay(t, inv, 0, 0))
+	fp := tool.NewCandidateFingerprint([]byte("candidate"))
+	f.appendBatch(mustPatchApprovalDraft(t, inv, fp, tool.ApprovalOutcomeAllowOnce))
+	f.appendBatch(mustStartedDraftForReplay(t, inv))
+	f.appendBatch(replayExecResult(t, inv, tool.ResultSuccess, "ok"))
+	f.appendBatch(mustDraft(t, EventProviderNativeCommit, testTurnID, validToolOutputsCommit()))
+	f.appendBatch(mustDraft(t, EventTurnFailed, testTurnID, TurnFailedPayload{Code: "user_cancelled"}))
+	target, _ := domain.NewToolHookTarget(string(inv.InvocationID()), domain.HookExec)
+	for index, event := range []domain.HookEvent{domain.HookPreToolUse, domain.HookPermissionRequest, domain.HookPostToolUse, domain.HookPostToolUseFailure} {
+		ref, _ := domain.NewHookReference(domain.HookSourceProject, event, domain.HookFeedbackNone, domain.HookDigest(nil), "observe-"+string(rune('a'+index)), domain.HookDigest(nil), 5)
+		ref.Async = true
+		id, err := domain.NewIndependentHookIdentity(target, ref, activation, 0)
+		requireNoError(t, err)
+		s := HookRunStarted{ActivationID: activation, Identity: id, Reference: ref}
+		if event == domain.HookPermissionRequest {
+			s.Approval = &HookApprovalTarget{RequestID: "018f1d8a-7b5c-7def-8abc-456789abcdef", Fingerprint: string(fp)}
+		}
+		d, err := NewHookRunStartedDraft(testTurnID, s)
+		requireNoError(t, err)
+		f.appendBatch(d)
+		p, err := NewReplayPlanner().Plan(f.loaded())
+		if event == domain.HookPostToolUseFailure {
+			if err == nil {
+				t.Fatal("accepted failure observer for successful Exec")
+			}
+		} else if err != nil || !p.HasOpenHookRuns() {
+			t.Fatal("lost eligible late tool observer", event, err)
+		}
+	}
+}

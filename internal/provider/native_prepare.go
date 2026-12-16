@@ -15,6 +15,7 @@ type NativeInputPreparation[E nativeClone[E]] struct {
 	UserEntry    func(domain.InputAssociation, []domain.UserInput) (E, error)
 	Feedback     func(domain.StopFeedback) (E, error)
 	SessionStart func(domain.SessionStartContext) (E, error)
+	Async        func(domain.AsyncHookContext) E
 	Encode       func(E) (NativeCommitEnvelope, error)
 	Validate     func([]E) error
 	Footprint    func([]E, uint64) (domain.NativeHistoryFootprint, error)
@@ -49,9 +50,8 @@ func (p NativeInputPreparation[E]) PrepareInputs(association domain.InputAssocia
 			return nil, err
 		}
 		window := p.History.Snapshot()
-		window.Entries = append(window.Entries, entry.CloneNativeEntry())
-		window.Revision++
-		if err := p.Validate(window.Entries); err != nil {
+		entries := []E{entry}
+		if err := p.appendCandidate(&window, entries); err != nil {
 			return nil, err
 		}
 		envelope, err := p.Encode(entry)
@@ -62,10 +62,19 @@ func (p NativeInputPreparation[E]) PrepareInputs(association domain.InputAssocia
 		if err != nil {
 			return nil, err
 		}
-		return NewPreparedUserInputs(association, envelope, func() {
-			p.History.Append(entry)
-			p.Operations.ResolvePrepared()
-		}, p.Operations.ResolvePrepared, preview)
+		// 直接返回此次真实编码的附件凭据，调用方无需自行重建。
+		if receipts := inputPromptReceipts(inputs); len(receipts) > 0 {
+			association, err = association.WithPromptReceipts(receipts)
+			if err != nil {
+				return nil, err
+			}
+		}
+		prepared, err := NewPreparedUserInputs(association, envelope, func() { p.publish(entries) }, p.Operations.ResolvePrepared, preview)
+		if err != nil {
+			return nil, err
+		}
+		prepared.asyncExtension = p.extend(entries, false, prepared.commit.resolution, p.publish)
+		return prepared, nil
 	})
 }
 
@@ -95,28 +104,34 @@ func (p NativeInputPreparation[E]) PrepareStop(input domain.StopContinuationInpu
 			}
 			entries = append(entries, user)
 		}
-		if window.Revision > math.MaxUint64-uint64(len(entries)) {
-			return nil, fmt.Errorf("native history revision overflow")
-		}
-		window.Entries = append(window.Entries, entries...)
-		window.Revision += uint64(len(entries))
-		if err := p.Validate(window.Entries); err != nil {
+		if err := p.appendCandidate(&window, entries); err != nil {
 			return nil, err
 		}
 		preview, err := p.preview(window)
 		if err != nil {
 			return nil, err
 		}
-		finalize := func() {
-			p.History.AppendBatch(entries)
-			p.Operations.ResolvePrepared()
-		}
+		finalize := func() { p.publish(entries) }
 		discard := p.Operations.ResolvePrepared
 		if input.Kind() == domain.StopWithSteering {
 			return NewPreparedSteeredStopContinuation(input, feedbackEnvelope, userEnvelope, finalize, discard, preview)
 		}
 		return NewPreparedStopContinuation(input, feedbackEnvelope, finalize, discard, preview)
 	})
+}
+
+func (p NativeInputPreparation[E]) appendCandidate(window *NativeWindow[E], entries []E) error {
+	if window.Revision > math.MaxUint64-uint64(len(entries)) {
+		return fmt.Errorf("native history revision overflow")
+	}
+	window.Entries = append(window.Entries, entries...)
+	window.Revision += uint64(len(entries))
+	return p.Validate(window.Entries)
+}
+
+func (p NativeInputPreparation[E]) publish(entries []E) {
+	p.History.AppendBatch(entries)
+	p.Operations.ResolvePrepared()
 }
 
 func (p NativeInputPreparation[E]) preview(window NativeWindow[E]) (InputPreview, error) {

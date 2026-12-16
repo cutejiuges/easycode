@@ -47,7 +47,7 @@ func (m Model) pluginDetailRows() int {
 		return 0
 	}
 	entry := m.plugins.entries[m.plugins.selected]
-	rows := len(m.selectedPluginSkills()) + len(entry.Diagnostics)
+	rows := len(m.selectedPluginSkills()) + len(entry.Diagnostics) + len(m.pluginHookRows(entry.ID))
 	if entry.Omitted > 0 {
 		rows++
 	}
@@ -87,6 +87,15 @@ func (m Model) handlePluginsKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.plugins.detail {
 			m.plugins.skill = min(max(0, m.pluginDetailRows()-1), m.plugins.skill+max(1, m.heightOrDefault()-2))
 		}
+	case tea.KeyRunes:
+		if m.plugins.detail && len(m.plugins.entries) > 0 && string(key.Runes) == "h" {
+			e := m.plugins.entries[m.plugins.selected]
+			if e.Hooks > 0 {
+				m.hooks.plugin = e.ID
+				m.plugins.open = false
+				return m.openHooks()
+			}
+		}
 	case tea.KeyEnter:
 		if len(m.plugins.entries) == 0 {
 			return m, nil
@@ -112,16 +121,26 @@ func (m Model) handlePluginsKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) renderPlugins() string {
 	title := "Plugins · Skills only"
+	for _, entry := range m.plugins.entries {
+		if entry.HookBinding {
+			title = "Plugins · Local contributions"
+			break
+		}
+	}
 	controls := "Enter: details · Esc: back · Ctrl+C: stop"
 	var lines []string
 	selectedRow := 0
 	if len(m.plugins.entries) == 0 {
-		lines = []string{"No local plugins configured.", "Restart with --plugin-dir PATH to load a skills-only package."}
+		lines = []string{"No local plugins configured.", "Restart with --plugin-dir PATH to load a local package."}
 	} else if m.plugins.detail {
 		entry := m.plugins.entries[m.plugins.selected]
 		title = "Plugin details · Skills only"
 		controls = "Enter: use in composer · Esc: back · Ctrl+C: stop"
 		lines = []string{pluginLabel(entry), entry.Description}
+		if entry.HookBinding {
+			title = "Plugin details · " + entry.ID
+			controls = "Enter: use skill · h: view /hooks · Esc: back"
+		}
 		for i, skill := range m.selectedPluginSkills() {
 			marker := "  "
 			if i == m.plugins.skill {
@@ -143,14 +162,24 @@ func (m Model) renderPlugins() string {
 				lines = append(lines, "  "+skill.Code)
 			}
 		}
+		base := len(m.selectedPluginSkills())
+		for i, text := range m.pluginHookRows(entry.ID) {
+			marker := "  "
+			if m.plugins.skill == base+i {
+				marker = "> "
+				selectedRow = len(lines)
+			}
+			lines = append(lines, marker+text)
+		}
+		base += len(m.pluginHookRows(entry.ID))
 		for i, diagnostic := range entry.Diagnostics {
-			if m.plugins.skill == len(m.selectedPluginSkills())+i {
+			if m.plugins.skill == base+i {
 				selectedRow = len(lines)
 			}
 			lines = append(lines, diagnostic.Skill+" "+diagnostic.Code)
 		}
 		if entry.Omitted > 0 {
-			if m.plugins.skill == len(m.selectedPluginSkills())+len(entry.Diagnostics) {
+			if m.plugins.skill == base+len(entry.Diagnostics) {
 				selectedRow = len(lines)
 			}
 			lines = append(lines, fmt.Sprintf("%d more diagnostics omitted", entry.Omitted))
@@ -193,5 +222,41 @@ func pluginLabel(entry domain.PluginListEntry) string {
 	if entry.Version != "" {
 		name += " " + entry.Version
 	}
-	return fmt.Sprintf("%s · %s [%s] · %d skills", name, entry.Format, entry.Status, entry.Available)
+	if entry.HookBinding {
+		return fmt.Sprintf("%s · %s [%s] · %d skills · %d hooks", name, entry.Format, entry.Status, entry.Available, entry.Hooks)
+	}
+	return fmt.Sprintf("%s · %s [%s] · %d skills · Skills only", name, entry.Format, entry.Status, entry.Available)
+}
+
+func (m *Model) updatePluginHooks() {
+	counts := make(map[string]int)
+	for _, e := range m.hooks.entries {
+		if id := e.Declaration.Reference.PluginID; id != "" {
+			counts[id]++
+		}
+	}
+	for i, p := range m.plugins.entries {
+		if p.HookBinding && counts[p.ID] != p.Hooks {
+			m.plugins.entries[i] = p.WithHookCount(counts[p.ID])
+		}
+	}
+}
+
+func (m Model) pluginHookRows(id string) []string {
+	if id == "" {
+		return nil
+	}
+	counts := make(map[domain.HookEvent]int)
+	for _, e := range m.hooks.entries {
+		if ref := e.Declaration.Reference; ref.PluginID == id {
+			counts[ref.Event]++
+		}
+	}
+	var rows []string
+	for _, event := range domain.HookEvents() {
+		if n := counts[event]; n > 0 {
+			rows = append(rows, fmt.Sprintf("%s · %d declared · %s · h: /hooks", event, n, id))
+		}
+	}
+	return rows
 }

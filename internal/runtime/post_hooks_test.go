@@ -2,14 +2,15 @@ package runtime
 
 import (
 	"context"
-	"easycode/internal/domain"
-	"easycode/internal/protocol"
-	"easycode/internal/session"
-	"easycode/internal/tool"
 	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"easycode/internal/domain"
+	"easycode/internal/protocol"
+	"easycode/internal/session"
+	"easycode/internal/tool"
 )
 
 type postTestRunner struct {
@@ -122,5 +123,53 @@ func TestPostCachedFactsRejectChangedInputAndForgedResult(t *testing.T) {
 	r.toolTurn.toolCalls[inv.InvocationID()].result = result
 	if runner.calls != 1 || executor.calls != 1 || len(j.snapshot()) != before {
 		t.Fatal("cache mismatch produced new side effects/facts")
+	}
+}
+
+func TestPreAndPostShareOneReservationAcrossActualRoute(t *testing.T) {
+	for _, event := range []domain.HookEvent{domain.HookPostToolUse, domain.HookPostToolUseFailure} {
+		t.Run(string(event), func(t *testing.T) {
+			r, inv, runner, _, _ := postRuntimeFixture(t, &fakeJournal{})
+			var checks []domain.HookDeclaration
+			for _, e := range []domain.HookEvent{domain.HookPreToolUse, event} {
+				d, err := domain.NewHookDeclaration(domain.HookSourceUser, e, domain.HookFeedbackModel, domain.HookDigest(nil), map[bool]string{true: "before", false: "after"}[e == domain.HookPreToolUse], 7, "true", 5)
+				requireNoError(t, err)
+				checks = append(checks, d)
+			}
+			installRuntimeTestHooks(t, r, runner, "/workspace", checks)
+			// 剩余额度仅够 Pre 安全提示。成功分支还需 Post，失败分支不匹配则只结清 Pre。
+			budget := tool.NewResultBudget()
+			requireNoError(t, budget.BeginSample(3))
+			for _, actual := range []int{tool.MaxModelPreviewBytes, tool.MaxModelPreviewBytes - tool.SafetyResultBytes - domain.PreFeedbackMinimum(1)} {
+				allowance, _ := budget.Allowance(inv.Capability())
+				meta, err := tool.NewResultBudgetMetadata(allowance, actual, tool.BudgetPreserved)
+				requireNoError(t, err)
+				requireNoError(t, budget.Commit(inv.Capability(), meta))
+			}
+			r.toolTurn.resultBudget = budget
+			before := budget.TurnUsed()
+			runner.run = func(_ context.Context, id domain.HookRunIdentity, _ domain.HookDeclaration, in domain.HookInput, _ time.Duration) domain.HookExecution {
+				b, _ := in.Bytes()
+				if id.Event.Post() && strings.Contains(string(b), "pre-check") {
+					t.Fatal("post saw unrelated pre disclosure")
+				}
+				candidate, _ := domain.NewHookFeedbackCandidate(strings.Repeat("pre-check", 300))
+				return domain.HookExecution{Result: domain.HookRunResult{Identity: id, Status: domain.HookContinue, Code: domain.HookOK, Origin: "execution", ExitKnown: true, CleanupConfirmed: true}, Feedback: candidate}
+			}
+			result, _, err := r.executeApproved(context.Background(), postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalAllowOnce), runtimeTurnID, inv)
+			requireNoError(t, err)
+			section := result.PreFeedback()
+			state := r.toolTurn.toolCalls[inv.InvocationID()].post
+			if section == nil || state.terminal == nil || state.terminal.Budget.PreActual != section.Bytes || budget.TurnUsed()-before != result.Budget().ActualBytes()+section.Bytes || budget.BeginSample(1) != nil {
+				t.Fatal("inconsistent shared budget")
+			}
+			if event == domain.HookPostToolUse {
+				if section.Delivery != domain.HookDeliveryUnavailable || section.Bytes != 0 || runner.calls != 2 {
+					t.Fatal("exposed feedback below combined minimum")
+				}
+			} else if len(section.Items) != 1 || !section.Items[0].Matches || section.Items[0].Code != domain.HookFeedbackBudgetExceeded || section.Items[0].Content != "" || state.terminal.Code != domain.HookEventUnmatched || runner.calls != 1 {
+				t.Fatal("unmatched post consumed or truncated pre disclosure")
+			}
+		})
 	}
 }

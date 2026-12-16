@@ -10,7 +10,7 @@
 
 Python/Shell 测试、smoke、runner、度量及支持共用 **4,933 行**预算，按本轮实际脚本总量锁定（含提交阶段 Git hook 环境隔离修复的 3 行）；检查只读，增长须在对应 OpenSpec 中说明独立风险和净成本，不自动刷新预算。临时本地验收证据保留在忽略目录，不转移常驻断言规避预算。
 
-当前 P=88,048、T=58,485，约 1.5055:1；上限 `floor(2P/3)=58,698`，余量 213 行。P 不变再增加 214 行测试会失败；删除业务代码也会降低 T 上限。这是全仓约束，不要求每个包或每个 PR 单独满足比例。
+2026-11-25 归档时 P=88,048、T=58,485，约 1.5055:1；上限 `floor(2P/3)=58,698`，余量 213 行。P 不变再增加 214 行测试会失败；删除业务代码也会降低 T 上限。这是全仓约束，不要求每个包或每个 PR 单独满足比例。
 
 本轮相对合入的 main 净减 4,848 行 Go 测试，全部 helper 已计入 T。第二轮净减 2,453：app 844、Provider 214、核心 1,087、TUI 308。共享成功装配与相同错误检查，保留生命周期和故障断言；TUI 将重复的 composer 终端链路并入 `completion_terminal_test.go`，接受删除普通展开、label 重排、展示分组与冗余高度/overlay 排列，保留关键固定快照、hydration、过期结果、scope、frozen、审批/取消/关闭。
 
@@ -51,3 +51,16 @@ OpenSpec 归档只保留 Markdown 方案/规格/决策/简短验收及 .openspec
 2026-11-18 Task 与 main 合并补充：保持上述测试原则和 runner；任务能力删去重复 getter/值矩阵及重复 CLI 模式，固定 Session 输入保留 4 份、TUI snapshot 保留 4 份，新增冻结文件与 Task 共同恢复的 canonical 请求回归。当前 356 个 Go 测试文件、47,217 行；最终 `make verify` 执行 514 个普通入口与 57 个关键 race 入口，81.080 秒退出 0（普通含静态检查 41.492 秒、race 39.448 秒）。Task 仅将两项提交/只读查询并发与一项 headless cleanup 加入正向 race 清单；平台选择数为 Darwin 57、Linux 56、Windows 48，只有 Darwin 原生运行通过。全量 OpenSpec strict 68 项通过；Task/文件/effort/补全共 18 个真实 PTY 场景通过，Linux amd64 全仓静态检查与测试编译通过，手动全量 race 未运行。原始输出仅在忽略的 `.test-results/task-progress-main-merge/`，简短任务结论见 `openspec/changes/archive/2026-11-18-add-task-progress/verification.md`。
 
 2026-11-18 任务归档回归：同一源码再次通过统一质量门（514 普通 / 57 关键 race，76.043 秒），并执行全部 13 个 E2E 脚本共 66 场景、插件另 16 次离线恢复。归档核对 64 项任务与 13 份 delta，主规格无需再次改写；输出仅保存在 `.test-results/task-progress-archive/`。详见 `openspec/changes/archive/2026-11-18-add-task-progress/verification.md`。
+
+## 命令 Hook 关键回归
+
+聚焦来源、信任、交接和交付边界时，可单独执行以下用例。完整质量门仍使用 `make verify` 和原生 macOS 的 `make smoke`。
+
+```sh
+go test ./internal/extension/hook -run 'Test(PluginCaptureKeepsBindingsAndSourceEligibility|ConfigNormalizesModeAndEnd)'
+go test ./internal/runtime -run 'Test(HookReviewSeparatesDelegationFromTrust|AsyncContinuation|AsyncBudgetRejects)'
+go test ./internal/tui -run 'Test(NarrowReviewAndLateRun|PluginHookSummary|NotificationTracksActivity)'
+go test ./internal/app -run 'Test(HookReloadKeepsFrozenPlugins|InChatResumePreservesCanonicalProviderContinuation)'
+```
+
+来源回归覆盖真实 FD 归属与别名、沙箱资格、非法声明隔离和重载失败保留旧快照。终端回归检查窄屏审查、异步回包定位和真实交互对提醒的抑制。双 Provider 的聊天内恢复比较规范请求和缓存指纹，验证仅存在未命中的插件声明不会改变请求。后台续轮用例覆盖 writer 准入取消、Stop 预算和过期反馈，相关实现见 `internal/runtime/async_delivery.go` 与 `internal/runtime/hook_background.go`。`scripts/smoke-hooks.py`、`scripts/stop-hook-smoke.py` 和 `scripts/plugins-smoke.py` 是现有 PTY 场景，纯单测不代表实际终端验收。

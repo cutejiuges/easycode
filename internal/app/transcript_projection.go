@@ -74,6 +74,8 @@ func (q *transcriptQueries) joinTranscript(view domain.TranscriptView, start uin
 				return transcriptAppend{}, errors.New("duplicate transcript input")
 			}
 			suffix.inputs[item.InputID] = struct{}{}
+		case domain.TranscriptAsyncHookContext:
+			suffix.samples[item.TurnID] = item.Async.Delivery.SampleIndex
 		case domain.TranscriptHook:
 			sample, _ := item.HookSource.Identity.Target.AssistantSample()
 			suffix.samples[item.TurnID] = sample.SampleIndex + 1
@@ -171,8 +173,8 @@ func (q *transcriptQueries) StopFeedbackCommitted(sequences []uint64) error {
 	return q.nativeBatchCommitted(sequences, nil)
 }
 
-// SessionStartCommitted 将已原子提交的上下文和适用的真实输入位置一次发布。
-func (q *transcriptQueries) SessionStartCommitted(sequences []uint64) error {
+// NativeBatchCommitted 将已原子提交的上下文和适用的真实输入位置一次发布。
+func (q *transcriptQueries) NativeBatchCommitted(sequences []uint64) error {
 	return q.nativeBatchCommitted(sequences, nil)
 }
 
@@ -251,7 +253,7 @@ func (q *transcriptQueries) prepareTranscriptTools(facts []session.ToolHistoryEn
 func mainTranscriptIndices(nodes []transcriptNode, start int) []int {
 	result := make([]int, 0, len(nodes))
 	for index, node := range nodes {
-		if node.item.Kind != domain.TranscriptReasoning && node.item.Kind != domain.TranscriptSessionStartContext {
+		if node.item.Kind != domain.TranscriptReasoning && node.item.Kind != domain.TranscriptSessionStartContext && node.item.Kind != domain.TranscriptPromptContext && node.item.Kind != domain.TranscriptAsyncHookContext {
 			result = append(result, start+index)
 		}
 	}
