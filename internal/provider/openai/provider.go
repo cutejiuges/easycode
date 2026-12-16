@@ -161,7 +161,7 @@ func (conversation *Conversation) samplingHistory() (nativeWindowSnapshot, bool)
 		return nativeWindowSnapshot{}, false
 	}
 	last, ok := provider.LastNativeConversationEntry(window.Entries)
-	return window, ok && (last.Kind == nativeHistoryUserInputs || last.Kind == nativeHistoryToolOutputs || last.Kind == nativeHistoryHookFeedback)
+	return window, ok && (last.Kind == nativeHistoryUserInputs || last.Kind == nativeHistoryToolOutputs || last.Kind == nativeHistoryHookFeedback || last.Kind == nativeHistoryAsyncContext)
 }
 
 func (conversation *Conversation) openSamplingPlan(window nativeWindowSnapshot, input provider.TurnInput, catalog tool.CatalogSnapshot) (func(context.Context) (provider.SampleStream, error), error) {
@@ -235,19 +235,17 @@ func (conversation *Conversation) sampleStream(turn domain.TurnID, catalog tool.
 			if err != nil {
 				return nil, err
 			}
-			prepared, err := provider.NewPreparedSample(envelope, usage, receipt, presentation, func() {
+			prepared, err := conversation.inputPreparation().PrepareSample(entry, envelope, usage, receipt, presentation, func() {
 				conversation.baseline = baseline
 				if selection.transport == domain.TransportWebSocket && conversation.socket != nil && !conversation.socket.Closed() {
 					conversation.wsResponseID = reducer.responseIdentity()
 				}
 				conversation.nextReason = domain.ResetNone
 				conversation.planReviewTurn.Store(nil)
-				conversation.history.Append(entry)
 				if reducer.planReviewCompleted {
 					reviewTurn := entry.TurnID
 					conversation.planReviewTurn.Store(&reviewTurn)
 				}
-				conversation.operations.ResolvePrepared()
 			}, func() {
 				conversation.closeWebsocket()
 				conversation.operations.ResolvePrepared()

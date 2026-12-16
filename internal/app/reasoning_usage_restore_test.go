@@ -65,6 +65,9 @@ func TestThinkingUsageFixedCurrentRestoreAndRejectBeforeRepair(t *testing.T) {
 			if err := assembled.writer.Close(context.Background()); err != nil {
 				t.Fatal(err)
 			}
+			if u := assembled.threadUsage; u.Samples.Count() != 1 || u.Compactions.Count() != 1 || u.FailedCompactions.Count() != 0 || u.UnavailableCompactions != 0 {
+				t.Fatal("durable checkpoint tail did not recover sample and compaction usage")
+			}
 			after, _ := os.ReadFile(path)
 			if !bytes.Equal(fixture, after) {
 				t.Fatal("restore rewrote fixed current bytes")

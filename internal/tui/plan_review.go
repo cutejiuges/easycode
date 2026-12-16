@@ -41,13 +41,13 @@ func (model Model) planReviewReady() bool {
 	_, supported := model.session.(planReviewSession)
 	return supported && model.outputs != nil && model.planReview.offer.Ref.Sample.TurnID.Valid() &&
 		model.workMode.mode == domain.WorkModePlan && model.chatComposerEditable() &&
-		!model.activeTurnID.Valid() && !model.activeCompactionID.Valid() && model.pendingContext == "" &&
+		!model.hasActiveOperation() && model.pendingContext == "" &&
 		!model.planReview.waiting() && len(model.inputs) == 0
 }
 
 func (model Model) projectPlanReviewOffer(offer protocol.PlanReviewOffer) Model {
-	if model.workMode.mode != domain.WorkModePlan || offer.Ref.SessionID != model.tasks.sessionID ||
-		offer.Ref.ThreadID != model.tasks.threadID || offer.Ref.Sample.TurnID != model.planReview.terminal ||
+	if model.workMode.mode != domain.WorkModePlan || offer.Ref.SessionID != model.scope.sessionID ||
+		offer.Ref.ThreadID != model.scope.threadID || offer.Ref.Sample.TurnID != model.planReview.terminal ||
 		offer.Ref.Sample.TurnID == model.planReview.offer.Ref.Sample.TurnID || model.planReview.waiting() {
 		return model
 	}

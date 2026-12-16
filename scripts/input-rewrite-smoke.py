@@ -43,7 +43,7 @@ def smoke(binary, family, repo, output_dir):
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             text_view = plain()
-            if text in text_view[cursor:]:
+            if text in text_view[cursor:] and (text != "Hook details" or "r: reset trust" in text_view[cursor:]):
                 cursor = text_view.index(text, cursor) + len(text)
                 stages.append(label)
                 return

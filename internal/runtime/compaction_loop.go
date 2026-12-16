@@ -23,6 +23,7 @@ type activeLoopCompaction struct {
 }
 
 func (state *agentLoopRunState) refreshContextSnapshot() {
+	state.threadUsage = state.loop.runtime.threadUsage
 	state.contextSnapshot, state.contextSnapshotErr = state.loop.runtime.contextSnapshotFor(state.selectedProfile)
 	if state.cacheSnapshot.Scope == "" {
 		plan, err := state.loop.runtime.contextPlanFor(state.selectedProfile)
@@ -69,11 +70,8 @@ func (state *agentLoopRunState) publishContextQuery(request loopCommandRequest, 
 		state.reject(request, protocol.ControlErrorInvalidCommand, true)
 		return
 	}
-	result, _ := protocol.NewAcceptedCommandResult(request.command, protocol.CommandDispositionQueried)
-	state.emitResult(request, result)
-	item, _ := protocol.NewCorrelatedContextItem(request.command.RequestID(), event)
-	state.loop.outputs <- item
-	state.completeRequest(request.command.RequestID())
+	item, err := protocol.NewCorrelatedContextItem(request.command.RequestID(), event)
+	state.finishQuery(request, item, err)
 }
 
 func (state *agentLoopRunState) compactContext(request loopCommandRequest) {
@@ -102,6 +100,8 @@ func (state *agentLoopRunState) compactContext(request loopCommandRequest) {
 	worker := startLoopWorker(state.ctx, runtime, func(ctx context.Context, emit Emitter) error {
 		return runtime.runCompaction(ctx, id, admission, emit)
 	})
+	state.revokeNotice()
+	state.lastIdle = ""
 	state.compaction = &activeLoopCompaction{profile: state.selectedProfile, selectionRevision: state.selectionRevision, id: id, requestID: request.command.RequestID(), worker: worker}
 }
 
@@ -154,8 +154,7 @@ func (state *agentLoopRunState) handleCompactionEvent(publication runtimePublica
 		state.compaction.succeeded = event.Kind == protocol.EventCompactionCompleted
 	}
 	if state.compaction.terminalSeen || event.Kind == protocol.EventPostCompactInstalled || event.Kind == protocol.EventSessionStart {
-		state.contextSnapshot, state.contextSnapshotErr = publication.snapshot, publication.snapshotErr
-		state.cacheSnapshot = publication.cacheSnapshot
+		state.installPublication(publication)
 	}
 	state.loop.outputs <- item
 }
@@ -348,9 +347,17 @@ func (state *agentLoopRunState) handleCompactionFinished(workerErr error, open b
 type runtimePublication struct {
 	cacheOnly     bool
 	cacheSnapshot protocol.CacheSnapshotPayload
+	threadUsage   *domain.ThreadUsage
 	event         protocol.Event
 	snapshot      protocol.ContextMetricsPayload
 	snapshotErr   error
+}
+
+// installPublication 同时推进窗口和计量。窗口不可用时也不能回退已经提交的用量。
+func (state *agentLoopRunState) installPublication(publication runtimePublication) {
+	state.contextSnapshot, state.contextSnapshotErr = publication.snapshot, publication.snapshotErr
+	state.threadUsage = publication.threadUsage
+	state.cacheSnapshot = publication.cacheSnapshot
 }
 
 func (runtime *Runtime) publishContext(event protocol.Event) runtimePublication {
@@ -362,6 +369,7 @@ func (runtime *Runtime) publishContext(event protocol.Event) runtimePublication 
 	}
 	publication := runtimePublication{event: event, cacheSnapshot: runtime.cache.snapshot}
 	if !protocol.IsTransientPresentation(event.Kind) {
+		publication.threadUsage = runtime.threadUsage
 		publication.snapshot, publication.snapshotErr = runtime.contextSnapshot()
 	}
 	return publication

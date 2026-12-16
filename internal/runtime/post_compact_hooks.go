@@ -19,9 +19,9 @@ type postCompactCheck struct {
 }
 
 func (runtime *Runtime) planPostCompact(checkpoint provider.CheckpointEnvelope) (postCompactCheck, error) {
-	snapshot, execution := runtime.captureHookExecution()
+	execution := runtime.captureHookExecution()
 	check := postCompactCheck{hookExecutionConfig: execution}
-	declarations, err := snapshot.PostCompactChecks(checkpoint.Scope().Trigger)
+	declarations, err := execution.snapshot.PostCompactChecks(checkpoint.Scope().Trigger)
 	switch {
 	case errors.Is(err, domain.HookMatchLimit):
 		check.plan, err = session.NewSkippedPostCompactPlan(domain.HookMatchLimit)
@@ -70,7 +70,9 @@ func (runtime *Runtime) runPostCompact(ctx context.Context, target domain.HookTa
 	}
 	// 交接同一份已验证快照，避免宿主通知重算失败后仍进入审查。
 	if runtime.snapshotPublisher != nil {
-		runtime.snapshotPublisher(runtimePublication{event: installed, snapshot: snapshot, cacheSnapshot: runtime.cache.snapshot})
+		runtime.snapshotPublisher(runtimePublication{
+			event: installed, snapshot: snapshot, cacheSnapshot: runtime.cache.snapshot, threadUsage: runtime.threadUsage,
+		})
 	} else {
 		emit(installed)
 	}
@@ -116,10 +118,7 @@ func (runtime *Runtime) observePostCompact(ctx context.Context, target domain.Ho
 	if ctx.Err() != nil {
 		return nil, domain.HookCancelled, nil
 	}
-	if check.availability != domain.HookOK {
-		return nil, check.availability, nil
-	}
-	if code := check.runner.Preflight(ctx); code != domain.HookOK {
+	if code := check.preflight(ctx); code != domain.HookOK {
 		if ctx.Err() != nil {
 			code = domain.HookCancelled
 		}
@@ -170,12 +169,10 @@ func (runtime *Runtime) observePostCompact(ctx context.Context, target domain.Ho
 			return finished, "", err
 		}
 		emit(runtime.decorate(activity, scope.TurnID))
-		execution, left := runTimedHook(ctx, check.runner, check.now, remaining, identity, declaration, input)
+		reportCheck := runtime.background.trackCheck(identity, declaration)
+		execution, left := check.runTimedHook(ctx, remaining, identity, declaration, input)
 		remaining = left
 		result := execution.Result
-		if !validHookExecution(execution, identity, declaration.Reference.Feedback) {
-			result = domain.HookRunResult{Identity: identity, Status: domain.HookUncertain, Code: domain.HookOutcomeUncertain, Origin: "execution"}
-		}
 		draft, err := session.NewPostCompactHookFinishedDraft(result)
 		if err == nil {
 			_, err = runtime.commitHookFacts(context.WithoutCancel(ctx), []session.RecordDraft{draft})
@@ -183,6 +180,7 @@ func (runtime *Runtime) observePostCompact(ctx context.Context, target domain.Ho
 		if err != nil {
 			return finished, "", err
 		}
+		reportCheck(result)
 		finished = append(finished, result)
 		if result.Status == domain.HookUncertain || result.Status == domain.HookCancel {
 			break

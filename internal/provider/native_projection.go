@@ -31,6 +31,10 @@ func ProjectNativeHistory[E nativeSequenceEntry, U any](entries []E, family doma
 		messages := &view.Turns[len(view.Turns)-1].Messages
 		before := len(*messages)
 		switch role {
+		case domain.NativeCommitAsyncHookContext:
+			if message, err := domain.NewSemanticAsyncContext(entry.NativeAsyncContext()); err == nil {
+				*messages = append(*messages, message)
+			}
 		case domain.NativeCommitSessionStartContext:
 			value, err := sessionStart(entry)
 			if err == nil {
@@ -53,8 +57,9 @@ func ProjectNativeHistory[E nativeSequenceEntry, U any](entries []E, family doma
 				id := metadata.InputIDs[i]
 				skill, hasSkill := metadata.Skill(id)
 				files := metadata.FileAttachments(id)
+				prompt := metadata.PromptAttachments(id)
 				*messages = append(*messages, domain.SemanticMessage{
-					Role: domain.SemanticUser, InputID: id, Text: userText(input, hasSkill || files.Len() > 0),
+					Role: domain.SemanticUser, InputID: id, Text: userText(input, hasSkill || files.Len() > 0 || len(prompt) > 0), Prompt: prompt,
 					Skill: skill, HasSkill: hasSkill, Files: files,
 				})
 			}
@@ -74,6 +79,12 @@ func ProjectNativeTranscript[E nativeSequenceEntry, U any](entries []E, start ui
 	for ordinal, entry := range entries {
 		position := domain.TranscriptPosition{Entry: start + uint64(ordinal)}
 		switch entry.NativeRole() {
+		case domain.NativeCommitAsyncHookContext:
+			item, err := domain.NewTranscriptAsyncContext(position, entry.NativeAsyncContext())
+			if err != nil {
+				return domain.TranscriptView{}, err
+			}
+			items = append(items, item)
 		case domain.NativeCommitSessionStartContext:
 			value, err := sessionStart(entry)
 			if err != nil {
@@ -102,7 +113,9 @@ func ProjectNativeTranscript[E nativeSequenceEntry, U any](entries []E, start ui
 				return domain.TranscriptView{}, fmt.Errorf("invalid transcript input association")
 			}
 			for index, input := range inputs {
-				position.Item = uint64(index)
+				if index > 0 {
+					position.Item++
+				}
 				id := metadata.InputIDs[index]
 				item, err := domain.NewTranscriptUser(position, entry.NativeTurn(), id, userText(input))
 				if err != nil {
@@ -111,6 +124,14 @@ func ProjectNativeTranscript[E nativeSequenceEntry, U any](entries []E, start ui
 				item.Skill, item.HasSkill = metadata.Skill(id)
 				item.Files = metadata.FileAttachments(id)
 				items = append(items, item)
+				for _, attachment := range metadata.PromptAttachments(id) {
+					position.Item++
+					attachmentItem, err := domain.NewTranscriptPromptContext(position, entry.NativeTurn(), attachment)
+					if err != nil {
+						return domain.TranscriptView{}, err
+					}
+					items = append(items, attachmentItem)
+				}
 			}
 		case domain.NativeCommitSample:
 			part, err := sample(items, entry, position.Entry)

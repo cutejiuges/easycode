@@ -162,8 +162,15 @@ func TestPreCompactResumeClosesBeforePendingStopContinuation(t *testing.T) {
 			}
 			for range 2 {
 				resumed := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, string(thread), false, workspace, chatResourceHooks{interactiveApprovals: true, loadHooks: loadFuture, newHookRunner: makeRunner})
+				if err := resumed.session.StartInteractive(ctx); err != nil {
+					t.Fatal(err)
+				}
+				usage := queryFixtureStatus(t, ctx, resumed, "status-compensated").Usage
 				if err := resumed.close(ctx); err != nil {
 					t.Fatal(err)
+				}
+				if usage.Samples.Count != 1 || usage.UnavailableCompactions != 1 || usage.Compactions.Count != 0 || usage.FailedCompactions.Count != 0 {
+					t.Fatal("interrupted compaction was not counted exactly once as unavailable")
 				}
 			}
 			recovered, plan := loadToolLoopPlan(t, root, thread)

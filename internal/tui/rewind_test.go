@@ -60,10 +60,10 @@ func TestRewindUsesLocalCompletionAndKeepsExactSelection(t *testing.T) {
 		{RewindSelection: RewindSelection{TurnID: domain.TurnID(resumeThreadA), InputID: domain.InputID(resumeThreadA)}, Number: 2, Summary: "same \x1b[2J"},
 		{RewindSelection: RewindSelection{TurnID: domain.TurnID(resumeThreadB), InputID: domain.InputID(resumeThreadB)}, Number: 4, Summary: "same \x1b[2J", HasMultipleInputs: true},
 	}
-	m = pickerUpdate(m, PickerResult{Request: browse, RewindEntries: entries, HasMore: true})
+	m = pickerUpdate(m, PickerResult{Request: browse, RewindEntries: entries, HasMore: true, Warning: "Some turns hidden by unfinished hooks"})
 	view := m.View()
 	if !strings.Contains(view, "> Current") || !strings.Contains(view, "Turn 2") || !strings.Contains(view, "Turn 4") ||
-		!strings.Contains(view, "latest 200") || strings.Contains(view, "\x1b") {
+		!strings.Contains(view, "latest 200") || !strings.Contains(view, "unfinished hooks") || strings.Contains(view, "\x1b") {
 		t.Fatalf("incorrect default, bound, identity or terminal output:\n%s", view)
 	}
 	m = pickerKey(pickerKey(m, tea.KeyUp), tea.KeyEnter)
@@ -177,6 +177,35 @@ func TestRewindEditedDraftRetainsOrReleasesFirstWordIntent(t *testing.T) {
 	_ = testAdmissionMessage(m, submit)
 	if s.last.SkillIntent() != domain.InputSkillDefault || s.last.Text() != "/rewinded args" {
 		t.Fatal("changing the first word did not restore normal dispatch")
+	}
+}
+
+func TestRewindLocalCommandsRetainOriginalIntent(t *testing.T) {
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	for _, tc := range []struct {
+		text, suffix string
+		intent       domain.InputSkillIntent
+	}{
+		{"/help", " arg", domain.InputSkillLiteral},
+		{"/help", " arg", domain.InputSkillRequired},
+		{"/status", " ", domain.InputSkillLiteral},
+		{"/usage", " ", domain.InputSkillRequired},
+	} {
+		s := &rewindInputSession{}
+		m := NewModel(context.Background(), "test", s).WithTaskProgressScope(taskTestSession, taskTestThread)
+		if err := m.installRewindDraft(RewindDraft{Text: tc.text, HasSkill: tc.intent == domain.InputSkillRequired}); err != nil {
+			t.Fatal(err)
+		}
+		m, cmd := updateModelWithCommand(t, m, enter)
+		if cmd != nil || m.focus() != focusRecalledSend || m.pending != nil {
+			t.Fatal("local command bypassed the original send confirmation", tc.text)
+		}
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tc.suffix)})
+		m, cmd = updateModelWithCommand(t, m, enter)
+		if cmd == nil || cmd() != nil || m.focus() != focusComposer || s.last.Text() != tc.text+tc.suffix || s.last.SkillIntent() != tc.intent {
+			t.Fatalf("editing recalled %s lost input intent %v", tc.text, tc.intent)
+		}
 	}
 }
 

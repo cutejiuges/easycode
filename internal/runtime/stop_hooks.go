@@ -8,7 +8,6 @@ import (
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/protocol"
-	"easycode/internal/provider"
 	"easycode/internal/session"
 )
 
@@ -22,20 +21,15 @@ type stopTurnBudget struct {
 type stopCheck struct {
 	state        session.ReplayedStop
 	declarations []domain.HookDeclaration
-	runner       HookRunner
-	workspace    string
-	availability domain.HookCode
-	now          func() time.Time
+	hookExecutionConfig
 }
 
 func (r *Runtime) completionCheck(sample domain.AssistantSampleReference, budget stopTurnBudget) (*stopCheck, error) {
-	r.hooks.mu.Lock()
-	snapshot, runner, workspace, availability, now := r.hooks.snapshot.Clone(), r.hooks.runner, r.hooks.workspace, r.hooks.availability, r.hooks.now
-	r.hooks.mu.Unlock()
-	if runner == nil {
+	execution := r.captureHookExecution()
+	if execution.runner == nil {
 		return nil, nil
 	}
-	ds, matchErr := snapshot.StopChecks()
+	ds, matchErr := execution.snapshot.StopChecks()
 	if matchErr == nil && len(ds) == 0 {
 		return nil, nil
 	}
@@ -57,50 +51,20 @@ func (r *Runtime) completionCheck(sample domain.AssistantSampleReference, budget
 	if err != nil {
 		return nil, err
 	}
-	return &stopCheck{state: session.ReplayedStop{Plan: plan}, declarations: ds, runner: runner, workspace: workspace, availability: availability, now: now}, nil
+	return &stopCheck{state: session.ReplayedStop{Plan: plan}, declarations: ds, hookExecutionConfig: execution}, nil
 }
 
-func (r *Runtime) commitStopSample(ctx context.Context, turn domain.TurnID, sample *provider.PreparedSample, check *stopCheck) error {
-	defer discardPreparedSample(sample)
-	observation, err := r.sampleObservation(sample)
-	if err != nil {
-		return err
-	}
-	envelope, err := sample.Envelope()
-	if err != nil {
-		return err
-	}
-	usage, err := sample.Usage()
-	if err != nil {
-		return err
-	}
-	native, err := session.NewProviderNativeCommitDraft(turn, session.NativeCommitPayload{Provider: envelope.Family(), Wire: envelope.Wire(), Payload: envelope.Payload()})
-	if err != nil {
-		return err
-	}
-	used, err := session.NewSampleUsageDraft(turn, usage)
-	if err != nil {
-		return err
-	}
+func (r *Runtime) commitStopSample(ctx context.Context, turn domain.TurnID, batch *sampleBatch, check *stopCheck) error {
+	defer discardPreparedSample(batch.sample)
 	planned, err := session.NewTurnStopHookPlannedDraft(check.state.Plan)
 	if err != nil {
 		return err
 	}
-	records, err := r.journal.AppendBatch(context.WithoutCancel(ctx), []session.RecordDraft{native, used, planned})
+	batch.drafts = append(batch.drafts, planned)
+	records, err := r.commitSampleBatch(ctx, batch, "persist completion sample failed")
 	if err != nil {
-		r.sampleWriteFailed()
-		r.poisoned.Store(true)
-		return fault.New(fault.CodeSessionWrite, "persist completion sample failed")
-	}
-	if err := r.sampleDurable(records[0].Sequence); err != nil {
-		r.poisoned.Store(true)
 		return err
 	}
-	if err := sample.Finalize(); err != nil {
-		r.poisoned.Store(true)
-		return fault.New(fault.CodeStreamProtocol, "finalize completion sample failed")
-	}
-	r.commitSampleObservation(observation)
 	if r.toolHistory != nil {
 		if err := r.toolHistory.NativeCommitted(records[0].Sequence, nil); err != nil {
 			r.poisoned.Store(true)
@@ -125,13 +89,14 @@ func (r *Runtime) decideStop(ctx context.Context, emit Emitter, check *stopCheck
 	}
 	drafts := append(prefix, draft)
 	var terminal protocol.Event
+	var turnUsage domain.SampleUsage
 	var failure error
 	if disposition == domain.StopPassed {
-		usage, err := domain.AggregateSampleUsage(usages)
+		turnUsage, err = domain.AggregateSampleUsage(usages)
 		if err != nil {
 			return false, err
 		}
-		terminal, err = protocol.NewTurnCompleted(usage)
+		terminal, err = protocol.NewTurnCompleted(turnUsage)
 		if err != nil {
 			return false, err
 		}
@@ -173,10 +138,7 @@ func (r *Runtime) decideStop(ctx context.Context, emit Emitter, check *stopCheck
 	}
 	if disposition != domain.StopContinued {
 		if disposition == domain.StopPassed {
-			usage, _ := domain.AggregateSampleUsage(usages)
-			payload, _ := protocol.NewUsagePayload(usage)
-			r.cache.snapshot.LastTurn = &payload
-			r.publishCacheSnapshot()
+			r.publishTurnUsage(turnUsage)
 		}
 		emit(r.decorate(terminal, p.Sample().TurnID))
 	}
@@ -197,8 +159,11 @@ func (r *Runtime) runStopCheck(ctx context.Context, emit Emitter, check *stopChe
 	if !r.interactiveApprovals {
 		return finishPlan(domain.StopBlocked, domain.HookTrustRequired)
 	}
-	if check.availability != domain.HookOK {
-		return finishPlan(domain.StopError, check.availability)
+	if code := check.preflight(ctx); code != domain.HookOK {
+		if ctx.Err() != nil {
+			return finishPlan(domain.StopCancelled, domain.HookCancelled)
+		}
+		return finishPlan(domain.StopError, code)
 	}
 	text, err := r.conversation.ProjectAssistantSample(p.Sample())
 	if err != nil {
@@ -251,13 +216,10 @@ func (r *Runtime) runStopCheck(ctx context.Context, emit Emitter, check *stopChe
 			return false, err
 		}
 		r.emitHookActivity(p.Sample().TurnID, protocol.HookActivityPayload{Target: p.Target(), PlanDigest: p.Digest(), Reference: declaration.Reference, State: "checking", Code: domain.HookOK})
-		execution, left := runTimedHook(ctx, check.runner, check.now, budget.remaining, id, declaration, input)
+		reportCheck := r.background.trackCheck(id, declaration)
+		execution, left := check.runTimedHook(ctx, budget.remaining, id, declaration, input)
 		budget.remaining = left
 		result := execution.Result
-		if !validHookExecution(execution, id, declaration.Reference.Feedback) {
-			result = domain.HookRunResult{Identity: id, Status: domain.HookUncertain, Code: domain.HookOutcomeUncertain, Origin: "execution"}
-			execution.Feedback = domain.HookFeedbackCandidate{}
-		}
 		finished, err := domain.NewEmptyHookFinished(result, declaration.Reference)
 		if err != nil {
 			return false, err
@@ -269,6 +231,7 @@ func (r *Runtime) runStopCheck(ctx context.Context, emit Emitter, check *stopChe
 		check.state.Finished = append(check.state.Finished, finished)
 		check.state.Started, check.state.StartedSequence = nil, 0
 		publishResult := func() {
+			reportCheck(result)
 			r.emitHookActivity(p.Sample().TurnID, protocol.HookActivityPayload{Target: p.Target(), PlanDigest: p.Digest(), Reference: declaration.Reference, State: protocol.HookActivityState(result.Status), Code: result.Code, StdoutBytes: result.StdoutBytes, StderrBytes: result.StderrBytes})
 		}
 		if result.Status == domain.HookContinue && ordinal+1 < len(check.declarations) && ctx.Err() == nil {

@@ -12,8 +12,11 @@ import (
 	"testing"
 	"time"
 
+	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
+	"easycode/internal/provider"
+	"easycode/internal/provider/anthropic"
 	"easycode/internal/provider/openai"
 	"easycode/internal/secret"
 	"easycode/internal/session"
@@ -39,6 +42,11 @@ func newStopRuntimeFixture(t *testing.T, journal Journal) (*Runtime, *stopRunner
 }
 func newStopRuntimeRequestFixture(t *testing.T, journal Journal, inspect func(int, []byte), answer func(int) string) (*Runtime, *stopRunnerFixture, *atomic.Int32) {
 	t.Helper()
+	r, requests := newHookProviderFixture(t, journal, domain.ProviderOpenAI, inspect, answer)
+	return installStopFixture(t, r, requests)
+}
+func newHookProviderFixture(t *testing.T, journal Journal, family domain.ProviderFamily, inspect func(int, []byte), answer func(int) string) (*Runtime, *atomic.Int32) {
+	t.Helper()
 	requests := new(atomic.Int32)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		index := int(requests.Add(1)) - 1
@@ -52,16 +60,52 @@ func newStopRuntimeRequestFixture(t *testing.T, journal Journal, inspect func(in
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		text, _ := json.Marshal(answer(index))
-		_, _ = fmt.Fprintf(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"response-test\"}}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":%s}]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"response-test\"}}\n\n", text)
+		if family == domain.ProviderAnthropic {
+			_, _ = fmt.Fprintf(w, `data: {"type":"message_start","message":{"id":"msg-1","model":"claude-test","usage":{"input_tokens":5}}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":%s}}
+
+data: {"type":"content_block_stop","index":0}
+
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}
+
+data: {"type":"message_stop"}
+
+`, text)
+			return
+		}
+		_, _ = fmt.Fprintf(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"response-test\"}}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":%s}]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"response-test\",\"usage\":{\"output_tokens\":%d}}}\n\n", text, index+1)
 	}))
 	t.Cleanup(server.Close)
-	p, err := openai.New(openai.Config{BaseURL: server.URL, APIKey: secret.New("fixture-key"), Model: "gpt-test"})
+	var factory provider.Factory
+	cfg := testRuntimeConfig(t, journal)
+	cfg.GenerateTurnID = func() (domain.TurnID, error) { return runtimeTurnID, nil }
+	if family == domain.ProviderOpenAI {
+		p, err := openai.New(openai.Config{BaseURL: server.URL, APIKey: secret.New("fixture-key"), Model: "gpt-test"})
+		requireNoError(t, err)
+		t.Cleanup(func() { _ = p.Close() })
+		factory = p
+	} else {
+		p, err := anthropic.New(anthropic.Config{BaseURL: server.URL, APIKey: secret.New("fixture-key"), Model: "claude-test"})
+		requireNoError(t, err)
+		t.Cleanup(func() { _ = p.Close() })
+		factory = p
+		cfg.ProviderWire = family.Wire()
+		cfg.ContextProfile, err = contextplan.NewProviderProfile(family, "claude-test")
+		requireNoError(t, err)
+	}
+	conversation, err := factory.NewConversation(runtimeThreadID)
 	requireNoError(t, err)
-	t.Cleanup(func() { _ = p.Close() })
-	conversation, err := p.NewConversation(runtimeThreadID)
+	r, err := New(conversation, cfg)
 	requireNoError(t, err)
-	r := newTestRuntime(t, conversation, journal)
 	r.interactiveApprovals = true
+	return r, requests
+}
+
+func installStopFixture(t *testing.T, r *Runtime, requests *atomic.Int32) (*Runtime, *stopRunnerFixture, *atomic.Int32) {
+	t.Helper()
 	d, err := domain.NewStopHookDeclaration(domain.HookSourceProject, domain.HookFeedbackModel, domain.HookDigest(nil), "completion", "true", 5)
 	requireNoError(t, err)
 	runner := &stopRunnerFixture{}
@@ -119,6 +163,10 @@ func TestStopRuntimeContinuesTwiceWithoutCompletingEarly(t *testing.T) {
 				trust(event)
 			}
 			if event.Kind == protocol.EventTurnCompleted {
+				turn, err := protocol.DecodeTurnCompleted(event)
+				if err != nil || turn.Usage.Output.Value == nil || *turn.Usage.Output.Value != 6 {
+					t.Fatal("turn output did not include all three Stop samples", err)
+				}
 				completed++
 			}
 		}
@@ -131,6 +179,10 @@ func TestStopRuntimeContinuesTwiceWithoutCompletingEarly(t *testing.T) {
 	}
 	if completed != 1 || requests.Load() != 3 || len(runner.inputs) != 3 {
 		t.Fatalf("wrong counts %d/%d/%d", completed, requests.Load(), len(runner.inputs))
+	}
+	samples := readThreadStatus(t, ctx, host, "after-stop").Usage.Samples
+	if samples.Count != 3 || samples.Usage == nil || samples.Usage.Output.Value == nil || *samples.Usage.Output.Value != 6 {
+		t.Fatal("Stop continuations and turn completion counted the same output twice")
 	}
 	for i, input := range runner.inputs {
 		if input.Active() != (i > 0) || input.Message() != planText(i) || input.Sample().SampleIndex != uint32(i) {

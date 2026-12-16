@@ -90,6 +90,13 @@ func TestInChatResumePreservesCanonicalProviderContinuation(t *testing.T) {
 				<-requests
 			}
 
+			// 只有聊天内切换携带原生插件声明；独立恢复仍为空来源。
+			checks := privateAppTempDir(t)
+			if err := os.Mkdir(filepath.Join(checks, ".easycode-plugin"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			writeAppTestFile(t, filepath.Join(checks, ".easycode-plugin/plugin.json"), []byte(`{"name":"local-checks","hooks":"./hooks.json"}`), 0600)
+			writeAppTestFile(t, filepath.Join(checks, "hooks.json"), []byte(`{"hooks":{"Notification":[{"matcher":"permission_prompt","hooks":[{"id":"unmatched","type":"command","command":"printf private-hook-sentinel"}]}]}}`), 0600)
 			environment := &chatEnvironment{}
 			defer func() {
 				if err := environment.close(); err != nil {
@@ -97,7 +104,7 @@ func TestInChatResumePreservesCanonicalProviderContinuation(t *testing.T) {
 				}
 			}()
 			source := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, workspace, chatResourceHooks{
-				interactiveApprovals: true, environment: environment, lifetime: ctx,
+				interactiveApprovals: true, environment: environment, lifetime: ctx, pluginDirs: []string{checks},
 			})
 			defer closeResumeTestResources(t, source)
 			if _, err := assembleChatModel(ctx, source); err != nil {
@@ -146,6 +153,19 @@ func TestInChatResumePreservesCanonicalProviderContinuation(t *testing.T) {
 			defer closeResumeTestResources(t, restarted)
 			if _, err := assembleChatModel(ctx, restarted); err != nil {
 				t.Fatal(err)
+			}
+			view := switched.session.HookView()
+			if len(view.Entries) != 1 || view.Entries[0].Declaration.Reference.PluginID != "local-checks" || len(restarted.session.HookEntries()) != 0 {
+				t.Fatal("unexpected hook sources at activation")
+			}
+			if view.Entries[0].State == "untrusted" {
+				c, err := protocol.NewManageHooksCommand("review-unused", protocol.HookControl{Expected: view.Version, Reference: view.Entries[0].Declaration.Reference, Action: protocol.HookReviewTrust})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = switched.session.ManageHooks(ctx, c); err != nil {
+					t.Fatal(err)
+				}
 			}
 			for _, current := range []*chatResources{switched, restarted} {
 				appEffortTurn(t, current, "continue explicitly", false)

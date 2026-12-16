@@ -35,6 +35,10 @@ func (r *Runtime) commitInitialInputs(ctx context.Context, turn domain.TurnID, i
 		resolve(protocol.InputReturned, protocol.InputReasonFailed)
 		return inputCommitResult{err: r.sessionStartFailure()}
 	}
+	if err := r.drainHookWork(ctx); err != nil {
+		resolve(protocol.InputReturned, protocol.InputReasonFailed)
+		return inputCommitResult{err: err}
+	}
 	attempt, err := r.runSessionStart(ctx, target, selection, emit)
 	if attempt.admitted {
 		r.sessionStartSource = ""
@@ -79,6 +83,7 @@ func (r *Runtime) prepareSessionStartInputs(turn domain.TurnID, inputs []domain.
 		return commit, err
 	}
 	commit.change = prepared
+	commit.previewAsync = prepared.PreviewAsync
 	defer func() {
 		if resultErr != nil {
 			if err := commit.discard(); err != nil {

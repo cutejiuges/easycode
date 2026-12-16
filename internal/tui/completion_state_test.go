@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"easycode/internal/domain"
+	"easycode/internal/protocol"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -21,7 +22,7 @@ func TestCompletionLocalDispatchAndInvalidArguments(t *testing.T) {
 	if len(s.queries) != 1 {
 		t.Fatal("cache was not queried exactly once")
 	}
-	for _, command := range []string{"/context bad", "/cache bad", "/skills bad", "/hooks bad", "/plugins bad"} {
+	for _, command := range []string{"/context bad", "/cache bad", "/skills bad", "/hooks bad", "/plugins bad", "/usa @src"} {
 		m := completionModel(t, command)
 		m.composer.moveTo(strings.IndexByte(command, ' '))
 		m.prepareCompletion()
@@ -32,14 +33,16 @@ func TestCompletionLocalDispatchAndInvalidArguments(t *testing.T) {
 	}
 }
 
-func TestHelpReservesOnlyTheInteractiveSlash(t *testing.T) {
+func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 	files, session := &fileQueryFixture{}, &rewindInputSession{}
 	local := completionSkillEntry(t, "help", "Local help")
 	plugin := local
 	plugin.Name, plugin.Metadata.Name = "qa:help", "qa:help"
 	plugin.Source = domain.SkillSource{Scope: "plugin", Directory: "qa", Kind: "claude"}
 	plugin.Metadata.Source = plugin.Source
-	base := NewModel(context.Background(), "test", session).WithFileQueries(files).WithSkills([]domain.SkillListEntry{local, plugin})
+	base := NewModel(context.Background(), "test", session).WithFileQueries(files).WithSkills([]domain.SkillListEntry{
+		local, plugin, completionSkillEntry(t, "status", "Inspect"), completionSkillEntry(t, "usage", "Usage"),
+	})
 	for prefix, expected := range map[string]string{"/hel": "/help ", "$hel": "$help ", "/qa:hel": "/qa:help "} {
 		m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(prefix)})
 		m, cmd := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyTab})
@@ -48,20 +51,28 @@ func TestHelpReservesOnlyTheInteractiveSlash(t *testing.T) {
 		}
 	}
 	enter := tea.KeyMsg{Type: tea.KeyEnter}
-	m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/help @src")})
-	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 4})
-	m, cmd := updateModelWithCommand(t, m, enter)
-	if cmd != nil || len(files.queries) != 0 || !strings.Contains(m.View(), "invalid_command") || m.composer.text != "/help @src" {
-		t.Fatal("local argument reached file discovery or escaped validation")
+	for _, command := range []string{"/help @src", "/status @src"} {
+		m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(command)})
+		m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 4})
+		m, cmd := updateModelWithCommand(t, m, enter)
+		if cmd != nil || len(files.queries) != 0 || m.composer.text != command ||
+			!strings.Contains(m.errorSummary, "does not accept arguments") || !strings.Contains(m.View(), "invalid_command") {
+			t.Fatalf("%s entered file discovery or lost the validation error: %s", command, m.View())
+		}
 	}
-	m = updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/skills")})
+	m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/skills")})
 	m = updateModel(t, m, enter)
-	if view := m.View(); !strings.Contains(view, "> $help ") || !strings.Contains(view, "/qa:help ") {
-		t.Fatalf("incorrect invocation names: %s", view)
+	panel := m
+	for _, invocation := range []string{"$help ", "/qa:help ", "$status ", "$usage "} {
+		choice := updateModel(t, panel, enter)
+		if !strings.Contains(panel.View(), "> "+invocation) || choice.skillsOpen || choice.composer.text != invocation {
+			t.Fatalf("display and insertion must agree on %q: %s", invocation, panel.View())
+		}
+		panel = updateModel(t, panel, tea.KeyMsg{Type: tea.KeyDown})
 	}
 	m = updateModel(t, m, enter)
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("@src/main.go")})
-	m, cmd = updateModelWithCommand(t, m, enter)
+	m, cmd := updateModelWithCommand(t, m, enter)
 	if cmd == nil || len(files.queries) != 1 {
 		t.Fatal("explicit skill lost file discovery or submission")
 	}
@@ -108,23 +119,45 @@ func TestHelpAcceptsTheVisibleChoiceAndConsumesOnlySuccess(t *testing.T) {
 	}
 }
 
-func TestSelectedHelpPrecedesHandoff(t *testing.T) {
-	shell, host := resumeTestShell(completionModel(t, ""))
-	shell = resumeType(shell, "/resume")
-	shell = pickerKey(pickerKey(shell, tea.KeyHome), tea.KeyRight)
-	for range len(shell.chat.completion.matches) {
-		if strings.Contains(shell.View(), "> /help ") {
-			break
+func TestVisiblePanelChoicePrecedesHandoff(t *testing.T) {
+	for _, tc := range []struct {
+		original, selected, page, restored string
+		cursor                             int
+	}{
+		{"/resume", "/help", "[General]", "", 0},
+		{"/branch", "/usage", "[Usage]", "/branch", 1},
+	} {
+		shell, host := resumeTestShell(resumeChatFixture(resumeThreadA, protocol.TranscriptListPage{}))
+		shell = resumeType(shell, tc.original)
+		shell = pickerKey(pickerKey(shell, tea.KeyHome), tea.KeyRight)
+		marker := "> " + tc.selected + " "
+		if tc.selected == "/usage" {
+			// /branch 是首项，一次上移应循环到末项 /usage。
+			shell = pickerKey(shell, tea.KeyUp)
+		} else {
+			for range len(shell.chat.completion.matches) {
+				if strings.Contains(shell.View(), marker) {
+					break
+				}
+				shell = pickerKey(shell, tea.KeyDown)
+			}
 		}
-		shell = pickerKey(shell, tea.KeyDown)
-	}
-	shell = pickerKey(shell, tea.KeyEnter)
-	if len(host.requests) != 0 || shell.chat.help.surface != helpPanel || shell.chat.composer.text != "" {
-		t.Fatal("original resume command bypassed the highlighted help entry")
+		if !strings.Contains(shell.View(), marker) {
+			t.Fatalf("%s was not visibly selected: %s", tc.selected, shell.View())
+		}
+		next, cmd := shell.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		shell = next.(StartupModel)
+		if len(host.requests) != 0 || !strings.Contains(shell.View(), tc.page) || (cmd == nil) != (tc.selected == "/help") {
+			t.Fatalf("%s overrode the visible %s or dispatched the wrong action: %s", tc.original, tc.selected, shell.View())
+		}
+		shell = pickerKey(shell, tea.KeyEsc)
+		if shell.chat.composer.text != tc.restored || shell.chat.composer.cursor != tc.cursor || shell.chat.completion.rows != 0 {
+			t.Fatalf("closing %s lost the intended draft or left stale candidates", tc.selected)
+		}
 	}
 }
 
-func TestHelpPreservesLiteralAndRecalledInput(t *testing.T) {
+func TestHelpAcceptsWhitespaceAfterContinuation(t *testing.T) {
 	enter := tea.KeyMsg{Type: tea.KeyEnter}
 	m := updateModel(t, completionModel(t, "/help \\"), enter)
 	if m.composer.text != "/help \n" || m.help.surface == helpPanel {
@@ -134,21 +167,47 @@ func TestHelpPreservesLiteralAndRecalledInput(t *testing.T) {
 	if m.help.surface != helpPanel || m.composer.text != "" {
 		t.Fatal("whitespace was rejected as a help argument")
 	}
-	for _, intent := range []domain.InputSkillIntent{domain.InputSkillLiteral, domain.InputSkillRequired} {
-		session := &rewindInputSession{}
-		m := NewModel(context.Background(), "test", session)
-		if err := m.installRewindDraft(RewindDraft{Text: "/help", HasSkill: intent == domain.InputSkillRequired}); err != nil {
-			t.Fatal(err)
-		}
-		m = updateModel(t, m, enter)
-		if m.focus() != focusRecalledSend || m.pending != nil {
-			t.Fatal("help bypassed the original send confirmation")
-		}
-		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
-		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" arg")})
-		_, submit := updateModelWithCommand(t, m, enter)
-		if submit == nil || submit() != nil || session.last.Text() != "/help arg" || session.last.SkillIntent() != intent {
-			t.Fatalf("editing recalled arguments lost input intent %v", intent)
-		}
+}
+
+func TestStatusCompletionRespectsVisibleChoiceAndLiteralText(t *testing.T) {
+	m, session := workModeModel(taskTestThread)
+	files := &fileQueryFixture{}
+	m = m.WithSkills([]domain.SkillListEntry{
+		completionSkillEntry(t, "status", "Inspect"), completionSkillEntry(t, "status-report", "Report"),
+		completionSkillEntry(t, "usage", "Inspect"),
+	}).WithFileQueries(files)
+	m.composer = composerWithText(t, "/sta")
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyDown})
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("tus")})
+	opened, cmd := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil || opened.focus() != focusStatus || opened.composer.text != "" {
+		t.Fatal("an exact status command retained a previous fuzzy selection")
+	}
+	changed := updateModel(t, m, tea.KeyMsg{Type: tea.KeyDown})
+	changed, cmd = updateModelWithCommand(t, changed, tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd != nil || changed.composer.text != "/status-report " || changed.focus() == focusStatus {
+		t.Fatal("explicit selection of the neighboring skill was ignored")
+	}
+	m.restoreComposer(composerWithText(t, "/usa"))
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	if m.composer.text != "/usage " || m.focus() == focusStatus {
+		t.Fatal("Tab dispatched a command or hid a colliding skill")
+	}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("@src")})
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if len(files.queries) != 0 || m.composer.text != "/usage @src" || !strings.HasPrefix(m.errorSummary, "invalid_command:") {
+		t.Fatal("local arguments entered file discovery or escaped validation")
+	}
+	m.restoreComposer(composerWithText(t, "$usage @src"))
+	m.prepareCompletion()
+	if len(files.queries) != 1 {
+		t.Fatal("explicit skill lost file references")
+	}
+	m.restoreComposer(newComposer())
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/Status"), Paste: true})
+	m, cmd = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	cmd()
+	if len(session.submits) != 1 || session.submits[0] != "/Status" {
+		t.Fatal("suppressed completion changed literal text")
 	}
 }

@@ -14,9 +14,9 @@ import (
 	"easycode/internal/session"
 )
 
-// SessionStartHistoryObserver 安装同一原生提交批次的真实游标。
-type SessionStartHistoryObserver interface {
-	SessionStartCommitted([]uint64) error
+// NativeBatchHistoryObserver 安装同一原生提交批次的真实游标。
+type NativeBatchHistoryObserver interface {
+	NativeBatchCommitted([]uint64) error
 }
 
 // InstallSessionStartSource 在宿主接管前登记待处理来源，执行仍由实际首轮接纳。
@@ -38,8 +38,8 @@ func (r *Runtime) selectSessionStart(source domain.SessionStartSource) sessionSt
 	if !r.interactiveApprovals {
 		return sessionStartSelection{}
 	}
-	snapshot, execution := r.captureHookExecution()
-	declarations, err := snapshot.SessionStartChecks(source)
+	execution := r.captureHookExecution()
+	declarations, err := execution.snapshot.SessionStartChecks(source)
 	selection := sessionStartSelection{hookExecutionConfig: execution, declarations: declarations}
 	if err != nil {
 		selection.skip = domain.HookConfigInvalid
@@ -117,11 +117,7 @@ func (r *Runtime) runSessionStart(ctx context.Context, target domain.SessionStar
 
 func (r *Runtime) checkSessionStart(ctx context.Context, emit Emitter, selection sessionStartSelection, attempt *sessionStartAttempt) error {
 	target := attempt.plan.Target()
-	if selection.availability != domain.HookOK {
-		attempt.skip(selection.availability)
-		return nil
-	}
-	if code := selection.runner.Preflight(ctx); code != domain.HookOK {
+	if code := selection.preflight(ctx); code != domain.HookOK {
 		attempt.skip(code)
 		return nil
 	}
@@ -183,13 +179,12 @@ func (r *Runtime) checkSessionStart(ctx context.Context, emit Emitter, selection
 			return err
 		}
 		emit(r.decorate(activity, turn))
-		execution, left := runTimedHook(ctx, selection.runner, selection.now, remaining, identity, declaration, input)
+		reportCheck := r.background.trackCheck(identity, declaration)
+		execution, left := selection.runTimedHook(ctx, remaining, identity, declaration, input)
 		remaining = left
 		result := execution.Result
 		var proof *domain.SessionStartProof
-		if !validHookExecution(execution, identity, declaration.Reference.Feedback) {
-			result = domain.HookRunResult{Identity: identity, Status: domain.HookUncertain, Code: domain.HookOutcomeUncertain, Origin: "execution"}
-		} else if !execution.Feedback.Empty() {
+		if !execution.Feedback.Empty() {
 			body, err := domain.WrapSessionStartContext(target.Source, execution.Feedback.Content())
 			if err != nil {
 				return r.sessionStartFailure()
@@ -210,6 +205,7 @@ func (r *Runtime) checkSessionStart(ctx context.Context, emit Emitter, selection
 		if _, err := r.commitHookFacts(context.WithoutCancel(ctx), []session.RecordDraft{finished}); err != nil {
 			return err
 		}
+		reportCheck(result)
 		attempt.finished++
 		switch result.Status {
 		case domain.HookUncertain:
@@ -284,11 +280,11 @@ func sessionStartBudgetRejection(err error) bool {
 }
 
 func (r *Runtime) sessionStartCommitted(emit Emitter, attempt sessionStartAttempt, sequences []uint64, revision uint64) error {
-	if r.sessionStartHistory != nil {
-		if err := r.sessionStartHistory.SessionStartCommitted(sequences); err != nil {
+	if r.nativeBatchHistory != nil {
+		if err := r.nativeBatchHistory.NativeBatchCommitted(sequences); err != nil {
 			return r.sessionStartFailure()
 		}
 	}
 	return r.publishSessionStart(emit, protocol.SessionStartPayload{Target: attempt.plan.Target(), PlanDigest: attempt.plan.Digest(), State: protocol.SessionStartApplied,
-		Code: attempt.code, Count: len(attempt.candidate.Items), Sequence: sequences[0], Revision: revision})
+		Code: attempt.code, Count: len(attempt.candidate.Items), Sequence: sequences[max(0, len(sequences)-2)], Revision: revision})
 }

@@ -149,6 +149,8 @@ func DecodeHookToolInput(cap HookCapability, b []byte) (HookToolInput, error) {
 
 // HookInput 是只发送给已信任本地检查的临时 stdin，不进入 Session。
 type HookInput struct {
+	observation *observationInput
+	permission  *permissionHookInput
 	stop        *StopInput
 	compaction  *compactionHookInput
 	rewrite     HookRewriteContext
@@ -180,6 +182,12 @@ func (v HookInput) RewriteContext() HookRewriteContext {
 	return HookRewriteContext{v.rewrite.Input(), v.rewrite.profile}
 }
 func (v HookInput) Validate() error {
+	if v.Event.Observer() || v.observation != nil {
+		return v.validateObservation()
+	}
+	if (v.permission != nil) != (v.Event == HookPermissionRequest) {
+		return HookConfigInvalid
+	}
 	switch v.Event {
 	case HookStop:
 		return v.validateStop()
@@ -203,7 +211,7 @@ func (v HookInput) Validate() error {
 	} else if !v.rewrite.Empty() {
 		return HookConfigInvalid
 	}
-	if !v.Event.Valid() || !v.SessionID.Valid() || !v.ThreadID.Valid() || !v.TurnID.Valid() || v.ToolUseID == "" || len(v.ToolUseID) > 256 || !utf8.ValidString(v.ToolUseID) || !filepath.IsAbs(v.CWD) || !utf8.ValidString(v.CWD) || strings.ContainsRune(v.CWD, 0) {
+	if !v.Event.Valid() || !v.SessionID.Valid() || !v.ThreadID.Valid() || !v.TurnID.Valid() || v.ToolUseID == "" || len(v.ToolUseID) > 256 || !utf8.ValidString(v.ToolUseID) || (v.Event != HookPermissionRequest && !filepath.IsAbs(v.CWD)) || !utf8.ValidString(v.CWD) || strings.ContainsRune(v.CWD, 0) {
 		return HookConfigInvalid
 	}
 	if v.Event == HookPreToolUse && v.Response != nil || v.Event == HookPostToolUse && (v.Response == nil || v.Response.Validate() != nil || v.Response.Capability() != v.Input.Capability()) {
@@ -216,12 +224,18 @@ func (v HookInput) Validate() error {
 	} else if v.Error != "" || v.IsInterrupt != nil {
 		return HookConfigInvalid
 	}
-	valid := v.Input.capability == HookPatch && (v.ToolName == "Edit" || v.ToolName == "apply_patch") || v.Input.capability == HookWrite && v.ToolName == "Write" || v.Input.capability == HookExec && (v.ToolName == "Bash" || v.ToolName == "exec_command")
-	if !valid {
+	if hookToolCapability(v.ToolName) != v.Input.Capability() {
 		return HookConfigInvalid
 	}
-	if v.Event == HookPreToolUse && (v.ToolName == "Edit" && v.rewrite.profile != HookSubstringPatch || v.ToolName == "apply_patch" && v.rewrite.profile != HookLinePatch || v.Input.Capability() == HookWrite && v.rewrite.profile != HookWriteProfile || v.Input.Capability() == HookExec && v.rewrite.profile != HookExecProfile) {
+	if v.Event == HookPreToolUse && v.rewrite.profile != hookToolProfile(v.ToolName) {
 		return HookConfigInvalid
+	}
+	if v.Event == HookPermissionRequest {
+		if v.Input.ValidateProfile(hookToolProfile(v.ToolName)) != nil {
+			return HookConfigInvalid
+		}
+		_, err := v.permissionBytes()
+		return err
 	}
 	if err := v.Input.Validate(); err != nil {
 		return err
@@ -244,6 +258,9 @@ func (v HookInput) Bytes() ([]byte, error) {
 	}
 	if err := v.Validate(); err != nil {
 		return nil, err
+	}
+	if v.Event == HookPermissionRequest {
+		return v.permissionBytes()
 	}
 	return codec.MarshalStable(v)
 }
@@ -289,6 +306,13 @@ func DecodeHookInput(b []byte) (HookInput, error) {
 	if codec.UnmarshalRecord(members["hook_event_name"], &event) != nil {
 		return HookInput{}, HookConfigInvalid
 	}
+	if event.Observer() {
+		var o HookObservation
+		if codec.UnmarshalRecord(b, &o) != nil {
+			return HookInput{}, HookConfigInvalid
+		}
+		return NewObservationInput(o)
+	}
 	switch event {
 	case HookStop:
 		input, err := DecodeStopInput(b)
@@ -307,6 +331,8 @@ func DecodeHookInput(b []byte) (HookInput, error) {
 		return decodeSessionStartHookInput(b, members)
 	case HookUserPromptSubmit:
 		return decodePromptSubmitHookInput(b)
+	case HookPermissionRequest:
+		return decodePermissionHookInput(b)
 	}
 	var w struct {
 		Event       HookEvent       `json:"hook_event_name"`
@@ -334,15 +360,7 @@ func DecodeHookInput(b []byte) (HookInput, error) {
 	if response != (w.Event == HookPostToolUse) || failure != (w.Event == HookPostToolUseFailure) || interrupt != failure {
 		return HookInput{}, HookConfigInvalid
 	}
-	capability := HookCapability("")
-	switch w.ToolName {
-	case "Edit", "apply_patch":
-		capability = HookPatch
-	case "Write":
-		capability = HookWrite
-	case "Bash", "exec_command":
-		capability = HookExec
-	}
+	capability := hookToolCapability(w.ToolName)
 	input, err := DecodeHookToolInput(capability, w.Input)
 	if err != nil {
 		return HookInput{}, err
@@ -350,18 +368,7 @@ func DecodeHookInput(b []byte) (HookInput, error) {
 	v := HookInput{Event: w.Event, SessionID: w.SessionID, ThreadID: w.ThreadID, TurnID: w.TurnID, ToolUseID: w.ToolUseID, ToolName: w.ToolName, CWD: w.CWD, Input: input, Error: w.Error, IsInterrupt: w.IsInterrupt}
 	if w.Event == HookPreToolUse {
 		// stdin 解码只识别当前封闭工具名；实际运行的 profile 由 tool 从原调用建立。
-		var profile HookInputProfile
-		switch w.ToolName {
-		case "Edit":
-			profile = HookSubstringPatch
-		case "apply_patch":
-			profile = HookLinePatch
-		case "Write":
-			profile = HookWriteProfile
-		case "Bash", "exec_command":
-			profile = HookExecProfile
-		}
-		v.rewrite, err = NewHookRewriteContext(input, profile)
+		v.rewrite, err = NewHookRewriteContext(input, hookToolProfile(w.ToolName))
 		if err != nil {
 			return HookInput{}, err
 		}
@@ -374,4 +381,31 @@ func DecodeHookInput(b []byte) (HookInput, error) {
 		v.Response = &r
 	}
 	return v, v.Validate()
+}
+
+func hookToolProfile(name string) HookInputProfile {
+	switch name {
+	case "Edit":
+		return HookSubstringPatch
+	case "apply_patch":
+		return HookLinePatch
+	case "Write":
+		return HookWriteProfile
+	case "Bash", "exec_command":
+		return HookExecProfile
+	}
+	return ""
+}
+
+func hookToolCapability(name string) HookCapability {
+	switch name {
+	case "Edit", "apply_patch":
+		return HookPatch
+	case "Write":
+		return HookWrite
+	case "Bash", "exec_command":
+		return HookExec
+	default:
+		return ""
+	}
 }

@@ -18,7 +18,7 @@ type failureHookLauncher struct {
 }
 
 func (*failureHookLauncher) preflight(context.Context) domain.HookCode { return domain.HookOK }
-func (l *failureHookLauncher) startHook(context.Context, domain.HookDeclaration) (process.Handle, error) {
+func (l *failureHookLauncher) startHook(context.Context, domain.HookDeclaration, bool) (process.Handle, error) {
 	l.calls++
 	return l.handle, nil
 }
@@ -53,14 +53,14 @@ func TestFailureHookRunnerRetainsOwnerAcrossDeterministicFaults(t *testing.T) {
 			h.input = stdin
 			launcher := &failureHookLauncher{handle: h}
 			clock := &fakeProcessClock{timers: make(chan *fakeProcessTimer, 8)}
-			runner := &HookRunner{launcher: launcher, clock: clock, parse: func(domain.HookEvent, domain.HookFeedbackPolicy, int, []byte, domain.HookRewriteContext) domain.HookParsedOutput {
+			runner := &HookRunner{launcher: launcher, clock: clock, parse: func(domain.HookRunIdentity, domain.HookFeedbackPolicy, int, []byte, domain.HookRewriteContext) domain.HookParsedOutput {
 				t.Error("fault reached output parser")
 				return domain.HookParsedOutput{}
 			}}
 			uuid := "018f1d8a-7b5c-7def-8abc-456789abcdef"
 			d, _ := domain.NewHookDeclaration(domain.HookSourceProject, domain.HookPostToolUseFailure, domain.HookFeedbackModel, strings.Repeat("a", 64), "diagnose", 7, "true", 5)
 			branch, _ := domain.NewPostHookBranch(d.Reference.Event, []domain.HookReference{d.Reference}, 16<<10)
-			p, err := domain.NewPostHookPlan(uuid, domain.HookExec, []domain.PostHookBranch{branch}, 256<<10, 16<<10)
+			p, err := domain.NewPostHookPlan(uuid, domain.HookExec, []domain.PostHookBranch{branch}, 256<<10, 16<<10, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -128,7 +128,7 @@ func TestSessionStartCapturedOutputLimitClosesWithoutParsing(t *testing.T) {
 	}
 	stdout := []byte(`{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"private-truncated-prefix"}}`)
 	execution := classifyHookExecution(identity, domain.HookFeedbackModel, process.Result{ExitKnown: true}, stdout,
-		int64(len(stdout)), 2*domain.MaxHookOutputBytes, func(domain.HookEvent, domain.HookFeedbackPolicy, int, []byte, domain.HookRewriteContext) domain.HookParsedOutput {
+		int64(len(stdout)), 2*domain.MaxHookOutputBytes, func(domain.HookRunIdentity, domain.HookFeedbackPolicy, int, []byte, domain.HookRewriteContext) domain.HookParsedOutput {
 			t.Fatal("truncated command output reached the model feedback parser")
 			return domain.HookParsedOutput{}
 		}, domain.HookRewriteContext{})
@@ -160,7 +160,7 @@ func TestPromptHookRunnerClassifiesProcessEvidenceBeforeExitTwo(t *testing.T) {
 	} {
 		calls := 0
 		execution := classifyHookExecution(identity, domain.HookFeedbackNone, tc.owned, nil, 0, tc.stderrBytes,
-			func(_ domain.HookEvent, _ domain.HookFeedbackPolicy, exit int, _ []byte, _ domain.HookRewriteContext) domain.HookParsedOutput {
+			func(_ domain.HookRunIdentity, _ domain.HookFeedbackPolicy, exit int, _ []byte, _ domain.HookRewriteContext) domain.HookParsedOutput {
 				calls++
 				if exit != 2 {
 					t.Fatalf("wrong exit evidence: %d", exit)

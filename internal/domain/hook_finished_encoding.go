@@ -16,17 +16,18 @@ func finishedIdentity(identity HookRunIdentity, target []byte) hookFinishedIdent
 }
 
 type hookFinishedResult struct {
-	Identity         hookFinishedIdentity `json:"identity"`
-	Status           HookOutcome          `json:"status"`
-	Code             HookCode             `json:"code"`
-	ExitKnown        bool                 `json:"exit_known"`
-	ExitCode         int                  `json:"exit_code"`
-	TimedOut         bool                 `json:"timed_out"`
-	Cancelled        bool                 `json:"cancelled"`
-	StdoutBytes      int64                `json:"stdout_bytes"`
-	StderrBytes      int64                `json:"stderr_bytes"`
-	CleanupConfirmed bool                 `json:"cleanup_confirmed"`
-	Origin           string               `json:"origin"`
+	Permission       HookPermissionDecision `json:"permission,omitempty"`
+	Identity         hookFinishedIdentity   `json:"identity"`
+	Status           HookOutcome            `json:"status"`
+	Code             HookCode               `json:"code"`
+	ExitKnown        bool                   `json:"exit_known"`
+	ExitCode         int                    `json:"exit_code"`
+	TimedOut         bool                   `json:"timed_out"`
+	Cancelled        bool                   `json:"cancelled"`
+	StdoutBytes      int64                  `json:"stdout_bytes"`
+	StderrBytes      int64                  `json:"stderr_bytes"`
+	CleanupConfirmed bool                   `json:"cleanup_confirmed"`
+	Origin           string                 `json:"origin"`
 }
 
 type hookFinishedFeedback struct {

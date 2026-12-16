@@ -10,6 +10,7 @@ const (
 	focusHookTrust
 	focusApproval
 	focusHelp
+	focusStatus
 	focusHooks
 	focusSkills
 	focusCache
@@ -36,6 +37,8 @@ func (model Model) focus() chatFocus {
 		return focusApproval
 	case model.help.surface == helpPanel:
 		return focusHelp
+	case model.statusPanel.phase != statusClosed:
+		return focusStatus
 	case model.hooks.open:
 		return focusHooks
 	case model.skillsOpen:

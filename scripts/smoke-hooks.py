@@ -82,7 +82,7 @@ def smoke(binary, provider, root, event="PreToolUse", output_dir=None):
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             plain = re.sub(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))", b"", bytes(raw)).decode("utf-8", "replace")
-            if text in plain[cursor:]:
+            if text in plain[cursor:] and (text != "Hook details" or "r: reset trust" in plain[cursor:]):
                 cursor = plain.index(text, cursor) + len(text)
                 stages.append(label)
                 return

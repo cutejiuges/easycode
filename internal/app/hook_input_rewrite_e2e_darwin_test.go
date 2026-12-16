@@ -29,7 +29,16 @@ func writeInputRewriteConfig(t *testing.T, workspace string, input domain.HookTo
 	if err != nil {
 		t.Fatal(err)
 	}
-	output := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":` + string(canonical) + `}}`
+	feedback, control := "", ""
+	if withPost {
+		feedback = `"feedback":"model",`
+		decision := "ask"
+		if input.Capability() == domain.HookExec {
+			decision = "allow"
+		}
+		control = `"permissionDecision":"` + decision + `","additionalContext":"pre rewrite check",`
+	}
+	output := `{"hookSpecificOutput":{"hookEventName":"PreToolUse",` + control + `"updatedInput":` + string(canonical) + `}}`
 	command := `cat >/dev/null; printf '%s' '` + strings.ReplaceAll(output, "'", "'\"'\"'") + `'; printf 'RAW-REWRITE-PRIVATE' >&2`
 	dir := filepath.Join(workspace, ".easycode")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -39,11 +48,10 @@ func writeInputRewriteConfig(t *testing.T, workspace string, input domain.HookTo
 	post := ""
 	if withPost {
 		post = `,"PostToolUse":[{"matcher":"Edit|apply_patch|Write|Bash|exec_command","hooks":[{"id":"post","type":"command","feedback":"model","command":"cat >/dev/null; printf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"post rewrite check\"}}'"}]}]`
-	}
-	if withPost {
+		post += `,"PermissionRequest":[{"matcher":"*","hooks":[{"id":"review","type":"command","command":"input=$(cat); case $input in *candidate_fingerprint*candidate*) printf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}' ;; *) exit 2 ;; esac"}]}]`
 		post += `,"PostToolUseFailure":[{"matcher":"Edit|apply_patch|Write|Bash|exec_command","hooks":[{"id":"failure","type":"command","feedback":"model","command":"cat >/dev/null; printf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUseFailure\",\"additionalContext\":\"post rewrite failure\"}}'"}]}]`
 	}
-	config := fmt.Sprintf(`{"hooks":{"PreToolUse":[{"matcher":"Edit|apply_patch|Write|Bash|exec_command","hooks":[{"id":"rewrite","type":"command","command":%s}]}]%s}}`, b, post)
+	config := fmt.Sprintf(`{"hooks":{"PreToolUse":[{"matcher":"Edit|apply_patch|Write|Bash|exec_command","hooks":[{"id":"rewrite","type":"command",%s"command":%s}]}]%s}}`, feedback, b, post)
 	writeAppTestFile(t, filepath.Join(dir, "hooks.json"), []byte(config), 0600)
 }
 
@@ -254,6 +262,12 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 					if mode == "spawn-failure" && (startupFailure.calls != 1 || entry.Result.Code() != "process_start_failed") {
 						t.Fatal("lost admitted startup failure")
 					}
+					if mode == "post" || mode == "spawn-failure" {
+						pre := entry.Result.PreFeedback()
+						if pre == nil || len(pre.Items) != 1 || pre.Items[0].Matches || pre.Items[0].Content != "pre rewrite check" || entry.PostHooks == nil {
+							t.Fatal("lost pre feedback or attributed disclosure to rewritten input")
+						}
+					}
 					captured := recorder.snapshot()
 					if len(captured) != 3 || !containsHookPreview(captured[2], entry.Result.Preview().Text()+postEntryText(t, entry)) || bytes.Contains(bytes.Join(captured, nil), []byte("RAW-REWRITE-PRIVATE")) {
 						t.Fatal("wrong provider disclosure/pairing")
@@ -280,6 +294,9 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 							page, err := resumed.transcriptQueries.ReadTranscriptBody(context.Background(), protocol.TranscriptBodyQuery{ThreadID: thread, Cursor: item.Cursor, Source: protocol.TranscriptPreHooks, DetailSequence: item.PreHook.PreInput.Sequence(), Limit: 64 << 10})
 							if err != nil || !strings.Contains(page.Text, "original request O") || !strings.Contains(page.Text, "effective input E") || !strings.Contains(page.Text, "project:rewrite") {
 								t.Fatal("lost immutable input audit", err)
+							}
+							if entry.Result.PreFeedbackBytes() > 0 && (!strings.Contains(page.Text, "checked input differs from E") || !strings.Contains(page.Text, "pre rewrite check") || strings.Contains(page.Text, entry.PreHooks.Finished[0].InputEffect.AfterDigest())) {
+								t.Fatal("missing pre disclosure attribution or exposed internal digest")
 							}
 						}
 					}
@@ -316,9 +333,17 @@ func postEntryText(t *testing.T, entry session.ToolHistoryEntry) string {
 	if entry.PostHooks == nil {
 		return ""
 	}
+	var pre string
+	if section := entry.Result.PreFeedback(); section != nil && len(section.Items) > 0 {
+		data, err := json.Marshal(section.Items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pre = domain.PreFeedbackStart + string(data) + domain.PreFeedbackEnd
+	}
 	text, err := tool.RenderPostFeedback(entry.PostHooks.Feedback())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return text
+	return pre + text
 }

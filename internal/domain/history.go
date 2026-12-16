@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -26,11 +27,14 @@ const (
 	SemanticUser                SemanticRole = "user"
 	SemanticAssistant           SemanticRole = "assistant"
 	SemanticHook                SemanticRole = "hook"
+	SemanticAsyncHookContext    SemanticRole = "async_hook_context"
 	SemanticSessionStartContext SemanticRole = "session_start_context"
 )
 
 // SemanticMessage 保留 turn 内消息顺序；InputID 只用于用户消息关联。
 type SemanticMessage struct {
+	Prompt       []PromptAttachment   `json:"prompt_contexts,omitempty"`
+	Async        *AsyncHookContext    `json:"async_hook_context,omitempty"`
 	Files        FileAttachments      `json:"files,omitempty,omitzero"`
 	HookSource   *HookMessageSource   `json:"hook_source,omitempty"`
 	SessionStart *SessionStartContext `json:"session_start,omitempty"`
@@ -39,6 +43,13 @@ type SemanticMessage struct {
 	Role         SemanticRole         `json:"role"`
 	InputID      InputID              `json:"input_id,omitempty"`
 	Text         string               `json:"text"`
+}
+
+// NewSemanticAsyncContext 将实际模型包装映射到独立角色，保留消费证据。
+func NewSemanticAsyncContext(value AsyncHookContext) (SemanticMessage, error) {
+	value = value.Clone()
+	message := SemanticMessage{Role: SemanticAsyncHookContext, Text: value.ModelText(), Async: &value}
+	return message, message.Validate()
 }
 
 // NewSemanticUserMessage 创建有身份的用户正文投影。
@@ -55,6 +66,12 @@ func NewSemanticAssistantMessage(text string) (SemanticMessage, error) {
 
 // Validate 校验封闭角色与输入身份，允许没有可见正文的消息。
 func (m SemanticMessage) Validate() error {
+	if len(m.Prompt) > 0 && (m.Role != SemanticUser || (UserInput{id: m.InputID, prompt: m.Prompt}).validatePromptAttachments() != nil) {
+		return fmt.Errorf("invalid semantic prompt context")
+	}
+	if (m.Async != nil) != (m.Role == SemanticAsyncHookContext) {
+		return fmt.Errorf("unexpected async context")
+	}
 	if m.Files.Len() > 0 && (m.Role != SemanticUser || ValidateFileAttachments(m.Text, m.Files) != nil) {
 		return fmt.Errorf("invalid semantic file attachments")
 	}
@@ -82,6 +99,10 @@ func (m SemanticMessage) Validate() error {
 	case SemanticHook:
 		if m.InputID != "" || m.HookSource == nil || m.HookSource.Validate() != nil {
 			return fmt.Errorf("invalid semantic hook source")
+		}
+	case SemanticAsyncHookContext:
+		if m.InputID != "" || m.Async.Validate() != nil || m.Async.ModelText() != m.Text {
+			return fmt.Errorf("invalid semantic async context")
 		}
 	case SemanticSessionStartContext:
 		if m.InputID != "" || m.SessionStart == nil || m.SessionStart.Target.Source == SessionStartCompact ||
@@ -120,7 +141,10 @@ func (turn SemanticTurn) Validate() error {
 	}
 	seen := make(map[InputID]struct{})
 	for i, m := range turn.Messages {
-		if m.SessionStart != nil && (i != 0 || m.SessionStart.Target.TurnID != turn.TurnID ||
+		if m.Async != nil && m.Async.Delivery.TurnID != turn.TurnID {
+			return fmt.Errorf("async context turn mismatch")
+		}
+		if m.SessionStart != nil && (i != 0 && !(i == 1 && turn.Messages[0].Async != nil && turn.Messages[0].Async.Delivery.Placement == AsyncInitial) || m.SessionStart.Target.TurnID != turn.TurnID ||
 			i+1 >= len(turn.Messages) || turn.Messages[i+1].Role != SemanticUser) {
 			return fmt.Errorf("invalid semantic session start placement")
 		}
@@ -191,6 +215,11 @@ func cloneSemanticMessages(messages []SemanticMessage) []SemanticMessage {
 	out := append([]SemanticMessage{}, messages...)
 	for i := range out {
 		out[i].Files = out[i].Files.Clone()
+		out[i].Prompt = slices.Clone(out[i].Prompt)
+		if out[i].Async != nil {
+			value := out[i].Async.Clone()
+			out[i].Async = &value
+		}
 		if out[i].HookSource != nil {
 			source := *out[i].HookSource
 			out[i].HookSource = &source

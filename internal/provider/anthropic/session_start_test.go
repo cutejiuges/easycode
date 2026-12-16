@@ -42,7 +42,7 @@ func TestSessionStartNativeContextRetainsToolContinuationAndCache(t *testing.T) 
 	defer instance.Close()
 	c := testConversation(t, instance)
 	sampling, _ := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-	startRecord, inputEnvelope := testsupport.SessionStartInputs(t, c, sampling)
+	startRecords, inputEnvelope := testsupport.SessionStartInputs(t, c, sampling)
 
 	execInput, _ := tool.NewExecInput("printf ok", "src", 1000)
 	ready, _ := tool.NewExecReadyCall("call-exec", execInput)
@@ -64,7 +64,7 @@ func TestSessionStartNativeContextRetainsToolContinuationAndCache(t *testing.T) 
 	c.history.Append(output)
 	sampleEnvelope, _ := encodeNativeCommit(sample)
 	outputEnvelope, _ := encodeNativeCommit(output)
-	records := append([]provider.RestoreRecord{startRecord}, testRestoreRecords(t, []provider.NativeCommitEnvelope{inputEnvelope, sampleEnvelope, outputEnvelope}, toolEvidence)...)
+	records := append(startRecords, testRestoreRecords(t, []provider.NativeCommitEnvelope{inputEnvelope, sampleEnvelope, outputEnvelope}, toolEvidence)...)
 
 	scope, _ := domain.NewAutoCompactionScope(stopTestTurn, 1)
 	source, err := nativeCompactionSource(c.history.Snapshot(), "model")
@@ -110,6 +110,8 @@ func TestSessionStartNativeContextRetainsToolContinuationAndCache(t *testing.T) 
 		t.Fatal("restored a context with different disclosure evidence")
 	}
 
+	records[len(records)-1] = compactRecord
+	testsupport.CheckAsyncContext(t, c, records, sampling, nil)
 	stream, err := restored.Stream(context.Background(), sampling)
 	if err != nil {
 		t.Fatal(err)
@@ -122,9 +124,7 @@ func TestSessionStartNativeContextRetainsToolContinuationAndCache(t *testing.T) 
 	if err != nil || receipt.NativeFingerprint != evidence.NativeFingerprint() || receipt.Markers == 0 {
 		t.Fatal("received request fingerprint differs from the verified compact request", err)
 	}
-	if err := terminal.PreparedSample().Finalize(); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.CheckAsyncContext(t, restored, records, sampling, terminal.PreparedSample())
 	if !bytes.Equal(<-requests, live.Bytes()) {
 		t.Fatal("wire continuation differs from uninterrupted history")
 	}

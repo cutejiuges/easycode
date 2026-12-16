@@ -10,6 +10,7 @@ import (
 type ApprovalDecisionSource string
 
 const (
+	ApprovalSourceHook         ApprovalDecisionSource = "hook"
 	ApprovalSourceInteractive  ApprovalDecisionSource = "interactive"
 	ApprovalSourcePolicy       ApprovalDecisionSource = "policy"
 	ApprovalSourceSessionGrant ApprovalDecisionSource = "session_grant"
@@ -19,7 +20,7 @@ const (
 
 func (source ApprovalDecisionSource) Valid() bool {
 	switch source {
-	case ApprovalSourceInteractive, ApprovalSourcePolicy, ApprovalSourceSessionGrant, ApprovalSourceHeadless, ApprovalSourceInterruption:
+	case ApprovalSourceHook, ApprovalSourceInteractive, ApprovalSourcePolicy, ApprovalSourceSessionGrant, ApprovalSourceHeadless, ApprovalSourceInterruption:
 		return true
 	default:
 		return false

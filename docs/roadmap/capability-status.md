@@ -1,6 +1,6 @@
 # 当前能力与实现边界
 
-> 核对日期：2026-12-13。基线：当前仓库实现及主规格，包含交互式 Plan Mode 与方案审阅、本地 Plugin 技能包、启动推理控制、会话内 effort 选择、结构化用户提问、PreToolUse 参数改写、PreToolUse/PostToolUse/PostToolUseFailure/Stop/PreCompact/PostCompact/SessionStart/UserPromptSubmit Hook、命令/Skill 首词补全、交互帮助与快捷键速查、工作区文件引用、任务清单、会话命名、聊天内会话恢复、同 Provider 最新及历史回合分支与双 Provider 被动推理阅读。
+> 2026-12-16 依据当前仓库实现核对，包含交互式 Plan Mode 与方案审阅、本地 Plugin 技能包、启动推理控制、会话内 effort 选择及本轮回归修复、结构化用户提问、PreToolUse 参数改写、15 种本地命令 Hook、命令/Skill 首词补全、交互帮助与快捷键速查、工作区文件引用、任务清单、会话命名、聊天内会话恢复、同 Provider 最新及历史回合分支、双 Provider 被动推理阅读与当前线程状态和用量。
 > 本文记录当前代码可执行的能力；[产品 Roadmap](product-roadmap.md)保留阶段目标与剩余工作。已接受的 ADR 和归档 change 记录各自当时的决策，不能单独作为现有功能清单。
 
 ## 用户入口
@@ -13,12 +13,13 @@
 | 会话分支 | 空闲时用 `/branch [标题]` 或 `/fork [标题]` 从最新已提交历史创建并进入分支，在 `/resume`、会话列表和 `--continue` 使用独立 ThreadID | 同一工作区、Provider、wire 和模型。保留有效原生窗口、任务清单与历史工具预览。原文访问、写入证据和临时批准按当前线程重新建立。 [分支规格](../../openspec/specs/session/branch/spec.md) |
 | 历史回合分支 | 空闲时用 `/rewind` 浏览最近最多 200 个合格回合，确认后从该轮开始前创建并进入分支，首条初始输入回填为临时草稿。原样发送需单独确认 | 只选当前线程段已收口且有初始输入的回合，切点前须有已提交输入。分支使用当前文件。首词未改时保留正文或显式 Skill 意图，提交时按当前来源准备。 [分支规格](../../openspec/specs/session/branch/spec.md) · [终端回归](../../internal/tui/rewind_test.go) |
 | 会话命名 | 空闲时用 `/rename <名称>` 保存或用裸命令打开预填编辑框。标题 Sync 后确认，按最新有效事实恢复 | 单行 256 UTF-8 bytes，允许重名。改名计入最近活动，可影响 `--continue`。标题仅供宿主展示和发现，测试见 `internal/app/session_title_test.go` 与 `scripts/session-titles-smoke.py` |
-| 本地 slash commands | `/help`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level\|auto\|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan`、`/plan off`、`/plan review`，以及可调用 Skill 的 `/<name>` / `$name` | 支持 `/` / `$` 首词补全及冻结来源筛选。非交互输入不执行 TUI 命令，stream-json 使用独立 typed 控制消息。`/model`、`/mcp`、`/cost` 尚未实现 |
+| 会话状态与用量 | `/status` 查看线程身份、模型、工作模式、活动与后续 effort、窗口预算。`/usage` 查看本线程已保存用量。两页共用打开时的快照，运行中可查看 | 仅交互聊天，两个命令均无参数。同名 Skill 用 `$status` 或 `$usage`。关闭后重开刷新，查看面板不访问远端服务。见[面板](../../internal/tui/session_status.go)与[查询回归](../../internal/runtime/status_test.go) |
+| 本地 slash commands | `/help`、`/status`、`/usage`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level\|auto\|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan`、`/plan off`、`/plan review`，以及可调用 Skill 的 `/<name>` / `$name` | 支持 `/` / `$` 首词补全及冻结来源筛选。非交互输入不执行 TUI 命令，stream-json 使用独立 typed 控制消息。`/model`、`/mcp`、`/cost` 尚未实现 |
 | 交互帮助与快捷键速查 | 无参 `/help` 只读查看快捷键、当前命令与可手动调用的技能。可编辑空稿且空间足够时单按 `?` 打开速查，继续输入即收起。Esc 只关闭帮助或速查 | 交互模式下用 `$help` 调用同名技能。浏览不发起请求、不写输入历史或 Session。 [目录与导航回归](../../internal/tui/help_view_test.go) · [双 Provider 对照](../../internal/app/completion_e2e_test.go) |
 | 交互式 Plan Mode | 空闲时用 `/plan`、`/plan off` 或 `Shift+Tab` 切换。双 Provider 冻结七项只读规划工具，完整终结方案可用 `/plan review` 审阅并携原文进入同一会话的 Default 实施回合 | 方案确认与工具审批独立，恢复从 `Default` 开始，历史方案可读。见 [运行时规格](../../openspec/specs/runtime/plan-mode/spec.md) 与 `scripts/plan-mode-smoke.py` |
 | 命令/Skill 补全 | 确定性筛选、上下键选择、Tab 填入、内置 Enter 执行及 Skill Enter 只填入；Esc 关闭、paste 抑制、窄屏停用 | 命令/Skill 仅首词名称；正文文件引用使用独立来源，不含普通参数值补全；`internal/tui/completion*_test.go`、`internal/app/completion_e2e_test.go`；候选不进入 Session 或缓存前缀 |
 | 工作区文件引用 | 正文光标处 @ 路径补全、引号及行范围、提交时冻结、独立摘要/分页详情、双 Provider 原生恢复 | 8 引用、16/64 MiB 源读取、64/512 KiB 包装；候选会话索引 50000 项/16 MiB、渐进代次与分层 ignore、单 worker/准备 gate；不授予工具权限；`internal/app/file*_test.go`、`internal/tui/file*_test.go`、`scripts/file-mentions-smoke.py` |
-| 本地插件 | `--plugin-dir`，只读 `/plugins`，限定 Skill 调用与补全；Codex 副文件调用限制 | 复用同一 Skill 工具、权限和原生恢复；无 marketplace/安装、脚本/MCP/Agent 贡献或热加载；`internal/app/plugins_test.go`、`cmd/easycode/plugin_integration_test.go`、`scripts/plugins-smoke.py` |
+| 本地插件 | `--plugin-dir`、`/plugins`、限定 Skill 和原生 Hook 声明。外部导入仅技能，保留 Codex 副文件调用限制 | 复用既有工具、命令信任、权限和原生恢复。未开放 marketplace、插件脚本、MCP、Agent 或自动重载。`internal/app/plugins_test.go`、`cmd/easycode/plugin_integration_test.go`、`scripts/plugins-smoke.py` |
 | 启动推理控制 | 五个严格 JSON 字段；Anthropic thinking/display/独立 effort、OpenAI effort/summary、普通输出上限；/context 只读来源 | thinking/display/summary/输出额度启动冻结，effort 按完整操作捕获；窗口预留和摘要 manual budget 预检；不探测模型、不降级或重试；两家 `reasoning_request_test.go`、`internal/app/effort_e2e_test.go`、`scripts/reasoning-controls-smoke.py` |
 | 会话内 effort | `/effort` 短通知、auto/unset/reset、内置补全；stream-json effort.query/set/snapshot | 下一操作生效，工具/Question/审批/Stop/自动摘要冻结，独立摘要接纳时捕获；纯进程选择和序号不写 Session/配置，活动 starting/finishing 可查；`internal/headless/effort_test.go`、`internal/app/effort_e2e_test.go`、`scripts/effort-smoke.py` |
 | 输入控制 | 多行、字素编辑、decoded paste、有界历史、同轮追加、FIFO strict-next、原子取回、停止返还 | 未提交队列/草稿只在内存；同轮追加在完整工具 outputs 后，或 Stop continued 决定闭合后的交付安全点提交；`internal/runtime/agent_loop_test.go`、`internal/tui/composer*_test.go` |
@@ -40,11 +41,39 @@
 
 十项工具共享原生 call/output 配对、结果预算和恢复。连续只读批次最多 8 路；Patch/Write/Exec/Question/Task 为独占屏障，只有前三项需要普通副作用批准。验证入口包括 `internal/app/tool_loop_e2e_test.go`、`internal/app/questions_e2e_test.go` 与 `internal/app/hook_e2e_darwin_test.go`。
 
-PreToolUse Hook 是三项 mutation 的前置门禁，**不占用模型工具项**。它读取 user/project 冻结严格 JSON、逐项默认拒绝的内存信任，并在候选和普通批准前执行；Darwin 只读工作区、禁网，每项默认 5 秒/最大 30 秒，每调用总执行预算 30 秒，stdin 最大 512 KiB、双输出各 16 KiB。headless 匹配项返回 `hook_trust_required`，无匹配沿用普通 `approval_required`。四类 durable facts 保证恢复只补偿、不重跑；不保存原始 stdout/stderr 或自由文本 reason。PostToolUse 已支持成功 Patch/Write/Exec 的同步只读检查：执行前独立信任，真实结果先 Sync，默认 none、显式 model 结构化反馈，4 KiB/项与 16 KiB/调用、分段预算及零重跑恢复。后置错误保持工具真实成功，Ctrl+O 后置详情按 durable sequence 刷新。PostToolUseFailure 已覆盖已准入 error/conflict、启动失败和确认清理超时；正常非零 exit 仍走成功分支。success/failure/none 与检查 disposition 独立，双分支先信任、只 reserve 一次，失败输入只含安全摘要。取消不改写原错误，恢复零外部副作用，计划通知中性。PreToolUse 已增加三项 mutation 的完整参数改写：唯一当前 finished 保存 unchanged/replaced input_effect，串行 O/C/E 选择，重新验证目标与普通审批，执行准入独立于 Post，模型说明按真实准入和恢复事实计费；原生调用保持 O，恢复验证后零重跑。活动摘要与 Ctrl+O 详情区分候选、选择和拒绝，极窄屏停用无法完整审查的批准。PermissionRequest、SessionEnd、Notification、Subagent 相关事件、异步执行、allow/ask、结果改写、插件 Hook 和热加载仍待实现。
+PreToolUse Hook 是三项 mutation 的前置门禁，**不占用模型工具项**。它读取用户、项目和显式插件的冻结声明、逐项默认拒绝的内存信任，并在候选和普通批准前执行；Darwin 只读工作区、禁网，每项默认 5 秒/最大 30 秒，同步前置每调用总执行预算 30 秒，stdin 最大 512 KiB、双输出各 16 KiB。headless 同步匹配项返回 `hook_trust_required`，无匹配沿用普通 `approval_required`。四类 durable facts 保证恢复只补偿、不重跑；不保存原始 stdout/stderr 或自由文本 reason。PostToolUse 已支持成功 Patch/Write/Exec 的同步只读检查：执行前独立信任，真实结果先 Sync，默认 none、显式 model 结构化反馈，4 KiB/项与 16 KiB/调用、分段预算及零重跑恢复。后置错误保持工具真实成功，Ctrl+O 后置详情按 durable sequence 刷新。PostToolUseFailure 已覆盖已准入 error/conflict、启动失败和确认清理超时；正常非零 exit 仍走成功分支。success/failure/none 与检查 disposition 独立，双分支先信任、只 reserve 一次，失败输入只含安全摘要。取消不改写原错误，恢复零外部副作用，计划通知中性。PreToolUse 已增加三项 mutation 的完整参数改写：唯一当前 finished 保存 unchanged/replaced input_effect，串行 O/C/E 选择，重新验证目标与普通审批，执行准入独立于 Post，模型说明按真实准入和恢复事实计费；原生调用保持 O，恢复验证后零重跑。活动摘要与 Ctrl+O 详情区分候选、选择和拒绝，极窄屏停用无法完整审查的批准。
 
-Stop 已支持精确答复的完成前检查、同回合最多两次续轮、累计 30 秒及原 16/64 限额。默认 none 不转发阻断文本；显式 model 的正常 exit0 阻断才可续轮。决定和本地交付独立，必要时先摘要旧窗口，随后交付冻结反馈及真实纠正；恢复零重跑、零网络，先补反馈再结束旧回合。Hook 来源独立于用户 recall，headless 匹配要求信任，坏来源拒绝完成。证据为 `internal/app/stop_hook*_test.go`、双 Provider `stop_hook_cache_test.go`、`scripts/stop-hook-smoke.py` 和[验收记录](../../openspec/changes/archive/2026-11-13-add-stop-command-hooks/verification.md)。
+Stop 已支持精确答复的完成前检查、同回合最多两次续轮、累计 30 秒及原 16/64 限额。默认 none 不转发阻断文本；显式 model 的正常 exit0 阻断才可续轮。决定和本地交付独立，必要时先摘要旧窗口，随后交付冻结反馈及真实纠正；恢复零重跑、零网络，先补反馈再结束旧回合。Hook 来源独立于用户 recall，headless 同步匹配要求信任，坏来源拒绝完成。证据为 `internal/app/stop_hook*_test.go`、双 Provider `stop_hook_cache_test.go`、`scripts/stop-hook-smoke.py` 和[验收记录](../../openspec/changes/archive/2026-11-13-add-stop-command-hooks/verification.md)。
 
-UserPromptSubmit 在输入进入自动压缩预算、SessionStart 或原生交付前检查。支持首轮、工具后追加、Stop 续轮中的真实纠正，以及审阅确认后实际提交的 Plan 实施正文。分批返还被拦截项，保留同批通过项的 FIFO 顺序。非交互匹配用既有终态报告 `hook_trust_required`。 [主规格](../../openspec/specs/extension/user-prompt-submit-hooks/spec.md) · [双 Provider 验证](../../internal/app/prompt_submit_e2e_darwin_test.go)
+UserPromptSubmit 在输入进入自动压缩预算、SessionStart 或原生交付前检查。支持首轮、工具后追加、Stop 续轮中的真实纠正，以及审阅确认后实际提交的 Plan 实施正文。分批返还被拦截项，保留同批通过项的 FIFO 顺序。非交互同步匹配用既有终态报告 `hook_trust_required`。同步放行可附带显式授权的模型上下文，按输入逐项保存。[双 Provider 验证](../../internal/app/prompt_submit_e2e_darwin_test.go)
+
+### 本地命令 Hook
+
+详见[配置和按键](../../README.md#本地命令-hooks)。当前 15 个事件分为三组。
+
+| 范围 | 事件 | 状态与权限 |
+| --- | --- | --- |
+| 八种既有同步路径 | PreToolUse、PostToolUse、PostToolUseFailure、Stop、PreCompact、PostCompact、SessionStart、UserPromptSubmit | 保留各自的同步门禁、检查或上下文契约。PreToolUse 可改参、拒绝、建议放行或强制人审。Pre 和 Post 按调用共享模型反馈预留 |
+| 独立审批 | PermissionRequest | 最终候选仍需批准时运行。仅满足文件归属条件的用户级同步声明，经单独委托才可批准一次 Patch 或 Write。强制人审和 Exec 不能代批 |
+| 纯观察 | Notification、SessionEnd、Interrupt、StopFailure、PreModelRequest、PostModelRequest | 只在当前交互实例中保留最近状态，须提前信任。两种模式均不写运行记录、不恢复、不改变主流程 |
+
+除 SessionEnd 外均可声明后台运行，须先在 `/hooks` 预审。异步只观察，前两组的后台执行和同步 PermissionRequest 用 `hook_run_started`、`hook_run_finished` 留痕。Pre、两种 Post、UserPromptSubmit、SessionStart 可明确授权异步上下文。`async_hook_context` 是原生历史提交角色，交付到历史后才进入请求与缓存计算。每轮最多一次仅由后台反馈引起的续轮，不唤醒空闲会话。Stop 已续轮标记和采样总限额不会因异步反馈重置。
+
+`/hooks` 提供事件、范围、声明、详情和运行状态，支持空闲预审、重置、停用与恢复、独立委托及手动重载。会话交接不继承授权。`/plugins` 可按来源进入。重载失败保留旧快照。重载成功后，变更或移除来源的全部声明都失去原信任、委托、停用状态和待交付反馈。配置、信任和未交付反馈不进入模型稳定前缀。关键验证见 `internal/extension/hook/config_test.go`、`internal/runtime/hooks_test.go`、`internal/app/picker_owner_test.go`、`internal/app/chat_resume_e2e_test.go`、`internal/tui/hooks_test.go`。
+
+### Hook 后续缺口
+
+以下 15 个事件均未提供配置、常量或占位执行入口，按实际生命周期分别立项。P7 必须收口首行两项。
+
+| 尚未开放的事件 | 必须先建立的真实触发源和验收条件 |
+| --- | --- |
+| SubagentStart、SubagentStop | P7 的真实子线程、父子身份和权限隔离。验证创建失败、取消与完成竞争，成功启动和终态各通知一次，完成信封唯一 |
+| Elicitation、ElicitationResult | MCP 会话、请求 ID 与用户响应、拒绝或取消配对。问卷无法提供 MCP 生命周期 |
+| PermissionDenied | 独立策略拒绝及可安全披露的原因，区分人工拒绝、Hook 拒绝与执行错误 |
+| TaskCreated、TaskCompleted、TeammateIdle | 任务稳定身份、增量转移和协作成员生命周期。现有 TodoWrite 和 update_plan 只替换整表 |
+| WorktreeCreate、WorktreeRemove | 实际拥有工作树的创建、回滚和释放，验证归属。会话分支只复制历史 |
+| CwdChanged、FileChanged | 目录切换或文件监听服务，覆盖外部变更与去重。单次工具写入不代表所有文件变化 |
+| ConfigChange、InstructionsLoaded、Setup | 配置事务、可追踪指令装载或明确安装入口。仅手动重载 Hook 不产生这些事件 |
 
 ## 历史、上下文、缓存与展示
 
@@ -55,9 +84,9 @@ UserPromptSubmit 在输入进入自动压缩预算、SessionStart 或原生交�
 | 上下文 | `provider_profile -> tool_catalog -> [project_instructions] -> [skill_catalog] -> committed_history -> current_input`，确定性 CachePlan、来源 fingerprint、本地 `byte_heuristic_v1`、显式窗口预算 | 远端精确 token count、自动文件 rehydrate、动态 git/env/world-state 注入 |
 | 项目指令 | 从启动 cwd 显式冻结层级 AGENTS.md/CLAUDE.md，相对来源、预算截断、临时注入双 Provider 请求，不写原生历史 | 全局用户指令、includes、`.claude/rules`、热加载 |
 | 缓存 | Anthropic disabled/5m/1h 显式断点；OpenAI omit/thread key；可选 WebSocket durable 前缀增量与受限回退；`/cache`/`cache.query` | 费用/价格、长期累计遥测、动态 plugin/MCP 目录策略；不能保证服务端命中 |
-| Usage | raw usage 保留于各 Provider native facts；共享五项三态指标及 turn 聚合；两家普通 sample 在恢复和离线预览时按原生证据对账；最近 sample/turn/summary 有界缓存观测；Anthropic thinking_tokens 为 known/unknown，output 已包含 thinking | 实时独立 usage 流、cost 面板、配额与完整 metrics/tracing |
+| Usage | 双 Provider 保留原生 usage，恢复和离线预览时按原生证据核对普通采样。五项三态指标供回合聚合和进程近期观测。当前线程分列普通采样、成功压缩、有观测的失败压缩，另记无观测的失败次数。推理量已含在输出中，Anthropic `thinking_tokens` 可为已知或未知。恢复延续本线程累计值，分支排除所有祖先 | 实时独立 usage 流、cost 面板、配额与完整 metrics/tracing |
 | 压缩 | 手动 `/compact`、显式窗口下阈值自动摘要、独立 CompactionID/checkpoint、失败保留旧窗口、完整历史可读、取消和恢复、同步 PreCompact 与 PostCompact | 删除旧 JSONL、跨 Provider fork、通用分块摘要 |
-| TUI | 只读帮助与快捷键速查、流式 Markdown、代码/表格/原文阅读、resize/窄屏/NO_COLOR、普通批准/问卷/Hook 审查、紧凑工具主线、Ctrl+O 分页详情、context/cache、会话恢复及最新和历史回合分支、命令/Skill 与正文文件补全、thinking/summary 活动提示及 Ctrl+O 阅读、冻结设置查询与有界滚动 | effort 之外的运行中推理切换、跨祖先段或回合内切点、后台任务 UI、通用命令管理面板 |
+| TUI | 只读帮助与快捷键速查、流式 Markdown、代码/表格/原文阅读、resize/窄屏/NO_COLOR、普通批准/问卷/Hook 审查、紧凑工具主线、Ctrl+O 分页详情、上下文与缓存、状态与用量、会话恢复及最新和历史回合分支、命令/Skill 与正文文件补全、thinking/summary 活动提示及 Ctrl+O 阅读、冻结设置查询与有界滚动 | effort 之外的运行中推理切换、跨祖先段或回合内切点、后台任务 UI、通用命令管理面板 |
 | 输出保存 | Exec stdout/stderr 与搜索连续前缀、授权 descriptor、ReadArtifact、独立宿主详情查询；恢复不重读 artifact | Read/Patch/Write/Skill/Question 的通用自动 artifact、自动过期、远程 artifact 服务 |
 
 补全验证入口为 `internal/tui/completion*_test.go`、`internal/app/completion_e2e_test.go` 与 `scripts/completion-smoke.py`。候选状态只在 TUI 内存；正式提交仍执行 Skill 来源校验及既有输入生命周期，手输/补全/恢复保持双 Provider 请求和缓存等价。
@@ -66,11 +95,11 @@ PostCompact 在手动或自动压缩的新窗口保存后运行。每项声明�
 
 SessionStart 在新根线程首轮使用 `startup`，在成功创建并进入分支或恢复根线程及分支后的首轮使用 `resume`，并覆盖手动和自动 `compact`。创建和接管阶段不派发。获准上下文随真实首轮输入原子保存，或在已安装的 checkpoint 后独立保存。Ctrl+O 按真实游标显示正文。恢复只结算旧计划和恢复原生正文；非交互沿用原有输出。 [主规格](../../openspec/specs/extension/session-start-context/spec.md) · [归档验收](../../openspec/changes/archive/2026-11-24-add-session-start-context/verification.md)
 
-相关证据包括两家 `exec_restore_test.go`、`internal/app/cache_e2e_test.go`、`resume_e2e_test.go`、`hook_cache_test.go`、`hook_resume_test.go`、`questions_e2e_test.go` 及[当前规格目录](../../openspec/specs/)。具体平台与完整测试命令以各 change 的验收记录为准。
+相关证据包括两家 Provider 的 `exec_restore_test.go`、`stop_hook_cache_test.go`、`hook_input_rewrite_test.go`，以及 `internal/app` 下的 `cache_e2e_test.go`、`resume_e2e_test.go`、`hook_resume_test.go`、`questions_e2e_test.go` 及[当前规格目录](../../openspec/specs/)。具体平台与完整测试命令以各 change 的验收记录为准。
 
 ## 配置、存储与平台
 
-主配置为 `~/.config/easycode/config.json` 或显式 `--config PATH`，Provider 四字段可由非空 `EASYCODE_PROVIDER`、`EASYCODE_BASE_URL`、`EASYCODE_API_KEY`、`EASYCODE_MODEL` 覆盖。窗口、压缩和缓存选项只通过 JSON 配置；没有项目级主配置合并、TOML 主配置或额外凭据登录。Skills、Hooks 与显式 Plugin 目录使用各自来源规则；插件只贡献受限技能，不借用 Hook 信任。
+主配置为 `~/.config/easycode/config.json` 或显式 `--config PATH`，Provider 四字段可由非空 `EASYCODE_PROVIDER`、`EASYCODE_BASE_URL`、`EASYCODE_API_KEY`、`EASYCODE_MODEL` 覆盖。窗口、压缩和缓存选项只通过 JSON 配置；没有项目级主配置合并、TOML 主配置或额外凭据登录。Skills、Hooks 与显式 Plugin 目录使用各自来源规则；原生插件可以贡献受限技能和单份 Hook 声明，按来源独立审查。
 
 默认数据根为 `~/.easycode`：journal 为 `sessions/YYYY/MM/DD/<thread-id>.jsonl`，Catalog 为 `catalog.json`，私有输出位于 `sessions/artifacts`。其权限、实际 descriptor 身份和 sandbox 读写根关系均在装配/执行边界检查；不向模型暴露存储路径。没有启用默认 diagnostic 日志文件、plugin 安装目录或文件 watcher。
 
@@ -83,7 +112,7 @@ SessionStart 在新根线程首轮使用 `startup`，在成功创建并进入分
 
 ## 后续能力与审阅入口
 
-P6 当前交付本地 Skills、同步 PreToolUse/PostToolUse/PostToolUseFailure/Stop/PreCompact/PostCompact/SessionStart/UserPromptSubmit 和显式本地 Plugin 技能包（EasyCode、Claude、Codex JSON、Agent Plugins 四种受限 manifest）。MCP、插件可执行贡献、marketplace/安装与热加载仍是后续目标。P7 Subagent 和 P8 telemetry/诊断/发布强化的批准占位尚未接入 Runtime/app。doctor、模型/Provider 动态切换、后台任务、通用迁移设计不得仅因出现在路线图或 ADR 中就视作已经实现。
+P6 已提供本地 Skills、15 种命令 Hook、显式插件目录和手动 Hook 重载。MCP、插件脚本执行、marketplace、安装和自动热加载仍是后续目标。P7 Subagent 和 P8 telemetry/诊断/发布强化的批准占位尚未接入 Runtime/app。doctor、模型/Provider 动态切换、后台任务、通用迁移设计不得仅因出现在路线图或 ADR 中就视作已经实现。
 
 - 功能使用和配置：[README](../../README.md)。
 - 长期目标及剩余验收：[产品 Roadmap](product-roadmap.md)。

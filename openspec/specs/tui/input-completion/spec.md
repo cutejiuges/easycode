@@ -8,7 +8,7 @@
 
 ### Requirement: Completion offers only available explicit actions
 
-TUI SHALL 为 `/` 提供已实现的 `/help`、`/cache`、`/context`、`/compact`、`/effort`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename`、`/resume`、`/plan`、`/branch`、`/fork`、`/rewind` 和可显式调用 Skill，为 `$` 仅提供可显式调用 Skill。`/help` 只在交互聊天保留，`/resume`、`/plan`、`/branch`、`/fork` 和 `/rewind` 按当前交互宿主启用的能力保留。Skill SHALL 来自本会话冻结的展示目录，仅包含状态 available、user-invocable=true 的获胜条目；disable-model-invocation=true 不得排除合法手动调用。invalid、unsupported、shadowed、unavailable 和 model-only 条目 MUST NOT 成为可接受候选。
+TUI SHALL 为 `/` 提供已实现的 `/help`、`/cache`、`/context`、`/compact`、`/effort`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename`、`/resume`、`/plan`、`/branch`、`/fork`、`/rewind`、`/status`、`/usage` 和可显式调用 Skill，为 `$` 仅提供可显式调用 Skill。`/help`、`/status` 和 `/usage` 只在交互聊天保留。`/resume`、`/plan`、`/branch`、`/fork` 和 `/rewind` 按当前交互宿主启用的能力保留。Skill SHALL 来自本会话冻结的展示目录，仅包含状态 available、user-invocable=true 的获胜条目；disable-model-invocation=true 不得排除合法手动调用。invalid、unsupported、shadowed、unavailable 和 model-only 条目 MUST NOT 成为可接受候选。
 
 内置命令 SHALL 优先占用同名 slash；同名 Skill SHALL 仍可在 `$` 列表发现。候选 SHALL 包含名称、简短说明，以及 Skill 的参数提示和不含绝对路径的来源；参数提示只供展示，不写入调用参数。不提供未实现命令。
 
@@ -66,6 +66,10 @@ TUI SHALL 为 `/` 提供已实现的 `/help`、`/cache`、`/context`、`/compact
 - **WHEN** 在 TUI 编辑 `/plan @src` 或 `$plan @src`，且存在可显式调用的同名 Skill
 - **THEN** 内置命令参数中的 `@` 不产生文件发现或读取，非法参数在本地拒绝；显式 Skill 的 `@` 按既有文件引用流程处理
 
+#### Scenario: Discover status and usage without hiding manual skills
+- **WHEN** 同时有可手动调用的 status、usage、qa:usage，用户用 slash、美元前缀或 `/skills` 选择
+- **THEN** 两个裸 slash 优先内置查询，同名技能分别可用 `$status`、`$usage`，技能列表填入美元入口，限定插件名照常可选，技能总容量不变
+
 #### Scenario: Discover help and the colliding Skill
 - **WHEN** 冻结目录中存在用户可调用的 help 与 qa:help，用户在聊天输入中查询 `/hel`、`$hel` 和 `/qa:hel`
 - **THEN** 可分别找到内置命令、手动 Skill 和限定插件 Skill。`/skills` 对可显式调用条目按实际调用拼写展示，选择裸名时显示并填入 `$help`，限定名仍为 `/qa:help`。原有禁用项、仅模型项和来源诊断不变，内置项不占用 Skill 名额
@@ -100,19 +104,23 @@ TUI SHALL 为 `/` 提供已实现的 `/help`、`/cache`、`/context`、`/compact
 
 命令与 Skill 的名称匹配 SHALL 使用 ASCII 大小写无关查询，按完全匹配、前缀匹配、名称子序列、说明子串依次排序；只保留命中项。同一等级 SHALL 按内置命令优先、规范名称 ASCII 升序、来源身份升序稳定排序。空查询 SHALL 依相同类别及名称/来源次序提供全部候选。不使用时间、随机值、文件枚举顺序、历史调用次数或远端结果排序。
 
-↑/↓ SHALL 在当前匹配列表循环选择；查询改变后仍命中的选择 SHALL 按稳定候选身份保留，否则选首项。目录或编辑目标改变时 SHALL 重新验证选择。无匹配项 SHALL 关闭候选，不吞掉普通 Enter、上下键或 Esc。
+↑/↓ SHALL 在当前匹配列表循环选择；当编辑后的完整首词新近精确命中小写 `/status` 或 `/usage` 且光标在名称末尾，SHALL 将高亮移至该内置项。其他查询变化中仍命中的选择 SHALL 按稳定候选身份保留，否则选首项。目录或编辑目标改变时 SHALL 重新验证选择。无匹配项 SHALL 关闭候选，不吞掉普通 Enter、上下键或 Esc。
 
 #### Scenario: Prefer a precise command name
 - **WHEN** 查询与一个名称完全匹配，同时与其他名称前缀或说明命中
 - **THEN** 完全匹配排第一，重复同样输入获得相同列表顺序
 
 #### Scenario: Preserve a selected source under filtering
-- **WHEN** 用户选择一个候选后继续输入，所选身份仍在结果中
+- **WHEN** 用户选择一个候选后继续输入，所选身份仍在结果中，未触发上述两个精确命中条件
 - **THEN** 选择保持该候选；不再命中时选择新的首项
 
 #### Scenario: Ignore discovery enumeration order
 - **WHEN** 同一合法冻结目录以不同条目枚举顺序注入两个 TUI
 - **THEN** 相同查询的候选、选择顺序和展示完全一致
+
+#### Scenario: Align exact matches with the visible action
+- **WHEN** 同时存在 `/status` 与合法的 `/status-report` 技能，用户在 `/sta` 高亮后者并继续输入至精确的 `/status`
+- **THEN** 高亮移至 status，直接 Enter 打开状态面板。若用户在精确命中后主动移至 status-report 再按 Enter，则只填入所选技能，不执行查询或技能
 
 ### Requirement: Accepting and executing have explicit separate behavior
 
@@ -224,7 +232,7 @@ Alt+Enter、Ctrl+J 和反斜杠换行 SHALL 优先执行原有换行语义，不
 
 文件 @ 补全 SHALL 在正文任意位置按当前光标的路径编辑区确定目标，共用显式文件引用语法；不得把命令/Skill 的首词限制扩大到文件，也不得改变 /、$ 的原有激活范围。目标 MUST 在字符和字素合法边界内，允许未闭合引号作为编辑中状态；email、转义、@@、行内/围栏代码不得激活。光标进入 #L 范围、引用之后或其他正文 MUST 不激活路径补全；已有范围与 token 外正文保留，不 fuzzy 修正范围。
 
-精确内置命令的参数 SHALL 按原命令语义保持文字，文件目标识别前沿用共同内置命令的保留名判断。交互专属 `/resume`、`/branch`、`/fork`、`/rewind` 的参数同样不得开启文件搜索或规则读取，补全与提交使用同一个精确识别规则。保留原首词的历史草稿按 `tui/rewind` 感知正文或显式 Skill 意图，仍遵循文件语法中的跨宿主保留名限制。既有内置命令、256 项 Skill 容量、同名 Skill 的 $ 入口 MUST 保持。通过 `$name` 或插件限定名调用的合法 Skill 仍可在交互正文参数中明确附带文件。
+精确内置命令的参数 SHALL 按原命令语义保持文字，文件目标识别前沿用共同内置命令的保留名判断。交互宿主已启用的专属命令（`/help`、`/status`、`/usage`、`/resume`、`/branch`、`/fork`、`/rewind`、`/plan`）的参数同样不得开启文件搜索或规则读取，补全与提交使用同一个精确识别规则。保留原首词的历史草稿按 `tui/rewind` 感知正文或显式 Skill 意图，仍遵循文件语法中的跨宿主保留名限制。既有内置命令、256 项 Skill 容量、同名 Skill 的 $ 入口 MUST 保持。通过 `$name` 或插件限定名调用的合法 Skill 仍可在交互正文参数中明确附带文件。
 
 #### Scenario: Complete a file in the middle of a multiline draft
 - **WHEN** 用户在多行正文中间的 @src/ma 光标处选择 src/main.go，后面已有行范围及文字
@@ -443,6 +451,34 @@ Tab SHALL 只补全首词并保持原空白和参数。仅显式普通提交才 
 #### Scenario: Do not complete a recalled command-like word on activation
 - **WHEN** 历史分支激活并填入以交互命令名起始的旧正文，或在已填入的文件引用处开始编辑
 - **THEN** 回填本身没有命令或文件候选，也不读取工作区。编辑后可在当前草稿意图及文件语法允许时查询文件，首次发送仍使用经确认的正文或 Skill 意图
+
+### Requirement: Status and usage completion preserve local intent and focus
+
+两个命令 SHALL 共用交互专属首词保留规则。Tab 只补全高亮项并保留原参数。普通 Enter 接受可见的内置候选时，按补全后的首词及原参数走一次正常分派，不能越过用户主动移动后的选择。没有可接受候选时只按真实小写首词识别这两个命令。大小写无关的候选匹配不改变直接提交的大小写语义。粘贴、Alt+Enter、Ctrl+J 和反斜杠续行沿用既有规则。
+
+完整命令及其参数中的 `@` MUST NOT 启动文件发现或读取。接受状态候选本身不得启动附件准备，非空白参数在本地拒绝。无效参数或本地拒绝保留接受前的原稿和光标。合法打开时，若接受前已是完整对应命令，则消费命令。若首词经候选替换才成为该命令，则退出时按当前布局恢复接受前的草稿与字素光标。面板内按键不得交给命令或文件候选，流式输出和 resize 不重开旧候选。
+
+保留首词意图的 `/rewind` 草稿 MUST 沿用普通正文或显式技能的既有语义。合法美元前缀技能仍可使用文件引用。两种 headless 路径 SHALL 保持现有技能和普通文本分派，不运行状态查询。
+
+#### Scenario: Complete without losing the draft
+- **WHEN** 用户在 `/sta` 上按 Tab，或在相同原稿上按普通 Enter 接受 status 候选后缩放并按 Esc
+- **THEN** Tab 仅完成首词，直接在前缀上按 Enter 只打开一次面板，关闭后还原 `/sta` 及其光标且候选未重开
+
+#### Scenario: Consume a submitted complete command once
+- **WHEN** 用户直接提交 `/status`、在 `/usa` 通过 Tab 填入 `/usage ` 再按 Enter，或粘贴完整的 `/usage` 后独立按 Enter
+- **THEN** 各自只打开一次对应页，关闭后编辑框为空，下一次 Enter 不重开面板，命令不加入输入回顾
+
+#### Scenario: Separate completion matching from literal dispatch
+- **WHEN** 用户对手工输入的 `/Status` 显式接受可见的 status 候选，或粘贴 `/Status` 后在候选受抑制时直接提交
+- **THEN** 前者按已补全的 `/status` 打开一次面板，后者按原输入分派，不自动改写大小写或触发状态查询
+
+#### Scenario: Keep rejected parameters out of file discovery
+- **WHEN** 用户在 `/usa @src` 名称处接受 usage 内置候选，或单独编辑合法 `$usage @src`
+- **THEN** 前者在命令分派时拒绝且保留原参数与原稿，不因接受内置候选准备文件，后者沿用技能输入的引用规则
+
+#### Scenario: Preserve noninteractive and recalled intent
+- **WHEN** 非交互宿主收到同名 slash 文本，或历史分支回填以 `/status` 开头的正文或技能调用且用户仍保留首词
+- **THEN** 已有普通正文或技能分派保持有效，没有打开面板或新增外部控制事件
 
 ### Requirement: Help dispatch respects the visible completion and submission result
 

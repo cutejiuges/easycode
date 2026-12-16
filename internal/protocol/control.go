@@ -305,7 +305,7 @@ func (item ControlItem) Validate() error {
 
 func isCorrelatedContextEvent(event Event) bool {
 	switch event.Kind {
-	case EventCacheSnapshot, EventContextSnapshot, EventEffortSnapshot, EventWorkModeSnapshot, EventPlanReviewOffered, EventTaskProgressSnapshot,
+	case EventCacheSnapshot, EventContextSnapshot, EventEffortSnapshot, EventWorkModeSnapshot, EventPlanReviewOffered, EventTaskProgressSnapshot, EventStatusSnapshot,
 		EventCompactionStarted, EventCompactionCompleted, EventCompactionFailed:
 		return true
 	default:
@@ -315,8 +315,8 @@ func isCorrelatedContextEvent(event Event) bool {
 
 func validCommandKind(kind CommandKind) bool {
 	switch kind {
-	case CommandResolveUserQuestion, CommandResolveHookTrust, CommandResetHookTrust, CommandQueryEffort,
-		CommandQueryTasks, CommandSetEffort, CommandSetWorkMode, CommandApprovePlan, CommandRenameSession, CommandQueryCache,
+	case CommandResolveUserQuestion, CommandResolveHookTrust, CommandManageHooks, CommandQueryEffort,
+		CommandQueryTasks, CommandQueryStatus, CommandSetEffort, CommandSetWorkMode, CommandApprovePlan, CommandRenameSession, CommandQueryCache,
 		CommandQueryContext, CommandCompactContext, CommandCancelCompaction, CommandSubmitConversationalInput,
 		CommandRetractInputs, CommandStopTurn, CommandSubmitInput, CommandInterrupt, CommandShutdown, CommandResolveToolApproval:
 		return true
@@ -327,7 +327,7 @@ func validCommandKind(kind CommandKind) bool {
 
 func dispositionMatches(kind CommandKind, disposition CommandDisposition) bool {
 	switch kind {
-	case CommandQueryCache, CommandQueryContext, CommandQueryEffort, CommandQueryTasks:
+	case CommandQueryCache, CommandQueryContext, CommandQueryEffort, CommandQueryTasks, CommandQueryStatus:
 		return disposition == CommandDispositionQueried
 	case CommandSetEffort, CommandSetWorkMode, CommandRenameSession:
 		return disposition == CommandDispositionUpdated
@@ -347,7 +347,7 @@ func dispositionMatches(kind CommandKind, disposition CommandDisposition) bool {
 		return disposition == CommandDispositionInterrupting
 	case CommandShutdown:
 		return disposition == CommandDispositionClosing
-	case CommandResolveUserQuestion, CommandResolveToolApproval, CommandResolveHookTrust, CommandResetHookTrust:
+	case CommandResolveUserQuestion, CommandResolveToolApproval, CommandResolveHookTrust, CommandManageHooks:
 		return disposition == CommandDispositionResolving
 	default:
 		return false

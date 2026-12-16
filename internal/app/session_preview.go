@@ -76,7 +76,7 @@ func previewSession(ctx context.Context, root string, thread domain.ThreadID, de
 	if err != nil || binding.wire != meta.ProviderWire {
 		return result, false, fmt.Errorf("stored history source is unsupported")
 	}
-	if err := validateSampleUsageEvidence(ctx, binding.history, plan); err != nil {
+	if err := validateSampleUsageEvidence(ctx, binding.history, plan, nil); err != nil {
 		return result, false, err
 	}
 	records, err := orderedRestoreRecords(ctx, plan)
@@ -84,7 +84,7 @@ func previewSession(ctx context.Context, root string, thread domain.ThreadID, de
 		return result, false, err
 	}
 	view, err := binding.history.ProjectStoredHistory(ctx, provider.HistorySource{ThreadID: thread, Family: meta.Provider, Wire: meta.ProviderWire, Model: meta.Model}, records, func(checkpoints provider.CheckpointReader) error {
-		return validateCompactionUsageEvidence(ctx, binding.history, checkpoints, plan)
+		return validateCompactionUsageEvidence(ctx, binding.history, checkpoints, plan, nil)
 	})
 	if err != nil {
 		return result, false, err
@@ -92,7 +92,7 @@ func previewSession(ctx context.Context, root string, thread domain.ThreadID, de
 	result = boundSessionPreview(view)
 	result.Title = plan.Title
 	result.ParentThreadID = plan.ThreadMetadata.ParentThreadID
-	result.Incomplete = loaded.NeedsRepair() || plan.InterruptedTail != nil || plan.ToolRecovery != nil ||
+	result.Incomplete = loaded.NeedsRepair() || plan.HasOpenHookRuns() || plan.InterruptedTail != nil || plan.ToolRecovery != nil ||
 		plan.StopRecovery != nil || plan.InterruptedCompaction != nil || plan.InterruptedPostCompact != nil
 	return result, false, ctx.Err()
 }
@@ -102,7 +102,7 @@ func boundSessionPreview(view domain.SemanticHistoryView) tui.SessionPreview {
 	remaining := 32768
 	for _, turn := range view.Turns {
 		for _, message := range turn.Messages {
-			if message.Text == "" {
+			if message.Text == "" || message.Role != domain.SemanticUser && message.Role != domain.SemanticAssistant {
 				continue
 			}
 			if len(result.Messages) == 128 || remaining == 0 {
@@ -112,6 +112,7 @@ func boundSessionPreview(view domain.SemanticHistoryView) tui.SessionPreview {
 			entry := tui.PreviewMessage{TurnID: turn.TurnID, Message: message}
 			entry.Files, _ = domain.NewFileSummary(message.Files)
 			entry.Message.Files = domain.FileAttachments{}
+			entry.Message.Prompt = nil
 			if len(message.Text) > remaining {
 				end := remaining
 				for end > 0 && !utf8.RuneStart(message.Text[end]) {

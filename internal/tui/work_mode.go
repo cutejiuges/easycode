@@ -61,7 +61,7 @@ func (model Model) switchWorkMode() (tea.Model, tea.Cmd) {
 }
 
 func (model Model) requestWorkMode(mode domain.WorkMode, consumeDraft bool) (tea.Model, tea.Cmd) {
-	if model.activeTurnID.Valid() || model.activeCompactionID.Valid() || model.pendingContext != "" || model.hasQueuedInput() {
+	if model.hasActiveOperation() || model.pendingContext != "" || model.hasQueuedInput() {
 		model.errorSummary = "session_busy: finish the current work or handle pending inputs, then retry"
 		return model, nil
 	}
@@ -148,12 +148,14 @@ func (model Model) workModeLine(hint bool) string {
 			label += instruction
 		}
 	}
-	return label + "\n"
+	return label
 }
 
 func (model Model) composerWorkModeView(view string) string {
 	if renderedChatRows(view) < model.heightOrDefault() {
-		return view + model.workModeLine(true)
+		if status := model.workModeLine(true); status != "" {
+			return view + status + "\n"
+		}
 	}
 	return view
 }

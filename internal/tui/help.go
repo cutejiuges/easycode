@@ -45,7 +45,7 @@ func (m *Model) consumeHelpKey(focus chatFocus, key tea.KeyMsg) bool {
 		switch key.Type {
 		case tea.KeyEsc, tea.KeyCtrlC:
 			m.help = helpState{}
-			return key.Type == tea.KeyEsc || !(m.activeTurnID.Valid() || m.activeCompactionID.Valid())
+			return key.Type == tea.KeyEsc || !m.hasActiveOperation()
 		default:
 			m.navigateHelp(key)
 			return true
@@ -99,15 +99,6 @@ func (m *Model) navigateHelp(key tea.KeyMsg) {
 		index = last
 	}
 	h.positions[h.page] = max(0, min(index, last))
-}
-
-// choosesHelp 以可见选择为准。没有候选才直接解释手输首词。
-func (s *completionState) choosesHelp(head string) bool {
-	if s.rows == 0 {
-		return head == "/"+helpCommandName
-	}
-	id := s.selection().id
-	return id.kind == completionBuiltin && id.name == helpCommandName
 }
 
 // submitHelp 只补全名称，参数沿用提交前的完整后缀。

@@ -10,54 +10,88 @@ import (
 	"easycode/internal/domain"
 )
 
-type hookOutput struct {
-	Specific struct {
-		Event    string `json:"hookEventName"`
-		Decision string `json:"permissionDecision"`
-		Reason   string `json:"permissionDecisionReason"`
-	} `json:"hookSpecificOutput"`
-}
-
-// ParseOutput 只返回封闭候选与安全分类，原始输出和自由文本原因不越过此边界。
-func ParseOutput(exit int, stdout []byte, context domain.HookRewriteContext) domain.HookParsedOutput {
-	result, terminal := classifyHookExit(exit, stdout, true)
-	if terminal {
-		return result
+// parseToolDecision 验证整个输出后才交付任一候选。拒绝理由仅用于校验，不传出。
+func parseToolDecision(event domain.HookEvent, policy domain.HookFeedbackPolicy, exit int, stdout []byte, context domain.HookRewriteContext) domain.HookParsedOutput {
+	invalid, terminal := classifyHookExit(exit, stdout, true)
+	if terminal || !utf8.Valid(stdout) {
+		return invalid
 	}
-	if !utf8.Valid(stdout) {
-		return result
-	}
-	stdout, m, err := hookOutputObject(stdout)
+	data, m, err := hookOutputObject(stdout)
 	if err != nil {
-		return result
+		return invalid
 	}
+	result := domain.HookParsedOutput{Status: domain.HookContinue, Code: domain.HookOK}
 	if len(m) == 0 {
-		return domain.HookParsedOutput{Status: domain.HookContinue, Code: domain.HookOK}
-	}
-	if len(m) != 1 {
 		return result
 	}
-	specific, err := codec.ObjectMembers(m["hookSpecificOutput"])
-	if err != nil {
-		return result
-	}
-	if raw, present := specific["updatedInput"]; present {
-		var event string
-		if len(specific) != 2 || codec.UnmarshalRecord(specific["hookEventName"], &event) != nil || event != "PreToolUse" {
-			return result
+	denied := domain.HookParsedOutput{Status: domain.HookBlock, Code: domain.HookDenied}
+	if event == domain.HookPermissionRequest {
+		var out struct {
+			Specific struct {
+				Event    domain.HookEvent `json:"hookEventName"`
+				Decision struct {
+					Behavior string `json:"behavior"`
+				} `json:"decision"`
+			} `json:"hookSpecificOutput"`
 		}
-		replacement, err := domain.DecodeHookReplacement(context, raw)
+		if codec.UnmarshalRecord(data, &out) != nil || out.Specific.Event != event {
+			return invalid
+		}
+		switch out.Specific.Decision.Behavior {
+		case "deny":
+			return denied
+		case "allow":
+			result.Permission = domain.HookPermissionAllow
+			return result
+		default:
+			return invalid
+		}
+	}
+	var out struct {
+		Specific struct {
+			Event    domain.HookEvent               `json:"hookEventName"`
+			Decision *domain.HookPermissionDecision `json:"permissionDecision,omitempty"`
+			Reason   *string                        `json:"permissionDecisionReason,omitempty"`
+			Updated  json.RawMessage                `json:"updatedInput,omitempty"`
+			Context  *string                        `json:"additionalContext,omitempty"`
+		} `json:"hookSpecificOutput"`
+	}
+	if codec.UnmarshalRecord(data, &out) != nil || out.Specific.Event != event {
+		return invalid
+	}
+	v := out.Specific
+	if v.Decision != nil {
+		switch *v.Decision {
+		case "deny":
+			if v.Reason == nil || strings.TrimSpace(*v.Reason) == "" || len(*v.Reason) > domain.MaxHookFeedbackBytes || v.Updated != nil || v.Context != nil {
+				return invalid
+			}
+			return denied
+		case domain.HookPermissionAllow, domain.HookPermissionAsk:
+			result.Permission = *v.Decision
+		default:
+			return invalid
+		}
+	}
+	if v.Reason != nil || v.Decision == nil && v.Updated == nil && v.Context == nil {
+		return invalid
+	}
+	if v.Updated != nil {
+		result.Replacement, err = domain.DecodeHookReplacement(context, v.Updated)
 		if err != nil {
-			return result
+			return invalid
 		}
-		result.Status, result.Code, result.Replacement = domain.HookContinue, domain.HookOK, replacement
-		return result
 	}
-	var out hookOutput
-	if codec.UnmarshalRecord(stdout, &out) != nil || out.Specific.Event != "PreToolUse" || out.Specific.Decision != "deny" || strings.TrimSpace(out.Specific.Reason) == "" || len(out.Specific.Reason) > 4096 {
-		return result
+	if v.Context != nil {
+		result.Feedback, err = domain.NewHookFeedbackCandidate(*v.Context)
+		if err != nil {
+			return invalid
+		}
+		if policy != domain.HookFeedbackModel {
+			invalid.Code = domain.HookFeedbackNotAllowed
+			return invalid
+		}
 	}
-	result.Status, result.Code = domain.HookBlock, domain.HookDenied
 	return result
 }
 

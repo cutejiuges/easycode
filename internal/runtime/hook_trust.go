@@ -53,24 +53,6 @@ func (r *Runtime) ResolveHookTrust(response protocol.HookTrustResponse) error {
 	close(w.done)
 	return nil
 }
-func (r *Runtime) ResetHookTrust(target protocol.HookTrustTarget) error {
-	if target.Validate() != nil || r.active.Load() || target.SessionID != r.sessionID || target.ThreadID != r.threadID {
-		return fault.New(fault.CodeInvalidInput, "hook trust reset rejected")
-	}
-	r.hooks.mu.Lock()
-	defer r.hooks.mu.Unlock()
-	if r.hooks.wait != nil {
-		return fault.New(fault.CodeInvalidInput, "hook trust request active")
-	}
-	for _, d := range r.hooks.snapshot.Declarations() {
-		if d.Reference == target.Reference {
-			delete(r.hooks.trust, target.Reference.Key())
-			return nil
-		}
-	}
-	return fault.New(fault.CodeInvalidInput, "hook trust target mismatch")
-}
-
 func (r *Runtime) trustHook(ctx context.Context, emit Emitter, turn domain.TurnID, target domain.HookTarget, planDigest string, d domain.HookDeclaration) (domain.HookCode, error) {
 	r.hooks.mu.Lock()
 	decision := r.hooks.trust[d.Reference.Key()]
@@ -114,6 +96,7 @@ func (r *Runtime) trustHook(ctx context.Context, emit Emitter, turn domain.TurnI
 	if !cancelled && w.resolved {
 		decision = w.decision
 		r.hooks.trust[d.Reference.Key()] = decision
+		r.hooks.version.Generation++
 	}
 	r.hooks.wait = nil
 	r.hooks.mu.Unlock()

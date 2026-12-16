@@ -26,17 +26,23 @@ func NewThreadMetaDraft(payload ThreadMetaPayload) (RecordDraft, error) {
 }
 
 // NewTurnStartedDraft 创建已验证并编码的当前 turn_started draft。
-func NewTurnStartedDraft(turnID domain.TurnID) (RecordDraft, error) {
+func NewTurnStartedDraft(turnID domain.TurnID, activation string) (RecordDraft, error) {
+	if domain.ValidateUUIDv7(activation) != nil {
+		return RecordDraft{}, fmt.Errorf("invalid turn activation")
+	}
 	if err := validateTurnID(turnID); err != nil {
 		return RecordDraft{}, err
 	}
-	return encodeDraft(EventTurnStarted, "", turnID, TurnStartedPayload{})
+	return encodeDraft(EventTurnStarted, "", turnID, TurnStartedPayload{ActivationID: activation})
 }
 
 // NewProviderNativeCommitDraft 创建已验证并编码的当前 provider_native_commit draft。
 func NewProviderNativeCommitDraft(turnID domain.TurnID, payload NativeCommitPayload) (RecordDraft, error) {
 	if err := validateTurnID(turnID); err != nil {
 		return RecordDraft{}, err
+	}
+	if payload.Async != nil && payload.Async.TurnID != turnID {
+		return RecordDraft{}, fmt.Errorf("mismatched async delivery turn")
 	}
 	if err := validateNativeCommitPayload(payload); err != nil {
 		return RecordDraft{}, err
@@ -155,6 +161,7 @@ func NewToolCallResultDraft(turnID domain.TurnID, result tool.InvocationResult) 
 		return RecordDraft{}, fmt.Errorf("tool result is invalid: %w", err)
 	}
 	payload := ToolCallResultPayload{
+		PreFeedback:  result.PreFeedback(),
 		Budget:       result.Budget(),
 		InvocationID: result.InvocationID(), Capability: result.Capability(), WireKind: result.WireKind(), Status: result.Status(), Code: result.Code(), Preview: result.Preview().Text(),
 	}
@@ -278,6 +285,10 @@ func (draft RecordDraft) clone() RecordDraft {
 
 func validateDraftPlacement(draft RecordDraft) error {
 	switch draft.descriptor.Kind {
+	case EventHookRunStarted, EventHookRunFinished:
+		if draft.parentThreadID != "" || draft.turnID != "" && !draft.turnID.Valid() {
+			return fmt.Errorf("invalid hook run placement")
+		}
 	case EventSessionStartHookPlanned, EventSessionStartHookStarted, EventSessionStartHookFinished, EventSessionStartHookClosed:
 		// 当前 typed payload 核对激活和压缩各自的 turn 规则。
 		if draft.parentThreadID != "" {

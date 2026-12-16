@@ -59,7 +59,9 @@ func builtinCompletionCandidates() []completionCandidate {
 		{id: completionIdentity{kind: completionBuiltin, name: "plugins"}, description: "Browse local plugins"},
 		{id: completionIdentity{kind: completionBuiltin, name: "rename"}, description: "Rename the current conversation", hint: "[title]"},
 		{id: completionIdentity{kind: completionBuiltin, name: "skills"}, description: "Browse local skills"},
+		{id: completionIdentity{kind: completionBuiltin, name: statusCommandName}, description: "Show session, model and context"},
 		{id: completionIdentity{kind: completionBuiltin, name: "tasks"}, description: "Inspect current task progress"},
+		{id: completionIdentity{kind: completionBuiltin, name: usageCommandName}, description: "Show recorded tokens for this thread"},
 	}
 }
 
@@ -218,7 +220,8 @@ func isBuiltinCompletionName(name string, handoffEnabled, planEnabled bool) bool
 }
 
 func isHostSlashName(name string, handoffEnabled, planEnabled bool) bool {
-	return name == helpCommandName || handoffEnabled && isHandoffCommandName(name) || planEnabled && name == planCommandName
+	return name == helpCommandName || name == statusCommandName || name == usageCommandName ||
+		handoffEnabled && isHandoffCommandName(name) || planEnabled && name == planCommandName
 }
 
 func (c *composer) complete(target completionTarget, candidate completionCandidate) error {

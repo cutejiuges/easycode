@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -70,6 +71,9 @@ const (
 
 // Model 保存纯 UI 投影状态，不依赖 Provider 或 transport。
 type Model struct {
+	scope                     chatScope
+	reminder                  reminder
+	idleTurn                  domain.TurnID
 	handoffEnabled            bool
 	handoffIntent             *chatHandoffIntent
 	branchNotice              string
@@ -78,7 +82,6 @@ type Model struct {
 	handoffNoticeScroll       int
 	quitRequested             bool
 	effortOperationGeneration uint64
-	queryOperationGeneration  uint64
 	effortGeneration          uint64
 	effortFeedback            *effortFeedback
 	effortSelection           *effortSelectionObservation
@@ -109,9 +112,8 @@ type Model struct {
 	skillsOpen              bool
 	plugins                 pluginBrowser
 	skillSelection          int
-	queryGeneration         uint64
-	queryRequestID          protocol.RequestID
-	queryKind               protocol.CommandKind
+	panelQuery              panelQuery
+	statusPanel             sessionStatusPanel
 	cachePanel              *protocol.CacheSnapshotPayload
 	cacheScroll             int
 	pendingContext          protocol.CommandKind
@@ -213,34 +215,42 @@ type chatKey struct {
 func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	var next tea.Model
 	var cmd tea.Cmd
+	var key chatKey
 	if msg, ok := message.(tea.KeyMsg); ok {
-		key := chatKey{msg: msg}
+		key.msg = msg
 		next, cmd = model.handleKey(&key)
-		if key.local {
-			return next, cmd
-		}
 	} else {
 		next, cmd = model.update(message)
 	}
 	updated := next.(Model)
-	updated.prepareCompletion()
-	updated.prepareMarkdownView()
-	updated.prepareMarkdownDetail()
-	updated.preparePlanReview()
-	if updated.help.surface == helpShortcuts && !updated.shortcutsAvailable() {
-		updated.help = helpState{}
+	var projection tea.Cmd
+	if !key.local {
+		projection = updated.refreshChatProjection(message)
 	}
-	if _, resize := message.(tea.WindowSizeMsg); !resize {
-		hydration := updated.scheduleHydration()
-		cmd = tea.Batch(cmd, hydration)
-		if updated.main.awaitingProjection && !updated.main.hydrating {
-			updated.main.awaitingProjection = false
-			updated.main.handoff = nil
-			updated.prepareMarkdownView()
-			cmd = tea.Batch(cmd, updated.scheduleHydration())
-		}
+	// 本地帮助按键也属于用户交互，必须撤销回合结束后的空闲提醒。
+	notice := updated.updateReminder(message, time.Now())
+	return updated, tea.Batch(cmd, projection, notice)
+}
+
+func (model *Model) refreshChatProjection(message tea.Msg) tea.Cmd {
+	model.prepareCompletion()
+	model.prepareMarkdownView()
+	model.prepareMarkdownDetail()
+	model.preparePlanReview()
+	if model.help.surface == helpShortcuts && !model.shortcutsAvailable() {
+		model.help = helpState{}
 	}
-	return updated, cmd
+	if _, resize := message.(tea.WindowSizeMsg); resize {
+		return nil
+	}
+	cmd := model.scheduleHydration()
+	if model.main.awaitingProjection && !model.main.hydrating {
+		model.main.awaitingProjection = false
+		model.main.handoff = nil
+		model.prepareMarkdownView()
+		cmd = tea.Batch(cmd, model.scheduleHydration())
+	}
+	return cmd
 }
 
 func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
@@ -254,8 +264,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return model, nil
 	case hookTrustFailedMsg:
 		if model.hookTrust != nil && model.hookTrust.request.RequestID == value.request && model.hookTrust.turn == value.turn &&
-			model.hookTrust.request.Target == value.target && !model.compaction.cancelling &&
-			!(model.cancelling && model.hookTrust.request.Declaration.Reference.Event == domain.HookSessionStart) {
+			model.hookTrust.request.Target == value.target && !model.compaction.cancelling && !model.cancelling {
 			model.hookTrust.submitted = false
 			model.errorSummary = safeErrorSummary(value.err)
 		}
@@ -265,17 +274,13 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			model.errorSummary = value.summary
 		}
 		return model, nil
-	case hookResetMsg:
-		if !model.hooks.open || model.hooks.generation != value.generation {
-			return model, nil
-		}
-		if value.err != nil {
-			model.errorSummary = safeErrorSummary(value.err)
-		} else {
-			model.hooks.entries = append([]domain.HookListEntry(nil), value.entries...)
+	case hookRefreshMsg:
+		if model.hooks.open && value.epoch == model.hooks.epoch {
+			return model.refreshHooks()
 		}
 		return model, nil
-
+	case hookResultMsg:
+		return model.receiveHookResult(value)
 	case transcriptHydration:
 		return model.receiveHydration(value)
 	case mainTranscriptReply:
@@ -294,6 +299,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			model.recalledSend = rewindBack
 		}
 		model.contextScroll = min(model.contextScroll, model.contextScrollLimit())
+		model.resizeStatusPanel()
 		model.composer.resize(value.Width, value.Height)
 		model.restoreTaskPanelAnchor(taskAnchor)
 		if model.question != nil {
@@ -306,6 +312,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return next, tea.Batch(cmd, waitForControl(model.outputs))
 	case eventStreamClosedMsg:
 		model.outputs = nil
+		model.closeStatusPanel()
 		model.clearPromptHookPresentation()
 		model.sessionStartControlClosed = model.compaction.sessionStart.present() || model.sessionStart.pending()
 		failure := "session_failed: session control stream closed"
@@ -397,10 +404,15 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		model.effortFeedback = nil
 		model.errorSummary = safeErrorSummary(value.err)
 		return model, nil
-	case cacheQueryFailedMsg:
-		if value.generation != model.queryGeneration {
+	case panelQueryFailedMsg:
+		if value.id != model.panelQuery.id {
 			return model, nil
 		}
+		if model.panelQuery.kind == protocol.CommandQueryStatus {
+			model.failStatusQuery(value.id)
+			return model, nil
+		}
+		model.panelQuery.clear()
 		return model.failSubmission(submissionFailedMsg{err: value.err})
 	default:
 		return model, nil
@@ -420,7 +432,7 @@ func (model Model) failSubmission(message submissionFailedMsg) (tea.Model, tea.C
 	model.pendingContext = ""
 	model.refreshState()
 	model.interruptNext = false
-	if !model.activeTurnID.Valid() && !model.activeCompactionID.Valid() {
+	if !model.hasActiveOperation() {
 		model.cancelling = false
 	}
 	model.errorSummary = safeErrorSummary(message.err)
@@ -465,6 +477,8 @@ func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
 		return model.handleHookTrustKey(key)
 	case focusApproval:
 		return model.handleApprovalKey(key)
+	case focusStatus:
+		return model.handleStatusKey(key)
 	case focusHooks:
 		return model.handleHooksKey(key)
 	case focusSkills:
@@ -476,9 +490,7 @@ func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
 		}
 		model.pending = nil
 		model.pendingContext = ""
-		model.queryRequestID = ""
-		model.queryKind = ""
-		model.queryGeneration++
+		model.panelQuery.clear()
 		model.refreshState()
 		if key.Type == tea.KeyEsc {
 			return model, nil
@@ -503,7 +515,7 @@ func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
 	}
 	if focus == focusComposer && model.workMode.pending != nil {
 		if key.Type == tea.KeyEsc || key.Type == tea.KeyCtrlC {
-			if model.activeTurnID.Valid() || model.activeCompactionID.Valid() {
+			if model.hasActiveOperation() {
 				return model.handleCancelKey()
 			}
 			model.workMode.pending.cancel()
@@ -574,15 +586,16 @@ func (model Model) handleComposerKey(press *chatKey) (tea.Model, tea.Cmd) {
 	if !newline && editable && !model.completion.current(model.composer) {
 		model.prepareCompletion()
 	}
-	var head, remainder string
+	var head, remainder, selectedHead string
 	if !key.Paste && key.Type == tea.KeyEnter && !key.Alt && model.composer.rewind.intent == domain.InputSkillDefault {
 		head, remainder = domain.SplitInputHead(model.composer.text)
-		if submit && editable && model.completion.choosesHelp(head) {
+		selectedHead = model.completion.submissionHead(head)
+		if submit && editable && selectedHead == "/"+helpCommandName {
 			model.submitHelp(key, remainder)
 			press.local = true
 			return model, nil
 		}
-		if model.handoffEnabled && isHandoffSlash(head) &&
+		if model.handoffEnabled && isHandoffSlash(head) && selectedHead == head &&
 			(!newline || isBranchSlash(head) && model.composer.cursor == len(model.composer.text)) {
 			return model.submitHandoff(head, remainder)
 		}
@@ -626,7 +639,7 @@ func (model Model) handleComposerKey(press *chatKey) (tea.Model, tea.Cmd) {
 		}
 		return model, nil
 	}
-	if submit {
+	if submit && selectedHead == head {
 		if head == "/"+planCommandName && model.workMode.enabled {
 			model.completion.suppress(completionCancelled)
 			return model.submitPlanCommand(remainder)
@@ -656,6 +669,9 @@ func (model Model) handleComposerKey(press *chatKey) (tea.Model, tea.Cmd) {
 			if model.handoffEnabled && isHandoffSlash(head) {
 				model.restoreComposer(originalDraft)
 				return model.submitHandoff(head, remainder)
+			}
+			if isStatusSlash(head) {
+				model.restoreComposer(originalDraft)
 			}
 			next, command := model.submitComposer(head, remainder)
 			updated := next.(Model)
@@ -727,12 +743,14 @@ func (model Model) submitComposer(head, remainder string) (tea.Model, tea.Cmd) {
 			return model, nil
 		}
 		return model.submitEffortCommand(command)
-	case "/tasks", "/plugins", "/hooks", "/skills":
+	case "/tasks", "/plugins", "/hooks", "/skills", "/" + statusCommandName, "/" + usageCommandName:
 		if strings.TrimSpace(remainder) != "" {
 			model.errorSummary = "invalid_command: " + head + " does not accept arguments"
 			return model, nil
 		}
 		switch head {
+		case "/" + statusCommandName, "/" + usageCommandName:
+			return model.openStatusPanel(head)
 		case "/tasks":
 			return model.queryTasks(true)
 		case "/plugins":
@@ -1140,6 +1158,7 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 		}
 	}
 	if terminal {
+		model.idleTurn = event.TurnID
 		model.question = nil
 
 		model.hookTrust = nil
@@ -1155,6 +1174,22 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 
 // View 渲染确定性的聊天投影和已准备的多行输入布局。
 func (model Model) View() string {
+	view := model.chatView()
+	if text := model.noticeText(); text != "" {
+		if model.focus() == focusComposer && model.composer.height <= maxCompactChatHeight {
+			// 紧凑视图可能直接从输入框开始，不能用提醒替换光标所在行。
+			return model.fitChatView(text, view)
+		}
+		_, tail, found := strings.Cut(view, "\n")
+		if found {
+			return ansi.Truncate(text, model.widthOrDefault(), "…") + "\n" + tail
+		}
+		return ansi.Truncate(text, model.widthOrDefault(), "…")
+	}
+	return view
+}
+
+func (model Model) chatView() string {
 	switch model.focus() {
 	case focusClosed:
 		return model.renderSessionTitleClosed()
@@ -1168,6 +1203,8 @@ func (model Model) View() string {
 		return model.modalWorkModeView(model.renderApproval())
 	case focusHelp:
 		return model.modalWorkModeView(model.renderHelp())
+	case focusStatus:
+		return model.modalWorkModeView(model.renderStatusPanel())
 	case focusHooks:
 		return model.modalWorkModeView(model.renderHooks())
 	case focusSkills:
@@ -1191,14 +1228,14 @@ func (model Model) View() string {
 	case focusRecalledSend:
 		return model.renderRecalledSend()
 	}
-	if model.composer.height <= 5 {
+	if model.composer.height <= maxCompactChatHeight {
 		status := model.title.status()
 		if model.planReview.starting != "" {
 			status = "Starting plan implementation…"
 		}
 		if status == "" && model.errorSummary != "" {
 			head, _ := domain.SplitInputHead(model.composer.text)
-			if head == "/"+helpCommandName || head == "/rename" || isBranchSlash(head) || head == "/"+rewindCommandName || model.workMode.enabled {
+			if head == "/"+helpCommandName || isStatusSlash(head) || head == "/rename" || isBranchSlash(head) || head == "/"+rewindCommandName || model.workMode.enabled {
 				status = "Error: " + model.errorSummary
 			}
 		}

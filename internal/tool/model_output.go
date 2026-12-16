@@ -59,7 +59,8 @@ func newModelOutput(result InvocationResult, evidence InputResultEvidence, feedb
 	if err != nil {
 		return ModelOutput{}, err
 	}
-	if len(result.Preview().Text())+len(tail) > MaxModelPreviewBytes {
+	pre, err := result.preFeedback.render()
+	if err != nil || len(pre)+len(tail) > MaxPostFeedbackBytes || len(result.Preview().Text())+len(pre)+len(tail) > MaxModelPreviewBytes {
 		return ModelOutput{}, errors.New("combined model output exceeds capability limit")
 	}
 	totalDelta := 0
@@ -69,7 +70,7 @@ func newModelOutput(result InvocationResult, evidence InputResultEvidence, feedb
 	if totalDelta != len(tail) {
 		return ModelOutput{}, errors.New("model output feedback budget mismatch")
 	}
-	return ModelOutput{result: result, evidence: evidence.Clone(), feedback: append([]domain.FrozenHookFeedback(nil), feedback...), text: result.Preview().Text() + tail}, nil
+	return ModelOutput{result: result, evidence: evidence.Clone(), feedback: append([]domain.FrozenHookFeedback(nil), feedback...), text: result.Preview().Text() + pre + tail}, nil
 }
 func (v ModelOutput) Evidence() InputResultEvidence { return v.evidence.Clone() }
 func (v ModelOutput) Result() InvocationResult      { return v.result }

@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
@@ -13,13 +12,6 @@ import (
 type hookSession interface {
 	HookEntries() []domain.HookListEntry
 	ResolveHookTrust(context.Context, domain.TurnID, protocol.HookTrustRequestedPayload, protocol.HookTrustDecision) error
-	ResetHookTrust(context.Context, domain.HookReference) error
-}
-type hookBrowser struct {
-	entries          []domain.HookListEntry
-	open, detail     bool
-	selected, scroll int
-	generation       uint64
 }
 type hookTrustOverlay struct {
 	request          protocol.HookTrustRequestedPayload
@@ -33,158 +25,15 @@ type hookTrustFailedMsg struct {
 	target  domain.HookTarget
 	err     error
 }
-type hookResetMsg struct {
-	generation uint64
-	entries    []domain.HookListEntry
-	err        error
-}
 
 // WithHooks 接收已完成来源读取的快照，不在构造或 View 执行 I/O。
 func (m Model) WithHooks(entries []domain.HookListEntry) Model {
 	m.hooks.entries = append([]domain.HookListEntry(nil), entries...)
+	m.updatePluginHooks()
 	return m
 }
-func (m Model) openHooks() (tea.Model, tea.Cmd) {
-	m.hooks.open = true
-	m.hooks.detail = false
-	m.hooks.selected = 0
-	m.hooks.scroll = 0
-	m.hooks.generation++
-	if target, ok := m.session.(hookSession); ok {
-		m.hooks.entries = target.HookEntries()
-	}
-	return m, nil
-}
-func (m Model) handleHooksKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if key.Paste {
-		return m, nil
-	}
-	switch key.Type {
-	case tea.KeyEsc:
-		if m.hooks.detail {
-			m.hooks.detail = false
-			m.hooks.scroll = 0
-		} else {
-			m.hooks.open = false
-			m.hooks.generation++
-		}
-	case tea.KeyCtrlC:
-		m.hooks.open = false
-		m.hooks.generation++
-		if m.activeCompactionID.Valid() || m.activeTurnID.Valid() {
-			return m.handleCancelKey()
-		}
-	case tea.KeyEnter:
-		if len(m.hooks.entries) > 0 {
-			m.hooks.detail = true
-			m.hooks.scroll = 0
-		}
-	case tea.KeyUp:
-		if m.hooks.detail {
-			m.hooks.scroll = max(0, m.hooks.scroll-1)
-		} else {
-			m.hooks.selected = max(0, m.hooks.selected-1)
-		}
-	case tea.KeyDown:
-		if m.hooks.detail {
-			m.hooks.scroll++
-		} else {
-			m.hooks.selected = min(max(0, len(m.hooks.entries)-1), m.hooks.selected+1)
-		}
-	case tea.KeyPgUp:
-		m.hooks.scroll = max(0, m.hooks.scroll-max(1, m.heightOrDefault()-3))
-	case tea.KeyPgDown:
-		m.hooks.scroll += max(1, m.heightOrDefault()-3)
-	case tea.KeyRunes:
-		if string(key.Runes) == "r" && m.hooks.detail && !m.activeTurnID.Valid() && !m.activeCompactionID.Valid() && len(m.hooks.entries) > 0 {
-			entry := m.hooks.entries[m.hooks.selected]
-			if entry.Declaration.Validate() != nil || entry.State == "unsupported" {
-				return m, nil
-			}
-			target, ok := m.session.(hookSession)
-			if !ok {
-				return m, nil
-			}
-			generation := m.hooks.generation
-			ref := entry.Declaration.Reference
-			return m, func() tea.Msg {
-				err := target.ResetHookTrust(context.Background(), ref)
-				var entries []domain.HookListEntry
-				if err == nil {
-					entries = target.HookEntries()
-				}
-				return hookResetMsg{generation, entries, err}
-			}
-		}
-	}
-	return m, nil
-}
 func hookPanel(lines []string, width, height, scroll int) string {
-	var wrapped []string
-	for _, line := range lines {
-		wrapped = append(wrapped, wrapApprovalDiff(commandDisplayText(line), max(1, width))...)
-	}
-	scroll = min(max(0, scroll), max(0, len(wrapped)-height))
-	return strings.Join(wrapped[scroll:min(len(wrapped), scroll+max(1, height))], "\n")
-}
-func (m Model) renderHooks() string {
-	lines := []string{"Hooks · Local checks", "Enter: details · Esc: back"}
-	if m.hooks.detail && len(m.hooks.entries) > 0 {
-		e := m.hooks.entries[m.hooks.selected]
-		d := e.Declaration
-		header := "Hook details · Esc: back · ↑/↓: scroll"
-		if !m.activeTurnID.Valid() && !m.activeCompactionID.Valid() {
-			header += " · r: reset trust"
-		}
-		lines = []string{header, fmt.Sprintf("Source: %s · %s [%s]", d.Reference.Source, d.Reference.ID, e.State), "Event: " + string(d.Reference.Event) + " · feedback: " + string(d.Reference.Feedback), hookScopeLabel(d), fmt.Sprintf("Timeout: %d seconds", d.Reference.TimeoutSeconds), "Workspace: . · read-only · network denied", "Workspace scripts can change after review.", "Reset clears the current approval or refusal."}
-		if d.Reference.Event == domain.HookSessionStart {
-			lines = append(lines, sessionStartHookTiming(d.Scope), "Reset only affects later checks.")
-			lines = append(lines, sessionStartHookDisclosure(d)...)
-		} else if d.Reference.Event == domain.HookUserPromptSubmit {
-			lines = append(lines, promptSubmitHookDisclosure()...)
-		} else if _, compact := d.Scope.CompactionMatcher(); compact {
-			lines = append(lines, compactionHookDisclosure(d, d.Scope.MatchesCompaction(domain.CompactionManual))...)
-		} else {
-			lines = append(lines, "Raw output is discarded. Only trusted model feedback is sent and saved.")
-		}
-		lines = append(lines, "", "Command:", d.Command)
-		if d.Reference.Event == domain.HookPreToolUse {
-			lines = append(lines[:1], append([]string{"May replace complete tool parameters before ordinary permission.", "Changed candidates and execution facts are saved in Session.", "Results disclose the effective input or a note about execution."}, lines[1:]...)...)
-		}
-		if e.State == "invalid" || e.State == "unsupported" {
-			lines = append(lines, "Unavailable: "+string(e.Code))
-		}
-		return hookPanel(lines, m.widthOrDefault(), m.heightOrDefault(), m.hooks.scroll)
-	}
-	if len(m.hooks.entries) == 0 {
-		lines = append(lines, "", "No local hooks found.")
-	}
-	selectedRow := 0
-	for i, e := range m.hooks.entries {
-		marker := "  "
-		if i == m.hooks.selected {
-			marker = "> "
-			selectedRow = len(lines)
-		}
-		if e.Declaration.Validate() != nil {
-			lines = append(lines, fmt.Sprintf("%s%s [%s]", marker, e.Declaration.Reference.Source, e.State))
-		} else {
-			d := e.Declaration
-			eventLabel := string(d.Reference.Event)
-			if _, compact := d.Scope.CompactionMatcher(); compact || d.Reference.Event == domain.HookSessionStart {
-				eventLabel += " (" + d.Scope.String() + ")"
-			}
-			lines = append(lines, fmt.Sprintf("%s%s:%s · %s · %s [%s]", marker, d.Reference.Source, d.Reference.ID, eventLabel, d.Reference.Feedback, e.State))
-		}
-		if e.Code != domain.HookOK {
-			lines = append(lines, "  "+string(e.Code))
-		}
-	}
-	scroll := m.hooks.scroll
-	if selectedRow >= m.heightOrDefault() {
-		scroll = max(scroll, selectedRow-m.heightOrDefault()+2)
-	}
-	return hookPanel(lines, m.widthOrDefault(), m.heightOrDefault(), scroll)
+	return hookWindow(hookLines(lines, width), scroll, max(1, height))
 }
 func (m Model) handleHookTrustKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key.Paste {
@@ -196,9 +45,7 @@ func (m Model) handleHookTrustKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m.requestTurnCancellation(m.hookTrust.turn)
 	}
-	if m.hookTrust.submitted || m.compaction.cancelling ||
-		(m.cancelling && m.hookTrust.request.Declaration.Reference.Event == domain.HookSessionStart) ||
-		(m.hookReviewUnavailable() && key.Type != tea.KeyEsc) {
+	if m.hookTrust.submitted || m.compaction.cancelling || m.cancelling || (m.hookReviewUnavailable() && key.Type != tea.KeyEsc) {
 		return m, nil
 	}
 	switch key.Type {
@@ -208,10 +55,8 @@ func (m Model) handleHookTrustKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.hookTrust.trust = true
 	case tea.KeyDown:
 		m.hookTrust.trust = false
-	case tea.KeyPgUp:
-		m.hookTrust.scroll = max(0, m.hookTrust.scroll-max(1, m.heightOrDefault()-3))
-	case tea.KeyPgDown:
-		m.hookTrust.scroll += max(1, m.heightOrDefault()-3)
+	case tea.KeyPgUp, tea.KeyPgDown:
+		m.hookTrust.scroll = scrollHookPage(key.Type, m.hookTrust.scroll, len(m.hookTrustLines()), m.heightOrDefault()-3)
 	case tea.KeyEsc:
 		m.hookTrust.trust = false
 		return m, m.submitHookTrust()
@@ -246,69 +91,72 @@ func (m Model) renderHookTrust() string {
 	if m.compaction.cancelling {
 		return hookPanel([]string{m.compactionStatus}, m.widthOrDefault(), m.heightOrDefault(), 0)
 	}
+	if m.cancelling {
+		return hookPanel([]string{"Cancelling — waiting for cleanup"}, m.widthOrDefault(), m.heightOrDefault(), 0)
+	}
 	if m.hookReviewUnavailable() {
 		return hookPanel([]string{"Hook approval disabled: resize terminal to review.", "Esc: deny."}, m.widthOrDefault(), m.heightOrDefault(), 0)
 	}
-	d := o.request.Declaration
-	trust, deny := "  Trust for this session", "> Deny"
+	w, h := m.widthOrDefault(), m.heightOrDefault()
+	label, help := "Trust for this session", "PgUp/PgDn: full command · Tab/↑/↓: choose · Esc: deny"
+	if w < 54 {
+		help = "Tab:pick PgDn:scroll"
+	}
+	if w < len(label)+2 {
+		label = "Trust this session"
+	}
+	trust, deny := "  "+label, "> Deny"
 	if o.trust {
-		trust, deny = "> Trust for this session", "  Deny"
+		trust, deny = "> "+label, "  Deny"
 	}
-	lines := []string{"Trust this hook?", fmt.Sprintf("Source: %s · %s", d.Reference.Source, d.Reference.ID), string(d.Reference.Event) + ": " + d.Scope.String(), "Feedback: " + string(d.Reference.Feedback), fmt.Sprintf("Timeout: %d seconds", d.Reference.TimeoutSeconds), "Workspace: . · read-only · network denied", "This does not approve the model's tool call.", "Workspace scripts can change after review.", "PgUp/PgDn: full command · Tab/↑/↓: choose · Esc: deny", "", trust, deny, "", "Command:", d.Command}
-	if d.Reference.Event == domain.HookPreToolUse {
-		lines = append(lines[:1], append([]string{"May replace complete tool parameters before ordinary permission.", "Changed candidates and execution facts are saved in Session.", "Results disclose the effective input or a note about execution."}, lines[1:]...)...)
-	}
-	if d.Reference.Event == domain.HookStop {
-		lines = append(lines[:1], append([]string{"Checks the saved answer before this turn completes.", "Earlier tool effects are not undone.", "feedback=model sends a blocking reason to the provider and saves it in Session."}, lines[1:]...)...)
-	}
-	if d.Reference.Event == domain.HookPostToolUse {
-		lines = append(lines[:1], append([]string{"Runs only after the tool succeeds.", "feedback=model sends additionalContext to the provider and saves it in Session."}, lines[1:]...)...)
-	}
-	if d.Reference.Event == domain.HookPostToolUseFailure {
-		lines = append(lines[:1], append([]string{"Runs only after a definite execution-attempt failure.", "Admission does not prove the process started. Normal nonzero exits use PostToolUse.", "feedback=model sends additionalContext to the provider and saves it in Session."}, lines[1:]...)...)
-	}
-	if d.Reference.Event == domain.HookUserPromptSubmit {
-		lines = []string{"Trust this UserPromptSubmit hook?", fmt.Sprintf("Source: %s · %s", d.Reference.Source, d.Reference.ID),
-			fmt.Sprintf("Timeout: %d seconds", d.Reference.TimeoutSeconds), "Workspace: . · read-only · network denied",
-			"Workspace scripts can change after review."}
-		lines = append(lines, promptSubmitHookDisclosure()...)
-		lines = append(lines, "PgUp/PgDn: full command · Tab/↑/↓: choose · Esc: deny", "", trust, deny, "", "Command:", d.Command)
-	}
-	if target, ok := o.request.Target.SessionStart(); ok {
-		heading := "Trust this SessionStart hook?"
+	return hookWindow(m.hookTrustLines(), o.scroll, h-3) + "\n" + help + "\n" + trust + "\n" + deny
+}
+
+func (m Model) hookTrustLines() []string {
+	o := m.hookTrust
+	d := o.request.Declaration
+	heading := "Trust this hook?"
+	scope := hookScopeLabel(d)
+	switch {
+	case d.Reference.Event == domain.HookUserPromptSubmit:
+		heading = "Trust this UserPromptSubmit hook?"
+	case d.Reference.Event == domain.HookSessionStart:
+		target, _ := o.request.Target.SessionStart()
+		heading = "Trust this SessionStart hook?"
 		trigger := "Triggered by: " + string(target.Source)
 		if target.Source == domain.SessionStartCompact {
 			heading = "Conversation compacted · trust this SessionStart hook?"
 			trigger += " (" + string(target.Scope.Trigger) + ")"
 		}
-		lines = []string{heading, trigger, hookScopeLabel(d), fmt.Sprintf("Source: %s · %s", d.Reference.Source, d.Reference.ID),
-			"Feedback: " + string(d.Reference.Feedback), fmt.Sprintf("Timeout: %d seconds", d.Reference.TimeoutSeconds),
-			"Workspace: . · read-only · network denied", "Workspace scripts can change after review."}
-		lines = append(lines, sessionStartHookDisclosure(d)...)
-		lines = append(lines, "PgUp/PgDn: full command · Tab/↑/↓: choose · Esc: deny", "", trust, deny, "", "Command:", d.Command)
-	} else if _, scope, ok := o.request.Target.Compaction(); ok {
-		heading := "Trust this hook?"
+		scope = trigger + " · " + scope
+	case d.Reference.Event == domain.HookPreCompact || d.Reference.Event == domain.HookPostCompact:
+		_, target, _ := o.request.Target.Compaction()
 		if d.Reference.Event == domain.HookPostCompact {
 			heading = "Conversation compacted · trust this hook?"
 		}
-		lines = []string{heading, fmt.Sprintf("Source: %s · %s", d.Reference.Source, d.Reference.ID), string(d.Reference.Event) + ": " + string(scope.Trigger) + " · " + hookScopeLabel(d), "Feedback: " + string(d.Reference.Feedback), fmt.Sprintf("Timeout: %d seconds", d.Reference.TimeoutSeconds), "Workspace: . · read-only · network denied", "Workspace scripts can change after review."}
-		lines = append(lines, compactionHookDisclosure(d, scope.Trigger == domain.CompactionManual)...)
-		lines = append(lines, "PgUp/PgDn: full command · Tab/↑/↓: choose · Esc: deny", "", trust, deny, "", "Command:", d.Command)
+		scope = string(d.Reference.Event) + ": " + string(target.Trigger) + " · " + scope
+	case d.Reference.Event.Tool():
+		_, cap, _ := o.request.Target.ToolCall()
+		scope = string(d.Reference.Event) + ": " + string(cap) + " · " + scope
+	case d.Reference.Event == domain.HookStop:
+		target, _ := o.request.Target.AssistantSample()
+		scope = fmt.Sprintf("%s · answer %d", scope, target.SampleIndex+1)
 	}
+	r := d.Reference
+	lines := []string{heading, scope, fmt.Sprintf("Source: %s · %s", r.SourceID(), r.ID), fmt.Sprintf("Feedback: %s · Timeout: %d seconds", r.Feedback, r.TimeoutSeconds), "Workspace: . · read-only · network denied", "Workspace scripts can change after review."}
+	if r.Event.Tool() {
+		lines = append(lines, "This does not approve the model's tool call.")
+	}
+	lines = append(lines, hookDisclosure(d)...)
+	lines = append(lines, "Command:", d.Command)
 	if o.submitted {
 		lines = append(lines, "Waiting for confirmation")
 	}
-	if m.cancelling {
-		lines = append(lines, "Cancelling — waiting for cleanup")
-	}
-	return hookPanel(lines, m.widthOrDefault(), m.heightOrDefault(), o.scroll)
+	return hookLines(lines, m.widthOrDefault())
 }
 
 func (m Model) hookReviewUnavailable() bool {
-	declaration := m.hookTrust.request.Declaration
-	_, compact := declaration.Scope.CompactionMatcher()
-	return (declaration.Reference.Event == domain.HookPreToolUse || declaration.Reference.Event == domain.HookSessionStart || declaration.Reference.Event == domain.HookUserPromptSubmit || compact) &&
-		(m.widthOrDefault() < 20 || m.heightOrDefault() < 6)
+	return !m.canReviewHook()
 }
 
 func sessionStartHookTiming(scope domain.HookScope) string {
@@ -356,13 +204,16 @@ func (m Model) projectHookEvent(e protocol.Event) (tea.Model, tea.Cmd) {
 	case protocol.EventPostHookCommitted:
 		return m.projectPostHookCommit(e)
 	case protocol.EventHookTrustRequested:
+		if m.cancelling {
+			return m, nil
+		}
 		p, err := protocol.DecodeHookTrustRequested(e)
 		if err != nil {
 			m.errorSummary = "stream_protocol_error: invalid hook trust request"
 			return m, interruptSession(m.session, e.TurnID)
 		}
 		if p.Declaration.Reference.Event == domain.HookSessionStart &&
-			(m.cancelling || m.hookTrust != nil || !m.sessionStart.acceptReview(e, p)) {
+			(m.hookTrust != nil || !m.sessionStart.acceptReview(e, p)) {
 			return m, nil
 		}
 		if target, ok := p.Target.UserPromptSubmit(); ok && (m.hookTrust != nil || !m.acceptPromptHookEvent(e, target)) {
@@ -370,6 +221,9 @@ func (m Model) projectHookEvent(e protocol.Event) (tea.Model, tea.Cmd) {
 		}
 		return m.openHookTrust(e.TurnID, p)
 	case protocol.EventHookTrustResolved:
+		if m.cancelling {
+			return m, nil
+		}
 		return m.projectHookTrustResolution(e)
 	case protocol.EventHookActivity:
 		p, err := protocol.DecodeHookActivity(e)
@@ -465,7 +319,7 @@ func (m Model) projectHookTrustResolution(event protocol.Event) (tea.Model, tea.
 		if target.Source == domain.SessionStartCompact {
 			view = m.compaction.sessionStart
 		}
-		if m.cancelling || m.compaction.cancelling || !view.matches(event, target, p.PlanDigest) {
+		if !view.matches(event, target, p.PlanDigest) {
 			return m, nil
 		}
 	}
@@ -488,5 +342,25 @@ func hookScopeLabel(d domain.HookDeclaration) string {
 	case domain.HookUserPromptSubmit:
 		return "Scope: Each submitted prompt"
 	}
-	return "Matcher: " + d.Scope.String()
+	label := "Matcher: " + d.Scope.String()
+	if d.Scope.String() != "*" {
+		return label
+	}
+	switch d.Reference.Event {
+	case domain.HookSessionStart:
+		return label + " (startup, resume, compact)"
+	case domain.HookPreCompact, domain.HookPostCompact:
+		return label + " (manual, auto)"
+	case domain.HookInterrupt:
+		return label + " (interrupt, stop_turn)"
+	case domain.HookSessionEnd:
+		return label + " (exit, shutdown, resume, branch)"
+	case domain.HookNotification:
+		return label + " (permission_prompt, question_prompt, idle_prompt)"
+	case domain.HookStopFailure:
+		return label + " (provider_error, stream_error)"
+	case domain.HookPreModelRequest, domain.HookPostModelRequest:
+		return label + " (sampling, compaction)"
+	}
+	return label
 }

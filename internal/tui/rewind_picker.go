@@ -45,6 +45,7 @@ type rewindPicker struct {
 	choice   rewindChoice
 	hasMore  bool
 	failure  string
+	warning  string
 }
 
 func (m *StartupModel) loadRewindPicker(result PickerResult) {
@@ -54,6 +55,7 @@ func (m *StartupModel) loadRewindPicker(result PickerResult) {
 		selected: len(result.RewindEntries),
 		hasMore:  result.HasMore,
 		failure:  pickerSafe(result.Error, 1024),
+		warning:  pickerSafe(result.Warning, 1024),
 	}
 	m.phase = shellBrowsing
 }
@@ -128,6 +130,9 @@ func (p rewindPicker) pageRows(height int) int {
 	if p.listNotice() != "" {
 		rows--
 	}
+	if p.warning != "" {
+		rows--
+	}
 	return max(1, rows)
 }
 
@@ -140,7 +145,10 @@ func (p rewindPicker) view(width, height int) string {
 	if height > 1 {
 		lines = append(lines, "Rewind conversation")
 	}
-	if height > 2 && notice != "" {
+	if height > 2 && p.warning != "" {
+		lines = append(lines, p.warning)
+	}
+	if height > len(lines)+1 && notice != "" {
 		lines = append(lines, notice)
 	}
 	count := p.pageRows(height)

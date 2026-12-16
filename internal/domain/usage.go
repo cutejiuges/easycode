@@ -47,8 +47,8 @@ func (metric UsageMetric) Value() (uint64, bool) {
 
 // UsageMetricFields 保存传输边界可表示的一个三态指标，不绑定编码格式。
 type UsageMetricFields struct {
-	State UsageMetricState
-	Value *uint64
+	State UsageMetricState `json:"state"`
+	Value *uint64          `json:"value,omitempty"`
 }
 
 func (metric UsageMetric) fields() UsageMetricFields {
@@ -104,11 +104,11 @@ type SampleUsage struct {
 
 // SampleUsageFields 保存三个编码边界共同使用的五项计量输入。
 type SampleUsageFields struct {
-	InputUncached   UsageMetricFields
-	CacheRead       UsageMetricFields
-	CacheWrite      UsageMetricFields
-	Output          UsageMetricFields
-	ReasoningOutput UsageMetricFields
+	InputUncached   UsageMetricFields `json:"input_uncached"`
+	CacheRead       UsageMetricFields `json:"cache_read"`
+	CacheWrite      UsageMetricFields `json:"cache_write"`
+	Output          UsageMetricFields `json:"output"`
+	ReasoningOutput UsageMetricFields `json:"reasoning_output"`
 }
 
 // Fields 返回计量字段，已知值的指针各自指向独立副本。
@@ -196,68 +196,94 @@ func (usage SampleUsage) Validate() error {
 	return nil
 }
 
-// AggregateSampleUsage 按顺序聚合一个非空 sample 集合。
-func AggregateSampleUsage(samples []SampleUsage) (SampleUsage, error) {
-	if len(samples) == 0 {
+// ThreadUsage 分别累计当前线程内已经保存的采样与压缩，不含继承历史。
+type ThreadUsage struct {
+	Samples                UsageAccumulator
+	Compactions            UsageAccumulator
+	FailedCompactions      UsageAccumulator
+	UnavailableCompactions uint64
+}
+
+// UsageAccumulator 以值保存一组归一化用量。零值表示尚未观测。
+type UsageAccumulator struct {
+	count                                uint64
+	inputUncached, cacheRead, cacheWrite metricSum
+	output, reasoningOutput              metricSum
+}
+
+type metricSum struct {
+	value                    uint64
+	known, unknown, overflow bool
+}
+
+func (s *metricSum) add(metric UsageMetric) {
+	switch metric.state {
+	case UsageMetricUnknown:
+		s.unknown = true
+	case UsageMetricKnown:
+		s.known = true
+		if metric.value > math.MaxUint64-s.value {
+			s.overflow = true
+			return
+		}
+		s.value += metric.value
+	}
+}
+
+// Add 接受一份已经校验的采样，计数受会话记录序号上限约束。
+func (a *UsageAccumulator) Add(sample SampleUsage) {
+	a.count++
+	a.inputUncached.add(sample.inputUncached)
+	a.cacheRead.add(sample.cacheRead)
+	a.cacheWrite.add(sample.cacheWrite)
+	a.output.add(sample.output)
+	a.reasoningOutput.add(sample.reasoningOutput)
+}
+
+// Count 包含已保存但指标全部未知的观测。
+func (a UsageAccumulator) Count() uint64 { return a.count }
+
+// Total 在读取时才判定溢出，使后续未知值仍能遮蔽同一指标的溢出。
+func (a UsageAccumulator) Total() (SampleUsage, error) {
+	if a.count == 0 {
 		return SampleUsage{}, fmt.Errorf("sample usage collection is empty")
 	}
+	var result SampleUsage
+	for _, field := range [...]struct {
+		name string
+		sum  metricSum
+		out  *UsageMetric
+	}{
+		{"input_uncached", a.inputUncached, &result.inputUncached},
+		{"cache_read", a.cacheRead, &result.cacheRead},
+		{"cache_write", a.cacheWrite, &result.cacheWrite},
+		{"output", a.output, &result.output},
+		{"reasoning_output", a.reasoningOutput, &result.reasoningOutput},
+	} {
+		switch {
+		case field.sum.unknown:
+			*field.out = UnknownUsageMetric()
+		case field.sum.overflow:
+			return SampleUsage{}, fmt.Errorf("aggregate %s: usage metric overflow", field.name)
+		case field.sum.known:
+			*field.out = KnownUsageMetric(field.sum.value)
+		default:
+			*field.out = NotApplicableUsageMetric()
+		}
+	}
+	return result, nil
+}
+
+// AggregateSampleUsage 按顺序聚合一个非空 sample 集合。
+func AggregateSampleUsage(samples []SampleUsage) (SampleUsage, error) {
+	var total UsageAccumulator
 	for _, sample := range samples {
 		if err := sample.Validate(); err != nil {
 			return SampleUsage{}, fmt.Errorf("sample usage is invalid: %w", err)
 		}
+		total.Add(sample)
 	}
-	inputUncached, err := aggregateUsageMetric(samples, func(usage SampleUsage) UsageMetric { return usage.inputUncached })
-	if err != nil {
-		return SampleUsage{}, fmt.Errorf("aggregate input_uncached: %w", err)
-	}
-	cacheRead, err := aggregateUsageMetric(samples, func(usage SampleUsage) UsageMetric { return usage.cacheRead })
-	if err != nil {
-		return SampleUsage{}, fmt.Errorf("aggregate cache_read: %w", err)
-	}
-	cacheWrite, err := aggregateUsageMetric(samples, func(usage SampleUsage) UsageMetric { return usage.cacheWrite })
-	if err != nil {
-		return SampleUsage{}, fmt.Errorf("aggregate cache_write: %w", err)
-	}
-	output, err := aggregateUsageMetric(samples, func(usage SampleUsage) UsageMetric { return usage.output })
-	if err != nil {
-		return SampleUsage{}, fmt.Errorf("aggregate output: %w", err)
-	}
-	reasoningOutput, err := aggregateUsageMetric(samples, func(usage SampleUsage) UsageMetric { return usage.reasoningOutput })
-	if err != nil {
-		return SampleUsage{}, fmt.Errorf("aggregate reasoning_output: %w", err)
-	}
-	return NewSampleUsage(inputUncached, cacheRead, cacheWrite, output, reasoningOutput)
-}
-
-func aggregateUsageMetric(samples []SampleUsage, selectMetric func(SampleUsage) UsageMetric) (UsageMetric, error) {
-	for _, sample := range samples {
-		metric := selectMetric(sample)
-		switch metric.state {
-		case UsageMetricUnknown:
-			return UnknownUsageMetric(), nil
-		case UsageMetricKnown, UsageMetricNotApplicable:
-		default:
-			return UsageMetric{}, fmt.Errorf("usage metric state is invalid")
-		}
-	}
-
-	var total uint64
-	known := false
-	for _, sample := range samples {
-		metric := selectMetric(sample)
-		if metric.state != UsageMetricKnown {
-			continue
-		}
-		known = true
-		if metric.value > math.MaxUint64-total {
-			return UsageMetric{}, fmt.Errorf("usage metric overflow")
-		}
-		total += metric.value
-	}
-	if !known {
-		return NotApplicableUsageMetric(), nil
-	}
-	return KnownUsageMetric(total), nil
+	return total.Total()
 }
 
 // CacheReadRatio 只在全部适用输入指标已知、无溢出且非零时返回比例。

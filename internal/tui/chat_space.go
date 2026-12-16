@@ -6,7 +6,10 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-const shortcutColumnWidth = 24
+const (
+	maxCompactChatHeight = 5
+	shortcutColumnWidth  = 24
+)
 
 func renderedChatRows(value string) int {
 	if value == "" {

@@ -31,9 +31,7 @@ func (v StopContinuationInput) Association() (InputAssociation, bool) {
 	if v.kind != StopWithSteering {
 		return InputAssociation{}, false
 	}
-	a := v.association
-	copy, err := NewInputAssociation(a.TurnID(), a.Placement(), a.SampleIndex(), a.IDs())
-	return copy, err == nil
+	return v.association, v.association.Validate() == nil
 }
 func (v StopContinuationInput) Clone() StopContinuationInput {
 	v.inputs = v.Inputs()

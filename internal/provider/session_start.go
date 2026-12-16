@@ -39,6 +39,7 @@ func NewSessionStartStopContinuation(stop domain.StopContinuationInput) (Session
 
 // PreparedSessionStartContext 为已授权上下文及适用真实输入保留一次提交或丢弃。
 type PreparedSessionStartContext struct {
+	asyncExtension
 	context      *preparedNativeCommit
 	input        NativeCommitEnvelope
 	committed    InputPreview
@@ -209,7 +210,7 @@ func (p NativeInputPreparation[E]) prepareSessionStart(value domain.SessionStart
 				return nil, err
 			}
 		}
-		if err := p.appendSessionStartCandidate(&window, entries); err != nil {
+		if err := p.appendCandidate(&window, entries); err != nil {
 			return nil, err
 		}
 		committed, err := p.preview(window)
@@ -218,7 +219,7 @@ func (p NativeInputPreparation[E]) prepareSessionStart(value domain.SessionStart
 		}
 		continuation := committed
 		if !initial && len(nextEntries) != 0 {
-			if err := p.appendSessionStartCandidate(&window, nextEntries); err != nil {
+			if err := p.appendCandidate(&window, nextEntries); err != nil {
 				return nil, err
 			}
 			continuation, err = p.preview(window)
@@ -230,24 +231,16 @@ func (p NativeInputPreparation[E]) prepareSessionStart(value domain.SessionStart
 		if err != nil {
 			return nil, err
 		}
-		commit, err := newPreparedNativeCommit(envelope, func() {
-			p.History.AppendBatch(entries)
-			p.Operations.ResolvePrepared()
-		}, p.Operations.ResolvePrepared)
+		commit, err := newPreparedNativeCommit(envelope, func() { p.publish(entries) }, p.Operations.ResolvePrepared)
 		if err != nil {
 			return nil, err
 		}
-		return &PreparedSessionStartContext{context: commit, input: input, committed: committed, continuation: continuation}, nil
+		prepared := &PreparedSessionStartContext{context: commit, input: input, committed: committed, continuation: continuation}
+		if initial {
+			prepared.asyncExtension = p.extend(entries, false, commit.resolution, p.publish)
+		}
+		return prepared, nil
 	})
-}
-
-func (p NativeInputPreparation[E]) appendSessionStartCandidate(window *NativeWindow[E], entries []E) error {
-	if window.Revision > math.MaxUint64-uint64(len(entries)) {
-		return fmt.Errorf("native history revision overflow")
-	}
-	window.Entries = append(window.Entries, entries...)
-	window.Revision += uint64(len(entries))
-	return p.Validate(window.Entries)
 }
 
 func (p NativeInputPreparation[E]) sessionStartContinuationEntries(next SessionStartContinuation) ([]E, error) {

@@ -11,6 +11,8 @@ import (
 type TranscriptKind string
 
 const (
+	TranscriptPromptContext       TranscriptKind = "prompt_context"
+	TranscriptAsyncHookContext    TranscriptKind = "async_hook_context"
 	TranscriptHook                TranscriptKind = "hook"
 	TranscriptSessionStartContext TranscriptKind = "session_start_context"
 	TranscriptUser                TranscriptKind = "user"
@@ -29,6 +31,8 @@ type TranscriptPosition struct {
 
 // TranscriptItem 只包含允许展示的内容与调用关联；调用名称仅用于核验身份。
 type TranscriptItem struct {
+	Prompt       *PromptReceipt       `json:"prompt_context,omitempty"`
+	Async        *AsyncHookContext    `json:"async_hook_context,omitempty"`
 	Files        FileAttachments      `json:"files,omitempty,omitzero"`
 	HookSource   *HookMessageSource   `json:"hook_source,omitempty"`
 	SessionStart *SessionStartContext `json:"session_start,omitempty"`
@@ -70,6 +74,9 @@ func NewTranscriptReasoning(position TranscriptPosition, turn TurnID, body Reaso
 
 // Validate 拒绝未知种类、无效身份和跨种类字段，不改变正文。
 func (v TranscriptItem) Validate() error {
+	if (v.Prompt != nil) != (v.Kind == TranscriptPromptContext) || (v.Async != nil) != (v.Kind == TranscriptAsyncHookContext) {
+		return errors.New("unexpected transcript hook context")
+	}
 	if v.Files.Len() > 0 && (v.Kind != TranscriptUser || ValidateFileAttachments(v.Text, v.Files) != nil) {
 		return errors.New("invalid transcript file attachments")
 	}
@@ -93,6 +100,14 @@ func (v TranscriptItem) Validate() error {
 		return errors.New("unexpected transcript reasoning")
 	}
 	switch v.Kind {
+	case TranscriptPromptContext:
+		if v.Prompt.Validate() != nil || v.InputID != v.Prompt.InputID || v.CallID != "" || v.CallName != "" || v.Prompt.Bytes != len(v.Text) || v.Prompt.Digest != HookDigest([]byte(v.Text)) {
+			return errors.New("invalid prompt context")
+		}
+	case TranscriptAsyncHookContext:
+		if v.Async.Validate() != nil || v.TurnID != v.Async.Delivery.TurnID || v.InputID != "" || v.CallID != "" || v.CallName != "" || v.Text != v.Async.ModelText() {
+			return errors.New("invalid async context")
+		}
 	case TranscriptSessionStartContext:
 		if v.SessionStart == nil || v.SessionStart.Validate() != nil || v.SessionStart.Target.TurnID != v.TurnID ||
 			v.Text != sessionStartModelText(*v.SessionStart) || v.InputID != "" || v.CallID != "" || v.CallName != "" {
@@ -176,6 +191,14 @@ func NewTranscriptView(family ProviderFamily, items []TranscriptItem) (Transcrip
 	v := TranscriptView{Provider: family, Items: append([]TranscriptItem{}, items...)}
 	for i := range v.Items {
 		v.Items[i].Files = v.Items[i].Files.Clone()
+		if v.Items[i].Prompt != nil {
+			proof := *v.Items[i].Prompt
+			v.Items[i].Prompt = &proof
+		}
+		if v.Items[i].Async != nil {
+			delivery := v.Items[i].Async.Clone()
+			v.Items[i].Async = &delivery
+		}
 		if v.Items[i].HookSource != nil {
 			source := *v.Items[i].HookSource
 			v.Items[i].HookSource = &source
@@ -211,6 +234,11 @@ func (v TranscriptView) Validate() error {
 				return errors.New("invalid transcript order")
 			}
 		}
+		if item.Kind == TranscriptPromptContext {
+			if i == 0 || v.Items[i-1].Position.Entry != item.Position.Entry || v.Items[i-1].InputID != item.InputID || v.Items[i-1].TurnID != item.TurnID {
+				return errors.New("orphan prompt context")
+			}
+		}
 		if item.Kind == TranscriptUser {
 			if _, exists := inputs[item.InputID]; exists {
 				return errors.New("duplicate transcript input")
@@ -219,6 +247,20 @@ func (v TranscriptView) Validate() error {
 		}
 	}
 	return nil
+}
+
+// NewTranscriptPromptContext 在原始用户项之后单独定位已交付附件。
+func NewTranscriptPromptContext(position TranscriptPosition, turn TurnID, value PromptAttachment) (TranscriptItem, error) {
+	proof := value.Receipt()
+	item := TranscriptItem{Position: position, Kind: TranscriptPromptContext, TurnID: turn, InputID: value.InputID, Text: value.ModelText(), Prompt: &proof}
+	return item, item.Validate()
+}
+
+// NewTranscriptAsyncContext 保存独立原生交付的位置，不产生用户输入身份。
+func NewTranscriptAsyncContext(position TranscriptPosition, value AsyncHookContext) (TranscriptItem, error) {
+	value = value.Clone()
+	item := TranscriptItem{Position: position, Kind: TranscriptAsyncHookContext, TurnID: value.Delivery.TurnID, Text: value.ModelText(), Async: &value}
+	return item, item.Validate()
 }
 
 // NewTranscriptHook 保留反馈的真实原生位置及检查来源。

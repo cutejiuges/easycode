@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"easycode/internal/domain"
@@ -12,8 +13,9 @@ import (
 )
 
 type promptSubmitRejection struct {
-	code domain.HookCode
-	ref  domain.HookReference
+	code        domain.HookCode
+	ref         domain.HookReference
+	attachments []domain.PromptAttachment
 }
 
 type promptSubmitCheck struct {
@@ -27,12 +29,13 @@ func (r *Runtime) checkPromptSubmissions(ctx context.Context, emit Emitter, turn
 	if len(inputs) == 0 {
 		return inputs, "", nil
 	}
-	snapshot, execution := r.captureHookExecution()
-	declarations, matchErr := snapshot.UserPromptSubmitChecks()
+	execution := r.captureHookExecution()
+	declarations, matchErr := execution.snapshot.UserPromptSubmitChecks()
 	if matchErr == nil && len(declarations) == 0 {
 		return inputs, "", nil
 	}
 
+	inputs = slices.Clone(inputs)
 	rejected := make([]promptSubmitRejection, len(inputs))
 	err := ctx.Err()
 	if err == nil {
@@ -114,7 +117,15 @@ func (r *Runtime) runPromptSubmitCheck(ctx context.Context, emit Emitter, turn d
 				break
 			}
 		}
-		draft, buildErr := session.NewPromptSubmitDecidedDraft(plan, input.ID(), verdict.code)
+		if len(verdict.attachments) > 0 {
+			candidate, attachmentErr := input.WithPromptAttachments(verdict.attachments)
+			if attachmentErr != nil {
+				verdict = promptSubmitRejection{code: domain.HookInputLimit}
+			} else {
+				inputs[i] = candidate
+			}
+		}
+		draft, buildErr := session.NewPromptSubmitDecidedDraft(plan, input.ID(), verdict.code, verdict.attachments)
 		if err := r.appendPromptFact(settlement, draft, buildErr); err != nil {
 			return err
 		}
@@ -136,10 +147,7 @@ func (r *Runtime) promptSubmitAvailability(ctx context.Context, execution hookEx
 	if !r.interactiveApprovals {
 		return domain.HookTrustRequired
 	}
-	if execution.availability != domain.HookOK {
-		return execution.availability
-	}
-	return execution.runner.Preflight(ctx)
+	return execution.preflight(ctx)
 }
 
 func (r *Runtime) checkPromptInput(ctx context.Context, emit Emitter, check promptSubmitCheck, promptTarget domain.PromptSubmitTarget, text string, remaining *time.Duration) (promptSubmitRejection, error) {
@@ -157,6 +165,7 @@ func (r *Runtime) checkPromptInput(ctx context.Context, emit Emitter, check prom
 	if err != nil {
 		return promptSubmitRejection{}, r.promptFactsFailure()
 	}
+	var attachments []domain.PromptAttachment
 	for ordinal, declaration := range check.declarations {
 		if ctx.Err() != nil {
 			return promptSubmitRejection{}, ctx.Err()
@@ -174,10 +183,11 @@ func (r *Runtime) checkPromptInput(ctx context.Context, emit Emitter, check prom
 		if code != domain.HookOK {
 			return promptSubmitRejection{code: code, ref: declaration.Reference}, nil
 		}
-		result, err := r.runPromptSubmitDeclaration(ctx, emit, check, target, input, promptTarget.TurnID, ordinal, declaration, remaining)
+		execution, err := r.runPromptSubmitDeclaration(ctx, emit, check, target, input, promptTarget.TurnID, ordinal, declaration, remaining)
 		if err != nil {
 			return promptSubmitRejection{}, err
 		}
+		result := execution.Result
 		if result.Status == domain.HookUncertain {
 			if !result.CleanupConfirmed {
 				r.poisoned.Store(true)
@@ -190,39 +200,42 @@ func (r *Runtime) checkPromptInput(ctx context.Context, emit Emitter, check prom
 		if result.Status != domain.HookContinue {
 			return promptSubmitRejection{code: result.Code, ref: declaration.Reference}, nil
 		}
+		if !execution.Feedback.Empty() {
+			attachments = append(attachments, domain.PromptAttachment{InputID: promptTarget.InputID, Ordinal: ordinal, Reference: declaration.Reference, Text: execution.Feedback.Content()})
+		}
 	}
-	return promptSubmitRejection{code: domain.HookOK}, nil
+	return promptSubmitRejection{code: domain.HookOK, attachments: attachments}, nil
 }
 
-func (r *Runtime) runPromptSubmitDeclaration(ctx context.Context, emit Emitter, check promptSubmitCheck, target domain.HookTarget, input domain.HookInput, turn domain.TurnID, ordinal int, declaration domain.HookDeclaration, remaining *time.Duration) (domain.HookRunResult, error) {
+func (r *Runtime) runPromptSubmitDeclaration(ctx context.Context, emit Emitter, check promptSubmitCheck, target domain.HookTarget, input domain.HookInput, turn domain.TurnID, ordinal int, declaration domain.HookDeclaration, remaining *time.Duration) (domain.HookExecution, error) {
 	id, err := domain.NewUserPromptSubmitHookRunIdentity(target, check.plan.Digest(), ordinal)
 	if err != nil {
-		return domain.HookRunResult{}, r.promptFactsFailure()
+		return domain.HookExecution{}, r.promptFactsFailure()
 	}
 	started, err := session.NewHookExecutionStartedDraft(turn, id)
 	if err := r.appendPromptFact(ctx, started, err); err != nil {
-		return domain.HookRunResult{}, err
+		return domain.HookExecution{}, err
 	}
 	activity := protocol.HookActivityPayload{Target: target, PlanDigest: check.plan.Digest(), Reference: declaration.Reference, State: protocol.HookActivityChecking, Code: domain.HookOK}
 	r.emitPromptSubmitActivity(emit, turn, activity)
-	execution, left := runTimedHook(ctx, check.runner, check.now, *remaining, id, declaration, input)
+	reportCheck := r.background.trackCheck(id, declaration)
+	execution, left := check.runTimedHook(ctx, *remaining, id, declaration, input)
 	*remaining = left
 	result := execution.Result
-	if !validHookExecution(execution, id, domain.HookFeedbackNone) {
-		result = domain.HookRunResult{Identity: id, Status: domain.HookUncertain, Code: domain.HookOutcomeUncertain, Origin: "execution"}
-	}
 	finished, err := domain.NewEmptyHookFinished(result, declaration.Reference)
 	if err != nil {
-		return domain.HookRunResult{}, r.promptFactsFailure()
+		return domain.HookExecution{}, r.promptFactsFailure()
 	}
 	draft, err := session.NewHookExecutionFinishedDraft(turn, finished)
 	if err := r.appendPromptFact(context.WithoutCancel(ctx), draft, err); err != nil {
-		return domain.HookRunResult{}, err
+		return domain.HookExecution{}, err
 	}
+	reportCheck(result)
 	activity.State, activity.Code = protocol.HookActivityState(result.Status), result.Code
 	activity.StdoutBytes, activity.StderrBytes = result.StdoutBytes, result.StderrBytes
 	r.emitPromptSubmitActivity(emit, turn, activity)
-	return result, nil
+	execution.Result = result
+	return execution, nil
 }
 
 func (r *Runtime) emitPromptSubmitActivity(emit Emitter, turn domain.TurnID, activity protocol.HookActivityPayload) {
@@ -246,4 +259,30 @@ func (r *Runtime) promptFactsFailure() error {
 
 func promptSubmitFailure(code domain.HookCode) error {
 	return fault.New(fault.Code(code), "user prompt check did not allow this input")
+}
+
+// dispatchPromptChecks 只接受已经与原生输入同批确认的原文，不向命令暴露任何附件。
+func (r *Runtime) dispatchPromptChecks(ctx context.Context, turn domain.TurnID, index uint32, inputs []domain.UserInput) error {
+	if len(inputs) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	execution := r.captureHookExecution()
+	if !execution.snapshot.HasAsync(domain.HookUserPromptSubmit) {
+		return nil
+	}
+	for _, item := range inputs {
+		prompt := domain.PromptSubmitTarget{TurnID: turn, InputID: item.ID(), SampleIndex: index}
+		target, err := domain.NewUserPromptSubmitHookTarget(prompt)
+		if err != nil {
+			return err
+		}
+		input, err := domain.NewUserPromptSubmitHookInput(r.sessionID, r.threadID, prompt, execution.workspace, item.Text())
+		if err != nil {
+			continue
+		}
+		if err := r.dispatchAsync(ctx, execution, target, input, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }

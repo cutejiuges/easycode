@@ -24,19 +24,23 @@ import (
 )
 
 func TestPlanModeHeadlessKeepsExplicitSkills(t *testing.T) {
-	internalCommand, _ := json.Marshal(string(protocol.CommandApprovePlan))
-	if _, err := headless.DecodeStreamCommand([]byte(`{"version":1,"type":` + string(internalCommand) + `,"request_id":"approve"}`)); err == nil || err.Error() != "stream command type is unsupported" {
-		t.Fatalf("headless exposed the internal plan approval control: %v", err)
+	for _, command := range []protocol.CommandKind{protocol.CommandApprovePlan, protocol.CommandQueryStatus, "status.query"} {
+		internalCommand, _ := json.Marshal(command)
+		if _, err := headless.DecodeStreamCommand([]byte(`{"version":1,"type":` + string(internalCommand) + `,"request_id":"control"}`)); err == nil || err.Error() != "stream command type is unsupported" {
+			t.Fatalf("headless exposed the internal control %s: %v", command, err)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	const skillBody = "PLAN_SKILL_BODY"
 	workspace, emptyWorkspace := t.TempDir(), t.TempDir()
-	skill := filepath.Join(workspace, ".easycode", "skills", "plan", "SKILL.md")
-	if err := os.MkdirAll(filepath.Dir(skill), 0700); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"plan", "usage"} {
+		skill := filepath.Join(workspace, ".easycode", "skills", name, "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(skill), 0700); err != nil {
+			t.Fatal(err)
+		}
+		writeAppTestFile(t, skill, []byte("---\ndescription: Plan fixture\n---\n"+skillBody+" $ARGUMENTS\n"), 0600)
 	}
-	writeAppTestFile(t, skill, []byte("---\ndescription: Plan fixture\n---\n"+skillBody+" $ARGUMENTS\n"), 0600)
 	bodies := make(chan []byte, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -65,6 +69,8 @@ func TestPlanModeHeadlessKeepsExplicitSkills(t *testing.T) {
 		{input: "/plan off", workspace: workspace, skillArgs: "off"},
 		{input: "/plan", workspace: workspace, streaming: true},
 		{input: "$plan exact", workspace: workspace, skillArgs: "exact", streaming: true},
+		{input: "/status", workspace: emptyWorkspace},
+		{input: "/usage exact", workspace: workspace, skillArgs: "exact", streaming: true},
 	} {
 		resources := mustOpenChatResources(t, ctx, cfg, filepath.Join(t.TempDir(), "sessions"), "", scenario.workspace)
 		if !scenario.streaming {
@@ -547,6 +553,19 @@ func compactForSwitch(t *testing.T, ctx context.Context, resources *chatResource
 	}
 	waitSwitchObservation(t, ctx, resources, protocol.EventCompactionCompleted, result.RequestID())
 	waitCompactionIdle(t, resources)
+}
+
+func queryFixtureStatus(t *testing.T, ctx context.Context, resources *chatResources, id protocol.RequestID) protocol.StatusSnapshotPayload {
+	t.Helper()
+	if result, err := resources.session.QueryStatus(ctx, id); err != nil || result.Status() != protocol.CommandStatusAccepted {
+		t.Fatal("status query rejected", result.Status(), err)
+	}
+	event := waitSwitchObservation(t, ctx, resources, protocol.EventStatusSnapshot, id)
+	snapshot, err := protocol.DecodeStatusSnapshot(event)
+	if err != nil || event.ThreadID != resources.identity.ThreadID || event.SessionID != resources.identity.SessionID {
+		t.Fatal("invalid status observation or identity", err)
+	}
+	return snapshot
 }
 
 func waitSwitchObservation(t *testing.T, ctx context.Context, resources *chatResources, kind protocol.EventKind, id protocol.RequestID) protocol.Event {

@@ -67,7 +67,7 @@ func (model Model) beginSessionTitle(arguments string) (tea.Model, tea.Cmd) {
 		model.errorSummary = "invalid_command: session title control is unavailable"
 		return model, nil
 	}
-	if model.activeTurnID.Valid() || model.activeCompactionID.Valid() || model.hasQueuedInput() {
+	if model.hasActiveOperation() || model.hasQueuedInput() {
 		model.errorSummary = sessionTitleBusyMessage
 		return model, nil
 	}

@@ -156,28 +156,15 @@ func validateCompactionHookReferences(event domain.HookEvent, scope domain.Compa
 	if len(checks) == 0 || len(checks) > domain.MaxHookMatches {
 		return fmt.Errorf("invalid compaction hook declaration count")
 	}
-	seen := make(map[compactionDeclarationID]struct{}, len(checks))
-	revisions := make(map[domain.HookSource]string, 2)
-	for _, check := range checks {
-		ref := check.Reference
-		declarationID := compactionDeclarationID{ref.Source, ref.ID}
-		_, duplicate := seen[declarationID]
+	refs := make([]domain.HookReference, len(checks))
+	for i, check := range checks {
 		matcher, err := domain.ParseCompactionHookScope(check.Matcher)
-		if err != nil || !matcher.MatchesCompaction(scope.Trigger) || ref.Event != event || ref.Validate() != nil || duplicate {
+		if err != nil || !matcher.MatchesCompaction(scope.Trigger) {
 			return fmt.Errorf("invalid compaction hook plan declaration")
 		}
-		if (ref.Source == domain.HookSourceUser && revisions[domain.HookSourceProject] != "") || (revisions[ref.Source] != "" && revisions[ref.Source] != ref.Revision) {
-			return fmt.Errorf("invalid compaction hook declaration order or revision")
-		}
-		seen[declarationID] = struct{}{}
-		revisions[ref.Source] = ref.Revision
+		refs[i] = check.Reference
 	}
-	return nil
-}
-
-type compactionDeclarationID struct {
-	source domain.HookSource
-	id     string
+	return domain.ValidateHookReferences(event, refs)
 }
 
 // MarshalJSON 编码唯一匹配分支，避免为空分支写入无关证据。

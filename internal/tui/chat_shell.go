@@ -349,6 +349,11 @@ func (m *StartupModel) finishHandoff() {
 
 func (m StartupModel) stop(code int, notice string) (tea.Model, tea.Cmd) {
 	m.exitCode, m.finalNotice, m.closing = code, notice, true
+	if code == 0 && m.chat != nil {
+		if host, ok := m.chat.session.(interface{ MarkHookExit() }); ok {
+			host.MarkHookExit()
+		}
+	}
 	m.host.Stop()
 	return m, tea.Quit
 }
@@ -439,6 +444,7 @@ func (m StartupModel) receiveChat(message scopedChatMessage) (tea.Model, tea.Cmd
 		if m.phase == shellChat && (m.chat.title.request != nil || m.chat.title.closed || m.chat.workMode.pending != nil || m.chat.planReview.waiting()) {
 			return m.updateChat(value)
 		}
+		m.chat.closeStatusPanel()
 		return m.stop(1, "Conversation control closed unexpectedly")
 	default:
 		return m.updateChat(value)

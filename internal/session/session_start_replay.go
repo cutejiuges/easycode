@@ -194,6 +194,10 @@ func (ledger *sessionStartLedger) begin(record Record, active *activeReplayTurn,
 		if target.Source == domain.SessionStartStartup && (ledger.activation || ledger.seenInputs) {
 			return replayCorrupt("session start startup follows session activation")
 		}
+		if _, exists := active.runs.starts[active.activationID]; exists {
+			return replayCorrupt("session start repeated in the same activation")
+		}
+		active.runs.starts[active.activationID] = target
 		ledger.activation = true
 		active.sessionStartChecked = true
 	}

@@ -41,18 +41,24 @@ func TestHelpReadsOnlyTheMountedCatalog(t *testing.T) {
 }
 
 func TestHelpNavigationPreservesSelectionAndEscapesMetadata(t *testing.T) {
-	m, session := workModeModel("")
+	m, session := workModeModel(taskTestThread)
 	help := completionSkillEntry(t, "help", "\x1b[31m\u202e"+strings.Repeat("中文", 128))
 	help.Metadata.DisableModelInvocation = true
 	shell, host := resumeTestShell(m.WithSkills([]domain.SkillListEntry{help, completionSkillEntry(t, "review-security", "Review")}))
 	shell = pickerKey(resumeType(shell, "/help"), tea.KeyEnter)
 	shell = pickerKey(shell, tea.KeyTab)
-	shell = pickerKey(shell, tea.KeyEnd)
-	next, cmd := shell.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	shell = next.(StartupModel)
-	if view := shell.View(); cmd != nil || shell.chat.tasks.open || !strings.Contains(view, "> /tasks") ||
-		!strings.Contains(view, "/plan") || !strings.Contains(view, "/resume") {
-		t.Fatalf("read-only command list lost the mounted catalog: %s", view)
+	for _, step := range []struct {
+		key      tea.KeyType
+		selected string
+	}{{tea.KeyEnd, "/usage"}, {tea.KeyUp, "/tasks"}} {
+		shell = pickerKey(shell, step.key)
+		next, cmd := shell.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		shell = next.(StartupModel)
+		if view := shell.View(); cmd != nil || shell.chat.tasks.open || shell.chat.focus() != focusHelp ||
+			!strings.Contains(view, "> "+step.selected+" ") || !strings.Contains(view, "/status") ||
+			!strings.Contains(view, "/plan") || !strings.Contains(view, "/resume") {
+			t.Fatalf("read-only command list lost %s or ran an action: %s", step.selected, view)
+		}
 	}
 	shell = pickerKey(shell, tea.KeyRight)
 	if view := shell.View(); !strings.Contains(view, "> $help [args]") || !strings.Contains(view, help.Source.ID()) ||
@@ -73,7 +79,7 @@ func TestHelpNavigationPreservesSelectionAndEscapesMetadata(t *testing.T) {
 	if !strings.Contains(shell.View(), "> $help") {
 		t.Fatal("invisible navigation lost the selected skill")
 	}
-	next, cmd = shell.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	next, cmd := shell.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
 	shell = next.(StartupModel)
 	if cmd != nil || shell.chat.tasks.open || !strings.Contains(shell.View(), "> /tasks") || len(session.requests)+len(host.requests) > 0 {
 		t.Fatal("switching tabs reset the selection or executed a command")

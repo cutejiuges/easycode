@@ -87,14 +87,25 @@ func DecodePromptSubmitPlanned(record Record) (PromptSubmitPlan, error) {
 
 // PromptSubmitDecision 记录一条真实输入对应的固定检查决定。
 type PromptSubmitDecision struct {
-	Target     domain.PromptSubmitTarget `json:"target"`
-	PlanDigest string                    `json:"plan_digest"`
-	Code       domain.HookCode           `json:"code"`
+	Target      domain.PromptSubmitTarget `json:"target"`
+	PlanDigest  string                    `json:"plan_digest"`
+	Code        domain.HookCode           `json:"code"`
+	Attachments []domain.PromptReceipt    `json:"attachments"`
 }
 
 func (value PromptSubmitDecision) valid() bool {
 	if value.Target.Validate() != nil || !domain.ValidHookDigest(value.PlanDigest) {
 		return false
+	}
+	if value.Attachments == nil || value.Code != domain.HookOK && len(value.Attachments) != 0 {
+		return false
+	}
+	previous := -1
+	for _, proof := range value.Attachments {
+		if proof.Validate() != nil || proof.InputID != value.Target.InputID || proof.Ordinal <= previous {
+			return false
+		}
+		previous = proof.Ordinal
 	}
 	switch value.Code {
 	case domain.HookOK:
@@ -107,8 +118,11 @@ func (value PromptSubmitDecision) valid() bool {
 }
 
 // NewPromptSubmitDecidedDraft 以可验证的计划身份记录通过或确定拒绝。
-func NewPromptSubmitDecidedDraft(plan PromptSubmitPlan, inputID domain.InputID, code domain.HookCode) (RecordDraft, error) {
-	value := PromptSubmitDecision{plan.Target(inputID), plan.digest, code}
+func NewPromptSubmitDecidedDraft(plan PromptSubmitPlan, inputID domain.InputID, code domain.HookCode, attachments []domain.PromptAttachment) (RecordDraft, error) {
+	value := PromptSubmitDecision{plan.Target(inputID), plan.digest, code, make([]domain.PromptReceipt, len(attachments))}
+	for i, a := range attachments {
+		value.Attachments[i] = a.Receipt()
+	}
 	if !value.valid() || !slices.Contains(plan.fields.InputIDs, inputID) {
 		return RecordDraft{}, fmt.Errorf("invalid prompt submit decision")
 	}

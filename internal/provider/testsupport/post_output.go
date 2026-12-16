@@ -70,11 +70,11 @@ func PostOutputAtCut(t *testing.T, original tool.Invocation, result tool.Invocat
 	p, _ := domain.NewHookPlan(string(result.InvocationID()), domain.HookCapability(result.Capability()), refs)
 	currentPostBranch1, _ := domain.NewPostHookBranch(p.Event, p.Hooks, 16<<10)
 	currentPostBranch1.Delivery = domain.HookDeliveryAvailable
-	plan, _ := domain.NewPostHookPlan(p.InvocationID, p.Capability, []domain.PostHookBranch{currentPostBranch1}, 256<<10, 16<<10)
+	plan, _ := domain.NewPostHookPlan(p.InvocationID, p.Capability, []domain.PostHookBranch{currentPostBranch1}, 256<<10, 16<<10, 0)
 	id, _ := domain.NewPostHookRunIdentity(plan, event, 0)
 	stats := domain.HookRunResult{Identity: id, Status: domain.HookContinue, Code: domain.HookOK, ExitKnown: true, CleanupConfirmed: true, Origin: "execution", StdoutBytes: 100}
 	candidate, _ := domain.NewHookFeedbackCandidate("Read-only check: keep TODO visible.")
-	frozen, err := tool.FreezePostFeedback(plan, nil, stats, candidate)
+	frozen, err := tool.FreezePostFeedback(plan, nil, stats, candidate, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -197,6 +197,11 @@ func (v TranscriptListItem) Validate() error {
 		if !v.InputID.Valid() || v.Activity != (ToolActivityPayload{}) {
 			return errors.New("invalid user transcript item")
 		}
+	case domain.TranscriptPromptContext, domain.TranscriptAsyncHookContext:
+		if v.Kind == domain.TranscriptPromptContext && !v.InputID.Valid() || v.Kind == domain.TranscriptAsyncHookContext && v.InputID != "" ||
+			v.Activity != (ToolActivityPayload{}) || !v.More || v.Text != savedHookContextSummary(v.Kind) {
+			return errors.New("invalid saved context transcript item")
+		}
 	case domain.TranscriptAssistant:
 		if v.InputID != "" || v.Activity != (ToolActivityPayload{}) {
 			return errors.New("invalid assistant transcript item")
@@ -343,3 +348,23 @@ type TranscriptQueryError string
 const TranscriptChanged TranscriptQueryError = "transcript_changed"
 
 func (e TranscriptQueryError) Error() string { return string(e) }
+
+// NewSavedHookContextListItem 仅展示真实来源，已提交正文通过详情读取。
+func NewSavedHookContextListItem(cursor TranscriptCursor, kind domain.TranscriptKind, turn domain.TurnID, input domain.InputID) (TranscriptListItem, error) {
+	text := savedHookContextSummary(kind)
+	if text == "" {
+		return TranscriptListItem{}, errors.New("invalid saved context source")
+	}
+	item := TranscriptListItem{Kind: kind, Cursor: cursor, TurnID: turn, InputID: input, More: true, Text: text}
+	return item, item.Validate()
+}
+
+func savedHookContextSummary(kind domain.TranscriptKind) string {
+	switch kind {
+	case domain.TranscriptPromptContext:
+		return "UserPromptSubmit · Saved model context"
+	case domain.TranscriptAsyncHookContext:
+		return "Async hook · Saved model context"
+	}
+	return ""
+}

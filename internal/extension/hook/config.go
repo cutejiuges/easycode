@@ -9,6 +9,7 @@ import (
 
 	"easycode/internal/codec"
 	"easycode/internal/domain"
+	"easycode/internal/extension"
 	"easycode/internal/extension/localfile"
 )
 
@@ -20,13 +21,21 @@ type Loader struct {
 
 func NewLoader() *Loader { return &Loader{} }
 
-// Load 完整捕获两来源；坏来源以诊断保留，交给对应事件判断能否执行。
+// Load 获取用户与项目两个来源，不主动查找插件。
 func (l *Loader) Load(ctx context.Context, workspace, home string) (domain.HookSnapshot, error) {
+	s, _, err := l.Capture(ctx, workspace, home, nil)
+	return s, err
+}
+
+// Capture 只读取已选择的插件绑定，按来源隔离错误；重载调用方必须拒绝任何失败的候选。
+func (l *Loader) Capture(ctx context.Context, workspace, home string, plugins []extension.PluginHook) (domain.HookSnapshot, []string, error) {
 	if l == nil || ctx == nil || !filepath.IsAbs(workspace) || !filepath.IsAbs(home) {
-		return domain.HookSnapshot{}, domain.HookConfigInvalid
+		return domain.HookSnapshot{}, nil, domain.HookConfigInvalid
 	}
 	var declarations []domain.HookDeclaration
 	var diagnostics []domain.HookDiagnostic
+	var user localfile.Identity
+	var eligible bool
 	for _, source := range []struct {
 		kind       domain.HookSource
 		path, root string
@@ -34,16 +43,21 @@ func (l *Loader) Load(ctx context.Context, workspace, home string) (domain.HookS
 		{domain.HookSourceUser, filepath.Join(home, ".config", "easycode", "hooks.json"), home},
 		{domain.HookSourceProject, filepath.Join(workspace, ".easycode", "hooks.json"), workspace},
 	} {
-		data, err := localfile.Read(ctx, source.path, domain.MaxHookConfigBytes, localfile.Options{RejectWritableFrom: source.root, Consistent: true, BeforeOpen: l.beforeOpen, AfterRead: l.afterRead})
+		data, private, err := l.read(ctx, source.path, source.root)
 		if ctx.Err() != nil {
-			return domain.HookSnapshot{}, ctx.Err()
+			return domain.HookSnapshot{}, nil, ctx.Err()
 		}
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
+		if source.kind == domain.HookSourceUser {
+			user, eligible = data.Identity, private
+		} else if data.Identity == user {
+			eligible = false
+		}
 		var ds []domain.HookDeclaration
 		if err == nil {
-			ds, err = decodeConfig(source.kind, data)
+			ds, err = decodeConfig(source.kind, data.Bytes)
 		}
 		if err != nil {
 			diagnostics = append(diagnostics, domain.HookDiagnostic{Source: source.kind, Code: domain.HookConfigInvalid})
@@ -51,7 +65,45 @@ func (l *Loader) Load(ctx context.Context, workspace, home string) (domain.HookS
 		}
 		declarations = append(declarations, ds...)
 	}
-	return domain.NewHookSnapshot(declarations, diagnostics)
+	var invalid []string
+	for _, plugin := range plugins {
+		data, err := plugin.Read(ctx)
+		if ctx.Err() != nil {
+			return domain.HookSnapshot{}, nil, ctx.Err()
+		}
+		if data.Identity == user {
+			eligible = false
+		}
+		var ds []domain.HookDeclaration
+		if err == nil {
+			ds, err = decodeSource(domain.HookSourcePlugin, plugin.ID, data.Bytes)
+		}
+		if err != nil || len(declarations)+len(ds) > domain.MaxHooks {
+			invalid = append(invalid, plugin.ID)
+			continue
+		}
+		declarations = append(declarations, ds...)
+	}
+	if eligible && len(diagnostics) == 0 {
+		for i := range declarations {
+			declarations[i].Delegatable = declarations[i].FileApprovalOnly()
+		}
+	}
+	s, err := domain.NewHookSnapshot(declarations, diagnostics)
+	return s, invalid, err
+}
+
+// read 的权限、归属、身份和正文全部来自同一已打开描述符。
+func (l *Loader) read(ctx context.Context, path, root string) (localfile.Content, bool, error) {
+	opts := localfile.Options{RejectWritableFrom: root, Consistent: true, BeforeOpen: l.beforeOpen, AfterRead: l.afterRead}
+	f, err := localfile.Open(ctx, path, false, opts)
+	if err != nil {
+		return localfile.Content{}, false, err
+	}
+	defer f.Close()
+	private := privateSource(f)
+	c, err := localfile.ReadOpened(ctx, f, domain.MaxHookConfigBytes, opts)
+	return c, private && err == nil && privateSource(f), err
 }
 
 type configFile struct {
@@ -66,6 +118,13 @@ type configEvents struct {
 	PostCompact        []configGroup           `json:"PostCompact,omitempty"`
 	SessionStart       []configGroup           `json:"SessionStart,omitempty"`
 	UserPromptSubmit   []configUnfilteredGroup `json:"UserPromptSubmit,omitempty"`
+	PermissionRequest  []configGroup           `json:"PermissionRequest,omitempty"`
+	SessionEnd         []configGroup           `json:"SessionEnd,omitempty"`
+	Notification       []configGroup           `json:"Notification,omitempty"`
+	StopFailure        []configGroup           `json:"StopFailure,omitempty"`
+	Interrupt          []configGroup           `json:"Interrupt,omitempty"`
+	PreModelRequest    []configGroup           `json:"PreModelRequest,omitempty"`
+	PostModelRequest   []configGroup           `json:"PostModelRequest,omitempty"`
 }
 type configGroup struct {
 	Matcher string          `json:"matcher"`
@@ -98,6 +157,7 @@ type configCommand struct {
 	Type     string                     `json:"type"`
 	Command  string                     `json:"command"`
 	Timeout  *int                       `json:"timeout,omitempty"`
+	Async    *bool                      `json:"async,omitempty"`
 	Feedback *domain.HookFeedbackPolicy `json:"feedback,omitempty"`
 }
 
@@ -134,6 +194,7 @@ type normalizedCommand struct {
 	Command  string                    `json:"command"`
 	Timeout  int                       `json:"timeout"`
 	Feedback domain.HookFeedbackPolicy `json:"feedback"`
+	Async    bool                      `json:"async,omitempty"`
 }
 type normalizedGroup struct {
 	Event domain.HookEvent    `json:"event"`
@@ -142,7 +203,11 @@ type normalizedGroup struct {
 }
 
 func decodeConfig(source domain.HookSource, b []byte) ([]domain.HookDeclaration, error) {
-	if len(b) > domain.MaxHookConfigBytes {
+	return decodeSource(source, "", b)
+}
+
+func decodeSource(source domain.HookSource, pluginID string, b []byte) ([]domain.HookDeclaration, error) {
+	if codec.ValidateBoundedJSON(b, domain.MaxHookConfigBytes, 12, true) != nil {
 		return nil, domain.HookConfigInvalid
 	}
 	var f configFile
@@ -164,9 +229,16 @@ func decodeConfig(source domain.HookSource, b []byte) ([]domain.HookDeclaration,
 		{domain.HookPostCompact, f.Hooks.PostCompact},
 		{domain.HookSessionStart, f.Hooks.SessionStart},
 		{domain.HookUserPromptSubmit, unfilteredGroups(f.Hooks.UserPromptSubmit)},
+		{domain.HookPermissionRequest, f.Hooks.PermissionRequest},
+		{domain.HookSessionEnd, f.Hooks.SessionEnd},
+		{domain.HookNotification, f.Hooks.Notification},
+		{domain.HookStopFailure, f.Hooks.StopFailure},
+		{domain.HookInterrupt, f.Hooks.Interrupt},
+		{domain.HookPreModelRequest, f.Hooks.PreModelRequest},
+		{domain.HookPostModelRequest, f.Hooks.PostModelRequest},
 	} {
 		for _, g := range phase.groups {
-			scope, err := configScope(phase.event, g.Matcher)
+			scope, err := domain.ParseHookScope(phase.event, g.Matcher)
 			if err != nil {
 				return nil, err
 			}
@@ -174,24 +246,24 @@ func decodeConfig(source domain.HookSource, b []byte) ([]domain.HookDeclaration,
 			for _, h := range g.Hooks {
 				count++
 				timeout := 5
+				if phase.event == domain.HookSessionEnd {
+					if h.Async != nil {
+						return nil, domain.HookConfigInvalid
+					}
+					timeout = 1
+				}
 				if h.Timeout != nil {
 					timeout = *h.Timeout
 				}
 				feedback := domain.HookFeedbackNone
 				if h.Feedback != nil {
-					if phase.event == domain.HookPreToolUse {
-						return nil, domain.HookConfigInvalid
-					}
 					feedback = *h.Feedback
 				}
-				if h.Type != "command" || seen[h.ID] || count > 32 {
+				if h.Type != "command" || seen[h.ID] || count > domain.MaxHooksPerSource {
 					return nil, domain.HookConfigInvalid
 				}
 				seen[h.ID] = true
-				if _, err := configDeclaration(source, phase.event, feedback, domain.HookDigest(nil), h.ID, scope, h.Command, timeout); err != nil {
-					return nil, err
-				}
-				n.Hooks = append(n.Hooks, normalizedCommand{h.ID, h.Command, timeout, feedback})
+				n.Hooks = append(n.Hooks, normalizedCommand{h.ID, h.Command, timeout, feedback, h.Async != nil && *h.Async})
 			}
 			normalized = append(normalized, n)
 		}
@@ -204,7 +276,8 @@ func decodeConfig(source domain.HookSource, b []byte) ([]domain.HookDeclaration,
 	out := make([]domain.HookDeclaration, 0, count)
 	for _, g := range normalized {
 		for _, h := range g.Hooks {
-			d, err := configDeclaration(source, g.Event, h.Feedback, revision, h.ID, g.Scope, h.Command, h.Timeout)
+			ref := domain.HookReference{Event: g.Event, Feedback: h.Feedback, Source: source, PluginID: pluginID, Revision: revision, ID: h.ID, TimeoutSeconds: h.Timeout, Async: h.Async}
+			d, err := domain.NewHookCommand(ref, g.Scope, h.Command)
 			if err != nil {
 				return nil, err
 			}
@@ -212,44 +285,4 @@ func decodeConfig(source domain.HookSource, b []byte) ([]domain.HookDeclaration,
 		}
 	}
 	return out, nil
-}
-
-func configScope(event domain.HookEvent, matcher string) (domain.HookScope, error) {
-	switch event {
-	case domain.HookStop:
-		return domain.NewStopHookScope(), nil
-	case domain.HookUserPromptSubmit:
-		return domain.NewUserPromptSubmitHookScope(), nil
-	case domain.HookPreCompact, domain.HookPostCompact:
-		return domain.ParseCompactionHookScope(matcher)
-	case domain.HookSessionStart:
-		return domain.ParseSessionStartHookScope(matcher)
-	default:
-		tools, err := domain.ParseHookMatcher(matcher)
-		if err != nil {
-			return domain.HookScope{}, err
-		}
-		return domain.NewToolHookScope(tools)
-	}
-}
-
-// configDeclaration 依照事件范围构造规范声明。
-func configDeclaration(source domain.HookSource, event domain.HookEvent, feedback domain.HookFeedbackPolicy, revision, id string, scope domain.HookScope, command string, timeout int) (domain.HookDeclaration, error) {
-	switch event {
-	case domain.HookStop:
-		return domain.NewStopHookDeclaration(source, feedback, revision, id, command, timeout)
-	case domain.HookPreCompact:
-		return domain.NewPreCompactHookDeclaration(source, feedback, revision, id, scope, command, timeout)
-	case domain.HookPostCompact:
-		return domain.NewPostCompactHookDeclaration(source, feedback, revision, id, scope, command, timeout)
-	case domain.HookSessionStart:
-		return domain.NewSessionStartHookDeclaration(source, feedback, revision, id, scope, command, timeout)
-	case domain.HookUserPromptSubmit:
-		return domain.NewUserPromptSubmitHookDeclaration(source, feedback, revision, id, command, timeout)
-	}
-	matcher, ok := scope.ToolMatcher()
-	if !ok {
-		return domain.HookDeclaration{}, domain.HookConfigInvalid
-	}
-	return domain.NewHookDeclaration(source, event, feedback, revision, id, matcher, command, timeout)
 }

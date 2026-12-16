@@ -21,7 +21,7 @@ type CommandKind string
 
 const (
 	CommandResolveHookTrust          CommandKind = "resolve_hook_trust"
-	CommandResetHookTrust            CommandKind = "reset_hook_trust"
+	CommandManageHooks               CommandKind = "manage_hooks"
 	CommandSubmitInput               CommandKind = "submit_input"
 	CommandSubmitConversationalInput CommandKind = "submit_conversational_input"
 	CommandRetractInputs             CommandKind = "retract_inputs"
@@ -31,6 +31,7 @@ const (
 	CommandQueryContext              CommandKind = "query_context"
 	CommandQueryEffort               CommandKind = "query_effort"
 	CommandQueryTasks                CommandKind = "query_tasks"
+	CommandQueryStatus               CommandKind = "query_status"
 	CommandSetEffort                 CommandKind = "set_effort"
 	CommandSetWorkMode               CommandKind = "set_work_mode"
 	CommandApprovePlan               CommandKind = "approve_plan"
@@ -71,7 +72,7 @@ type Command struct {
 	questionResponse UserQuestionResponse
 
 	hookTrust            HookTrustResponse
-	hookTarget           HookTrustTarget
+	hookControl          HookControl
 	skillAttachment      domain.SkillAttachment
 	hasSkillAttachment   bool
 	instructions         string
@@ -194,22 +195,22 @@ func (command Command) Validate() error {
 	if !command.requestID.Valid() {
 		return fmt.Errorf("command request ID is invalid")
 	}
-	if command.kind == CommandResolveHookTrust || command.kind == CommandResetHookTrust {
+	if command.kind == CommandResolveHookTrust || command.kind == CommandManageHooks {
 		if command.text != "" || len(command.inputIDs) > 0 || command.expectedTurnID != "" || command.approvalRequestID != "" || command.invocationID != "" || command.fingerprint != "" || command.decision != "" || command.feedback != "" || command.instructions != "" || command.expectedCompactionID != "" || command.hasSkillAttachment {
 			return fmt.Errorf("hook command contains unrelated payload")
 		}
 		if command.kind == CommandResolveHookTrust {
-			if command.hookTarget != (HookTrustTarget{}) {
-				return fmt.Errorf("hook response has reset payload")
+			if command.hookControl != (HookControl{}) {
+				return fmt.Errorf("hook response has management payload")
 			}
 			return command.hookTrust.Validate()
 		}
 		if command.hookTrust != (HookTrustResponse{}) {
-			return fmt.Errorf("hook reset has response payload")
+			return fmt.Errorf("hook management command has response payload")
 		}
-		return command.hookTarget.Validate()
+		return command.hookControl.Validate()
 	}
-	if command.hookTrust != (HookTrustResponse{}) || command.hookTarget != (HookTrustTarget{}) {
+	if command.hookTrust != (HookTrustResponse{}) || command.hookControl != (HookControl{}) {
 		return fmt.Errorf("command has unrelated hook payload")
 	}
 	if command.kind != CommandRetractInputs && len(command.inputIDs) != 0 {
@@ -241,7 +242,7 @@ func (command Command) Validate() error {
 		if !command.expectedTurnID.Valid() || command.questionResponse.Validate() != nil || command.text != "" || command.approvalRequestID != "" || command.invocationID != "" || command.fingerprint != "" || command.decision != "" || command.feedback != "" {
 			return fmt.Errorf("invalid question command payload")
 		}
-	case CommandQueryCache, CommandQueryContext, CommandQueryEffort, CommandQueryTasks, CommandSetEffort, CommandCompactContext, CommandCancelCompaction:
+	case CommandQueryCache, CommandQueryContext, CommandQueryEffort, CommandQueryTasks, CommandQueryStatus, CommandSetEffort, CommandCompactContext, CommandCancelCompaction:
 		if command.text != "" || command.expectedTurnID != "" || command.approvalRequestID != "" || command.invocationID != "" || command.fingerprint != "" || command.decision != "" || command.feedback != "" {
 			return fmt.Errorf("context command contains unrelated payload")
 		}

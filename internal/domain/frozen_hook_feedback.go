@@ -30,7 +30,10 @@ func NewFrozenHookFeedback(id HookRunIdentity, ref HookReference, kind HookFeedb
 	return v, v.Validate()
 }
 func (v FrozenHookFeedback) Validate() error {
-	if v.Identity.Validate() != nil || v.Identity.Target.Kind() == HookTargetCompaction || v.Reference.Validate() != nil || v.Identity.Event != v.Reference.Event || v.BudgetDelta < 0 || v.BudgetDelta > MaxHookOutputBytes {
+	if v.Identity.Validate() != nil || v.Reference.Validate() != nil || v.Identity.Event != v.Reference.Event || v.BudgetDelta < 0 || v.BudgetDelta > MaxHookOutputBytes {
+		return HookConfigInvalid
+	}
+	if v.Identity.Async || v.Reference.Async || v.Identity.Event == HookPermissionRequest || v.Identity.Event.Observer() || v.Identity.Target.Kind() == HookTargetCompaction {
 		return HookConfigInvalid
 	}
 	switch v.Kind {
@@ -62,8 +65,19 @@ func DecodeFrozenHookFeedback(b []byte) (FrozenHookFeedback, error) {
 	return v, v.Validate()
 }
 
+// PreDisclosure 只在实际结果保存前证明已接收正文的长度及关联摘要。
+type PreDisclosure struct {
+	Bytes  int    `json:"bytes"`
+	Digest string `json:"digest"`
+}
+
+func (d PreDisclosure) Matches(text string) bool {
+	return len(text) == d.Bytes && HookDigest([]byte(text)) == d.Digest
+}
+
 // HookFinished 保存一次执行统计及独立的已冻结反馈选择。
 type HookFinished struct {
+	Disclosure  *PreDisclosure     `json:"disclosure,omitempty"`
 	Result      HookRunResult      `json:"result"`
 	Feedback    FrozenHookFeedback `json:"feedback"`
 	InputEffect HookInputEffect    `json:"-"`
@@ -81,6 +95,9 @@ func (v HookFinished) Validate() error {
 		return HookConfigInvalid
 	}
 	if v.Result.Origin == "recovery" && v.Feedback.Kind != HookFeedbackEmpty {
+		return HookConfigInvalid
+	}
+	if d := v.Disclosure; d != nil && (v.Result.Identity.Event != HookPreToolUse || v.Result.Status != HookContinue || v.Feedback.Reference.Feedback != HookFeedbackModel || d.Bytes <= 0 || d.Bytes > MaxHookFeedbackBytes || !ValidHookDigest(d.Digest)) {
 		return HookConfigInvalid
 	}
 	if v.Result.Identity.Event == HookPreToolUse {
@@ -110,7 +127,26 @@ func NewPreHookFinished(result HookRunResult, ref HookReference, effect HookInpu
 	v := HookFinished{Result: result, Feedback: feedback, InputEffect: effect.Clone()}
 	return v, v.Validate()
 }
-func (v HookFinished) Clone() HookFinished { v.InputEffect = v.InputEffect.Clone(); return v }
+
+// WithPreDisclosure 返回未披露正文的检查凭据。
+func (v HookFinished) WithPreDisclosure(feedback HookFeedbackCandidate) (HookFinished, error) {
+	if feedback.Empty() {
+		return v, nil
+	}
+	if feedback.Validate() != nil {
+		return HookFinished{}, HookOutputInvalid
+	}
+	v.Disclosure = &PreDisclosure{Bytes: len(feedback.Content()), Digest: HookDigest([]byte(feedback.Content()))}
+	return v, v.Validate()
+}
+func (v HookFinished) Clone() HookFinished {
+	if v.Disclosure != nil {
+		d := *v.Disclosure
+		v.Disclosure = &d
+	}
+	v.InputEffect = v.InputEffect.Clone()
+	return v
+}
 func (v HookFinished) Equal(other HookFinished) bool {
 	if v.Validate() != nil || other.Validate() != nil {
 		return false
@@ -141,12 +177,15 @@ func (v HookFinished) MarshalJSON() ([]byte, error) {
 	}
 	// 两份身份的其余字段仍分别编码；只复用相等且已验证的目标字节，不修复非法的身份差异。
 	return codec.MarshalStable(struct {
+		Disclosure  *PreDisclosure       `json:"disclosure,omitempty"`
 		Result      hookFinishedResult   `json:"result"`
 		Feedback    hookFinishedFeedback `json:"feedback"`
 		InputEffect json.RawMessage      `json:"input_effect,omitempty"`
 	}{
+		Disclosure: v.Disclosure,
 		Result: hookFinishedResult{
-			Identity: finishedIdentity(v.Result.Identity, resultTarget), Status: v.Result.Status, Code: v.Result.Code,
+			Permission: v.Result.Permission,
+			Identity:   finishedIdentity(v.Result.Identity, resultTarget), Status: v.Result.Status, Code: v.Result.Code,
 			ExitKnown: v.Result.ExitKnown, ExitCode: v.Result.ExitCode, TimedOut: v.Result.TimedOut,
 			Cancelled: v.Result.Cancelled, StdoutBytes: v.Result.StdoutBytes, StderrBytes: v.Result.StderrBytes,
 			CleanupConfirmed: v.Result.CleanupConfirmed, Origin: v.Result.Origin,
@@ -171,6 +210,7 @@ func DecodeHookFinished(b []byte) (HookFinished, error) {
 		return HookFinished{}, HookConfigInvalid
 	}
 	var wire struct {
+		Disclosure  *PreDisclosure     `json:"disclosure,omitempty"`
 		Result      HookRunResult      `json:"result"`
 		Feedback    FrozenHookFeedback `json:"feedback"`
 		InputEffect json.RawMessage    `json:"input_effect,omitempty"`
@@ -182,7 +222,7 @@ func DecodeHookFinished(b []byte) (HookFinished, error) {
 	if has != (result.Identity.Event == HookPreToolUse) {
 		return HookFinished{}, HookConfigInvalid
 	}
-	v := HookFinished{Result: result, Feedback: wire.Feedback}
+	v := HookFinished{Result: result, Feedback: wire.Feedback, Disclosure: wire.Disclosure}
 	if has {
 		_, capability, _ := result.Identity.Target.ToolCall()
 		v.InputEffect, err = DecodeHookInputEffect(capability, wire.InputEffect)
@@ -200,4 +240,14 @@ func NewEmptyHookFinished(result HookRunResult, ref HookReference) (HookFinished
 		return HookFinished{}, err
 	}
 	return NewHookFinished(result, feedback)
+}
+
+// HookRequiresReview 逐项保留已确认的强制人审，后续替换或允许不能撤销。
+func HookRequiresReview(results []HookFinished) bool {
+	for _, item := range results {
+		if item.Result.Permission == HookPermissionAsk {
+			return true
+		}
+	}
+	return false
 }

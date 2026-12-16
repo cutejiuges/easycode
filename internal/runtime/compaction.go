@@ -158,12 +158,22 @@ func (runtime *Runtime) runCompaction(ctx context.Context, id domain.CompactionI
 }
 
 func (runtime *Runtime) runCompactionOwned(ctx context.Context, id domain.CompactionID, admission compactionAdmission, scope domain.CompactionScope, emit Emitter) (bool, error) {
+	originalFocus := admission.preview.Input().Instructions()
+	var request *modelAttempt
 	checkpointCommitted := false
 	fail := func(code protocol.CompactionFailureCode, started bool, prepared *provider.PreparedCompaction) (bool, error) {
 		if scope.Trigger == domain.CompactionAuto && !checkpointCommitted {
 			runtime.recordAutoCompactionFailure(admission.preview.Source().ContextRevision())
 		}
-		return checkpointCommitted, runtime.failScopedCompaction(scope, id, code, started, prepared, emit)
+		failure := runtime.failScopedCompaction(scope, id, code, started, prepared, emit)
+		if code == protocol.CompactionFailureCancelled || ctx.Err() != nil {
+			request.fail(ctx, "cancelled")
+		} else if code == protocol.CompactionFailureRequest || code == protocol.CompactionFailureTimeout {
+			request.fail(ctx, "provider_error")
+		} else {
+			request.fail(ctx, "local_error")
+		}
+		return checkpointCommitted, failure
 	}
 	check, rejection, err := runtime.planPreCompact(id, scope, admission.preview)
 	if err != nil {
@@ -221,8 +231,20 @@ func (runtime *Runtime) runCompactionOwned(ctx context.Context, id domain.Compac
 	if ctx.Err() != nil {
 		return fail(compactionFailureCode(ctx, ctx.Err()), true, nil)
 	}
+	if err := runtime.dispatchCompact(ctx, id, scope, originalFocus, nil); err != nil {
+		return fail(compactionFailureCode(ctx, err), true, nil)
+	}
+	o := domain.HookObservation{Kind: "compaction", TurnID: scope.TurnID, CompactionID: id, Trigger: scope.Trigger}
+	if scope.Trigger == domain.CompactionAuto {
+		o.Sample = &scope.SampleIndex
+	}
+	request = runtime.beginModelAttempt(ctx, o, admission.preview.Estimate())
+	if err := request.enter(ctx); err != nil {
+		return fail(compactionFailureCode(ctx, err), true, nil)
+	}
 	networkCtx, cancel := runtime.compactionDeadline(ctx, 120*time.Second)
 	prepared, err := admission.kernel.RunCompaction(networkCtx, id, admission.preview)
+	request.endNetwork()
 	code := compactionFailureCode(networkCtx, err)
 	cancel()
 	if err != nil {
@@ -290,6 +312,9 @@ func (runtime *Runtime) runCompactionOwned(ctx context.Context, id domain.Compac
 		runtime.poisoned.Store(true)
 		return fail(protocol.CompactionFailureSession, false, nil)
 	}
+	next := *runtime.threadUsage
+	next.Compactions.Add(usage)
+	runtime.threadUsage = &next
 	summary, ok := view.Summary()
 	if len(records) != 1 || records[0].Sequence == 0 || !ok ||
 		runtime.compactionHistory != nil && runtime.compactionHistory.CompactionCommitted(records[0].Sequence, id, summary) != nil {
@@ -319,6 +344,15 @@ func (runtime *Runtime) runCompactionOwned(ctx context.Context, id domain.Compac
 		target := domain.SessionStartTarget{Source: domain.SessionStartCompact, CompactionID: id, Scope: scope,
 			CheckpointSequence: records[0].Sequence, CheckpointRevision: view.Revision(), CheckpointDigest: checkpoint.Source().Digest()}
 		postErr = runtime.runCompactSessionStart(ctx, target, admission, emit)
+		if postErr == nil {
+			postErr = runtime.dispatchCompact(ctx, id, scope, "", &summary)
+		}
+		if postErr == nil {
+			postErr = runtime.dispatchSessionStart(ctx, target)
+		}
+	}
+	if postErr == nil {
+		request.complete(ctx, usage)
 	}
 	emit(event)
 	return checkpointCommitted, postErr
@@ -331,6 +365,7 @@ func (runtime *Runtime) failCompaction(id domain.CompactionID, code protocol.Com
 func (runtime *Runtime) failScopedCompaction(scope domain.CompactionScope, id domain.CompactionID, code protocol.CompactionFailureCode, started bool, prepared *provider.PreparedCompaction, emit Emitter) error {
 	payload := session.CompactionFailedPayload{Scope: scope, ID: id, Code: code, UsageState: "unavailable"}
 	eventPayload := protocol.CompactionFailedPayload{Scope: scope, Code: code, UsageState: "unavailable"}
+	var observed domain.SampleUsage
 	if prepared != nil {
 		usage, usageErr := prepared.Usage()
 		provenance, provenanceErr := prepared.UsageProvenance()
@@ -338,6 +373,7 @@ func (runtime *Runtime) failScopedCompaction(scope domain.CompactionScope, id do
 			value, err := session.NewSampleUsagePayload(usage)
 			if err == nil {
 				payload.UsageState = "observed"
+				observed = usage
 				payload.Usage = &value
 				payload.Provenance = &session.NativeCommitPayload{Provider: provenance.Family(), Wire: provenance.Wire(), Payload: provenance.Payload()}
 				// 公共事件只接收归一化计量，绝不复制 Provider raw usage。
@@ -360,6 +396,13 @@ func (runtime *Runtime) failScopedCompaction(scope domain.CompactionScope, id do
 		}
 		if err == nil {
 			eventPayload.Durable = true
+			next := *runtime.threadUsage
+			if payload.Usage != nil {
+				next.FailedCompactions.Add(observed)
+			} else {
+				next.UnavailableCompactions++
+			}
+			runtime.threadUsage = &next
 		} else {
 			runtime.poisoned.Store(true)
 			code = protocol.CompactionFailureSession

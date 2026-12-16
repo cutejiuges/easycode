@@ -24,7 +24,7 @@ func (source SessionStartSource) Valid() bool {
 
 // ValidateSessionStartReferences 校验同一冻结快照的会话 Hook 引用顺序与唯一性。
 func ValidateSessionStartReferences(refs []HookReference) error {
-	return validateHookReferences(HookSessionStart, refs)
+	return ValidateHookReferences(HookSessionStart, refs)
 }
 
 // SessionStartTarget 关联真实首轮或一个已安装检查点。压缩回合仅由 Scope 表达。
@@ -248,26 +248,4 @@ func validSessionStartContextText(source SessionStartSource, text string) bool {
 	}
 	canonical, err := WrapSessionStartContext(source, value.Context)
 	return err == nil && canonical == text
-}
-
-func (r HookRunResult) validSessionStartResult() bool {
-	const overflowBytes = MaxHookOutputBytes + 1
-	if r.StdoutBytes > overflowBytes || r.StderrBytes > overflowBytes {
-		return false
-	}
-	overflow := r.StdoutBytes == overflowBytes || r.StderrBytes == overflowBytes
-	switch r.Code {
-	case HookOutcomeUncertain:
-		return !r.CleanupConfirmed
-	case HookCancelled, HookTimedOut:
-		return true
-	case HookOutputLimit:
-		return overflow
-	case HookOutputInvalid, HookFeedbackNotAllowed:
-		return !overflow && r.ExitKnown && r.ExitCode == 0
-	case HookOK, HookExitFailed, HookStartFailed, HookInputLimit, HookIOFailed, HookUnsupported, HookSandboxUnavailable:
-		return !overflow
-	default:
-		return false
-	}
 }

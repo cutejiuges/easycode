@@ -41,10 +41,6 @@ func (m Model) completionBlocked() bool {
 	return !m.chatComposerEditable() || m.pendingContext != ""
 }
 
-func (s *completionState) selection() completionCandidate {
-	return s.catalog.entries[s.matches[s.selected].index]
-}
-
 func (s *completionState) current(c composer) bool {
 	return s.parsed && s.revision == c.revision && s.cursor == c.cursor
 }
@@ -56,7 +52,7 @@ func (s *completionState) refreshTarget(c composer) {
 	previous, previousValid := s.target, s.valid
 	var selected completionIdentity
 	if s.catalog != nil && len(s.matches) > 0 {
-		selected = s.selection().id
+		selected = s.selectedCandidate().id
 	}
 	s.target, s.valid = findCompletionTarget(c.text, c.cursor)
 	s.parsed, s.revision, s.cursor = true, c.revision, c.cursor
@@ -69,12 +65,15 @@ func (s *completionState) refreshTarget(c composer) {
 	if s.target.token != s.suppressedToken || s.target.start != s.suppressedStart {
 		s.suppression = completionNotSuppressed
 	}
-	if previousValid && previous.start == s.target.start && previous.sigil == s.target.sigil && previous.query == s.target.query {
+	// 刚输完精确命令时让高亮和提交意图一致，之后的显式改选仍然有效。
+	exactStatus := c.cursor == s.target.end && previous.token != s.target.token && isStatusSlash(s.target.token)
+	sameTarget := previousValid && previous.start == s.target.start && previous.sigil == s.target.sigil
+	if sameTarget && !exactStatus && previous.query == s.target.query {
 		return
 	}
 	s.matches = s.catalog.match(s.target)
 	s.selected, s.top = 0, 0
-	if previousValid && previous.start == s.target.start && previous.sigil == s.target.sigil {
+	if sameTarget && !exactStatus {
 		for i, match := range s.matches {
 			if s.catalog.entries[match.index].id == selected {
 				s.selected = i
@@ -84,6 +83,22 @@ func (s *completionState) refreshTarget(c composer) {
 	}
 	s.generation++
 	s.layoutReady = false
+}
+
+func (s *completionState) selectedCandidate() completionCandidate {
+	return s.catalog.entries[s.matches[s.selected].index]
+}
+
+// submissionHead 只认当前屏幕上的高亮。没有可见选择时才沿用手输首词，技能只回填。
+func (s *completionState) submissionHead(typed string) string {
+	if s.rows == 0 {
+		return typed
+	}
+	id := s.selectedCandidate().id
+	if id.kind != completionBuiltin {
+		return ""
+	}
+	return "/" + id.name
 }
 
 func (s *completionState) suppress(reason completionSuppression) {
@@ -155,7 +170,7 @@ func (m *Model) handleCompletionKey(key tea.KeyMsg) (handled, submit bool) {
 		s.selected = (s.selected + 1) % len(s.matches)
 		return true, false
 	case tea.KeyTab, tea.KeyEnter:
-		candidate := s.selection()
+		candidate := s.selectedCandidate()
 		if err := m.composer.complete(s.target, candidate); err != nil {
 			m.errorSummary = "invalid_input: " + err.Error()
 			return true, false

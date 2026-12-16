@@ -10,6 +10,7 @@ import (
 type HookTargetKind string
 
 const (
+	HookTargetObservation      HookTargetKind = "observation"
 	HookTargetToolCall         HookTargetKind = "tool_call"
 	HookTargetTurnStop         HookTargetKind = "turn_stop"
 	HookTargetCompaction       HookTargetKind = "compaction"
@@ -44,6 +45,7 @@ type HookTarget struct {
 	scope        CompactionScope
 	sessionStart SessionStartTarget
 	promptSubmit PromptSubmitTarget
+	observation  ObservationTarget
 }
 
 func NewToolHookTarget(invocation string, capability HookCapability) (HookTarget, error) {
@@ -104,6 +106,15 @@ func (v HookTarget) UserPromptSubmit() (PromptSubmitTarget, bool) {
 }
 
 func (v HookTarget) Validate() error {
+	if v.kind == HookTargetObservation {
+		if v != (HookTarget{kind: v.kind, observation: v.observation}) {
+			return HookConfigInvalid
+		}
+		return v.observation.Validate()
+	}
+	if v.observation != (ObservationTarget{}) {
+		return HookConfigInvalid
+	}
 	if v.kind != HookTargetSessionStart && v.sessionStart != (SessionStartTarget{}) ||
 		v.kind != HookTargetUserPromptSubmit && v.promptSubmit != (PromptSubmitTarget{}) {
 		return HookConfigInvalid
@@ -137,10 +148,12 @@ func (v HookTarget) Validate() error {
 	return nil
 }
 func (v HookTarget) ValidFor(event HookEvent) bool {
-	return v.kind == event.targetKind() && v.Validate() == nil
+	return v.kind == event.targetKind() && v.Validate() == nil && (!event.Observer() || v.observation.Event == event)
 }
 func (v HookTarget) Key() string {
 	switch v.kind {
+	case HookTargetObservation:
+		return string(v.kind) + ":" + string(v.observation.Event) + ":" + v.observation.Key
 	case HookTargetToolCall:
 		return string(v.kind) + ":" + v.invocation + ":" + string(v.capability)
 	case HookTargetTurnStop:
@@ -160,6 +173,8 @@ func (v HookTarget) MarshalJSON() ([]byte, error) {
 		return nil, HookConfigInvalid
 	}
 	switch v.kind {
+	case HookTargetObservation:
+		return codec.MarshalStable(observationTargetWire{v.kind, v.observation})
 	case HookTargetToolCall:
 		return codec.MarshalStable(struct {
 			Kind       HookTargetKind `json:"kind"`
@@ -207,6 +222,12 @@ func DecodeHookTarget(b []byte) (HookTarget, error) {
 		return HookTarget{}, HookConfigInvalid
 	}
 	switch kind {
+	case HookTargetObservation:
+		var w observationTargetWire
+		if codec.UnmarshalRecord(b, &w) != nil {
+			return HookTarget{}, HookConfigInvalid
+		}
+		return NewObservationTarget(w.Observation)
 	case HookTargetToolCall:
 		var w struct {
 			Kind       HookTargetKind `json:"kind"`
@@ -266,6 +287,8 @@ type HookScope struct {
 	matcher             HookMatcher
 	compactionMatcher   CompactionTrigger
 	sessionStartMatcher SessionStartSource
+	observer            HookEvent
+	filter              string
 }
 
 func NewToolHookScope(matcher HookMatcher) (HookScope, error) {
@@ -295,6 +318,15 @@ func ParseSessionStartHookScope(matcher string) (HookScope, error) {
 }
 
 func (v HookScope) Validate() error {
+	if v.kind == HookTargetObservation {
+		if v.observer.Observer() && (v.filter == "*" || v.observer.validFilter(v.filter)) && v.matcher == 0 && v.sessionStartMatcher == "" && v.compactionMatcher == "" {
+			return nil
+		}
+		return HookConfigInvalid
+	}
+	if v.observer != "" || v.filter != "" {
+		return HookConfigInvalid
+	}
 	if v.kind != HookTargetSessionStart && v.sessionStartMatcher != "" {
 		return HookConfigInvalid
 	}
@@ -312,7 +344,7 @@ func (v HookScope) Validate() error {
 	return HookConfigInvalid
 }
 func (v HookScope) ValidFor(event HookEvent) bool {
-	return v.kind == event.targetKind() && v.Validate() == nil
+	return v.kind == event.targetKind() && v.Validate() == nil && (!event.Observer() || v.observer == event)
 }
 func (v HookScope) ToolMatcher() (HookMatcher, bool) {
 	return v.matcher, v.kind == HookTargetToolCall && v.Validate() == nil
@@ -341,6 +373,8 @@ func (v HookScope) MatchesSessionStart(source SessionStartSource) bool {
 
 func (v HookScope) String() string {
 	switch v.kind {
+	case HookTargetObservation:
+		return v.filter
 	case HookTargetTurnStop:
 		return "Turn completion"
 	case HookTargetUserPromptSubmit:
@@ -358,6 +392,8 @@ func (v HookScope) MarshalJSON() ([]byte, error) {
 		return nil, HookConfigInvalid
 	}
 	switch v.kind {
+	case HookTargetObservation:
+		return codec.MarshalStable(observationScopeWire{v.kind, v.observer, v.filter})
 	case HookTargetTurnStop, HookTargetUserPromptSubmit:
 		return codec.MarshalStable(struct {
 			Kind HookTargetKind `json:"kind"`
@@ -389,6 +425,12 @@ func DecodeHookScope(b []byte) (HookScope, error) {
 		return HookScope{}, HookConfigInvalid
 	}
 	switch kind {
+	case HookTargetObservation:
+		var w observationScopeWire
+		if codec.UnmarshalRecord(b, &w) != nil || !w.Event.Observer() {
+			return HookScope{}, HookConfigInvalid
+		}
+		return ParseHookScope(w.Event, w.Matcher)
 	case HookTargetTurnStop, HookTargetUserPromptSubmit:
 		var w struct {
 			Kind HookTargetKind `json:"kind"`

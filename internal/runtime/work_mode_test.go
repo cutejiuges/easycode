@@ -57,6 +57,12 @@ func TestWorkModeRejectsBusyAndClosedOwner(t *testing.T) {
 				}
 				<-loop.outputs
 			}
+			if want == protocol.ControlErrorSessionClosing {
+				request.command, _ = protocol.NewQueryStatusCommand("status")
+				state.handleCommand(request)
+				assertRejectedCode(t, (<-request.result).result, want)
+				<-loop.outputs
+			}
 			if len(loop.outputs) != 0 || state.selectedProfile.WorkMode() != domain.WorkModeDefault || len(journal.snapshot()) != 0 {
 				t.Fatal("rejected transition confirmed a change or altered the owner or journal")
 			}

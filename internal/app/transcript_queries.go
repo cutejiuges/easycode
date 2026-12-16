@@ -13,6 +13,19 @@ import (
 	"easycode/internal/tool"
 )
 
+// toolSnapshotLocked 在查询锁内复制仍会随执行进度更新的后置检查。
+func (node transcriptNode) toolSnapshotLocked() session.ToolHistoryEntry {
+	if node.tool == nil {
+		return session.ToolHistoryEntry{}
+	}
+	entry := *node.tool
+	if entry.PostHooks != nil {
+		group := entry.PostHooks.Clone()
+		entry.PostHooks = &group
+	}
+	return entry
+}
+
 func transcriptListItem(thread domain.ThreadID, node transcriptNode, entry session.ToolHistoryEntry) (protocol.TranscriptListItem, error) {
 	if node.compaction != nil {
 		return protocol.TranscriptListItem{Cursor: node.cursor, Kind: domain.TranscriptCompaction, CompactionID: node.compaction.id, Text: "Conversation compacted", More: true}, nil
@@ -22,6 +35,9 @@ func transcriptListItem(thread domain.ThreadID, node transcriptNode, entry sessi
 	if item.HookSource != nil {
 		source := *item.HookSource
 		item.HookSource = &source
+	}
+	if item.Kind == domain.TranscriptPromptContext || item.Kind == domain.TranscriptAsyncHookContext {
+		return protocol.NewSavedHookContextListItem(node.cursor, item.Kind, item.TurnID, item.InputID)
 	}
 	if node.item.Kind == domain.TranscriptSessionStartContext {
 		return protocol.NewSessionStartTranscriptListItem(node.cursor, node.item.SessionStart.Target)
@@ -168,15 +184,7 @@ func (q *transcriptQueries) ListTranscript(ctx context.Context, query protocol.T
 	selected := make([]selectedNode, 0, query.Limit)
 	for i := end - 1; i >= lower && len(selected) < int(query.Limit); i-- {
 		node := *at(i)
-		var entry session.ToolHistoryEntry
-		if node.tool != nil {
-			entry = *node.tool
-			if entry.PostHooks != nil {
-				g := entry.PostHooks.Clone()
-				entry.PostHooks = &g
-			}
-		}
-		selected = append(selected, selectedNode{node, entry, q.stopForNodeLocked(node)})
+		selected = append(selected, selectedNode{node, node.toolSnapshotLocked(), q.stopForNodeLocked(node)})
 	}
 	q.mu.Unlock()
 	items := make([]protocol.TranscriptListItem, len(selected))
@@ -219,14 +227,7 @@ func (q *transcriptQueries) ReadTranscriptBody(ctx context.Context, query protoc
 	}
 	node := *q.nodes.at(index)
 	stop := q.stopForNodeLocked(node)
-	var entry session.ToolHistoryEntry
-	if node.tool != nil {
-		entry = *node.tool
-		if entry.PostHooks != nil {
-			g := entry.PostHooks.Clone()
-			entry.PostHooks = &g
-		}
-	}
+	entry := node.toolSnapshotLocked()
 	q.mu.Unlock()
 	if query.Source == protocol.TranscriptPreHooks && (entry.PreHooks == nil || query.DetailSequence != entry.PreDetailSequence) {
 		return protocol.TranscriptBodyPage{}, protocol.TranscriptChanged
@@ -318,7 +319,13 @@ func (q *transcriptQueries) ReadTranscriptBody(ctx context.Context, query protoc
 				if h.Result.Identity.Event != domain.HookPreToolUse {
 					continue
 				}
-				text += fmt.Sprintf("\n\nCheck %s:%s · %s (%s) · timeout %ds · stdout %d bytes · stderr %d bytes\nDetailed hook output was not recorded.", h.Reference.Source, h.Reference.ID, h.Result.Status, h.Result.Code, h.Reference.TimeoutSeconds, h.Result.StdoutBytes, h.Result.StderrBytes)
+				text += fmt.Sprintf("\n\nCheck %s:%s · %s (%s) · timeout %ds · stdout %d bytes · stderr %d bytes", h.Reference.SourceID(), h.Reference.ID, h.Result.Status, h.Result.Code, h.Reference.TimeoutSeconds, h.Result.StdoutBytes, h.Result.StderrBytes)
+				if h.Reference.Feedback != domain.HookFeedbackModel {
+					text += "\nDetailed hook output was not recorded."
+				}
+			}
+			if entry.Result.PreFeedbackBytes() > 0 {
+				text += "\n\nSee PreToolUse details for saved model feedback and the input each check reviewed."
 			}
 		case protocol.TranscriptPreHooks:
 			var err error

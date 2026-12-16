@@ -91,6 +91,16 @@ func (journal *recoveryJournal) AppendBatch(ctx context.Context, drafts []sessio
 	return records, err
 }
 
+// appendHookClosures 逐条提交独立终态，中途失败仍能识别已持久化的前缀。
+func appendHookClosures(ctx context.Context, journal chatRuntimeJournal, drafts []session.RecordDraft) error {
+	for _, draft := range drafts {
+		if _, err := journal.AppendBatch(ctx, []session.RecordDraft{draft}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (journal *recoveryJournal) Poisoned() bool { return journal.writer.Poisoned() }
 
 type journalCloseReporter interface {

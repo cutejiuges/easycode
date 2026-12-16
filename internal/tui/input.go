@@ -29,9 +29,14 @@ type inputRetraction struct {
 
 type retractFailedMsg struct{ err error }
 
+// hasActiveOperation 只统计已分配标识的回合或压缩，不把待提交输入当作中断目标。
+func (model *Model) hasActiveOperation() bool {
+	return model.activeTurnID.Valid() || model.activeCompactionID.Valid()
+}
+
 func (model *Model) refreshState() {
 	model.state = stateIdle
-	if model.activeTurnID.Valid() || model.activeCompactionID.Valid() {
+	if model.hasActiveOperation() {
 		model.state = stateStreaming
 	}
 	if model.pending != nil {
@@ -62,6 +67,10 @@ func (model Model) projectControlItem(item protocol.ControlItem) (tea.Model, tea
 		if event.Kind == protocol.EventTaskProgressSnapshot {
 			return model.projectTaskSnapshot(item.RequestID(), event)
 		}
+		if event.Kind == protocol.EventStatusSnapshot {
+			model.projectStatusSnapshot(item.RequestID(), event)
+			return model, nil
+		}
 		if event.Kind == protocol.EventEffortSnapshot {
 			return model.projectEffortEvent(item.RequestID(), event)
 		}
@@ -72,22 +81,22 @@ func (model Model) projectControlItem(item protocol.ControlItem) (tea.Model, tea
 			return model.projectWorkModeSnapshot(item.RequestID(), event)
 		}
 		if event.Kind == protocol.EventCacheSnapshot || event.Kind == protocol.EventContextSnapshot {
-			if item.RequestID() != model.queryRequestID || model.queryRequestID == "" {
+			if item.RequestID() != model.panelQuery.id || model.panelQuery.id == "" {
 				return model, nil
 			}
 			if event.Kind == protocol.EventCacheSnapshot {
-				if model.queryKind != protocol.CommandQueryCache {
+				if model.panelQuery.kind != protocol.CommandQueryCache {
 					return model, nil
 				}
 				return model.projectCacheEvent(event)
 			}
-			if model.queryOperationGeneration != model.effortOperationGeneration {
+			if model.panelQuery.operationGeneration != model.effortOperationGeneration {
 				if payload, err := protocol.DecodeContextSnapshot(event); err == nil {
 					model.observeEffort(payload.Effort, false)
 				}
 				return model, nil
 			}
-			if model.queryKind != protocol.CommandQueryContext {
+			if model.panelQuery.kind != protocol.CommandQueryContext {
 				return model, nil
 			}
 		}
@@ -104,6 +113,9 @@ func (model Model) projectControlItem(item protocol.ControlItem) (tea.Model, tea
 	}
 	if result, ok := item.CommandResult(); ok {
 		switch result.CommandKind() {
+		case protocol.CommandQueryStatus:
+			model.projectStatusResult(result)
+			return model, nil
 		case protocol.CommandQueryTasks:
 			return model.projectTaskQueryResult(result)
 		case protocol.CommandQueryEffort, protocol.CommandSetEffort:

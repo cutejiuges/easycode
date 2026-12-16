@@ -97,6 +97,13 @@ func (v ReplayedPostHooks) Selection(call ReplayedToolCall) (tool.PostHookSelect
 
 func (v ReplayedPostHooks) Validate(call ReplayedToolCall) error {
 	p := v.Plan
+	slots := 0
+	if call.Hooks != nil {
+		slots = domain.ModelFeedbackCount(call.Hooks.Plan.Hooks)
+	}
+	if slots != p.PreSlots {
+		return fmt.Errorf("post hook pre feedback slots mismatch")
+	}
 	if p.Validate() != nil || v.PlanSequence <= call.ReadySequence || p.InvocationID != string(call.Invocation.InvocationID()) || string(p.Capability) != string(call.Invocation.Capability()) {
 		return fmt.Errorf("invalid post hook recovery plan")
 	}
@@ -130,7 +137,7 @@ func (v ReplayedPostHooks) Validate(call ReplayedToolCall) error {
 		if f.Feedback.Kind == domain.HookFeedbackContent {
 			candidate, _ = domain.NewHookFeedbackCandidate(f.Feedback.Content)
 		}
-		expected, err := tool.FreezePostFeedback(p, prior, f.Result, candidate)
+		expected, err := tool.FreezePostFeedback(p, prior, f.Result, candidate, call.Result.PreFeedbackBytes())
 		if err != nil || !expected.Equal(f) {
 			return fmt.Errorf("invalid frozen post hook feedback")
 		}
@@ -243,7 +250,7 @@ func (v ReplayedPostHooks) Validate(call ReplayedToolCall) error {
 	if err != nil {
 		return err
 	}
-	budget, err := domain.NewPostHookBudget(p.Allowance, p.Reservation, call.Result.Budget().ActualBytes(), len(text))
+	budget, err := domain.NewPostHookBudget(p.Allowance, p.Reservation, call.Result.Budget().ActualBytes(), call.Result.PreFeedbackBytes(), len(text))
 	if err != nil || budget != t.Budget || t.FeedbackDigest != domain.HookDigest([]byte(text)) {
 		return fmt.Errorf("post hook terminal budget mismatch")
 	}
@@ -284,8 +291,13 @@ func (active *activeReplayTurn) acceptPostHookBatch(batch []Record) error {
 		if err != nil {
 			return err
 		}
-		if call.PostHooks != nil || call.State != ReplayedToolCallReady || call.ApprovalSequence != 0 {
+		if call.PostHooks != nil || active.reviewing(p.InvocationID) || call.State != ReplayedToolCallReady || call.ApprovalSequence != 0 {
 			return replayCorrupt("duplicate or late post hook plan")
+		}
+		for _, branch := range p.Branches {
+			if err := active.runs.tools[p.InvocationID].recordChecks(branch.Hooks...); err != nil {
+				return err
+			}
 		}
 		if active.budget == nil {
 			return replayCorrupt("post hook plan has no budget owner")

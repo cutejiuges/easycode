@@ -49,10 +49,11 @@ func (d PluginDiagnostic) Validate() error {
 
 // PluginListEntry 是无路径、无正文的冻结展示值。
 type PluginListEntry struct {
-	ID, Format, Version, Description string
-	Status                           PluginStatus
-	Argument, Available, Omitted     int
-	Diagnostics                      []PluginDiagnostic
+	ID, Format, Version, Description    string
+	Status                              PluginStatus
+	Argument, Available, Omitted, Hooks int
+	HookBinding                         bool
+	Diagnostics                         []PluginDiagnostic
 }
 
 // NewPluginListEntry 只校验并复制内存，不取得来源资源。
@@ -66,21 +67,24 @@ func (p PluginListEntry) Validate() error {
 	if p.ID != "" && ValidateSkillName(p.ID) != nil || p.Format != "" && !IsPluginKind(p.Format) || p.Argument < 1 || p.Argument > 32 || p.Available < 0 || p.Available > MaxSkills || p.Omitted < 0 || len(p.Diagnostics) > 256 || !utf8.ValidString(p.Version) || len(p.Version) > 128 || !utf8.ValidString(p.Description) || len(p.Description) > 1024 {
 		return fmt.Errorf("invalid plugin list entry")
 	}
+	if p.Hooks < 0 || p.Hooks > MaxHooksPerSource || p.Hooks > 0 && !p.HookBinding || p.HookBinding && p.Format != "easycode" {
+		return fmt.Errorf("invalid plugin hook binding")
+	}
 	switch p.Status {
 	case PluginAvailable:
-		if p.Available == 0 || len(p.Diagnostics) != 0 || p.Omitted != 0 {
+		if p.Available+p.Hooks == 0 || len(p.Diagnostics) != 0 || p.Omitted != 0 {
 			return fmt.Errorf("invalid available plugin")
 		}
 	case PluginPartial:
-		if p.Available == 0 || len(p.Diagnostics)+p.Omitted == 0 {
+		if p.Available+p.Hooks == 0 || len(p.Diagnostics)+p.Omitted == 0 {
 			return fmt.Errorf("invalid partial plugin")
 		}
 	case PluginEmpty:
-		if p.Available != 0 || len(p.Diagnostics)+p.Omitted != 0 {
+		if p.Available+p.Hooks != 0 || len(p.Diagnostics)+p.Omitted != 0 {
 			return fmt.Errorf("invalid empty plugin")
 		}
 	case PluginUnavailable, PluginInvalid, PluginConflict:
-		if p.Available != 0 || len(p.Diagnostics)+p.Omitted == 0 {
+		if p.Available+p.Hooks != 0 || len(p.Diagnostics)+p.Omitted == 0 {
 			return fmt.Errorf("invalid disabled plugin")
 		}
 	default:
@@ -104,5 +108,24 @@ func (p PluginListEntry) Validate() error {
 }
 func (p PluginListEntry) Clone() PluginListEntry {
 	p.Diagnostics = append([]PluginDiagnostic(nil), p.Diagnostics...)
+	return p
+}
+
+// WithHookCount 在已冻结的技能结果上替换声明数量，不改变技能诊断。
+func (p PluginListEntry) WithHookCount(n int) PluginListEntry {
+	if !p.HookBinding {
+		return p
+	}
+	p.Hooks = n
+	switch {
+	case p.Available+n > 0 && len(p.Diagnostics)+p.Omitted > 0:
+		p.Status = PluginPartial
+	case p.Available+n > 0:
+		p.Status = PluginAvailable
+	case len(p.Diagnostics)+p.Omitted > 0:
+		p.Status = PluginInvalid
+	default:
+		p.Status = PluginEmpty
+	}
 	return p
 }

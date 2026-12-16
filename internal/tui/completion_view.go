@@ -35,7 +35,7 @@ func safeCompletionText(value string) string {
 }
 
 func (m Model) completionSpace() int {
-	if m.heightOrDefault() <= 5 {
+	if m.heightOrDefault() <= maxCompactChatHeight {
 		return 0
 	}
 	_, space := m.chatSpace()

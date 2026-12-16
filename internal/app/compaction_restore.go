@@ -86,11 +86,12 @@ func orderedRestoreRecords(ctx context.Context, plan session.ReplayPlan) ([]prov
 	return result, ctx.Err()
 }
 
-func validateCompactionUsageEvidence(ctx context.Context, validator provider.CompactionUsageValidator, checkpoints provider.CheckpointReader, plan session.ReplayPlan) error {
+func validateCompactionUsageEvidence(ctx context.Context, validator provider.CompactionUsageValidator, checkpoints provider.CheckpointReader, plan session.ReplayPlan, total *domain.ThreadUsage) error {
 	for _, operation := range plan.Compactions {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		include := includeThreadUsage(total, plan.Branch, operation.TerminalSequence)
 		if operation.Completed != nil {
 			if checkpoints == nil {
 				return fmt.Errorf("provider cannot validate checkpoint usage")
@@ -102,8 +103,15 @@ func validateCompactionUsageEvidence(ctx context.Context, validator provider.Com
 			if err := checkpoints.ValidateCheckpointUsage(operation.Completed.Checkpoint, usage); err != nil {
 				return err
 			}
+			if include {
+				total.Compactions.Add(usage)
+			}
+			continue
 		}
-		if operation.Failed == nil || operation.Failed.UsageState != "observed" {
+		if operation.Failed.Usage == nil {
+			if include {
+				total.UnavailableCompactions++
+			}
 			continue
 		}
 		if validator == nil {
@@ -121,11 +129,14 @@ func validateCompactionUsageEvidence(ctx context.Context, validator provider.Com
 		if err := validator.ValidateCompactionUsage(envelope, usage); err != nil {
 			return err
 		}
+		if include {
+			total.FailedCompactions.Add(usage)
+		}
 	}
 	return ctx.Err()
 }
 
-func reconcileInterruptedCompaction(ctx context.Context, writer managedJournal, operation *session.ReplayedCompaction) error {
+func reconcileInterruptedCompaction(ctx context.Context, writer chatRuntimeJournal, operation *session.ReplayedCompaction) error {
 	if operation == nil {
 		return nil
 	}
@@ -137,7 +148,7 @@ func reconcileInterruptedCompaction(ctx context.Context, writer managedJournal, 
 	return err
 }
 
-func reconcileInterruptedPostCompact(ctx context.Context, writer managedJournal, plan session.PostCompactRecoveryPlan) error {
+func reconcileInterruptedPostCompact(ctx context.Context, writer chatRuntimeJournal, plan session.PostCompactRecoveryPlan) error {
 	draft, err := plan.CloseDraft()
 	if err != nil {
 		return err

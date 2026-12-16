@@ -80,13 +80,12 @@ func TestResumePermitSerializesPreparationAndDirectControls(t *testing.T) {
 		t.Fatal("reserved source started input preparation")
 	default:
 	}
-	if err := source.ResetHookTrust(ctx, declaration.Reference); err == nil {
+	target := protocol.HookControl{Action: protocol.HookReset, Expected: source.HookView().Version, Reference: declaration.Reference}
+	direct, err := protocol.NewManageHooksCommand("direct-reserved", target)
+	requireNoError(t, err)
+	if _, err := source.ManageHooks(ctx, direct); err == nil {
 		t.Fatal("direct hook reset bypassed the reservation")
 	}
-	target, err := protocol.NewHookTrustTarget(value.sessionID, value.threadID, declaration.Reference)
-	requireNoError(t, err)
-	direct, err := protocol.NewResetHookTrustCommand("direct-reserved", target)
-	requireNoError(t, err)
 	result, err := source.loop.Submit(ctx, direct)
 	requireNoError(t, err)
 	assertRejectedCode(t, result, protocol.ControlErrorSessionBusy)
@@ -152,7 +151,7 @@ func TestResumePermitOwnerCancellationAndFinishing(t *testing.T) {
 	source := NewChatSession(loop.runtime)
 	source.loop, source.started, source.interactive = loop, true, true
 	lifetimeDone := make(chan struct{})
-	source.lifetimeDone = lifetimeDone
+	loop.hostLifetimeDone = lifetimeDone
 	loop.state.Store(agentLoopRunning)
 	close(loop.ready)
 	owner := newAgentLoopRunState(loop, context.Background())
@@ -215,6 +214,13 @@ func TestResumePermitOwnerCancellationAndFinishing(t *testing.T) {
 	if result.permit.Matches(source, HandoffBranch) {
 		t.Fatal("branch permit matched after source lifetime cancellation")
 	}
+	command, _ := protocol.NewQueryStatusCommand("closed-parent")
+	query := loopCommandRequest{command: command, hostStopped: source.stop, result: make(chan loopCommandResponse, 1)}
+	owner.handleCommand(query)
+	assertRejectedCode(t, (<-query.result).result, protocol.ControlErrorSessionClosing)
+	if len(loop.outputs) != 1 {
+		t.Fatal("closing source published a status snapshot")
+	}
 	releaseCtx, cancelRelease := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancelRelease()
 	released := make(chan error, 1)
@@ -230,5 +236,9 @@ func TestResumePermitOwnerCancellationAndFinishing(t *testing.T) {
 	}
 	if result.permit.held.Load() || source.resumePermit != nil {
 		t.Fatal("acknowledged release left the source reserved")
+	}
+	permit := &ResumePermit{source: source, intent: hookAdministration}
+	if err := owner.handleResume(resumeRequest{permit: permit}); !errors.Is(err, context.Canceled) || permit.held.Load() {
+		t.Fatal("closed host admitted hook administration")
 	}
 }

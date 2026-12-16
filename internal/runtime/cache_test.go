@@ -19,7 +19,7 @@ func TestCacheObservationOnlyAfterDurableFinalize(t *testing.T) {
 				for _, draft := range drafts {
 					if draft.EventKind() == session.EventSampleUsage {
 						checked = true
-						if runtime.cache.snapshot.LastSample != nil || runtime.cache.snapshot.LastTurn != nil {
+						if runtime.cache.snapshot.LastSample != nil || runtime.cache.snapshot.LastTurn != nil || runtime.threadUsage.Samples.Count() != 0 {
 							t.Error("observation advanced before durable result")
 						}
 					}
@@ -30,7 +30,7 @@ func TestCacheObservationOnlyAfterDurableFinalize(t *testing.T) {
 			}
 			_, err := collectTurn(runtime, context.Background(), nil)
 			if fail {
-				if err == nil || runtime.cache.snapshot.LastSample != nil || runtime.cache.snapshot.LastTurn != nil {
+				if err == nil || runtime.cache.snapshot.LastSample != nil || runtime.cache.snapshot.LastTurn != nil || runtime.threadUsage.Samples.Count() != 0 {
 					t.Fatal("Sync failure published success")
 				}
 				return
@@ -40,6 +40,9 @@ func TestCacheObservationOnlyAfterDurableFinalize(t *testing.T) {
 			}
 			if runtime.cache.snapshot.LastSummary != nil {
 				t.Fatal("sample counted as summary")
+			}
+			if usage, err := runtime.threadUsage.Samples.Total(); err != nil || usage != testRuntimeUsage(t) {
+				t.Fatal("sample and turn total counted separately")
 			}
 			if err := runtime.cache.snapshot.Validate(); err != nil {
 				t.Fatal(err)

@@ -237,9 +237,15 @@ func NewQueryCacheCommand(requestID RequestID) (Command, error) {
 	return command, command.Validate()
 }
 
+const maxModelIdentityBytes = 512
+
+func modelDigest(model string) string {
+	return "sha256:" + domain.ContentFingerprint([]byte(model))
+}
+
 // CacheModelIdentity 将不安全或无界模型标签转换为不可逆身份，不改变真实请求模型。
 func CacheModelIdentity(model string) string {
-	unsafe := len(model) > 512 || !utf8.ValidString(model) || strings.HasPrefix(model, "/") || strings.HasPrefix(model, "\\")
+	unsafe := len(model) > maxModelIdentityBytes || !utf8.ValidString(model) || strings.HasPrefix(model, "/") || strings.HasPrefix(model, "\\")
 	if len(model) >= 3 && ((model[0] >= 'a' && model[0] <= 'z') || (model[0] >= 'A' && model[0] <= 'Z')) && model[1] == ':' && (model[2] == '/' || model[2] == '\\') {
 		unsafe = true
 	}
@@ -250,7 +256,7 @@ func CacheModelIdentity(model string) string {
 		}
 	}
 	if unsafe {
-		return "sha256:" + domain.ContentFingerprint([]byte(model))
+		return modelDigest(model)
 	}
 	return model
 }

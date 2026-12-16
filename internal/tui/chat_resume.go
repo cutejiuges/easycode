@@ -82,7 +82,7 @@ func (model Model) submitHandoff(head, argument string) (tea.Model, tea.Cmd) {
 }
 
 func (model Model) handoffBusy() bool {
-	return model.activeTurnID.Valid() || model.activeCompactionID.Valid() || model.pending != nil ||
+	return model.hasActiveOperation() || model.pending != nil ||
 		model.retracting != nil || model.workMode.pending != nil || len(model.inputs) != 0 || model.cancelling
 }
 

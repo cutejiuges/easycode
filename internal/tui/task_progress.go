@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"easycode/internal/domain"
 	"easycode/internal/protocol"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -32,8 +31,6 @@ type taskProgressView struct {
 	enabled    bool
 	hydration  taskHydration
 	snapshot   *protocol.TaskProgressSnapshotPayload
-	sessionID  domain.SessionID
-	threadID   domain.ThreadID
 	expanded   bool
 	open       bool
 	scroll     int
@@ -46,20 +43,6 @@ type taskProgressView struct {
 
 type initialTaskQueryMsg struct{}
 type taskQueryFailedMsg struct{ generation uint64 }
-
-// WithTaskProgressScope 绑定宿主的权威线程，切换时丢弃旧投影并使旧查询失效。
-func (model Model) WithTaskProgressScope(sessionID domain.SessionID, threadID domain.ThreadID) Model {
-	if model.tasks.sessionID == sessionID && model.tasks.threadID == threadID {
-		return model
-	}
-	if model.tasks.open {
-		model = model.closeTaskPanel()
-	}
-	generation := model.tasks.generation + 1
-	enabled := model.tasks.enabled
-	model.tasks = taskProgressView{enabled: enabled, generation: generation, sessionID: sessionID, threadID: threadID}
-	return model
-}
 
 func (model Model) initialTaskQuery() tea.Cmd {
 	if !model.tasks.enabled {
@@ -130,10 +113,6 @@ func taskResultSequence(payload protocol.TaskProgressSnapshotPayload) uint64 {
 	return 0
 }
 
-func (model Model) matchesChatScope(event protocol.Event) bool {
-	return model.tasks.threadID == "" || (model.tasks.threadID == event.ThreadID && model.tasks.sessionID == event.SessionID)
-}
-
 func (model *Model) observeTaskProgress(event protocol.Event, payload protocol.TaskProgressSnapshotPayload) bool {
 	if payload.Validate() != nil {
 		model.errorSummary = "stream_protocol_error: invalid task progress snapshot"
@@ -160,7 +139,9 @@ func (model *Model) observeTaskProgress(event protocol.Event, payload protocol.T
 	anchor := model.taskPanelAnchor()
 	owned := payload.Clone()
 	view.snapshot = &owned
-	view.sessionID, view.threadID = event.SessionID, event.ThreadID
+	if model.scope.threadID == "" {
+		model.scope = chatScope{sessionID: event.SessionID, threadID: event.ThreadID}
+	}
 	view.enabled, view.hydration, view.errorText = true, taskHydrationReady, ""
 	view.expanded = payload.Counts.Total > 0 && payload.Counts.Completed != payload.Counts.Total
 	if view.open {

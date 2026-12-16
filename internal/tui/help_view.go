@@ -14,7 +14,7 @@ type helpShortcut struct {
 // 聊天键义按固定顺序分组，流式事件只更新说明，不改变浏览位置。
 func (m Model) chatShortcuts() []helpShortcut {
 	interrupt := "Quit"
-	if m.activeTurnID.Valid() || m.activeCompactionID.Valid() {
+	if m.hasActiveOperation() {
 		interrupt = "Stop work"
 	}
 	keys := []helpShortcut{
