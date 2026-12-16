@@ -172,3 +172,45 @@ func TestTasksAndFilesShareHeightAndModalFocus(t *testing.T) {
 		t.Fatal("task panel lost the file draft on return")
 	}
 }
+
+func TestShortcutsShareSpaceWithQueueAndTasks(t *testing.T) {
+	m := taskTestObserve(t, taskTestModel(t), taskTestState(t, 90, 3, 1, false)).WithMarkdownColor(false)
+	m.inputs = []inputPreview{{text: "first"}}
+	m.effortNotice = []string{"effort selection"}
+	m.transcript = []transcriptMessage{{role: "Assistant", text: "reply"}}
+	toggle := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}}
+	for _, size := range []tea.WindowSizeMsg{{Width: 80, Height: 24}, {Width: 24, Height: 9}} {
+		m = updateModel(t, m, size)
+		before := m.View()
+		m = updateModel(t, m, toggle)
+		view := m.View()
+		taskViewBounds(t, view, size.Width, size.Height)
+		if !strings.Contains(view, "[queued] first") || !strings.Contains(view, "> |") || !strings.Contains(view, "Commands") ||
+			strings.Count(view, "Esc close | /help") != 1 || strings.Contains(view, "Esc edit") || strings.Contains(view, "Up/Esc") {
+			t.Fatalf("shortcut guide displaced the draft or conflicted with the queue: %s", view)
+		}
+		if size.Width == 80 && (!strings.Contains(view, "reply") || !strings.Contains(view, "effort selection") || !strings.Contains(view, "Doing task 02")) {
+			t.Fatalf("shortcut guide lost visible work: %s", view)
+		}
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+		if m.View() != before {
+			t.Fatalf("closing shortcuts did not restore the chat: %s", m.View())
+		}
+	}
+	for _, size := range []tea.WindowSizeMsg{{Width: 23, Height: 9}, {Width: 24, Height: 8}} {
+		small := updateModel(t, updateModel(t, m, toggle), size)
+		restore := updateModel(t, small, tea.WindowSizeMsg{Width: 24, Height: 9})
+		if !strings.Contains(restore.View(), "? help | Ctrl+J newline") || strings.Contains(small.View(), "? help") ||
+			updateModel(t, small, toggle).composer.text != "?" {
+			t.Fatal("a hidden guide captured input or reopened on resize")
+		}
+	}
+	m.inputs[0].state = protocol.InputReturned
+	if view := m.View(); strings.Contains(view, "edit") || !strings.Contains(view, "^R take") || !strings.Contains(view, "^D drop") {
+		t.Fatalf("returned input suggested an unavailable queue action: %s", view)
+	}
+	m.inputs[0].state = protocol.InputClaimed
+	if view := m.View(); strings.Contains(view, "edit") || strings.Contains(view, "^R") || strings.Contains(view, "^D") {
+		t.Fatalf("claimed input advertised editing or retrieval: %s", view)
+	}
+}

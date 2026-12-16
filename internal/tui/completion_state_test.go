@@ -22,7 +22,7 @@ func TestCompletionLocalDispatchAndInvalidArguments(t *testing.T) {
 	if len(s.queries) != 1 {
 		t.Fatal("cache was not queried exactly once")
 	}
-	for _, command := range []string{"/context bad", "/cache bad", "/skills bad", "/hooks bad", "/plugins bad", "/status @src", "/usa @src"} {
+	for _, command := range []string{"/context bad", "/cache bad", "/skills bad", "/hooks bad", "/plugins bad", "/usa @src"} {
 		m := completionModel(t, command)
 		m.composer.moveTo(strings.IndexByte(command, ' '))
 		m.prepareCompletion()
@@ -33,24 +33,143 @@ func TestCompletionLocalDispatchAndInvalidArguments(t *testing.T) {
 	}
 }
 
-func TestStatusCompletionRespectsVisibleChoiceAndLiteralText(t *testing.T) {
-	shell, host := resumeTestShell(resumeChatFixture(resumeThreadA, protocol.TranscriptListPage{}))
-	shell = resumeType(shell, "/branch")
-	for _, key := range []tea.KeyType{tea.KeyHome, tea.KeyRight, tea.KeyUp} {
-		shell = pickerKey(shell, key)
+func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
+	files, session := &fileQueryFixture{}, &rewindInputSession{}
+	local := completionSkillEntry(t, "help", "Local help")
+	plugin := local
+	plugin.Name, plugin.Metadata.Name = "qa:help", "qa:help"
+	plugin.Source = domain.SkillSource{Scope: "plugin", Directory: "qa", Kind: "claude"}
+	plugin.Metadata.Source = plugin.Source
+	base := NewModel(context.Background(), "test", session).WithFileQueries(files).WithSkills([]domain.SkillListEntry{
+		local, plugin, completionSkillEntry(t, "status", "Inspect"), completionSkillEntry(t, "usage", "Usage"),
+	})
+	for prefix, expected := range map[string]string{"/hel": "/help ", "$hel": "$help ", "/qa:hel": "/qa:help "} {
+		m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(prefix)})
+		m, cmd := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyTab})
+		if cmd != nil || m.help.surface == helpPanel || m.composer.text != expected {
+			t.Fatalf("Tab on %q produced %q", prefix, m.composer.text)
+		}
 	}
-	if !strings.Contains(shell.View(), "> /usage ") {
-		t.Fatal("usage is not selected", shell.View())
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	for _, command := range []string{"/help @src", "/status @src"} {
+		m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(command)})
+		m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 4})
+		m, cmd := updateModelWithCommand(t, m, enter)
+		if cmd != nil || len(files.queries) != 0 || m.composer.text != command ||
+			!strings.Contains(m.errorSummary, "does not accept arguments") || !strings.Contains(m.View(), "invalid_command") {
+			t.Fatalf("%s entered file discovery or lost the validation error: %s", command, m.View())
+		}
 	}
-	shell = pickerKey(shell, tea.KeyEnter)
-	if len(host.requests) != 0 || !strings.Contains(shell.View(), "[Usage]") {
-		t.Fatal("the original branch command overrode the visible usage candidate")
+	m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/skills")})
+	m = updateModel(t, m, enter)
+	panel := m
+	for _, invocation := range []string{"$help ", "/qa:help ", "$status ", "$usage "} {
+		choice := updateModel(t, panel, enter)
+		if !strings.Contains(panel.View(), "> "+invocation) || choice.skillsOpen || choice.composer.text != invocation {
+			t.Fatalf("display and insertion must agree on %q: %s", invocation, panel.View())
+		}
+		panel = updateModel(t, panel, tea.KeyMsg{Type: tea.KeyDown})
 	}
-	shell = pickerKey(shell, tea.KeyEsc)
-	if shell.chat.composer.text != "/branch" || shell.chat.composer.cursor != 1 || shell.chat.completion.rows != 0 {
-		t.Fatal("opening usage changed the original command or cursor")
+	m = updateModel(t, m, enter)
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("@src/main.go")})
+	m, cmd := updateModelWithCommand(t, m, enter)
+	if cmd == nil || len(files.queries) != 1 {
+		t.Fatal("explicit skill lost file discovery or submission")
 	}
+	_ = testAdmissionMessage(m, cmd)
+	if session.last.Text() != "$help @src/main.go" || len(session.last.FileReferences()) != 1 {
+		t.Fatal("explicit skill lost its file reference")
+	}
+}
 
+func TestHelpAcceptsTheVisibleChoiceAndConsumesOnlySuccess(t *testing.T) {
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	m := completionModel(t, "unsent draft")
+	m.composer.history.add("/hel")
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	m = updateModel(t, m, enter)
+	if !strings.Contains(m.View(), "[General]") || m.composer.history.browsing {
+		t.Fatal("help completion did not open and end history navigation")
+	}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	m, cmd := updateModelWithCommand(t, m, enter)
+	if cmd != nil || m.composer.text != "" || m.help.surface == helpPanel ||
+		len(m.composer.history.entries) != 1 || m.composer.history.entries[0] != "/hel" {
+		t.Fatal("closing help restored the draft, submitted the prefix or changed history")
+	}
+	m = m.WithSkills([]domain.SkillListEntry{completionSkillEntry(t, "helper", "Manual help")})
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/help")})
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyDown})
+	m, cmd = updateModelWithCommand(t, m, enter)
+	if cmd != nil || m.help.surface == helpPanel || m.composer.text != "/helper " {
+		t.Fatal("exact command displaced the selected Skill")
+	}
+	m = completionModel(t, "keep")
+	m.composer.history.add("/hel bad")
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	m.composer.moveTo(len("/hel"))
+	m.prepareCompletion()
+	m, cmd = updateModelWithCommand(t, m, enter)
+	if cmd != nil || m.errorSummary != "invalid_command: /help does not accept arguments" ||
+		m.composer.text != "/hel bad" || m.composer.cursor != len("/hel") || m.completion.rows != 0 {
+		t.Fatal("validation changed the original selection or leaked arguments")
+	}
+	if m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyDown}); m.composer.text != "keep" {
+		t.Fatal("failed completion lost the saved draft")
+	}
+}
+
+func TestVisiblePanelChoicePrecedesHandoff(t *testing.T) {
+	for _, tc := range []struct {
+		original, selected, page, restored string
+		cursor                             int
+	}{
+		{"/resume", "/help", "[General]", "", 0},
+		{"/branch", "/usage", "[Usage]", "/branch", 1},
+	} {
+		shell, host := resumeTestShell(resumeChatFixture(resumeThreadA, protocol.TranscriptListPage{}))
+		shell = resumeType(shell, tc.original)
+		shell = pickerKey(pickerKey(shell, tea.KeyHome), tea.KeyRight)
+		marker := "> " + tc.selected + " "
+		if tc.selected == "/usage" {
+			// /branch 是首项，一次上移应循环到末项 /usage。
+			shell = pickerKey(shell, tea.KeyUp)
+		} else {
+			for range len(shell.chat.completion.matches) {
+				if strings.Contains(shell.View(), marker) {
+					break
+				}
+				shell = pickerKey(shell, tea.KeyDown)
+			}
+		}
+		if !strings.Contains(shell.View(), marker) {
+			t.Fatalf("%s was not visibly selected: %s", tc.selected, shell.View())
+		}
+		next, cmd := shell.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		shell = next.(StartupModel)
+		if len(host.requests) != 0 || !strings.Contains(shell.View(), tc.page) || (cmd == nil) != (tc.selected == "/help") {
+			t.Fatalf("%s overrode the visible %s or dispatched the wrong action: %s", tc.original, tc.selected, shell.View())
+		}
+		shell = pickerKey(shell, tea.KeyEsc)
+		if shell.chat.composer.text != tc.restored || shell.chat.composer.cursor != tc.cursor || shell.chat.completion.rows != 0 {
+			t.Fatalf("closing %s lost the intended draft or left stale candidates", tc.selected)
+		}
+	}
+}
+
+func TestHelpAcceptsWhitespaceAfterContinuation(t *testing.T) {
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	m := updateModel(t, completionModel(t, "/help \\"), enter)
+	if m.composer.text != "/help \n" || m.help.surface == helpPanel {
+		t.Fatal("continuation opened help")
+	}
+	m = updateModel(t, m, enter)
+	if m.help.surface != helpPanel || m.composer.text != "" {
+		t.Fatal("whitespace was rejected as a help argument")
+	}
+}
+
+func TestStatusCompletionRespectsVisibleChoiceAndLiteralText(t *testing.T) {
 	m, session := workModeModel(taskTestThread)
 	files := &fileQueryFixture{}
 	m = m.WithSkills([]domain.SkillListEntry{
@@ -71,7 +190,7 @@ func TestStatusCompletionRespectsVisibleChoiceAndLiteralText(t *testing.T) {
 	}
 	m.restoreComposer(composerWithText(t, "/usa"))
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyTab})
-	if m.composer.text != "/usage " || m.focus() == focusStatus || m.skillInvocationText("status") != "$status " || m.skillInvocationText("usage") != "$usage " {
+	if m.composer.text != "/usage " || m.focus() == focusStatus {
 		t.Fatal("Tab dispatched a command or hid a colliding skill")
 	}
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("@src")})

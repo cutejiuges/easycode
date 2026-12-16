@@ -41,8 +41,12 @@ func (m Model) completionBlocked() bool {
 	return !m.chatComposerEditable() || m.pendingContext != ""
 }
 
+func (s *completionState) current(c composer) bool {
+	return s.parsed && s.revision == c.revision && s.cursor == c.cursor
+}
+
 func (s *completionState) refreshTarget(c composer) {
-	if s.parsed && s.revision == c.revision && s.cursor == c.cursor {
+	if s.current(c) {
 		return
 	}
 	previous, previousValid := s.target, s.valid
@@ -85,9 +89,16 @@ func (s *completionState) selectedCandidate() completionCandidate {
 	return s.catalog.entries[s.matches[s.selected].index]
 }
 
-// 光标移回完整命令内时，Enter 必须服从可见高亮，不能先执行被替换的命令。
-func (s *completionState) replacesHead(head string) bool {
-	return s.rows > 0 && head != string(s.target.sigil)+s.selectedCandidate().id.name
+// submissionHead 只认当前屏幕上的高亮。没有可见选择时才沿用手输首词，技能只回填。
+func (s *completionState) submissionHead(typed string) string {
+	if s.rows == 0 {
+		return typed
+	}
+	id := s.selectedCandidate().id
+	if id.kind != completionBuiltin {
+		return ""
+	}
+	return "/" + id.name
 }
 
 func (s *completionState) suppress(reason completionSuppression) {

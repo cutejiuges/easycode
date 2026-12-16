@@ -21,7 +21,7 @@ func taskStatusMark(status domain.TaskStatus) string {
 
 func (model Model) taskInlineLines(space, completionRows int) []string {
 	view := model.tasks
-	if !view.enabled || space < 1 || model.heightOrDefault() <= 5 {
+	if !view.enabled || space < 1 || model.heightOrDefault() <= maxCompactChatHeight {
 		return nil
 	}
 	width := max(1, model.widthOrDefault())

@@ -93,6 +93,7 @@ type Model struct {
 	sessionStartControlClosed bool
 	activeTurnSession         domain.SessionID
 	completion                completionState
+	help                      helpState
 	files                     fileCompletionState
 	question                  *questionOverlay
 	tasks                     taskProgressView
@@ -204,28 +205,52 @@ func (model Model) Init() tea.Cmd {
 	return tea.Batch(waitForControl(model.outputs), model.initialTranscriptQuery(), model.initialTaskQuery(), model.initialFileWait())
 }
 
+// chatKey 只在本次分派中存活。纯本地浏览不能触发主线补读或提前结束转录交接。
+type chatKey struct {
+	msg   tea.KeyMsg
+	local bool
+}
+
 // Update 更新纯 UI 状态，并把会话操作留给 tea.Cmd。
 func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
-	next, cmd := model.update(message)
+	var next tea.Model
+	var cmd tea.Cmd
+	var key chatKey
+	if msg, ok := message.(tea.KeyMsg); ok {
+		key.msg = msg
+		next, cmd = model.handleKey(&key)
+	} else {
+		next, cmd = model.update(message)
+	}
 	updated := next.(Model)
-	updated.prepareCompletion()
-	updated.prepareMarkdownView()
-	updated.prepareMarkdownDetail()
-	updated.preparePlanReview()
-	if _, resize := message.(tea.WindowSizeMsg); !resize {
-		hydration := updated.scheduleHydration()
-		cmd = tea.Batch(cmd, hydration)
-		if updated.main.awaitingProjection && !updated.main.hydrating {
-			updated.main.awaitingProjection = false
-			updated.main.handoff = nil
-			updated.prepareMarkdownView()
-			cmd = tea.Batch(cmd, updated.scheduleHydration())
-		}
+	var projection tea.Cmd
+	if !key.local {
+		projection = updated.refreshChatProjection(message)
 	}
-	if notice := updated.updateReminder(message, time.Now()); notice != nil {
-		cmd = tea.Batch(cmd, notice)
+	// 本地帮助按键也属于用户交互，必须撤销回合结束后的空闲提醒。
+	notice := updated.updateReminder(message, time.Now())
+	return updated, tea.Batch(cmd, projection, notice)
+}
+
+func (model *Model) refreshChatProjection(message tea.Msg) tea.Cmd {
+	model.prepareCompletion()
+	model.prepareMarkdownView()
+	model.prepareMarkdownDetail()
+	model.preparePlanReview()
+	if model.help.surface == helpShortcuts && !model.shortcutsAvailable() {
+		model.help = helpState{}
 	}
-	return updated, cmd
+	if _, resize := message.(tea.WindowSizeMsg); resize {
+		return nil
+	}
+	cmd := model.scheduleHydration()
+	if model.main.awaitingProjection && !model.main.hydrating {
+		model.main.awaitingProjection = false
+		model.main.handoff = nil
+		model.prepareMarkdownView()
+		cmd = tea.Batch(cmd, model.scheduleHydration())
+	}
+	return cmd
 }
 
 func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
@@ -389,8 +414,6 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		model.panelQuery.clear()
 		return model.failSubmission(submissionFailedMsg{err: value.err})
-	case tea.KeyMsg:
-		return model.handleKey(value)
 	default:
 		return model, nil
 	}
@@ -409,22 +432,27 @@ func (model Model) failSubmission(message submissionFailedMsg) (tea.Model, tea.C
 	model.pendingContext = ""
 	model.refreshState()
 	model.interruptNext = false
-	if !model.activeTurnID.Valid() && !model.activeCompactionID.Valid() {
+	if !model.hasActiveOperation() {
 		model.cancelling = false
 	}
 	model.errorSummary = safeErrorSummary(message.err)
 	return model, nil
 }
 
-func (model Model) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if key.Paste {
-		if len(key.Runes) == 0 {
-			return model, nil
-		}
-		key.Type, key.Alt = tea.KeyRunes, false
+func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
+	if press.msg.Paste {
+		press.msg.Type, press.msg.Alt = tea.KeyRunes, false
+	}
+	key := press.msg
+	focus := model.focus()
+	if model.consumeHelpKey(focus, key) {
+		press.local = true
+		return model, nil
+	}
+	if key.Paste && len(key.Runes) == 0 {
+		return model, nil
 	}
 	model.title.saved = false
-	focus := model.focus()
 	switch focus {
 	case focusClosed:
 		if key.Type == tea.KeyCtrlC {
@@ -487,7 +515,7 @@ func (model Model) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if focus == focusComposer && model.workMode.pending != nil {
 		if key.Type == tea.KeyEsc || key.Type == tea.KeyCtrlC {
-			if model.activeTurnID.Valid() || model.activeCompactionID.Valid() {
+			if model.hasActiveOperation() {
 				return model.handleCancelKey()
 			}
 			model.workMode.pending.cancel()
@@ -511,7 +539,7 @@ func (model Model) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key.Type == tea.KeyCtrlC {
 		return model.handleCancelKey()
 	}
-	return model.handleComposerKey(key)
+	return model.handleComposerKey(press)
 }
 
 func (model Model) handleCancelKey() (tea.Model, tea.Cmd) {
@@ -549,16 +577,25 @@ func (model Model) requestTurnCancellation(turnID domain.TurnID) (tea.Model, tea
 	return model, interruptSession(model.session, turnID)
 }
 
-func (model Model) handleComposerKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (model Model) handleComposerKey(press *chatKey) (tea.Model, tea.Cmd) {
+	key := press.msg
 	newlineStart, newline := model.composer.newlineStart(key)
 	submit := !key.Paste && key.Type == tea.KeyEnter && !newline
-	var head, remainder string
-	if !key.Paste && key.Type == tea.KeyEnter && !key.Alt {
+	editable := model.chatComposerEditable()
+	// 优先使用上一帧可见的候选。只在切换草稿或目录后补齐尚未解析的目标。
+	if !newline && editable && !model.completion.current(model.composer) {
+		model.prepareCompletion()
+	}
+	var head, remainder, selectedHead string
+	if !key.Paste && key.Type == tea.KeyEnter && !key.Alt && model.composer.rewind.intent == domain.InputSkillDefault {
 		head, remainder = domain.SplitInputHead(model.composer.text)
-		if model.composer.rewind.intent != domain.InputSkillDefault {
-			head = ""
+		selectedHead = model.completion.submissionHead(head)
+		if submit && editable && selectedHead == "/"+helpCommandName {
+			model.submitHelp(key, remainder)
+			press.local = true
+			return model, nil
 		}
-		if model.handoffEnabled && isHandoffSlash(head) && !model.completion.replacesHead(head) &&
+		if model.handoffEnabled && isHandoffSlash(head) && selectedHead == head &&
 			(!newline || isBranchSlash(head) && model.composer.cursor == len(model.composer.text)) {
 			return model.submitHandoff(head, remainder)
 		}
@@ -593,7 +630,6 @@ func (model Model) handleComposerKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return model, nil
 	}
-	model.prepareCompletion()
 	if key.Type == tea.KeyShiftTab && model.workMode.enabled && model.completion.rows == 0 && model.files.rows == 0 {
 		return model.switchWorkMode()
 	}
@@ -603,7 +639,7 @@ func (model Model) handleComposerKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return model, nil
 	}
-	if submit && !model.completion.replacesHead(head) {
+	if submit && selectedHead == head {
 		if head == "/"+planCommandName && model.workMode.enabled {
 			model.completion.suppress(completionCancelled)
 			return model.submitPlanCommand(remainder)
@@ -1140,6 +1176,10 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 func (model Model) View() string {
 	view := model.chatView()
 	if text := model.noticeText(); text != "" {
+		if model.focus() == focusComposer && model.composer.height <= maxCompactChatHeight {
+			// 紧凑视图可能直接从输入框开始，不能用提醒替换光标所在行。
+			return model.fitChatView(text, view)
+		}
 		_, tail, found := strings.Cut(view, "\n")
 		if found {
 			return ansi.Truncate(text, model.widthOrDefault(), "…") + "\n" + tail
@@ -1148,6 +1188,7 @@ func (model Model) View() string {
 	}
 	return view
 }
+
 func (model Model) chatView() string {
 	switch model.focus() {
 	case focusClosed:
@@ -1160,6 +1201,8 @@ func (model Model) chatView() string {
 		return model.modalWorkModeView(model.renderHookTrust())
 	case focusApproval:
 		return model.modalWorkModeView(model.renderApproval())
+	case focusHelp:
+		return model.modalWorkModeView(model.renderHelp())
 	case focusStatus:
 		return model.modalWorkModeView(model.renderStatusPanel())
 	case focusHooks:
@@ -1185,13 +1228,14 @@ func (model Model) chatView() string {
 	case focusRecalledSend:
 		return model.renderRecalledSend()
 	}
-	if model.composer.height <= 5 {
+	if model.composer.height <= maxCompactChatHeight {
 		status := model.title.status()
 		if model.planReview.starting != "" {
 			status = "Starting plan implementation…"
 		}
 		if status == "" && model.errorSummary != "" {
-			if head, _ := domain.SplitInputHead(model.composer.text); head == "/rename" || isBranchSlash(head) || head == "/"+rewindCommandName || model.workMode.enabled {
+			head, _ := domain.SplitInputHead(model.composer.text)
+			if head == "/"+helpCommandName || isStatusSlash(head) || head == "/rename" || isBranchSlash(head) || head == "/"+rewindCommandName || model.workMode.enabled {
 				status = "Error: " + model.errorSummary
 			}
 		}
@@ -1244,8 +1288,9 @@ func (model Model) chatView() string {
 		view.WriteString(ansi.Hardwrap(model.compactionStatus, model.widthOrDefault(), true))
 		view.WriteByte('\n')
 	}
-	for _, line := range model.effortNoticeLines() {
-		view.WriteString(line)
+	layout := model.auxiliaryLayout(model.candidateRows())
+	for _, line := range model.effortNotice[:layout.effortRows] {
+		view.WriteString(ansi.Truncate(line, model.widthOrDefault(), "…"))
 		view.WriteByte('\n')
 	}
 	if model.reasoning.notice != "" {
@@ -1256,12 +1301,8 @@ func (model Model) chatView() string {
 	}
 	view.WriteString("\n")
 	lines := model.markdown.lines
-	available := model.transcriptHeight()
-	start := max(0, len(lines)-available)
-	if model.reading.detached {
-		start = min(model.reading.scroll, max(0, len(lines)-available))
-	}
-	lines = lines[start:min(len(lines), start+available)]
+	start, end := model.reading.visibleRange(len(lines), layout.transcriptRows)
+	lines = lines[start:end]
 	if model.reading.notice != "" {
 		view.WriteString(ansi.Truncate(model.reading.notice, model.widthOrDefault(), "…") + "\n")
 	} else if model.reading.newContent {
@@ -1278,8 +1319,7 @@ func (model Model) chatView() string {
 		_, _ = fmt.Fprintf(&view, "Error: %s\n", model.errorSummary)
 	}
 	view.WriteString("\n")
-	footer := model.renderTaskInline() + model.renderInputs() + model.completion.view + model.files.view + model.composerWorkModeView(model.composer.view(model.chatComposerEditable()))
-	return model.fitChatView(view.String(), footer)
+	return model.fitChatView(view.String(), model.chatFooter(layout))
 }
 
 func (model Model) renderApproval() string {

@@ -178,16 +178,33 @@ func TestRewindEditedDraftRetainsOrReleasesFirstWordIntent(t *testing.T) {
 	if s.last.SkillIntent() != domain.InputSkillDefault || s.last.Text() != "/rewinded args" {
 		t.Fatal("changing the first word did not restore normal dispatch")
 	}
-	for _, draft := range []RewindDraft{{Text: "/status"}, {Text: "/usage", HasSkill: true}} {
-		m = NewModel(context.Background(), "test", s).WithTaskProgressScope(taskTestSession, taskTestThread)
-		if err := m.installRewindDraft(draft); err != nil {
+}
+
+func TestRewindLocalCommandsRetainOriginalIntent(t *testing.T) {
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	for _, tc := range []struct {
+		text, suffix string
+		intent       domain.InputSkillIntent
+	}{
+		{"/help", " arg", domain.InputSkillLiteral},
+		{"/help", " arg", domain.InputSkillRequired},
+		{"/status", " ", domain.InputSkillLiteral},
+		{"/usage", " ", domain.InputSkillRequired},
+	} {
+		s := &rewindInputSession{}
+		m := NewModel(context.Background(), "test", s).WithTaskProgressScope(taskTestSession, taskTestThread)
+		if err := m.installRewindDraft(RewindDraft{Text: tc.text, HasSkill: tc.intent == domain.InputSkillRequired}); err != nil {
 			t.Fatal(err)
 		}
-		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")})
-		m, submit = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-		_ = testAdmissionMessage(m, submit)
-		if m.focus() == focusStatus || s.last.Text() != draft.Text+" " || s.last.SkillIntent() != m.composer.rewind.intent {
-			t.Fatal("recalled text was intercepted by a local query", draft.Text)
+		m, cmd := updateModelWithCommand(t, m, enter)
+		if cmd != nil || m.focus() != focusRecalledSend || m.pending != nil {
+			t.Fatal("local command bypassed the original send confirmation", tc.text)
+		}
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tc.suffix)})
+		m, cmd = updateModelWithCommand(t, m, enter)
+		if cmd == nil || cmd() != nil || m.focus() != focusComposer || s.last.Text() != tc.text+tc.suffix || s.last.SkillIntent() != tc.intent {
+			t.Fatalf("editing recalled %s lost input intent %v", tc.text, tc.intent)
 		}
 	}
 }

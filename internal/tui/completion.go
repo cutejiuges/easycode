@@ -37,6 +37,7 @@ type completionCandidate struct {
 // completionCatalog 发布后不可变；匹配只保存它的有界索引。
 type completionCatalog struct {
 	entries        []completionCandidate
+	builtinCount   int
 	bytes          int
 	handoffEnabled bool
 	planEnabled    bool
@@ -53,6 +54,7 @@ func builtinCompletionCandidates() []completionCandidate {
 		{id: completionIdentity{kind: completionBuiltin, name: "compact"}, description: "Compact conversation context", hint: "[instructions]"},
 		{id: completionIdentity{kind: completionBuiltin, name: "context"}, description: "Inspect context budget"},
 		{id: completionIdentity{kind: completionBuiltin, name: "effort"}, description: "Set next operation reasoning effort", hint: "[level|auto|reset]"},
+		{id: completionIdentity{kind: completionBuiltin, name: helpCommandName}, description: "Show help and shortcuts"},
 		{id: completionIdentity{kind: completionBuiltin, name: "hooks"}, description: "Browse command hooks"},
 		{id: completionIdentity{kind: completionBuiltin, name: "plugins"}, description: "Browse local plugins"},
 		{id: completionIdentity{kind: completionBuiltin, name: "rename"}, description: "Rename the current conversation", hint: "[title]"},
@@ -76,7 +78,8 @@ func newCompletionCatalog(skills []domain.SkillListEntry, handoffEnabled, planEn
 	if planEnabled {
 		entries = append(entries, completionCandidate{id: completionIdentity{kind: completionBuiltin, name: planCommandName}, description: "Plan without modifying the workspace", hint: "[off | review]"})
 	}
-	maxCandidates := len(entries) + domain.MaxSkills
+	builtinCount := len(entries)
+	maxCandidates := builtinCount + domain.MaxSkills
 	bytes := 4096
 	for _, e := range skills {
 		// 先检查字节总量，再验证或派生字符串，避免超大来源先产生副本。
@@ -116,7 +119,10 @@ func newCompletionCatalog(skills []domain.SkillListEntry, handoffEnabled, planEn
 		}
 		entries[i].searchDescription = strings.ToLower(entries[i].description)
 	}
-	return &completionCatalog{entries: entries, bytes: bytes, handoffEnabled: handoffEnabled, planEnabled: planEnabled}, nil
+	return &completionCatalog{
+		entries: entries, builtinCount: builtinCount, bytes: bytes,
+		handoffEnabled: handoffEnabled, planEnabled: planEnabled,
+	}, nil
 }
 
 type completionTarget struct {
@@ -214,7 +220,7 @@ func isBuiltinCompletionName(name string, handoffEnabled, planEnabled bool) bool
 }
 
 func isHostSlashName(name string, handoffEnabled, planEnabled bool) bool {
-	return name == statusCommandName || name == usageCommandName ||
+	return name == helpCommandName || name == statusCommandName || name == usageCommandName ||
 		handoffEnabled && isHandoffCommandName(name) || planEnabled && name == planCommandName
 }
 

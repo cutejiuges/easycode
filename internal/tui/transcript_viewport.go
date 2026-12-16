@@ -19,27 +19,34 @@ type transcriptViewport struct {
 	notice     string
 }
 
+// visibleRange 让回看、交接和补读使用同一屏内容。窗口增高时向前补齐，不改动原锚点。
+func (view transcriptViewport) visibleRange(total, height int) (start, end int) {
+	start = max(0, total-height)
+	if view.detached {
+		start = min(view.scroll, start)
+	}
+	return start, min(total, start+height)
+}
+
+func (view transcriptViewport) visibleAnchors(height int) []transcriptAnchor {
+	start, end := view.visibleRange(len(view.anchors), height)
+	return view.anchors[start:end]
+}
+
 func (model Model) transcriptHeight() int {
-	shared := model.auxiliaryLayout(model.candidateRows())
-	auxiliary := shared.effortRows + len(shared.taskLines)
-	status := model.nonEffortStatusRows() + auxiliary
-	desired := max(1, model.heightOrDefault()-model.composerChatRows()-renderedChatRows(model.renderInputs())-5-status-model.candidateRows())
-	actual := max(0, shared.space-auxiliary-model.candidateRows())
-	return min(desired, actual)
+	return model.auxiliaryLayout(model.candidateRows()).transcriptRows
 }
 
 func (model Model) navigateTranscript(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	model.main.resetHydration()
 	view := &model.reading
 	height := model.transcriptHeight()
-	bottom := max(0, len(model.markdown.lines)-height)
-	if !view.detached {
-		view.scroll = bottom
-	}
+	view.scroll, _ = view.visibleRange(len(model.markdown.lines), height)
 	if key.Type == tea.KeyPgUp {
 		view.scroll = max(0, view.scroll-height)
 		view.detached = true
 	} else {
+		bottom := max(0, len(model.markdown.lines)-height)
 		view.scroll = min(bottom, view.scroll+height)
 		view.detached = view.scroll < bottom
 	}

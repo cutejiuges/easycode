@@ -35,20 +35,22 @@ func safeCompletionText(value string) string {
 }
 
 func (m Model) completionSpace() int {
-	if m.heightOrDefault() <= 5 {
+	if m.heightOrDefault() <= maxCompactChatHeight {
 		return 0
 	}
-	return m.chatContentRows()
+	_, space := m.chatSpace()
+	return space
 }
 
 func (m *Model) layoutCompletion() {
 	s := &m.completion
 	space, width := m.completionSpace(), min(m.widthOrDefault(), maxCompletionLineBytes)
-	rows := 0
+	count, rows := 0, 0
 	if width >= minCompletionColumns && space > 0 {
-		rows = min(5, len(s.matches), space)
+		count = min(5, len(s.matches), max(1, space-1))
+		rows = count
 		if space > 1 {
-			rows = min(rows, space-1) + 1
+			rows++
 		}
 	}
 	shared := m.auxiliaryLayout(rows)
@@ -58,19 +60,14 @@ func (m *Model) layoutCompletion() {
 		return
 	}
 	s.layoutReady, s.layoutKey = true, key
-	if key.space == 0 || key.width < minCompletionColumns {
+	if count == 0 {
 		s.view, s.rows = "", 0
 		return
-	}
-	hint := key.space > 1
-	count := min(5, len(s.matches), key.space)
-	if hint {
-		count = min(count, key.space-1)
 	}
 	s.top = min(s.top, s.selected)
 	s.top = max(s.top, s.selected-count+1)
 	s.top = max(0, min(s.top, len(s.matches)-count))
-	lines := make([]string, 0, count+1)
+	lines := make([]string, 0, rows)
 	for i := s.top; i < s.top+count; i++ {
 		candidate := s.catalog.entries[s.matches[i].index]
 		marker := "  "
@@ -98,7 +95,7 @@ func (m *Model) layoutCompletion() {
 		line = completionBoundedText(line, maxCompletionLineBytes)
 		lines = append(lines, ansi.Truncate(line, key.width, "…"))
 	}
-	if hint {
+	if rows > count {
 		line := fmt.Sprintf("%d/%d · Up/Down: select · Tab: fill · Enter: choose · Esc: close", s.selected+1, len(s.matches))
 		lines = append(lines, ansi.Truncate(line, key.width, "…"))
 	}

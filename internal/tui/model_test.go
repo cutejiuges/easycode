@@ -130,12 +130,7 @@ func TestApprovalFeedbackEscapeAndResolutionLifecycle(t *testing.T) {
 	if len(session.approvals) != 1 || session.approvals[0].decision != protocol.ApprovalDeny || session.approvals[0].feedback != "请保留旧名" {
 		t.Fatalf("deny approval = %#v", session.approvals)
 	}
-	resolved, err := protocol.NewToolApprovalResolved(protocol.ToolApprovalResolvedPayload{RequestID: eventApprovalRequestID, InvocationID: eventApprovalInvocationID, Fingerprint: strings.Repeat("a", 64), Decision: protocol.ApprovalDeny})
-	if err != nil {
-		t.Fatal(err)
-	}
-	resolved.TurnID = event.TurnID
-	model = updateModel(t, model, RuntimeEventMsg{Event: resolved})
+	model = updateModel(t, model, approvalDeniedMsg(t, event.TurnID))
 	if model.approval != nil {
 		t.Fatal("resolved event did not close overlay")
 	}
@@ -178,6 +173,74 @@ func TestApprovalOwnsKeysOverSkillsUntilTurnCleanup(t *testing.T) {
 	}
 }
 
+func TestHelpYieldsToApprovalAndTargetsActiveWork(t *testing.T) {
+	s := &contextFixtureSession{}
+	m := NewModel(context.Background(), "test", s)
+	event := mustApprovalRequested(t)
+	m.activeTurnID = event.TurnID
+	m.composer = composerWithText(t, "/help")
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	m = updateModel(t, m, RuntimeEventMsg{Event: event})
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	if view := m.View(); m.focus() != focusApproval || !strings.Contains(view, "Feedback (") || strings.Contains(view, "EasyCode Help") {
+		t.Fatal("Tab did not open approval feedback over help")
+	}
+	m = updateModel(t, m, approvalDeniedMsg(t, event.TurnID))
+	if !strings.Contains(m.View(), "[Commands]") {
+		t.Fatal("approval consumed help navigation or lost the original page")
+	}
+	stop := tea.KeyMsg{Type: tea.KeyCtrlC}
+	m, cmd := updateModelWithCommand(t, m, stop)
+	if cmd == nil || m.help.surface == helpPanel || !m.cancelling {
+		t.Fatal("help swallowed an active stop")
+	}
+	cmd()
+	if _, again := updateModelWithCommand(t, m, stop); again != nil || s.interrupts != 1 || s.lastInterruptedTurn != event.TurnID {
+		t.Fatal("interrupted the wrong turn or delivered duplicate cancellation")
+	}
+
+	m = NewModel(context.Background(), "test", s)
+	m.prepareCompaction("01900000-0000-7000-8000-000000000009", domain.ManualCompactionScope())
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	if m.help.surface != helpShortcuts {
+		t.Fatal("manual compaction prevented reading shortcuts")
+	}
+	m, cmd = updateModelWithCommand(t, m, stop)
+	if cmd == nil || m.help.surface == helpShortcuts || m.quitRequested {
+		t.Fatal("shortcuts swallowed compaction cancellation")
+	}
+	cmd()
+	if s.cancelled != m.activeCompactionID || s.interrupts != 1 {
+		t.Fatal("did not cancel the active compaction by identity")
+	}
+}
+
+func TestShortcutToggleOnlyInterceptsAnEmptySingleKey(t *testing.T) {
+	m := completionModel(t, "")
+	question := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")}
+	guide := updateModel(t, m, question)
+	closed := updateModel(t, guide, question)
+	if guide.help.surface != helpShortcuts || closed.help.surface == helpShortcuts || closed.composer.text != "" {
+		t.Fatal("toggling shortcuts should leave the composer empty")
+	}
+	paste := tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("?")}
+	for _, key := range []tea.KeyMsg{paste, {Type: tea.KeyRunes, Runes: []rune("?text")}} {
+		edited := updateModel(t, guide, key)
+		if edited.help.surface == helpShortcuts || edited.composer.text != string(key.Runes) {
+			t.Fatal("closing shortcuts lost literal text")
+		}
+	}
+	typed := updateModel(t, updateModel(t, m, paste), question)
+	if typed.composer.text != "??" {
+		t.Fatal("literal or nonempty question mark was intercepted")
+	}
+	typed = updateModel(t, typed, tea.KeyMsg{Type: tea.KeyBackspace})
+	if typed.composer.text != "?" || typed.help.surface == helpShortcuts {
+		t.Fatal("a deletion toggled shortcuts")
+	}
+}
+
 const (
 	eventApprovalRequestID    = "018f1d8a-7b5c-7def-8123-456789abcdef"
 	eventApprovalInvocationID = "018f1d8a-7b5c-7def-8abc-456789abcdef"
@@ -200,6 +263,19 @@ func mustApprovalRequested(t *testing.T) protocol.Event {
 		t.Fatal(err)
 	}
 	return event
+}
+
+func approvalDeniedMsg(t *testing.T, turnID domain.TurnID) RuntimeEventMsg {
+	t.Helper()
+	resolved, err := protocol.NewToolApprovalResolved(protocol.ToolApprovalResolvedPayload{
+		RequestID: eventApprovalRequestID, InvocationID: eventApprovalInvocationID,
+		Fingerprint: strings.Repeat("a", 64), Decision: protocol.ApprovalDeny,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved.TurnID = turnID
+	return RuntimeEventMsg{Event: resolved}
 }
 
 func TestModelSubmitsAndProjectsOrderedDeltas(t *testing.T) {

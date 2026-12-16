@@ -111,6 +111,25 @@ func TestPlanReviewPreservesFocusAndHandoffGeneration(t *testing.T) {
 	}
 }
 
+func TestPlanReviewWaitsForHelpToClose(t *testing.T) {
+	for _, text := range []string{"?", "/help"} {
+		m, _, _, offer := readyPlanReview(t, "## Proposal")
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)})
+		if text == "/help" {
+			m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+		}
+		m = updateModel(t, m, offer)
+		if m.planReview.open || m.help.surface == helpClosed {
+			t.Fatal("automatic review displaced help")
+		}
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/plan review")})
+		if m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter}); !m.planReview.open {
+			t.Fatal("help discarded the plan review offer")
+		}
+	}
+}
+
 func TestPlanReviewConfirmationOwnsOnlyItsRequest(t *testing.T) {
 	markdown := "# Plan\r\n\tEdit @src without invoking /skill.\r\n"
 	model, session, ref, offer := readyPlanReview(t, markdown)
@@ -166,6 +185,15 @@ func TestPlanReviewConfirmationOwnsOnlyItsRequest(t *testing.T) {
 	model, cmd = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyCtrlC})
 	if cmd != nil || model.quitRequested || model.interruptNext || model.planReview.starting != request || !strings.Contains(model.View(), "Starting plan implementation") {
 		t.Fatal("Ctrl+C was routed ahead of the admitted turn's actual start")
+	}
+	editing := updateModel(t, model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	if editing.help.surface == helpShortcuts || editing.composer.text != "?" {
+		t.Fatal("shortcuts captured input during implementation startup")
+	}
+	editing = updateModel(t, model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/hel")})
+	editing, cmd = updateModelWithCommand(t, editing, tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd != nil || editing.help.surface == helpPanel || editing.composer.text != "/hel" || !strings.Contains(editing.errorSummary, "session_busy") {
+		t.Fatal("help escaped the implementation startup guard")
 	}
 	ref.Sample.TurnID = domain.TurnID(implementationEntry)
 	other := ref

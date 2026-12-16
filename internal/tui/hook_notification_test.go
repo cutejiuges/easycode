@@ -55,4 +55,23 @@ func TestNotificationTracksActivityWithoutChangingFocus(t *testing.T) {
 	if m.updateReminder(timer, now.Add(time.Minute)) != nil || m.noticeText() != "" {
 		t.Fatal("late question reminder")
 	}
+
+	m = NewModel(t.Context(), "test", host)
+	m.idleTurn = turn
+	m.updateReminder(nil, now)
+	timer = noticeTick{m.reminder.key}
+	small := updateModel(t, m, tea.WindowSizeMsg{Width: 1, Height: 1})
+	if small.updateReminder(timer, now.Add(time.Minute)) == nil || small.View() != "|\n" {
+		t.Fatal("idle reminder displaced the input cursor")
+	}
+	m, cmd = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
+	if cmd != nil || m.help.surface != helpShortcuts || m.reminder.pending || m.updateReminder(timer, now.Add(time.Minute)) != nil {
+		t.Fatal("opening shortcuts did not revoke the pending idle reminder")
+	}
+	completed := mustRuntimeCompleted(t)
+	completed.TurnID = turn
+	m, cmd = updateModelWithCommand(t, m, RuntimeEventMsg{Event: completed})
+	if cmd != nil || m.help.surface != helpShortcuts || m.noticeText() != "" {
+		t.Fatal("a turn ending under the shortcut guide scheduled an idle reminder")
+	}
 }

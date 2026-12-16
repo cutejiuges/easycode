@@ -115,8 +115,7 @@ func (model *Model) closeStatusPanel() {
 }
 
 func (model Model) statusCanCancel() bool {
-	return !model.cancelling && !model.compaction.cancelling &&
-		(model.activeTurnID.Valid() || model.activeCompactionID.Valid())
+	return !model.cancelling && !model.compaction.cancelling && model.hasActiveOperation()
 }
 
 func (model Model) handleStatusKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {

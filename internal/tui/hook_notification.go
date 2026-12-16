@@ -36,7 +36,7 @@ func (m Model) noticeKey() noticeKey {
 			return noticeKey{m.question.turnID, "question_prompt", string(m.question.request.RequestID)}
 		}
 	case focusComposer:
-		if m.idleTurn.Valid() && m.state == stateIdle && len(m.inputs) == 0 && m.composer.text == "" && m.pending == nil && m.activeCompactionID == "" && !m.quitRequested && m.handoffIntent == nil {
+		if m.idleTurn.Valid() && m.help.surface == helpClosed && m.state == stateIdle && len(m.inputs) == 0 && m.composer.text == "" && m.pending == nil && m.activeCompactionID == "" && !m.quitRequested && m.handoffIntent == nil {
 			return noticeKey{m.idleTurn, "idle_prompt", string(m.idleTurn)}
 		}
 	}

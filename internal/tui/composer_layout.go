@@ -122,6 +122,17 @@ func safeComposerText(text string) string {
 	return result.String()
 }
 
+func (c composer) inputRows() int {
+	if c.width == 1 {
+		return 1
+	}
+	return min(len(c.layout.rows)-c.top, c.visibleRows())
+}
+
+func (c composer) showsHint() bool {
+	return c.height >= 5 && c.width >= 24
+}
+
 func (c composer) inputView(editable bool) string {
 	if c.width == 1 {
 		if editable {
@@ -132,7 +143,7 @@ func (c composer) inputView(editable bool) string {
 	var result strings.Builder
 	rowIndex := c.rowIndex()
 	point := c.layout.points[c.pointIndex()]
-	end := min(len(c.layout.rows), c.top+c.visibleRows())
+	end := c.top + c.inputRows()
 	prefix := ""
 	if c.width >= 4 {
 		prefix = "> "
@@ -153,12 +164,14 @@ func (c composer) inputView(editable bool) string {
 	return result.String()
 }
 
+const composerHint = "Enter: send | Alt+Enter/Ctrl+J: newline"
+
 func (c composer) view(editable bool) string {
 	var result strings.Builder
 	result.WriteString(c.inputView(editable))
-	end := min(len(c.layout.rows), c.top+c.visibleRows())
-	if c.height >= 5 && c.width >= 24 {
-		hint := "Enter: send | Alt+Enter/Ctrl+J: newline"
+	if c.showsHint() {
+		end := c.top + c.inputRows()
+		hint := composerHint
 		if c.top > 0 || end < len(c.layout.rows) {
 			hint = fmt.Sprintf("Lines %d-%d/%d | %s", c.top+1, end, len(c.layout.rows), hint)
 		}

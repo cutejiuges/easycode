@@ -239,7 +239,7 @@ func TestTasksIgnoreStaleSnapshotsAndIsolateScope(t *testing.T) {
 	m, _ = taskTestQuery(t, m, false)
 	generation := m.tasks.generation
 	m.failTaskQuery(generation, "task_query_unavailable: task progress query failed")
-	if m.tasks.hydration != taskHydrationFailed || taskResultSequence(*m.tasks.snapshot) != 24 || !strings.Contains(m.renderTaskInline(), "unavailable") {
+	if m.tasks.hydration != taskHydrationFailed || taskResultSequence(*m.tasks.snapshot) != 24 || !strings.Contains(m.View(), "model report · unavailable") {
 		t.Fatal("refresh failure discarded the validated list")
 	}
 	m = m.WithTaskProgressScope(taskTestSession, domain.ThreadID(foreign.ThreadID))

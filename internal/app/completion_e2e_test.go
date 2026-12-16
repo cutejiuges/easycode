@@ -241,6 +241,22 @@ func testCompletionRequestCases(t *testing.T, pluginPackage bool, selection stri
 				path, _ := res.service.repository.JournalPath(thread)
 				before := readAppTestFile(t, path)
 				beforeRequests := len(recorder.snapshot())
+				if branch == 1 && !pluginPackage {
+					completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+					if !strings.Contains(models[branch].View(), "Esc close | /help") {
+						t.Fatal("shortcut guide did not open")
+					}
+					completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/hel")})
+					completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyEnter})
+					completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyShiftTab})
+					if view := models[branch].View(); !strings.Contains(view, "[Skills]") || !strings.Contains(view, "/review") {
+						t.Fatal("help did not show the resumed session's manual Skill")
+					}
+					completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyEsc})
+					if !strings.Contains(models[branch].View(), "\n> |\n") {
+						t.Fatal("closing help did not leave the composer empty")
+					}
+				}
 				if branch == 0 {
 					completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(inputText), Paste: true})
 				} else if pluginPackage && selection != "completion" {

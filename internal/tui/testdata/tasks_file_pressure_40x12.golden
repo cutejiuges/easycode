@@ -2,7 +2,7 @@ EasyCode test
 
 
 [queued] queued input
-Esc edit · ^R take · ^D drop
+Close list to edit queue
   @src/a.go [file]
 > @src/b.go [file]
 2/5 · Tab/Enter: fill · Esc: close

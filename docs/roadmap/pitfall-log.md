@@ -21,6 +21,12 @@
 - `errors.Join(err, nil)` 会更换原始错误值。为关停追加 Hook 清理时，只有确实存在清理错误才合并，避免正常交接的 `context.Canceled` 被宿主误报为运行失败。
 - 校验用例见 `internal/extension/hook/config_test.go`、`internal/app/picker_owner_test.go`、`internal/app/chat_resume_e2e_test.go` 和 `internal/tui/hooks_test.go`。
 
+### [P5][2026-12-13] 只读帮助按键也可能触发转录补读
+
+- 窗口放大后，主线可能露出尚未读取的历史正文。即使按键处理函数返回空命令，`Model.Update` 的公共后处理仍可能调度正文查询，或提前结束等待中的转录交接。
+- 帮助独占的按键跳过主线投影与补读，仍须撤销空闲提醒。速查保留输入焦点，回合在速查中结束也不能启动空闲计时。速查后的首个输入、活动中断和在途查询结果照常处理。[按键分派](../../internal/tui/model.go) · [转录回归](../../internal/tui/transcript_markdown_test.go) · [提醒回归](../../internal/tui/hook_notification_test.go)
+- 回看时放大窗口，屏幕会在原锚点前补齐可见行。若补读仍从原滚动位置开始，新露出的摘要会一直缺少正文。显示、翻页、转录交接和补读共用[可见范围计算](../../internal/tui/transcript_viewport.go)，保留源锚点，待下一条正常事件处理新增可见行。
+
 ### [P2/P5][2026-11-24] 分支发布与终端接管分别确认
 
 - 暂存成功和目录 Sync 只能证明持有对象的写入。分支发布还需要检查从已验证根到 UUID 日期目录和正式文件名的定位，并在持有同一目标 lease 时完成确认。

@@ -4,7 +4,7 @@
 
 ## 当前契约与生命周期基线
 
-当前十项工具包括 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question。结构化问题和回答的不可变值位于 `protocol/question_values.go`，tool 使用类型别名组合 Invocation/Result，避免 protocol 反向依赖 tool。Provider 只处理各自原生 wire；Runtime 拥有等待与回答接收；TUI 仅编辑草稿和提交 typed 控制命令。恢复时 app 按原生提交 seq 把已验证的 ready/result 绑定为纯内存 RestoreRecord 事实，两家在安装历史前核对完整题目及冻结输出一致，防止两套事实各自合法却彼此不同。
+当前十项工具包括 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question 和 TaskProgress。结构化问题和回答的不可变值位于 `protocol/question_values.go`，tool 使用类型别名组合 Invocation/Result，避免 protocol 反向依赖 tool。Provider 只处理各自原生 wire；Runtime 拥有等待与回答接收；TUI 仅编辑草稿和提交 typed 控制命令。恢复时 app 按原生提交 seq 把已验证的 ready/result 绑定为纯内存 RestoreRecord 事实，两家在安装历史前核对完整题目及冻结输出一致，防止两套事实各自合法却彼此不同。
 
 `Exclusive()` 是有序调度屏障，`RequiresApproval()` 只对 Patch/Write/Exec 为真。Question 在 started Sync 后发布 `user_question_requested`；回答通过 `resolve_user_question` 接收前验证完整 Session/Provider 编码和预算，result Sync 后才发布 `user_question_resolved`。不可变 `ToolOutputPreflight` 只持有单项原生调用快照，不在控制 owner 上访问活动 Conversation。取消接收后的回答义务由既有 turn worker 完成，关闭仍等待同一个 owner。
 
@@ -19,7 +19,7 @@ TUI 调用 `ChatSession.StartInteractive` 注册交互宿主，再与一次性 h
 Runtime 的有序调度、实例审批状态和独占执行骨架分别位于 `tool_scheduler.go`、`approval.go`、`exclusive.go`。骨架持有强类型策略，统一 started 接收、结果关联验证与 durable 收口；各工具保留候选、安全和展示规则。架构守卫覆盖 tool 核心 API、codec 越界及构造器可解析调用链；动态接口与第三方实现另由边界生命周期测试验证。
 
 > 状态：持续演进
-> 更新时间：2026-12-13
+> 更新时间：2026-12-16
 > 适用范围：EasyCode CLI、Agent Runtime、Provider、工具、扩展系统、会话存储和 TUI
 
 ## 1. 背景与目标
@@ -51,7 +51,7 @@ EasyCode 是一个本地优先的 coding agent。产品体验主要参考 Claude
 
 参考目录：`../codex`
 
-- 当前本地参考快照提交为 `6f8bf683cee83ed4d580a2e106b587d8451db936`（命令/Skill 补全调研核对）。
+- 交互帮助调研核对的本地快照为 `48056df0e4609ead93c7224c0a0d15f8aa107ecb`，此前命令/Skill 补全调研使用 `6f8bf683cee83ed4d580a2e106b587d8451db936`。
 - 主要用于参考 Rust workspace、Responses API、事件协议、工具执行、权限与 sandbox、session rollout、subagent control、Ratatui 和可观测性设计。
 - Codex 当前只支持 Responses wire，不能直接作为 Anthropic provider 抽象。
 
@@ -298,7 +298,7 @@ profile 的 request_policy 只记录实际非默认普通 wire 设置；默认 c
 
 `protocol.EffortSnapshotPayload` 描述所选与捕获，active 仅允许 turn_starting/request_id、durable turn/turn_id 或 manual_compaction/compaction_id，各自具有 phase、cancel_requested 和捕获序号；turn_starting 不能表示自动摘要，同一选择序号的捕获值必须与所选值相同。terminal 到达后直到 join 仍保留 finishing。内部 ContextSnapshotPayload 组合 ContextMetricsPayload 与必需 effort，headless 只向既有 context.snapshot 投影数值；新 effort.snapshot 使用显式安全 DTO。TUI 只缓存所选值、来源和选择序号三项权威水位，用 request/generation/操作世代隔离草稿及反馈，不缓存活动身份和窗口数值；短通知不拥有 overlay 焦点。重启新 owner 和新 UI 从序号 0 重新建立观察，native/checkpoint/current journal 结构均不变。
 
-普通 turn 和独立摘要共用 worker 的失败/取消收口；已接纳的摘要即使在 started 的首次 Sync 前取消，也必须先清除旧 continuation，再完成 worker join。操作 profile 在资源清理后恢复启动基础值，最新选择始终由控制 owner 独立持有。裸 slash 的内置保留名由 `domain.IsReservedSkillSlashName` 同时供 Skill 解析和 TUI 使用；`$effort`、`/skills` 选中同名项仍通过真实 Skill 路径。聊天布局由 `internal/tui/chat_space.go` 统一预算状态、队列、通知与 composer 行数；队列只裁剪展示并保持 FIFO 头可见，输入区优先，最终宽度和高度受物理窗口约束。
+普通 turn 和独立摘要共用 worker 的失败/取消收口；已接纳的摘要即使在 started 的首次 Sync 前取消，也必须先清除旧 continuation，再完成 worker join。操作 profile 在资源清理后恢复启动基础值，最新选择始终由控制 owner 独立持有。跨宿主的裸 slash 保留名由 `domain.IsReservedSkillSlashName` 同时供 Skill 解析和 TUI 使用。`$effort`、`/skills` 选中同名项仍通过真实 Skill 路径。聊天布局由 `internal/tui/chat_space.go` 统一预算状态、队列、通知与 composer 行数；队列只裁剪展示并保持 FIFO 头可见，输入区优先，最终宽度和高度受物理窗口约束。
 
 Anthropic 从最终 message_delta 的 output_tokens_details.thinking_tokens 归并计量：明确零/正值为 known，缺失为 unknown，不从 display/正文/预算推断；已观测值不被缺失擦除。总 output 已包含 thinking，双方 known 时验证 thinking<=output，只有 thinking 时保留独立 known 与 output unknown。raw usage 当前结构必须含 thinking_tokens 的 known/value 状态，sample、checkpoint generation 和失败 provenance 使用同一严格 codec；恢复在 repair 前交叉核对 normalized sample usage，不提供旧四字段 reader、版本标记或迁移。outer Session/checkpoint、Catalog 元数据、OpenAI native 和 headless 外部字段保持。
 
@@ -947,7 +947,7 @@ marketplace、安装更新、插件脚本执行、MCP、Agent、commands 贡献�
 
 ### 13.2 当前视图与剩余目标
 
-当前提供用户/assistant 流式 Markdown、代码/表格/原文阅读、紧凑工具主线、前台 Shell 进度、完整 Patch/Write/Exec 批准、结构化问卷、Hook 浏览/信任、上下文与缓存面板、会话状态与用量面板、压缩边界、Ctrl+O 分页详情、会话命名、启动和聊天内恢复选择器，以及历史回合分支。视图保持无 I/O，按需查询由宿主处理并用身份/generation 拒绝迟到响应。
+当前提供只读帮助与快捷键速查、用户/assistant 流式 Markdown、代码/表格/原文阅读、紧凑工具主线、前台 Shell 进度、完整 Patch/Write/Exec 批准、结构化问卷、Hook 浏览/信任、上下文与缓存面板、会话状态与用量面板、压缩边界、Ctrl+O 分页详情、会话命名、启动和聊天内恢复选择器，以及历史回合分支。视图保持无 I/O，按需查询由宿主处理并用身份/generation 拒绝迟到响应。
 
 启动 thinking/display/summary 与普通输出配置已经实现，effort 由 thread owner 为每次操作捕获，`/context` 展示来源与当前捕获；其余运行中推理切换、后台任务、渐进 patch delta、MCP elicitation、Subagent/task 与跨祖先段或回合内切点尚未实现。测试中使用真实 PTY 验收界面，不表示模型命令工具支持 PTY。
 
@@ -959,7 +959,7 @@ marketplace、安装更新、插件脚本执行、MCP、Agent、commands 贡献�
 
 当前多行输入由 `internal/tui/composer.go`、`composer_input.go`、`composer_layout.go` 和 `composer_history.go` 组合实现。composer 拥有 UTF-8 正文与字素边界光标；同一不可变布局供视觉行移动、视口和无色光标渲染复用，普通移动与重复 View 不重建布局。历史以写时复制保留至多 100 条/8 MiB，直接消费 SemanticHistoryView，不执行 Session I/O。编辑和输入校验共享 `replace`，没有通用 editor registry 或新的宿主接口。
 
-Model 的渲染、按键与补全共用焦点判定。问卷、Hook 信任及审批优先于只读面板，保留被覆盖面板的位置与草稿。composer 先处理显式换行和反斜杠续行，再处理补全或 slash 提交。内部 Runtime 控制消息只执行一次补全、Markdown 与查询后处理。普通活动 turn 期间可编辑并 Enter 自动追加。ChatSession 的交互模式只有一个长期 Outputs 消费者，Append 接收强类型 InputDraft，返回不是正式 transcript 事实。pending 快照冻结到 admission response：拒绝保留正文/光标/历史，接受后记入 recall 并清空草稿；只有 UserInputCommitted 才将对应 InputID 的正文移入 transcript。Up（空草稿首行）/普通 Esc 原子取回 queued 项，Ctrl+C 或无 queued 的 Esc 按界面已显示的 turn 身份定向停止。只读面板打开时 Ctrl+C 仍提交一次停止。Ctrl+R 逐条取回 returned，Ctrl+D 逐条丢弃，不自动执行。状态副本与 returned 共用 64 条/16 MiB 本地保留额度，uncertain 不允许取回重试。布局与用户 transcript 的控制字符只在显示副本转义，实际输入除 TUI 的 CRLF/CR → LF 外保真；headless 保留原换行。
+Model 的渲染、按键与补全共用焦点判定。问卷、Hook 信任及审批优先于只读面板，保留被覆盖面板的位置与草稿。composer 先处理显式换行和反斜杠续行，再处理补全或 slash 提交。内部 Runtime 控制消息只执行一次补全、Markdown 与查询后处理。普通活动 turn 期间可编辑并 Enter 自动追加。ChatSession 的交互模式只有一个长期 Outputs 消费者，Append 接收强类型 InputDraft，返回不是正式 transcript 事实。pending 快照冻结到 admission response：拒绝保留正文/光标/历史，接受后记入 recall 并清空草稿；只有 UserInputCommitted 才将对应 InputID 的正文移入 transcript。Up（空草稿首行）/普通 Esc 原子取回 queued 项，Ctrl+C 或无 queued 的 Esc 按界面已显示的 turn 身份定向停止。活动回合中，即使只读面板打开，Ctrl+C 仍提交一次停止。Ctrl+R 逐条取回 returned，Ctrl+D 逐条丢弃，不自动执行。状态副本与 returned 共用 64 条/16 MiB 本地保留额度，uncertain 不允许取回重试。布局与用户 transcript 的控制字符只在显示副本转义，实际输入除 TUI 的 CRLF/CR → LF 外保真；headless 保留原换行。
 
 #### 会话状态与用量面板
 
@@ -980,7 +980,7 @@ Provider 当前 native kind 封闭为 `user_inputs`/`sample`/`tool_outputs`/`hoo
 input-only 崩溃尾部先在本地 durable 收口；工具安全点的 steering 尾部复用现有工具补偿路径，不重跑工具或自动联网。内存队列与 returned tray 不持久化，重启不猜测未保存输入。外部 headless JSONL 仍为 v1，自动 admission 增加 entry_id，input.status 不含正文；一次性 text/JSON 过滤新增内部输入事件。
 
 
-已实现多行、字素编辑、显式 decoded paste 与有界历史。原始终端缓冲和 RuneError 的限制见[踩坑记录](../roadmap/pitfall-log.md)。当前本地命令为 `/status`、`/usage`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level|auto|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan [off]`、`/plan review`，显式 Skill 使用 `/<name>` / `$name`。已支持命令和显式 Skill 的首词补全。尚无 `/help`、`/clear`、`/model`、`/provider`、`/permissions`、`/mcp`、`/agents`、`/cost`、`/doctor`。`easycode resume` 是独立 CLI 入口。
+已实现多行、字素编辑、显式粘贴与有界历史。粘贴识别以 Bubble Tea 解码后的事件为准。原始终端缓冲和 RuneError 的限制见[踩坑记录](../roadmap/pitfall-log.md)。当前本地命令为 `/help`、`/status`、`/usage`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level|auto|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan [off|review]`，显式 Skill 使用 `/<name>` / `$name`。已支持命令和显式 Skill 的首词补全。尚无 `/clear`、`/model`、`/provider`、`/permissions`、`/mcp`、`/agents`、`/cost`、`/doctor`。`easycode resume` 是独立 CLI 入口。
 
 `/rewind` 只向终端投影有界摘要和回合编号。确认先创建分支，源 owner 完成关闭并激活目标后，才将原始用户正文作为临时草稿放入编辑框。未编辑时普通提交键只打开默认返回的发送确认。实际编辑或主动选择原样发送后，强类型输入草稿依据原首词是否保留，选择普通分派、正文或显式 Skill 解释。新输入按当前工作区和权限准备附件，冷恢复使用普通空编辑框。 [终端选择器](../../internal/tui/rewind_picker.go) · [草稿回填](../../internal/tui/rewind_draft.go) · [输入契约](../../internal/domain/file_mentions.go)
 
@@ -1168,13 +1168,23 @@ Goldmark 的块起点与围栏闭合事件决定稳定前缀。未闭合围栏�
 
 `internal/tui/completion.go`、`completion_state.go` 和 `completion_view.go` 分别负责不可变候选/范围/匹配、实例焦点状态及安全有界布局。`WithSkills` 使用冻结展示条目，过滤不可显式调用及非获胜来源，保留 manual-only Skill；模型 SkillCatalog 不承担手动补全目录职责。
 
-Model 在 Update 中先准备补全占用，再准备 Markdown 与 hydration；主线高度扣除实际候选行数。composer 的内存编辑 revision 和字节光标标识解析缓存，不持有旧完整草稿。恢复草稿统一经 `restoreComposer` 按当前终端尺寸准备布局并失效解析缓存，不能把不同快照的相同编辑序号当作相同正文。Esc、paste 与 modal 返回有短 token 抑制，流式增量和 resize 不清除抑制。命令/Skill 状态与发布后不可变切片随 Model 值复制；文件来源的单 worker 与 typed 查询端口由下节单独说明，没有全局 registry。
+Model 在 Update 中先准备补全占用，再准备 Markdown 与 hydration；主线高度扣除实际候选行数。composer 的内存编辑 revision 和字节光标标识解析缓存，不持有旧完整草稿。恢复草稿统一经 `restoreComposer` 按当前终端尺寸准备布局并失效解析缓存，不能把不同快照的相同编辑序号当作相同正文。Esc、paste 与 modal 返回有短 token 抑制，流式增量和 resize 不清除抑制。命令/Skill 状态与发布后不可变切片随 Model 值复制；文件来源的单 worker 与 typed 查询端口由“工作区文件引用与来源 owner”一节单独说明，没有全局 registry。
 
-名称替换使用既有 `composer.replace`；内置 Enter 交回共享 `submitComposer`，Skill Enter 与 Tab 只编辑。进入 Skills/Hooks 浏览时保留打开前草稿，返回不被尾部补全空格改写。只有正式提交才进入原有 Prepare/admission/Sync 链；UI 的候选、选择和布局不进入 Provider 请求、Session 或稳定缓存前缀。验证依据见 [补全设计](../../openspec/changes/archive/2026-11-06-add-command-and-skill-completion/design.md) 与同 change 的验收记录。
+名称替换使用既有 `composer.replace`。Enter 接受内置候选时执行对应命令，接受 Skill 时只填入，Tab 不提交。进入 Skills/Hooks 浏览时保留打开前草稿，返回不被尾部补全空格改写。只有正式提交才进入原有 Prepare/admission/Sync 链。UI 的候选、选择和布局不进入 Provider 请求、Session 或稳定缓存前缀。验证依据见 [补全设计](../../openspec/changes/archive/2026-11-06-add-command-and-skill-completion/design.md) 与同 change 的验收记录。
+
+### 交互帮助与快捷键速查
+
+TUI 的 `isHostSlashName` 统一保留 `help`、`status` 和 `usage`，不改变非交互输入的 Skill 解析。Commands 和 Skills 按当前宿主挂载后的补全目录展示，不重扫来源或读技能正文。帮助和 `/skills` 共用调用拼写，同名技能分别显示 `$help`、`$status`、`$usage`，插件限定名仍可用 `/qa:help`。目录不可用时两页明示状态，手输 `/help` 仍可查看 General。[目录与展示](../../internal/tui/help_view.go)
+
+聊天编辑器统一处理 Enter。显式换行和回填草稿的首词保护优先。普通 Enter 按当前可见高亮分派。无论完整输入 `/help` 还是从前缀选中帮助，成功打开后都清空命令并结束输入历史浏览，不记入输入历史。参数错误或等待方案实施启动时，保留接受候选前的原稿、光标与历史位置。[按键分派](../../internal/tui/model.go) · [帮助控制](../../internal/tui/help.go)
+
+关闭、完整帮助和速查是三种互斥状态。问卷、Hook 信任和工具审批可临时覆盖完整帮助，返回时保留各页的浏览项。方案就绪不抢占焦点。速查复用 General 的快捷键说明，焦点留在聊天编辑器。输入框可编辑且为空时，单按半角 `?` 切换速查，Alt 组合键和粘贴不触发。等待方案实施启动或取消清理时禁用速查。Esc 只收起当前帮助界面。Ctrl+C 按活动回合或手动压缩的身份定向停止，空闲时在完整帮助中只关闭该页，在速查中退出程序。
+
+每帧聊天视图共用一份[布局预算](../../internal/tui/chat_space.go)。输入区、固定状态与可见队列优先，速查至少需要 24 列及两个剩余行，最多占六行。失去焦点或空间不足时收起。队列只提示当前可操作的输入，补全或速查占用 Esc 时不提示用它取回队列。[转录视口](../../internal/tui/transcript_viewport.go)统一确定显示、翻页、交接与正文补读的可见范围。帮助独占的按键不触发补读，在途结果与后续输入仍按原流程处理。
 
 ### 工作区文件引用与来源 owner
 
-`domain/file_reference.go`、`file_mentions.go`、`file_attachment.go`、`file_search.go`、`file_summary.go` 分别持有引用/选择、共享 lexer/草稿、冻结正文、元数据查询和展示摘要的封闭值。构造/decoder/validator 纯内存；原文、Skill、文件独立，正文仅由显式交互草稿解析，八个内置命令共用 domain 保留名判断。TUI 的 `file_completion.go` 复用 composer.replace、安全展示与视区预算，在 Update 交换元数据请求；最多一个结果等待路径，workspace/session/composer/目标/request/index revision 全部相容才可接受，按完整路径保持选择。新请求先撤销旧行资格，接受只编辑且把光标移出完整引用。
+`domain/file_reference.go`、`file_mentions.go`、`file_attachment.go`、`file_search.go`、`file_summary.go` 分别持有引用/选择、共享 lexer/草稿、冻结正文、元数据查询和展示摘要的封闭值。构造/decoder/validator 纯内存。原文、Skill、文件独立，正文仅由显式交互草稿解析。文件候选识别同时考虑 domain 保留名与交互宿主命令，`/help @src`、`/status @src` 和 `/usage @src` 不启动发现。对应的美元前缀调用沿用显式 Skill 的引用规则。TUI 的 `file_completion.go` 复用 composer.replace、安全展示与视区预算，在 Update 交换元数据请求；最多一个结果等待路径，workspace/session/composer/目标/request/index revision 全部相容才可接受，按完整路径保持选择。新请求先撤销旧行资格，接受只编辑且把光标移出完整引用。
 
 `app.workspaceInputSource` 用纯内存构造和显式 Start/BeginClose/Close 拥有一个搜索 worker、最新查询槽和一个内容准备 gate。同锚点保留至多 50000 项/16 MiB 渐进索引、一个 2 秒发现 deadline 和每查询 16000000 状态；50 项/128 KiB 返回值与五条可见候选分别有界。候选关闭即取消会话，再开重扫；不持有 watcher。`tool/builtin.file_discovery` 使用逐层 FD、256 名称批次、完整目录排序发布和有界 Gitignore 样式规则；200000 原始条目、64 层、单目录 4096 项/1 MiB、8 MiB 在途名称栈、规则 64/512 KiB 与 32000000 状态分别计费。省略子树/预算用 typed report 显示不完整，不把部分覆盖报告为完整。
 

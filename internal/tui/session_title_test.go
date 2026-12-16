@@ -122,15 +122,7 @@ func TestSessionTitleEditorUsesCompletionAndPreservesFocus(t *testing.T) {
 	if cmd == nil || cmd() != nil || len(s.approvals) != 1 || len(s.commands) != 0 || model.title.editor.text != edited {
 		t.Fatal("late approval did not preempt the title editor")
 	}
-	resolved, err := protocol.NewToolApprovalResolved(protocol.ToolApprovalResolvedPayload{
-		RequestID: eventApprovalRequestID, InvocationID: eventApprovalInvocationID,
-		Fingerprint: strings.Repeat("a", 64), Decision: protocol.ApprovalDeny,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	resolved.TurnID = approval.TurnID
-	model = updateModel(t, model, RuntimeEventMsg{Event: resolved})
+	model = updateModel(t, model, approvalDeniedMsg(t, approval.TurnID))
 	model = updateModel(t, model, tea.WindowSizeMsg{Width: 27, Height: 7})
 	model, cmd = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyCtrlC})
 	if cmd != nil || model.title.editor != nil || model.composer.text != "/ren" || model.composer.cursor != 3 || model.completion.rows != 0 {
