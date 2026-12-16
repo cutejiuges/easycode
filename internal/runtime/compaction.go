@@ -312,6 +312,9 @@ func (runtime *Runtime) runCompactionOwned(ctx context.Context, id domain.Compac
 		runtime.poisoned.Store(true)
 		return fail(protocol.CompactionFailureSession, false, nil)
 	}
+	next := *runtime.threadUsage
+	next.Compactions.Add(usage)
+	runtime.threadUsage = &next
 	summary, ok := view.Summary()
 	if len(records) != 1 || records[0].Sequence == 0 || !ok ||
 		runtime.compactionHistory != nil && runtime.compactionHistory.CompactionCommitted(records[0].Sequence, id, summary) != nil {
@@ -362,6 +365,7 @@ func (runtime *Runtime) failCompaction(id domain.CompactionID, code protocol.Com
 func (runtime *Runtime) failScopedCompaction(scope domain.CompactionScope, id domain.CompactionID, code protocol.CompactionFailureCode, started bool, prepared *provider.PreparedCompaction, emit Emitter) error {
 	payload := session.CompactionFailedPayload{Scope: scope, ID: id, Code: code, UsageState: "unavailable"}
 	eventPayload := protocol.CompactionFailedPayload{Scope: scope, Code: code, UsageState: "unavailable"}
+	var observed domain.SampleUsage
 	if prepared != nil {
 		usage, usageErr := prepared.Usage()
 		provenance, provenanceErr := prepared.UsageProvenance()
@@ -369,6 +373,7 @@ func (runtime *Runtime) failScopedCompaction(scope domain.CompactionScope, id do
 			value, err := session.NewSampleUsagePayload(usage)
 			if err == nil {
 				payload.UsageState = "observed"
+				observed = usage
 				payload.Usage = &value
 				payload.Provenance = &session.NativeCommitPayload{Provider: provenance.Family(), Wire: provenance.Wire(), Payload: provenance.Payload()}
 				// 公共事件只接收归一化计量，绝不复制 Provider raw usage。
@@ -391,6 +396,13 @@ func (runtime *Runtime) failScopedCompaction(scope domain.CompactionScope, id do
 		}
 		if err == nil {
 			eventPayload.Durable = true
+			next := *runtime.threadUsage
+			if payload.Usage != nil {
+				next.FailedCompactions.Add(observed)
+			} else {
+				next.UnavailableCompactions++
+			}
+			runtime.threadUsage = &next
 		} else {
 			runtime.poisoned.Store(true)
 			code = protocol.CompactionFailureSession

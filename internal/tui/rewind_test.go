@@ -178,6 +178,18 @@ func TestRewindEditedDraftRetainsOrReleasesFirstWordIntent(t *testing.T) {
 	if s.last.SkillIntent() != domain.InputSkillDefault || s.last.Text() != "/rewinded args" {
 		t.Fatal("changing the first word did not restore normal dispatch")
 	}
+	for _, draft := range []RewindDraft{{Text: "/status"}, {Text: "/usage", HasSkill: true}} {
+		m = NewModel(context.Background(), "test", s).WithTaskProgressScope(taskTestSession, taskTestThread)
+		if err := m.installRewindDraft(draft); err != nil {
+			t.Fatal(err)
+		}
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")})
+		m, submit = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+		_ = testAdmissionMessage(m, submit)
+		if m.focus() == focusStatus || s.last.Text() != draft.Text+" " || s.last.SkillIntent() != m.composer.rewind.intent {
+			t.Fatal("recalled text was intercepted by a local query", draft.Text)
+		}
+	}
 }
 
 func TestRewindReturnedInputRetainsFirstWordIntent(t *testing.T) {

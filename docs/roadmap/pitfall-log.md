@@ -2,6 +2,18 @@
 
 > 本文按事件发生时记录事实，不作为当前功能清单。版本数字、工具数量、平台验收和当时未实现项需结合后续条目与[当前能力清单](capability-status.md)阅读；当前内部格式没有 canary/schema_version 等版本门禁。
 
+### [P2/P5/P6][2026-12-16] 异步续轮与会话关闭
+
+- 异步续轮会联合安装采样和上下文。仅在普通提交路径累计用量会让在线值少于恢复值。两条路径在安装后共用计量逻辑，保留各自的写入取消规则。见[写入前后取消与 Stop 叠加回归](../../internal/runtime/prompt_submit_hooks_test.go)。
+- 宿主的父生命周期可能先于控制循环结束。交接和 Hook 管理在发放许可及提交变更前都要检查宿主状态，关闭后仍允许释放已持有的许可。见[交接许可回归](../../internal/runtime/resume_permit_test.go)。
+
+### [P2/P4/P5][2026-12-13] 已提交窗口与当前线程用量分别计算
+
+- 分支继承的上下文可以非空，本线程仍可能没有采样。恢复时必须核对全量原生证据，最后一条 `thread_forked` 的 `source_seq` 只用于筛选计入本线程的采样和压缩终态。只看直接父线程 ID 会把更早的祖先算进来。
+- 一轮可能有多次已保存的 `sample_usage`，后续失败也要保留。压缩安装成功时一并发布窗口和统计，即使摘要报告零 token，新窗口也可能非空。失败压缩要等 `compaction_failed` 确认写入后才能累计。已同步的成功记录若安装失败，恢复时按成功记录结算一次。
+- 缓存写入量缺失时按未知处理，填零会产生虚假的读取比例。各组用累计输入计算比例，不能平均逐次百分比。参见[聚合回归](../../internal/domain/usage_test.go)、[快照回归](../../internal/runtime/status_test.go)与[分支续写回归](../../internal/app/session_branch_e2e_test.go)。
+- 光标移回已有命令再改选候选时，提前分派原首词可能误执行 `/branch`。Enter 要与可见高亮一致。另需注意 Bubble Tea 按换行分隔并保留最后一屏，面板底部的模式提示多一个换行就会挤掉顶部页签。见[补全回归](../../internal/tui/completion_state_test.go)和[面板回归](../../internal/tui/session_status_test.go)。
+
 ### [P5/P6][2026-12-13] 命令身份、重载与交接
 
 - 相对根 FD 打开清单和声明时，绝对路径的 `RejectWritableFrom` 不适用。改用 `RejectWritableRelative`，校验实际打开的目录和文件。单链接也可能由不同来源路径指向同一 FD 身份，文件代批资格还要排除项目和插件别名。

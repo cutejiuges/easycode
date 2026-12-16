@@ -107,6 +107,9 @@ func TestPlanApprovalStartsOneLiteralInput(t *testing.T) {
 	}
 	permit, err := host.ReserveHandoff(ctx, HandoffResume)
 	requireNoError(t, err)
+	if got := readThreadStatus(t, ctx, host, "review-status"); !permit.Valid() || got.WorkMode != domain.WorkModePlan || got.Usage.Samples.Count != 1 {
+		t.Fatal("query during handoff changed the permit or lost the plan")
+	}
 	if _, err := host.ApprovePlan(ctx, "during-resume", offer.Ref); fault.Project(err).Code != fault.CodeSessionBusy {
 		t.Fatalf("approval crossed resume reservation: %v", err)
 	}

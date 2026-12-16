@@ -118,24 +118,28 @@ func (payload ContextMetricsPayload) Validate() error {
 			return err
 		}
 	}
-	if !payload.WindowConfigured {
-		if payload.AutoCompactionState != "disabled" {
-			return fmt.Errorf("auto compaction requires a configured window")
-		}
-		if payload.Window != 0 || payload.ReservedOutput != 0 || payload.SafetyMargin != 0 || payload.BudgetState != "not_enforced" {
+	if !payload.WindowConfigured && payload.AutoCompactionState != "disabled" {
+		return fmt.Errorf("auto compaction requires a configured window")
+	}
+	return validateContextBudget(payload.WindowConfigured, payload.Window, payload.ReservedOutput, payload.SafetyMargin, payload.BudgetState)
+}
+
+func validateContextBudget(configured bool, window, reserved, margin uint64, state string) error {
+	if !configured {
+		if window != 0 || reserved != 0 || margin != 0 || state != "not_enforced" {
 			return fmt.Errorf("unconfigured context budget contains values")
 		}
-	} else {
-		if payload.SafetyMargin >= payload.Window || payload.ReservedOutput >= payload.Window-payload.SafetyMargin {
-			return fmt.Errorf("context budget reserves are invalid")
-		}
-		switch payload.BudgetState {
-		case "within_limit", "over_limit", "indeterminate":
-		default:
-			return fmt.Errorf("context budget state is invalid")
-		}
+		return nil
 	}
-	return nil
+	if margin >= window || reserved >= window-margin {
+		return fmt.Errorf("context budget reserves are invalid")
+	}
+	switch state {
+	case "within_limit", "over_limit", "indeterminate":
+		return nil
+	default:
+		return fmt.Errorf("context budget state is invalid")
+	}
 }
 
 // ContextSnapshotPayload 组合相同 owner 视图下的窗口数值与进程设置。

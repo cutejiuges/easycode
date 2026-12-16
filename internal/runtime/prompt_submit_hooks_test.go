@@ -391,11 +391,16 @@ func TestAsyncContinuationCancellationAtWriterAdmission(t *testing.T) {
 				}
 				history := r.conversation.ProjectHistory().Turns[0].Messages
 				if position == "before" {
-					if len(batches) != 3 || len(history) != 1 {
+					if len(batches) != 3 || len(history) != 1 || r.threadUsage.Samples.Count() != 0 {
 						t.Fatal("unaccepted sample or async context escaped")
 					}
-				} else if len(batches) != 4 || len(batches[2]) != 3 || len(history) != 3 || history[1].Text != "answer" || history[2].Async == nil || len(r.readyHookFeedback()) != 0 {
-					t.Fatal("accepted sample, usage and context did not finalize together")
+					return
+				}
+				if len(batches) != 4 || len(batches[2]) != 3 || r.threadUsage.Samples.Count() != 1 {
+					t.Fatal("accepted sample and usage did not commit together")
+				}
+				if len(history) != 3 || history[1].Text != "answer" || history[2].Async == nil || len(r.readyHookFeedback()) != 0 {
+					t.Fatal("accepted sample and context did not finalize together")
 				}
 			})
 		}
@@ -419,6 +424,14 @@ func TestAsyncContinuationKeepsStopBudgetAndLeavesLateContextQueued(t *testing.T
 	}
 	if pending := r.readyHookFeedback(); len(pending) != 1 || pending[0].Text != "late" {
 		t.Fatal("late feedback was consumed twice")
+	}
+	total, err := r.threadUsage.Samples.Total()
+	requireNoError(t, err)
+	if output, known := total.Output().Value(); !known || output != 10 || r.threadUsage.Samples.Count() != 4 {
+		t.Fatal("async continuation and Stop must each count their saved samples once")
+	}
+	if turn := r.cache.snapshot.LastTurn; turn == nil || turn.Output.Value == nil || *turn.Output.Value != 10 {
+		t.Fatal("completed turn did not include exactly the same four samples")
 	}
 }
 

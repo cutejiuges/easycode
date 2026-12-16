@@ -9,8 +9,13 @@ import (
 	"easycode/internal/session"
 )
 
-// validateSampleUsageEvidence 在 repair 或 writer 接管前按绑定的策略核对当前计量结构。
-func validateSampleUsageEvidence(ctx context.Context, validator provider.SampleUsageValidator, plan session.ReplayPlan) error {
+// includeThreadUsage 仅控制统计归属。预览不累计，祖先和本线程的证据都要核验。
+func includeThreadUsage(total *domain.ThreadUsage, branch *session.BranchMetadata, sequence uint64) bool {
+	return total != nil && (branch == nil || sequence > branch.SourceSequence)
+}
+
+// validateSampleUsageEvidence 在 repair 或 writer 接管前核对采样证据并累计已确认的用量。
+func validateSampleUsageEvidence(ctx context.Context, validator provider.SampleUsageValidator, plan session.ReplayPlan, total *domain.ThreadUsage) error {
 	index := 0
 	for _, native := range plan.NativeCommits {
 		if err := ctx.Err(); err != nil {
@@ -32,6 +37,9 @@ func validateSampleUsageEvidence(ctx context.Context, validator provider.SampleU
 		}
 		if err := validator.ValidateSampleUsage(envelope, usage.Usage); err != nil {
 			return err
+		}
+		if includeThreadUsage(total, plan.Branch, usage.Sequence) {
+			total.Samples.Add(usage.Usage)
 		}
 		index++
 	}

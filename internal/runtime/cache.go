@@ -54,12 +54,8 @@ func (runtime *Runtime) freezeCacheSources(plan contextplan.ContextPlan) error {
 	runtime.cache.frozen = sources
 	return err
 }
-func (runtime *Runtime) sampleObservation(sample *provider.PreparedSample) (protocol.CacheObservationPayload, error) {
+func (runtime *Runtime) sampleObservation(sample *provider.PreparedSample, usage domain.SampleUsage) (protocol.CacheObservationPayload, error) {
 	receipt, err := sample.Receipt()
-	if err != nil {
-		return protocol.CacheObservationPayload{}, err
-	}
-	usage, err := sample.Usage()
 	if err != nil {
 		return protocol.CacheObservationPayload{}, err
 	}
@@ -86,6 +82,7 @@ func (runtime *Runtime) cacheObservation(receipt domain.RequestReceipt, usage do
 	}
 	return o, nil
 }
+
 func (runtime *Runtime) commitSampleObservation(observation protocol.CacheObservationPayload) {
 	// 收据必须在 finalize 前读取；此处只接收已验证的值，不接触已解析对象。
 	receipt := domain.RequestReceipt{Reason: observation.Reason, Relation: observation.Relation, NativeFingerprint: observation.NativeFingerprint}
@@ -117,6 +114,13 @@ func (state *agentLoopRunState) queryCache(request loopCommandRequest) {
 	payload.Activity = state.contextActivity()
 	event, err := protocol.NewCacheSnapshot(state.loop.runtime.sessionID, state.loop.runtime.threadID, payload)
 	state.publishContextQuery(request, event, err)
+}
+
+// publishTurnUsage 在普通终态和 Stop 放行后共用已经验证的回合合计。
+func (runtime *Runtime) publishTurnUsage(usage domain.SampleUsage) {
+	payload, _ := protocol.NewUsagePayload(usage)
+	runtime.cache.snapshot.LastTurn = &payload
+	runtime.publishCacheSnapshot()
 }
 
 func (runtime *Runtime) publishCacheSnapshot() {

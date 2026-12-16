@@ -51,6 +51,7 @@ type AgentLoop struct {
 	effortSnapshot     func(domain.SessionID, domain.ThreadID, protocol.EffortSnapshotPayload) (protocol.Event, error)
 	config             AgentLoopConfig
 	interactiveStopped <-chan struct{}
+	hostLifetimeDone   <-chan struct{}
 
 	claims      chan inputClaimRequest
 	resolutions chan inputResolution
@@ -148,11 +149,13 @@ func (loop *AgentLoop) submitRequest(ctx context.Context, request loopCommandReq
 		request.cancelled = ctx.Done()
 	case protocol.CommandManageHooks:
 		request.cancelled = ctx.Done()
-	case protocol.CommandApprovePlan:
+	case protocol.CommandQueryStatus, protocol.CommandApprovePlan:
 		if loop == nil || request.hostStopped == nil || request.hostStopped != loop.interactiveStopped {
-			return protocol.CommandResult{}, fault.New(fault.CodeInvalidInput, "plan approval requires the current interactive host")
+			return protocol.CommandResult{}, fault.New(fault.CodeInvalidInput, "command requires the current interactive host")
 		}
-		request.cancelled = ctx.Done()
+		if request.command.Kind() == protocol.CommandApprovePlan {
+			request.cancelled = ctx.Done()
+		}
 	}
 	if loop == nil || loop.state.Load() != agentLoopRunning {
 		return protocol.CommandResult{}, fault.New(fault.CodeTurnFailed, "agent loop is not running")
@@ -340,6 +343,7 @@ type agentLoopRunState struct {
 	cacheSnapshotErr   error
 	contextSnapshot    protocol.ContextMetricsPayload
 	contextSnapshotErr error
+	threadUsage        *domain.ThreadUsage
 	loop               *AgentLoop
 	ctx                context.Context
 	mode               loopMode
@@ -368,6 +372,18 @@ func newAgentLoopRunState(loop *AgentLoop, ctx context.Context) *agentLoopRunSta
 func (state *agentLoopRunState) completeRequest(requestID protocol.RequestID) {
 	delete(state.outstanding, requestID)
 	state.recent.add(requestID)
+}
+
+// finishQuery 在关联项构造成功后才接纳只读查询，保证回执先于对应快照。
+func (state *agentLoopRunState) finishQuery(request loopCommandRequest, snapshot protocol.ControlItem, snapshotErr error) {
+	result, err := protocol.NewAcceptedCommandResult(request.command, protocol.CommandDispositionQueried)
+	if snapshotErr != nil || err != nil {
+		state.reject(request, protocol.ControlErrorInvalidCommand, true)
+		return
+	}
+	state.emitResult(request, result)
+	state.loop.outputs <- snapshot
+	state.completeRequest(request.command.RequestID())
 }
 
 func (state *agentLoopRunState) emitResult(request loopCommandRequest, result protocol.CommandResult) {
@@ -455,6 +471,24 @@ func (state *agentLoopRunState) activeChannels() (<-chan runtimePublication, <-c
 	return state.active.worker.events, state.active.worker.finished
 }
 
+// hostClosed 同时观察宿主主动停止、父生命周期结束和控制循环取消。
+func (state *agentLoopRunState) hostClosed(stopped <-chan struct{}) bool {
+	return signalClosed(stopped) || signalClosed(state.loop.hostLifetimeDone) || signalClosed(state.runContextDone)
+}
+
+func (state *agentLoopRunState) acceptInteractiveControl(request loopCommandRequest) bool {
+	switch {
+	case signalClosed(request.cancelled):
+		request.result <- loopCommandResponse{err: fault.New(fault.CodeUserCancelled, "command admission was cancelled")}
+		state.completeRequest(request.command.RequestID())
+	case state.hostClosed(request.hostStopped):
+		state.reject(request, protocol.ControlErrorSessionClosing, true)
+	default:
+		return true
+	}
+	return false
+}
+
 func (state *agentLoopRunState) handleCommand(request loopCommandRequest) {
 	requestID := request.command.RequestID()
 	if _, duplicate := state.outstanding[requestID]; duplicate || state.recent.contains(requestID) {
@@ -495,6 +529,8 @@ func (state *agentLoopRunState) handleCommand(request loopCommandRequest) {
 		state.renameSession(request)
 	case protocol.CommandQueryTasks:
 		state.queryTasks(request)
+	case protocol.CommandQueryStatus:
+		state.queryStatus(request)
 	case protocol.CommandQueryEffort, protocol.CommandSetEffort:
 		state.controlEffort(request)
 	case protocol.CommandQueryCache:
@@ -609,7 +645,8 @@ func (state *agentLoopRunState) handleCommand(request loopCommandRequest) {
 		state.emitResult(request, result)
 		state.completeRequest(request.command.RequestID())
 	case protocol.CommandManageHooks:
-		if !request.controlsHooks(state.resumePermit) || resumeSignalClosed(request.cancelled) || resumeSignalClosed(request.hostStopped) || resumeSignalClosed(state.runContextDone) || !state.loop.runtime.applyHookChange(request.command.HookControl(), request.hookChange) {
+		if !request.controlsHooks(state.resumePermit) || signalClosed(request.cancelled) || state.hostClosed(request.hostStopped) ||
+			!state.loop.runtime.applyHookChange(request.command.HookControl(), request.hookChange) {
 			state.reject(request, protocol.ControlErrorSessionBusy, true)
 			return
 		}
@@ -720,8 +757,7 @@ func (state *agentLoopRunState) handleTurnEvent(publication runtimePublication, 
 		return
 	}
 	if !protocol.IsTransientPresentation(event.Kind) {
-		state.contextSnapshot, state.contextSnapshotErr = publication.snapshot, publication.snapshotErr
-		state.cacheSnapshot = publication.cacheSnapshot
+		state.installPublication(publication)
 	}
 	if event.Kind == protocol.EventTurnStarted {
 		state.lastIdle = ""

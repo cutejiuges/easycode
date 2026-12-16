@@ -46,8 +46,8 @@ func (model Model) planReviewReady() bool {
 }
 
 func (model Model) projectPlanReviewOffer(offer protocol.PlanReviewOffer) Model {
-	if model.workMode.mode != domain.WorkModePlan || offer.Ref.SessionID != model.tasks.sessionID ||
-		offer.Ref.ThreadID != model.tasks.threadID || offer.Ref.Sample.TurnID != model.planReview.terminal ||
+	if model.workMode.mode != domain.WorkModePlan || offer.Ref.SessionID != model.scope.sessionID ||
+		offer.Ref.ThreadID != model.scope.threadID || offer.Ref.Sample.TurnID != model.planReview.terminal ||
 		offer.Ref.Sample.TurnID == model.planReview.offer.Ref.Sample.TurnID || model.planReview.waiting() {
 		return model
 	}

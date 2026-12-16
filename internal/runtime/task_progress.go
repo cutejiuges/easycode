@@ -146,17 +146,6 @@ func (state *agentLoopRunState) queryTasks(request loopCommandRequest) {
 		state.reject(request, protocol.ControlErrorInvalidCommand, true)
 		return
 	}
-	result, err := protocol.NewAcceptedCommandResult(request.command, protocol.CommandDispositionQueried)
-	if err != nil {
-		state.reject(request, protocol.ControlErrorInvalidCommand, true)
-		return
-	}
 	item, err := protocol.NewCorrelatedTaskProgressItem(request.command.RequestID(), event)
-	if err != nil {
-		state.reject(request, protocol.ControlErrorInvalidCommand, true)
-		return
-	}
-	state.emitResult(request, result)
-	state.loop.outputs <- item
-	state.completeRequest(request.command.RequestID())
+	state.finishQuery(request, item, err)
 }

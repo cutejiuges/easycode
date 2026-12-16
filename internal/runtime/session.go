@@ -18,7 +18,6 @@ type ChatSession struct {
 	started      bool
 	closed       bool
 	cancel       context.CancelFunc
-	lifetimeDone <-chan struct{}
 	runCancelled <-chan struct{}
 	stop         chan struct{}
 	done         chan struct{}
@@ -135,12 +134,12 @@ func (session *ChatSession) Start(ctx context.Context) error {
 	runContext, cancel := context.WithCancel(ctx)
 	if session.interactive {
 		loop.interactiveStopped = session.stop
+		// 父生命周期可能先于子循环结束，接纳和交接都以同一份信号为准。
+		loop.hostLifetimeDone = ctx.Done()
 	}
 	session.started = true
 	session.loop = loop
 	session.cancel = cancel
-	// 父生命周期的取消可以早于子循环收到取消。
-	session.lifetimeDone = ctx.Done()
 	session.runCancelled = runContext.Done()
 	session.mu.Unlock()
 	go func() {

@@ -15,36 +15,6 @@ type cacheSession interface {
 	QueryCache(context.Context, protocol.RequestID) (protocol.CommandResult, error)
 }
 
-func (model Model) submitCacheCommand() (tea.Model, tea.Cmd) {
-	target, ok := model.session.(cacheSession)
-	if !ok {
-		model.errorSummary = "invalid_command: cache control is unavailable"
-		return model, nil
-	}
-	model.queryGeneration++
-	generation := model.queryGeneration
-	model.queryRequestID = protocol.RequestID(fmt.Sprintf("tui-cache-%d", generation))
-	model.queryKind = protocol.CommandQueryCache
-	snapshot := model.composer
-	model.pending = &snapshot
-	model.pendingContext = protocol.CommandQueryCache
-	model.state = stateSubmitting
-	model.errorSummary = ""
-	ctx, requestID := model.submitContext, model.queryRequestID
-	return model, func() tea.Msg {
-		_, err := target.QueryCache(ctx, requestID)
-		if err != nil {
-			return cacheQueryFailedMsg{generation: generation, err: err}
-		}
-		return nil
-	}
-}
-
-type cacheQueryFailedMsg struct {
-	generation uint64
-	err        error
-}
-
 func (model Model) projectCacheEvent(event protocol.Event) (tea.Model, tea.Cmd) {
 	payload, err := protocol.DecodeCacheSnapshot(event)
 	if err != nil {

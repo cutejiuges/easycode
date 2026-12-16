@@ -395,6 +395,12 @@ func TestManualCompactionProvidersResumeEquivalent(t *testing.T) {
 				}
 				cacheCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				cache := completionCacheSnapshot(t, cacheCtx, resources)
+				if scenario.resume {
+					usage := queryFixtureStatus(t, cacheCtx, resources, "status-resumed").Usage
+					if usage.Samples.Count != 2 || usage.Compactions.Count != 1 || usage.FailedCompactions.Count != 0 || usage.UnavailableCompactions != 0 {
+						t.Fatal("interrupted post observation changed committed usage")
+					}
+				}
 				cancel()
 				if cache.LastSample == nil {
 					t.Fatal("continuation has no canonical request observation")
@@ -471,6 +477,11 @@ func assertInstalledContext(t *testing.T, ctx context.Context, resources *chatRe
 				context, err := protocol.DecodeContextSnapshot(event)
 				if err != nil || context.Revision != revision || context.Activity != "compacting" {
 					t.Fatalf("review observed the wrong context revision or activity: %+v %v", context, err)
+				}
+				status := queryFixtureStatus(t, ctx, resources, "post-compact-review-status")
+				if status.Effort.Activity != "compacting" || status.Window == nil || status.Window.Total.Tokens == nil || context.Total.Tokens == nil ||
+					*status.Window.Total.Tokens != *context.Total.Tokens || status.Usage.Samples.Count != 1 || status.Usage.Compactions.Count != 1 {
+					t.Fatal("post review did not observe the installed window and committed usage together")
 				}
 				return
 			}

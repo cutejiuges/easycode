@@ -48,7 +48,7 @@ func (s *completionState) refreshTarget(c composer) {
 	previous, previousValid := s.target, s.valid
 	var selected completionIdentity
 	if s.catalog != nil && len(s.matches) > 0 {
-		selected = s.catalog.entries[s.matches[s.selected].index].id
+		selected = s.selectedCandidate().id
 	}
 	s.target, s.valid = findCompletionTarget(c.text, c.cursor)
 	s.parsed, s.revision, s.cursor = true, c.revision, c.cursor
@@ -61,12 +61,15 @@ func (s *completionState) refreshTarget(c composer) {
 	if s.target.token != s.suppressedToken || s.target.start != s.suppressedStart {
 		s.suppression = completionNotSuppressed
 	}
-	if previousValid && previous.start == s.target.start && previous.sigil == s.target.sigil && previous.query == s.target.query {
+	// 刚输完精确命令时让高亮和提交意图一致，之后的显式改选仍然有效。
+	exactStatus := c.cursor == s.target.end && previous.token != s.target.token && isStatusSlash(s.target.token)
+	sameTarget := previousValid && previous.start == s.target.start && previous.sigil == s.target.sigil
+	if sameTarget && !exactStatus && previous.query == s.target.query {
 		return
 	}
 	s.matches = s.catalog.match(s.target)
 	s.selected, s.top = 0, 0
-	if previousValid && previous.start == s.target.start && previous.sigil == s.target.sigil {
+	if sameTarget && !exactStatus {
 		for i, match := range s.matches {
 			if s.catalog.entries[match.index].id == selected {
 				s.selected = i
@@ -76,6 +79,15 @@ func (s *completionState) refreshTarget(c composer) {
 	}
 	s.generation++
 	s.layoutReady = false
+}
+
+func (s *completionState) selectedCandidate() completionCandidate {
+	return s.catalog.entries[s.matches[s.selected].index]
+}
+
+// 光标移回完整命令内时，Enter 必须服从可见高亮，不能先执行被替换的命令。
+func (s *completionState) replacesHead(head string) bool {
+	return s.rows > 0 && head != string(s.target.sigil)+s.selectedCandidate().id.name
 }
 
 func (s *completionState) suppress(reason completionSuppression) {
@@ -147,7 +159,7 @@ func (m *Model) handleCompletionKey(key tea.KeyMsg) (handled, submit bool) {
 		s.selected = (s.selected + 1) % len(s.matches)
 		return true, false
 	case tea.KeyTab, tea.KeyEnter:
-		candidate := s.catalog.entries[s.matches[s.selected].index]
+		candidate := s.selectedCandidate()
 		if err := m.composer.complete(s.target, candidate); err != nil {
 			m.errorSummary = "invalid_input: " + err.Error()
 			return true, false

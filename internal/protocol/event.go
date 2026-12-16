@@ -25,6 +25,7 @@ const (
 	EventWorkModeSnapshot      EventKind = "work_mode_snapshot"
 	EventPlanReviewOffered     EventKind = "plan_review_offered"
 	EventTaskProgressSnapshot  EventKind = "task_progress_snapshot"
+	EventStatusSnapshot        EventKind = "status_snapshot"
 	EventTaskProgressUpdated   EventKind = "task_progress_updated"
 	EventCompactionStarted     EventKind = "compaction_started"
 	EventCompactionSummarizing EventKind = "compaction_summarizing"
@@ -90,6 +91,10 @@ func (event Event) Validate() error {
 	}
 	if event.Kind == EventPlanReviewOffered {
 		_, err := DecodePlanReviewOffer(event)
+		return err
+	}
+	if event.Kind == EventStatusSnapshot {
+		_, err := DecodeStatusSnapshot(event)
 		return err
 	}
 	if event.Kind == EventTaskProgressSnapshot || event.Kind == EventTaskProgressUpdated {

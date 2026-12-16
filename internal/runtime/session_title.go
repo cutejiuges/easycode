@@ -19,20 +19,9 @@ func (state *agentLoopRunState) renameSession(request loopCommandRequest) {
 		state.reject(request, protocol.ControlErrorInvalidInput, true)
 		return
 	}
-	requestID := request.command.RequestID()
-	select {
-	case <-request.cancelled:
-		request.result <- loopCommandResponse{err: fault.New(fault.CodeUserCancelled, "command admission was cancelled")}
-		state.completeRequest(requestID)
+	// 通过空闲与关闭检查即接纳，随后等待原 writer 的确定结果。
+	if !state.acceptInteractiveControl(request) {
 		return
-	case <-request.hostStopped:
-		state.reject(request, protocol.ControlErrorSessionClosing, true)
-		return
-	case <-state.ctx.Done():
-		state.reject(request, protocol.ControlErrorSessionClosing, true)
-		return
-	default:
-		// 通过空闲与关闭检查即接纳，随后等待原 writer 的确定结果。
 	}
 	if title != state.title {
 		if _, err := state.loop.runtime.journal.AppendBatch(context.WithoutCancel(state.ctx), []session.RecordDraft{draft}); err != nil {
@@ -45,5 +34,5 @@ func (state *agentLoopRunState) renameSession(request loopCommandRequest) {
 	}
 	result, _ := protocol.NewAcceptedCommandResult(request.command, protocol.CommandDispositionUpdated)
 	state.emitResult(request, result)
-	state.completeRequest(requestID)
+	state.completeRequest(request.command.RequestID())
 }

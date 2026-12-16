@@ -76,7 +76,7 @@ data: {"type":"message_stop"}
 `, text)
 			return
 		}
-		_, _ = fmt.Fprintf(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"response-test\"}}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":%s}]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"response-test\"}}\n\n", text)
+		_, _ = fmt.Fprintf(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"response-test\"}}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":%s}]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"response-test\",\"usage\":{\"output_tokens\":%d}}}\n\n", text, index+1)
 	}))
 	t.Cleanup(server.Close)
 	var factory provider.Factory
@@ -163,6 +163,10 @@ func TestStopRuntimeContinuesTwiceWithoutCompletingEarly(t *testing.T) {
 				trust(event)
 			}
 			if event.Kind == protocol.EventTurnCompleted {
+				turn, err := protocol.DecodeTurnCompleted(event)
+				if err != nil || turn.Usage.Output.Value == nil || *turn.Usage.Output.Value != 6 {
+					t.Fatal("turn output did not include all three Stop samples", err)
+				}
 				completed++
 			}
 		}
@@ -175,6 +179,10 @@ func TestStopRuntimeContinuesTwiceWithoutCompletingEarly(t *testing.T) {
 	}
 	if completed != 1 || requests.Load() != 3 || len(runner.inputs) != 3 {
 		t.Fatalf("wrong counts %d/%d/%d", completed, requests.Load(), len(runner.inputs))
+	}
+	samples := readThreadStatus(t, ctx, host, "after-stop").Usage.Samples
+	if samples.Count != 3 || samples.Usage == nil || samples.Usage.Output.Value == nil || *samples.Usage.Output.Value != 6 {
+		t.Fatal("Stop continuations and turn completion counted the same output twice")
 	}
 	for i, input := range runner.inputs {
 		if input.Active() != (i > 0) || input.Message() != planText(i) || input.Sample().SampleIndex != uint32(i) {

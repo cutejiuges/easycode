@@ -151,7 +151,7 @@ func TestResumePermitOwnerCancellationAndFinishing(t *testing.T) {
 	source := NewChatSession(loop.runtime)
 	source.loop, source.started, source.interactive = loop, true, true
 	lifetimeDone := make(chan struct{})
-	source.lifetimeDone = lifetimeDone
+	loop.hostLifetimeDone = lifetimeDone
 	loop.state.Store(agentLoopRunning)
 	close(loop.ready)
 	owner := newAgentLoopRunState(loop, context.Background())
@@ -214,6 +214,13 @@ func TestResumePermitOwnerCancellationAndFinishing(t *testing.T) {
 	if result.permit.Matches(source, HandoffBranch) {
 		t.Fatal("branch permit matched after source lifetime cancellation")
 	}
+	command, _ := protocol.NewQueryStatusCommand("closed-parent")
+	query := loopCommandRequest{command: command, hostStopped: source.stop, result: make(chan loopCommandResponse, 1)}
+	owner.handleCommand(query)
+	assertRejectedCode(t, (<-query.result).result, protocol.ControlErrorSessionClosing)
+	if len(loop.outputs) != 1 {
+		t.Fatal("closing source published a status snapshot")
+	}
 	releaseCtx, cancelRelease := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancelRelease()
 	released := make(chan error, 1)
@@ -229,5 +236,9 @@ func TestResumePermitOwnerCancellationAndFinishing(t *testing.T) {
 	}
 	if result.permit.held.Load() || source.resumePermit != nil {
 		t.Fatal("acknowledged release left the source reserved")
+	}
+	permit := &ResumePermit{source: source, intent: hookAdministration}
+	if err := owner.handleResume(resumeRequest{permit: permit}); !errors.Is(err, context.Canceled) || permit.held.Load() {
+		t.Fatal("closed host admitted hook administration")
 	}
 }

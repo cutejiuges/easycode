@@ -39,20 +39,22 @@ type chatRuntimeJournal interface {
 }
 
 type assembledSession struct {
-	hookRecovery  []session.RecordDraft
-	title         domain.SessionTitle
-	compactions   []compactionTranscript
-	nativeCommits []session.NativeCommitRecord
-	tools         []session.ToolHistoryEntry
-	identity      session.Identity
-	conversation  provider.Conversation
-	writer        managedJournal
-	history       domain.SemanticHistoryView
-	repair        session.RepairReport
-	toolRecovery  *session.ToolRecoveryPlan
-	stopRecovery  *session.StopRecoveryPlan
-	stops         []session.ReplayedStop
-	tasks         domain.TaskProgressState
+	hookRecovery   []session.RecordDraft
+	title          domain.SessionTitle
+	parentThreadID domain.ThreadID
+	threadUsage    domain.ThreadUsage
+	compactions    []compactionTranscript
+	nativeCommits  []session.NativeCommitRecord
+	tools          []session.ToolHistoryEntry
+	identity       session.Identity
+	conversation   provider.Conversation
+	writer         managedJournal
+	history        domain.SemanticHistoryView
+	repair         session.RepairReport
+	toolRecovery   *session.ToolRecoveryPlan
+	stopRecovery   *session.StopRecoveryPlan
+	stops          []session.ReplayedStop
+	tasks          domain.TaskProgressState
 }
 
 func newSessionService(repository *session.Repository) *sessionService {
@@ -172,6 +174,10 @@ func (service *sessionService) resume(
 	if err := reconcileInterruptedCompaction(ctx, journal, plan.InterruptedCompaction); err != nil {
 		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "close interrupted compaction failed", err)
 	}
+	if plan.InterruptedCompaction != nil {
+		// 新补写的失败记录尚不在本次回放计划中，只在 Sync 成功后计入。
+		validated.threadUsage.UnavailableCompactions++
+	}
 	if plan.InterruptedPostCompact != nil {
 		if err := reconcileInterruptedPostCompact(ctx, journal, *plan.InterruptedPostCompact); err != nil {
 			return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "close interrupted post-compact hook failed", err)
@@ -259,7 +265,9 @@ func (service *sessionService) restore(
 	if err := ctx.Err(); err != nil {
 		return assembledSession{}, session.ReplayPlan{}, err
 	}
-	if err := validateSampleUsageEvidence(ctx, binding.history, plan); err != nil {
+	// 只在本次恢复内累计，全部校验通过后才移交给运行时。
+	var usage domain.ThreadUsage
+	if err := validateSampleUsageEvidence(ctx, binding.history, plan, &usage); err != nil {
 		return assembledSession{}, session.ReplayPlan{}, resumeValidationError("sample usage is invalid", err)
 	}
 	commits, err := orderedRestoreRecords(ctx, plan)
@@ -271,7 +279,7 @@ func (service *sessionService) restore(
 	if err != nil {
 		return assembledSession{}, session.ReplayPlan{}, resumeValidationError("restore provider native history failed", err)
 	}
-	if err := validateCompactionUsageEvidence(ctx, binding.history, checkpoints, plan); err != nil {
+	if err := validateCompactionUsageEvidence(ctx, binding.history, checkpoints, plan, &usage); err != nil {
 		return assembledSession{}, session.ReplayPlan{}, resumeValidationError("compaction usage is invalid", err)
 	}
 	compactions, err := restoreCompactionTranscript(ctx, checkpoints, plan)
@@ -297,6 +305,7 @@ func (service *sessionService) restore(
 	}
 	return assembledSession{
 		compactions: compactions, identity: plan.Identity, conversation: conversation,
+		parentThreadID: plan.ThreadMetadata.ParentThreadID, threadUsage: usage,
 		title: plan.Title,
 		tools: plan.Tools,
 		stops: plan.Stops, stopRecovery: stopRecovery,

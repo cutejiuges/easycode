@@ -629,6 +629,9 @@ func TestRunTurnToolDurabilityFailuresPreventLaterSideEffects(t *testing.T) {
 				executor.calls.Load(), conversation.prepareCalls.Load(), sample.Finalized(),
 			)
 		}
+		if runtime.threadUsage.Samples.Count() != 0 {
+			t.Fatal("sample published despite finalizer failure")
+		}
 	})
 
 	t.Run("tool output append", func(t *testing.T) {
@@ -657,6 +660,9 @@ func TestRunTurnToolDurabilityFailuresPreventLaterSideEffects(t *testing.T) {
 				executor.calls.Load(), conversation.prepareCalls.Load(), conversation.finalized.Load(),
 				conversation.discarded.Load(), conversation.calls.Load(),
 			)
+		}
+		if runtime.threadUsage.Samples.Count() != 1 {
+			t.Fatal("later tool failure lost the committed sample")
 		}
 	})
 }
@@ -768,7 +774,7 @@ func TestRunTurnRejectsEventAfterTerminalWithoutFinalizing(t *testing.T) {
 		t.Fatalf("RunTurn() error = %v", err)
 	}
 	assertEventKinds(t, events, protocol.EventTurnStarted, protocol.EventUserInputCommitted, protocol.EventTurnFailed)
-	if finalized.Load() != 0 || len(journal.snapshot()) != 3 {
+	if finalized.Load() != 0 || len(journal.snapshot()) != 3 || runtime.threadUsage.Samples.Count() != 0 {
 		t.Fatalf("finalized/batches = %d/%#v", finalized.Load(), journal.snapshot())
 	}
 }

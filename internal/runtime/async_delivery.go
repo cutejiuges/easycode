@@ -121,49 +121,25 @@ func (r *Runtime) commitAsyncAfterTools(ctx context.Context, turn domain.TurnID,
 	return r.commitAsyncBatch(ctx, turn, selection, nil)
 }
 
-func (r *Runtime) commitAsyncContinuation(ctx context.Context, turn domain.TurnID, index uint32, sample *provider.PreparedSample, usage domain.SampleUsage) (bool, error) {
+func (r *Runtime) commitAsyncContinuation(ctx context.Context, turn domain.TurnID, index uint32, batch *sampleBatch) (bool, error) {
 	if err := r.drainHookWork(ctx); err != nil {
 		return false, err
 	}
-	if len(r.readyHookFeedback()) == 0 {
-		return false, nil
-	}
-	envelope, err := sample.Envelope()
-	if err != nil {
-		return false, err
-	}
-	native, err := session.NewProviderNativeCommitDraft(turn, session.NativeCommitPayload{Provider: envelope.Family(), Wire: envelope.Wire(), Payload: envelope.Payload()})
-	if err != nil {
-		return false, err
-	}
-	used, err := session.NewSampleUsageDraft(turn, usage)
-	if err != nil {
-		return false, err
-	}
-	selection, err := r.selectAsync(ctx, turn, index, domain.AsyncContinuation, []session.RecordDraft{native, used}, sample.PreviewAsync)
+	selection, err := r.selectAsync(ctx, turn, index, domain.AsyncContinuation, batch.drafts, batch.sample.PreviewAsync)
 	if err != nil || selection.change == nil {
 		return false, err
 	}
-	observation, err := r.sampleObservation(sample)
-	if err != nil {
-		return false, err
-	}
-	err = r.commitAsyncBatch(ctx, turn, selection, func(sequence uint64) error {
-		if err := r.sampleDurable(sequence); err != nil {
-			return err
-		}
-		r.commitSampleObservation(observation)
-		return nil
-	})
+	err = r.commitAsyncBatch(ctx, turn, selection, batch)
 	return err == nil, err
 }
 
 // commitAsyncBatch 使用原 ctx 仲裁接纳。接纳后必须完整安装，即使此时收到取消。
-func (r *Runtime) commitAsyncBatch(ctx context.Context, turn domain.TurnID, selection asyncSelection, sampleCommitted func(uint64) error) error {
+// 续轮的联合候选持有采样的提交权，工具后的独立增量不携带采样。
+func (r *Runtime) commitAsyncBatch(ctx context.Context, turn domain.TurnID, selection asyncSelection, batch *sampleBatch) error {
 	records, err := r.journal.AppendBatch(ctx, selection.drafts)
 	if err != nil {
 		if r.journal.Poisoned() {
-			if sampleCommitted != nil {
+			if batch != nil {
 				r.sampleWriteFailed()
 			}
 			r.poisoned.Store(true)
@@ -178,11 +154,12 @@ func (r *Runtime) commitAsyncBatch(ctx context.Context, turn domain.TurnID, sele
 		r.poisoned.Store(true)
 		return fault.New(fault.CodeStreamProtocol, "finalize async context failed")
 	}
-	if sampleCommitted != nil {
-		if err := sampleCommitted(records[0].Sequence); err != nil {
+	if batch != nil {
+		if err := r.sampleDurable(records[0].Sequence); err != nil {
 			r.poisoned.Store(true)
 			return err
 		}
+		r.recordCommittedSample(batch)
 	}
 	if r.nativeBatchHistory != nil {
 		if err := r.nativeBatchHistory.NativeBatchCommitted(nativeSequences(records)); err != nil {
@@ -190,7 +167,7 @@ func (r *Runtime) commitAsyncBatch(ctx context.Context, turn domain.TurnID, sele
 			return err
 		}
 	}
-	if sampleCommitted != nil {
+	if batch != nil {
 		r.emitSampleCommit(turn, records[0].Sequence)
 	}
 	r.emitTranscriptCommit(turn, records[len(records)-1].Sequence)

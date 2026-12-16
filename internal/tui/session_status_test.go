@@ -1,0 +1,228 @@
+package tui
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"easycode/internal/domain"
+	"easycode/internal/protocol"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+func (s *fakeChatSession) QueryStatus(_ context.Context, id protocol.RequestID) (protocol.CommandResult, error) {
+	command, _ := protocol.NewQueryStatusCommand(id)
+	result, err := protocol.NewAcceptedCommandResult(command, protocol.CommandDispositionQueried)
+	item, _ := protocol.NewCommandResultItem(result)
+	s.outputs <- item
+	return result, err
+}
+
+func statusObservation(t *testing.T, id protocol.RequestID, thread domain.ThreadID) protocol.ControlItem {
+	t.Helper()
+	known, unknown := domain.KnownUsageMetric, domain.UnknownUsageMetric()
+	usage := domain.ThreadUsage{UnavailableCompactions: 1}
+	sample, _ := domain.NewSampleUsage(known(1200), known(3800), unknown, known(500), known(120))
+	compaction, _ := domain.NewSampleUsage(known(400), known(1600), known(0), known(200), unknown)
+	usage.Samples.Add(sample)
+	usage.Compactions.Add(compaction)
+	tokens := uint64(95000)
+	effort := testEffortSnapshot("turn")
+	active, _ := protocol.NewTurnEffortActive(taskTestTurn, "running", protocol.EffortValuePayload{State: "explicit", Value: "high"}, 0, true)
+	effort.Active, effort.Pending, effort.SelectionRevision, effort.Source = &active, true, 1, "runtime"
+	effort.Selected = protocol.EffortValuePayload{State: "explicit", Value: "low"}
+	event, err := protocol.NewStatusSnapshot(taskTestSession, thread, protocol.StatusSnapshotPayload{
+		Model: "private\x1b[2J", WorkMode: domain.WorkModePlan, Effort: effort, Usage: protocol.NewThreadUsagePayload(usage),
+		Window: &protocol.StatusWindowPayload{
+			Total:            protocol.ContextEstimatePayload{Method: "test", State: domain.TokenEstimateEstimated, Tokens: &tokens},
+			WindowConfigured: true, Window: 100000, ReservedOutput: 8000, SafetyMargin: 2000, BudgetState: "over_limit",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := protocol.NewCorrelatedStatusItem(id, event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+func TestStatusOneSnapshotForBothPagesAndResize(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	m := NewModel(context.Background(), "test", &fakeChatSession{}).WithTaskProgressScope(taskTestSession, taskTestThread).WithSessionTitle("分支\x1b[2J")
+	m.composer = composerWithText(t, "/sta")
+	m.reading.detached = true
+	m.reading.anchor = transcriptAnchor{key: markdownViewKey{local: 8}, source: 4}
+	m.reading.anchors = []transcriptAnchor{m.reading.anchor}
+	m, cmd := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	ack := testAdmissionMessage(m, cmd)
+	item := statusObservation(t, m.panelQuery.id, taskTestThread)
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyShiftTab})
+	m = updateModel(t, m, item)
+	m = updateModel(t, m, ack)
+	m = updateModel(t, m, statusObservation(t, m.panelQuery.id, resumeThreadA))
+	if !strings.Contains(m.View(), "[Usage]") || !strings.Contains(m.View(), "Loading") {
+		t.Fatal("out-of-order data or foreign scope took over the query", m.View())
+	}
+	m = updateModel(t, m, item)
+	taskViewBounds(t, m.View(), 80, 24)
+	usage := strings.Join(strings.Fields(m.View()), " ")
+	for _, want := range []string{"[Usage]", "This thread only", "1,200", "Cache write unknown 0 -", "Cache read ratio unavailable 80.0% -", "- No observations"} {
+		if !strings.Contains(usage, want) {
+			t.Fatal(want, m.View())
+		}
+	}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyLeft})
+	if strings.ContainsAny(m.View(), "\x1b\u202e") || strings.Contains(m.View(), "private") {
+		t.Fatal("unsafe title or raw model", m.View())
+	}
+	for _, want := range []string{"[Status]", "Snapshot at open", "Captured    high", "low (runtime)", "cancellation requested", "95,000 / 100,000", "over limit", "8,000 output", "2,000 safety"} {
+		if !strings.Contains(m.View(), want) {
+			t.Fatal(want, m.View())
+		}
+	}
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 28, Height: 10})
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyPgDown})
+	taskViewBounds(t, m.View(), 28, 10)
+	if !strings.Contains(strings.ReplaceAll(m.View(), "\n", ""), string(taskTestThread)) {
+		t.Fatal("wrapped ID lost", m.View())
+	}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRight})
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyDown})
+	m.activeTurnID, m.state = taskTestTurn, stateStreaming
+	if !strings.Contains(m.View(), "Tab ↔  ↑↓  Esc  Ctrl+C Stop") {
+		t.Fatal("narrow panel hid navigation or the live cancel target", m.View())
+	}
+	for focus, event := range map[chatFocus]protocol.Event{
+		focusQuestion: questionUIEvent(t, 2), focusApproval: mustApprovalRequested(t), focusHookTrust: hookUIRequest(t, m),
+	} {
+		event.TurnID = taskTestTurn
+		blocked := updateModel(t, m, RuntimeEventMsg{Event: event})
+		blocked = updateModel(t, blocked, tea.KeyMsg{Type: tea.KeyTab})
+		if blocked.focus() != focus {
+			t.Fatal("status hid a blocking interaction", focus)
+		}
+		completed := mustRuntimeCompleted(t)
+		completed.TurnID = taskTestTurn
+		back := updateModel(t, blocked, RuntimeEventMsg{Event: completed})
+		if back.focus() != focusStatus || !strings.Contains(back.View(), "[Usage]") || back.statusPanel.scroll[usagePage] != 1 || back.composer.text != "/sta" {
+			t.Fatal("interaction stole navigation or lost panel", focus)
+		}
+	}
+	for _, key := range []tea.KeyMsg{{Type: tea.KeyCtrlT}, {Type: tea.KeyCtrlO}, {Type: tea.KeyCtrlR}, {Type: tea.KeyEnter}, {Type: tea.KeyRunes, Runes: []rune("paste\n"), Paste: true}} {
+		m, cmd = updateModelWithCommand(t, m, key)
+		if cmd != nil || m.composer.text != "/sta" || m.statusPanel.scroll != [2]int{8, 1} {
+			t.Fatal("modal input leaked or changed scroll")
+		}
+	}
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 1, Height: 1})
+	taskViewBounds(t, m.View(), 1, 1)
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	if !strings.Contains(m.View(), "[Usage]") || m.statusPanel.scroll != [2]int{} {
+		t.Fatal("resize changed page or left stale scroll")
+	}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	if m.composer.text != "/sta" || m.composer.cursor != 4 || m.completion.rows != 0 || len(m.composer.history.entries) != 0 || m.reading.anchor.key.local != 8 {
+		t.Fatal("panel lost the prefix, reading position or completion suppression")
+	}
+}
+
+func TestStatusCloseReopenAndRemountIgnoreEarlierQueries(t *testing.T) {
+	s := &cacheFixtureSession{}
+	fresh := NewModel(context.Background(), "test", s).WithTaskProgressScope(taskTestSession, taskTestThread)
+	m := fresh
+	m.composer = composerWithText(t, "/cache")
+	m, cmd := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = updateModel(t, m, testAdmissionMessage(m, cmd))
+	cacheID := m.panelQuery.id
+	m.restoreComposer(composerWithText(t, "/usage"))
+	m, cmd = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	old := testAdmissionMessage(m, cmd)
+	snapshot := statusObservation(t, m.panelQuery.id, taskTestThread)
+	if !strings.Contains(m.View(), "[Usage]") || m.composer.text != "" {
+		t.Fatal("usage did not consume a complete command")
+	}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/status"), Paste: true})
+	m, cmd = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	id := m.panelQuery.id
+	for _, msg := range []tea.Msg{old, snapshot, panelQueryFailedMsg{id: snapshot.RequestID()}, panelQueryFailedMsg{id: cacheID}} {
+		m = updateModel(t, m, msg)
+	}
+	if !strings.Contains(m.View(), "[Status]") || !strings.Contains(m.View(), "Loading") || m.panelQuery.id != id {
+		t.Fatal("earlier panel displaced new query", m.View())
+	}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	m = updateModel(t, m, panelQueryFailedMsg{id: id})
+	m = updateModel(t, m, testAdmissionMessage(m, cmd))
+	m.workMode.enabled = true
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 4})
+	// Bubble Tea 按换行分割后只保留最后一屏，末尾空行也会挤走页签。
+	if lines := strings.Split(m.View(), "\n"); len(lines) != 4 || lines[3] != "Default" {
+		t.Fatal("work mode displaced panel header", lines)
+	}
+	if !strings.Contains(m.View(), "[Usage]") || !strings.Contains(m.View(), "unavailable") {
+		t.Fatal("query failure was lost", m.View())
+	}
+	m, cmd = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+	if cmd != nil || m.interruptNext || m.focus() == focusStatus || m.composer.text != "" || len(m.composer.history.entries) != 0 {
+		t.Fatal("idle Ctrl+C affected the next turn")
+	}
+	shell, _ := resumeTestShell(fresh)
+	shell = pickerKey(resumeType(shell, "/status"), tea.KeyEnter)
+	id, generation := shell.chat.panelQuery.id, shell.generation
+	shell.mount(fresh, true)
+	shell = pickerKey(resumeType(shell, "/status"), tea.KeyEnter)
+	shell = pickerUpdate(shell, scopedChatMessage{generation: generation, value: panelQueryFailedMsg{id: id}})
+	if id != shell.chat.panelQuery.id || !strings.Contains(shell.View(), "Loading") {
+		t.Fatal("old mount changed a new query with the same identity")
+	}
+	shell = pickerUpdate(shell, scopedChatMessage{generation: shell.generation, value: eventStreamClosedMsg{}})
+	if shell.chat.focus() == focusStatus || shell.chat.panelQuery.id != "" || !strings.Contains(shell.View(), "Conversation control closed") {
+		t.Fatal("control stream closure left a status query alive")
+	}
+}
+
+func TestStatusPreservesReviewFocusAndCancelsOnlyLiveOperation(t *testing.T) {
+	m, _, _, offer := readyPlanReview(t, "## Plan\n- Inspect")
+	m.composer = composerWithText(t, "/Status")
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = updateModel(t, m, offer)
+	if m.planReview.open || m.focus() != focusStatus {
+		t.Fatal("review displaced session status")
+	}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	if !m.planReviewReady() || m.composer.text != "/Status" {
+		t.Fatal("review or original draft lost")
+	}
+
+	for _, auto := range []bool{false, true} {
+		session := &contextFixtureSession{}
+		m = NewModel(context.Background(), "test", session).WithTaskProgressScope(taskTestSession, taskTestThread)
+		m.activeTurnID = taskTestTurn
+		m.composer = composerWithText(t, "/sta")
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+		m.activeTurnID = ""
+		scope := domain.ManualCompactionScope()
+		if auto {
+			scope, _ = domain.NewAutoCompactionScope(taskTestCall, 0)
+		}
+		m.prepareCompaction(taskTestCall, scope)
+		m.inputs = []inputPreview{{id: implementationEntry, text: "keep"}}
+		m, cancel := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+		if cancel == nil || m.focus() == focusStatus || !m.compaction.cancelling {
+			t.Fatal("current operation did not enter cancellation")
+		}
+		cancel()
+		if auto && (session.lastInterruptedTurn != taskTestCall || session.interrupts != 1 || session.cancelled != "") ||
+			!auto && (session.cancelled != taskTestCall || session.interrupts != 0) {
+			t.Fatal("wrong operation cancelled")
+		}
+		m.restoreComposer(composerWithText(t, "/usage"))
+		m, cmd := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+		if cmd != nil || m.focus() == focusStatus || m.composer.text != "/usage" || len(m.inputs) != 1 || m.inputs[0].text != "keep" {
+			t.Fatal("query bypassed cancellation cleanup or disturbed queue")
+		}
+	}
+}

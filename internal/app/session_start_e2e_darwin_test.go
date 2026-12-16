@@ -178,7 +178,7 @@ func TestSessionStartBranchUsesDeferredResumeContext(t *testing.T) {
 	if !bytes.Contains(durable[len(retained):], []byte("excluded-auto-summary")) {
 		t.Fatal("selected turn did not include the excluded automatic checkpoint")
 	}
-	branch := activateHistoricalBranchFixture(t, ctx, owner, source, candidates, selected)
+	branch := activateHistoricalBranchFixture(t, ctx, owner, source, candidates, 1, selected)
 	path, err := branch.service.repository.JournalPath(branch.identity.ThreadID)
 	if err != nil {
 		t.Fatal(err)
@@ -269,6 +269,12 @@ func sessionStartFixtureEvents(t *testing.T, ctx context.Context, resources *cha
 				request, err := protocol.DecodeHookTrustRequested(event)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if request.Declaration.Reference.Event == domain.HookSessionStart && event.CompactionID.Valid() && !postClosed {
+					status := queryFixtureStatus(t, ctx, resources, "compact-start-status")
+					if status.Effort.Activity != "compacting" || status.Window == nil || status.Usage.Compactions.Count != 1 {
+						t.Fatal("SessionStart did not observe committed compaction without a post hook")
+					}
 				}
 				if err := resources.session.ResolveHookTrust(ctx, event.TurnID, request, protocol.HookTrustSession); err != nil {
 					t.Fatal(err)
