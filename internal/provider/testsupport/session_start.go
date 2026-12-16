@@ -25,12 +25,12 @@ func SessionStartContext(t *testing.T, target domain.SessionStartTarget, body st
 }
 
 type SessionStartConversation interface {
-	RequestConversation
+	CheckpointConversation
 	provider.SessionStartPreparer
 }
 
 // SessionStartInputs 验证启动上下文在真实输入之前提交。
-func SessionStartInputs(t *testing.T, c SessionStartConversation, sampling provider.TurnInput) (provider.RestoreRecord, provider.NativeCommitEnvelope) {
+func SessionStartInputs(t *testing.T, c SessionStartConversation, sampling provider.TurnInput) ([]provider.RestoreRecord, provider.NativeCommitEnvelope) {
 	t.Helper()
 	input, _ := domain.NewUserInput("01900000-0000-7000-8000-000000000002", "real initial input")
 	association, _ := domain.NewInputAssociation(StopTurn, domain.InputInitial, 0, []domain.InputID{input.ID()})
@@ -45,21 +45,56 @@ func SessionStartInputs(t *testing.T, c SessionStartConversation, sampling provi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := start.Finalize(); err != nil {
-		t.Fatal(err)
+	item := promptRun(t, 0)
+	value, _ := domain.NewAsyncHookContext(StopTurn, 0, domain.AsyncInitial, []domain.AsyncHookItem{item})
+	combined, err := start.PreviewAsync(value)
+	if err != nil || combined.CheckRequest(sampling) != nil {
+		t.Fatal("combined start failed", err)
 	}
-	initialRequest, err := c.TestRequest(sampling)
+	envelope, err := combined.Envelope()
+	if err != nil || combined.Finalize() != nil {
+		t.Fatal("combined start commit", err)
+	}
+	receipt, _ := provider.NewAsyncRestoreRecord(value.Delivery, envelope)
+	user, _ := provider.NewInputRestoreRecord(association, inputEnvelope)
+	records := []provider.RestoreRecord{receipt, startRecord, user}
+	restored, err := c.TestRestore(t, records)
 	if err != nil {
 		t.Fatal(err)
 	}
-	requestBody := initialRequest.Bytes()
+	requestBody := RestoredRequest(t, c, restored, sampling).Bytes()
+	first := bytes.Index(requestBody, []byte(item.Text))
 	contextIndex := bytes.Index(requestBody, []byte("frozen startup context"))
 	inputIndex := bytes.Index(requestBody, []byte("real initial input"))
-	if contextIndex < 0 || contextIndex >= inputIndex {
+	if first < 0 || first >= contextIndex || contextIndex >= inputIndex {
 		t.Fatal("startup ordering differs")
 	}
 
-	return startRecord, inputEnvelope
+	raw := append([]byte(`{"user_inputs":[],`), envelope.Payload()[1:]...)
+	forged, err := provider.NewNativeCommitEnvelope(envelope.Family(), envelope.Wire(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong, err := provider.NewAsyncRestoreRecord(value.Delivery, forged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.TestRestore(t, []provider.RestoreRecord{wrong, startRecord, user}); err == nil {
+		t.Fatal("async native entry accepted unrelated input fields")
+	}
+	previous := bytes.Replace(inputEnvelope.Payload(), []byte(`,"prompt_contexts":[]`), nil, 1)
+	incomplete, err := provider.NewNativeCommitEnvelope(inputEnvelope.Family(), inputEnvelope.Wire(), previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing, err := provider.NewInputRestoreRecord(association, incomplete)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.TestRestore(t, []provider.RestoreRecord{receipt, startRecord, missing}); err == nil {
+		t.Fatal("input without the required prompt attachment list restored")
+	}
+	return records[:2], inputEnvelope
 }
 
 func SessionStartSupplement(t *testing.T, c provider.SessionStartPreparer, scope domain.CompactionScope, id domain.CompactionID, source provider.CompactionSource) (domain.SessionStartContext, provider.NativeCommitEnvelope, provider.RestoreRecord) {
@@ -97,7 +132,7 @@ func CheckSessionStartRestore(t *testing.T, c, restored NativeConversation, samp
 		t.Fatal("restored native fingerprint differs")
 	}
 	window, footprint, err := restored.ProjectContextWindow()
-	if err != nil || footprint.Revision() != 6 || len(window.History().CheckpointContexts) != 1 || !reflect.DeepEqual(restored.ProjectHistory(), c.ProjectHistory()) {
+	if err != nil || footprint.Revision() != 7 || len(window.History().CheckpointContexts) != 1 || !reflect.DeepEqual(restored.ProjectHistory(), c.ProjectHistory()) {
 		t.Fatal("context footprint or history projection differs", err)
 	}
 	return live, evidence

@@ -262,8 +262,8 @@ func acceptStopDelivery(plan *replayAccumulator, active *activeReplayTurn, batch
 		return replayCorrupt("invalid compound stop delivery roles")
 	}
 	commit, err := DecodeNativeCommitPayload(batch[0])
-	if err != nil {
-		return err
+	if err != nil || commit.Async != nil {
+		return replayCorrupt("invalid stop native delivery")
 	}
 	feedback, _ := s.Decision.Feedback()
 	plan.recordNative(NativeCommitRecord{Sequence: batch[0].Sequence, TurnID: active.turnID, Role: domain.NativeCommitHookFeedback, Feedback: &feedback, Commit: commit})

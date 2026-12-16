@@ -39,6 +39,7 @@ type chatRuntimeJournal interface {
 }
 
 type assembledSession struct {
+	hookRecovery   []session.RecordDraft
 	title          domain.SessionTitle
 	parentThreadID domain.ThreadID
 	threadUsage    domain.ThreadUsage
@@ -165,32 +166,28 @@ func (service *sessionService) resume(
 	if started.transferred {
 		lease = nil
 	}
-	if plan.InterruptedCompaction != nil || plan.InterruptedPostCompact != nil || plan.InterruptedSessionStart != nil ||
+	if plan.HasOpenHookRuns() || plan.InterruptedCompaction != nil || plan.InterruptedPostCompact != nil || plan.InterruptedSessionStart != nil ||
 		plan.InterruptedPromptSubmit != nil || plan.InterruptedTail != nil {
 		service.recovery.mutating()
 	}
-	if err := reconcileInterruptedCompaction(ctx, writer, plan.InterruptedCompaction); err != nil {
-		service.recovery.journalMutation(false, err)
+	journal := &recoveryJournal{writer: writer, attempt: service.recovery}
+	if err := reconcileInterruptedCompaction(ctx, journal, plan.InterruptedCompaction); err != nil {
 		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "close interrupted compaction failed", err)
 	}
 	if plan.InterruptedCompaction != nil {
 		// 新补写的失败记录尚不在本次回放计划中，只在 Sync 成功后计入。
 		validated.threadUsage.UnavailableCompactions++
 	}
-	service.recovery.journalMutation(plan.InterruptedCompaction != nil, nil)
 	if plan.InterruptedPostCompact != nil {
-		if err := reconcileInterruptedPostCompact(ctx, writer, *plan.InterruptedPostCompact); err != nil {
-			service.recovery.journalMutation(false, err)
+		if err := reconcileInterruptedPostCompact(ctx, journal, *plan.InterruptedPostCompact); err != nil {
 			return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "close interrupted post-compact hook failed", err)
 		}
-		service.recovery.journalMutation(true, nil)
 	}
 	if plan.InterruptedSessionStart != nil {
 		draft, closeErr := plan.InterruptedSessionStart.CloseDraft()
 		if closeErr == nil {
-			_, closeErr = writer.AppendBatch(ctx, []session.RecordDraft{draft})
+			_, closeErr = journal.AppendBatch(ctx, []session.RecordDraft{draft})
 		}
-		service.recovery.journalMutation(closeErr == nil, closeErr)
 		if closeErr != nil {
 			return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "close interrupted session start hook failed", closeErr)
 		}
@@ -200,13 +197,20 @@ func (service *sessionService) resume(
 		if closeErr != nil {
 			return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "build interrupted prompt submit hook closure failed", closeErr)
 		}
-		for _, draft := range drafts {
-			_, closeErr = writer.AppendBatch(ctx, []session.RecordDraft{draft})
-			service.recovery.journalMutation(closeErr == nil, closeErr)
-			if closeErr != nil {
-				return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "close interrupted prompt submit hook failed", closeErr)
-			}
+		if err := appendHookClosures(ctx, journal, drafts); err != nil {
+			return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "close interrupted prompt submit hook failed", err)
 		}
+	}
+	validated.hookRecovery, err = plan.InterruptedHookRuns(true)
+	if err != nil {
+		return assembledSession{}, err
+	}
+	closures, err := plan.InterruptedHookRuns(false)
+	if err != nil {
+		return assembledSession{}, err
+	}
+	if err := appendHookClosures(ctx, journal, closures); err != nil {
+		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "close interrupted hook run failed", err)
 	}
 	if plan.InterruptedTail != nil {
 		failureDraft, draftErr := session.NewTurnFailedDraft(plan.InterruptedTail.TurnID, session.TurnFailedPayload{
@@ -218,8 +222,7 @@ func (service *sessionService) resume(
 				draftErr,
 			)
 		}
-		_, appendErr := writer.AppendBatch(ctx, []session.RecordDraft{failureDraft})
-		service.recovery.journalMutation(appendErr == nil, appendErr)
+		_, appendErr := journal.AppendBatch(ctx, []session.RecordDraft{failureDraft})
 		if appendErr != nil {
 			return assembledSession{}, fault.Wrap(
 				fault.CodeSessionWrite, "close interrupted session turn failed",
@@ -341,6 +344,11 @@ func nativeRestoreRecords(ctx context.Context, records []session.NativeCommitRec
 		}
 		var restored provider.RestoreRecord
 		switch record.Role {
+		case domain.NativeCommitAsyncHookContext:
+			if record.Commit.Async == nil {
+				return nil, fault.New(fault.CodeSessionCorruption, "missing async context delivery")
+			}
+			restored, buildErr = provider.NewAsyncRestoreRecord(*record.Commit.Async, commit)
 		case domain.NativeCommitSessionStartContext:
 			if record.SessionStart == nil {
 				return nil, fault.New(fault.CodeSessionCorruption, "missing session start context evidence")

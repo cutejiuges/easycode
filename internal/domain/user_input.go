@@ -31,6 +31,7 @@ func (id InputID) Valid() bool {
 
 // UserInput 是保留原始正文的不可变用户输入。
 type UserInput struct {
+	prompt        []PromptAttachment
 	files         FileAttachments
 	attachment    SkillAttachment
 	hasAttachment bool
@@ -57,6 +58,9 @@ func (input UserInput) Text() string { return input.text }
 func (input UserInput) Validate() error {
 	if !input.id.Valid() {
 		return fmt.Errorf("input ID is invalid")
+	}
+	if err := input.validatePromptAttachments(); err != nil {
+		return err
 	}
 	if err := ValidateFileAttachments(input.text, input.files); err != nil {
 		return err
@@ -99,6 +103,7 @@ type InputAssociation struct {
 	placement   InputPlacement
 	sampleIndex uint32
 	ids         []InputID
+	prompt      []PromptReceipt
 }
 
 // NewInputAssociation 创建不与调用方共享 ID 切片的提交关联。
@@ -161,6 +166,7 @@ func (association InputAssociation) Validate() error {
 type NativeCommitRole string
 
 const (
+	NativeCommitAsyncHookContext    NativeCommitRole = "async_hook_context"
 	NativeCommitHookFeedback        NativeCommitRole = "hook_feedback"
 	NativeCommitSessionStartContext NativeCommitRole = "session_start_context"
 	NativeCommitUserInputs          NativeCommitRole = "user_inputs"
@@ -182,7 +188,11 @@ func (input UserInput) SkillAttachment() (SkillAttachment, bool) {
 
 // ByteSize 对原文和完整附件同时计费。
 func (input UserInput) ByteSize() int {
-	return len(input.text) + input.attachment.ByteSize() + input.files.ByteSize()
+	total := len(input.text) + input.attachment.ByteSize() + input.files.ByteSize()
+	for _, a := range input.prompt {
+		total += len(a.ModelText())
+	}
+	return total
 }
 
 // WithFileAttachments 冻结完整有序集合，保留原文和既有 Skill 附件。

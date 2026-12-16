@@ -22,7 +22,7 @@ func runHookFixtureForEvent(t *testing.T, root, command string, event domain.Hoo
 	defer w.Close()
 	env := filterCommandEnvironment([]string{"PATH=/usr/bin:/bin", "API_KEY=secret-sentinel", "HTTPS_PROXY=proxy-secret"})
 	env.executable, _ = os.Executable()
-	parse := func(_ domain.HookEvent, _ domain.HookFeedbackPolicy, exit int, b []byte, _ domain.HookRewriteContext) domain.HookParsedOutput {
+	parse := func(_ domain.HookRunIdentity, _ domain.HookFeedbackPolicy, exit int, b []byte, _ domain.HookRewriteContext) domain.HookParsedOutput {
 		if exit == 2 && (event == domain.HookPreToolUse || event == domain.HookStop) {
 			return domain.HookParsedOutput{Status: domain.HookBlock, Code: domain.HookDenied}
 		}
@@ -43,6 +43,10 @@ func runHookFixtureForEvent(t *testing.T, root, command string, event domain.Hoo
 	}
 	var d domain.HookDeclaration
 	switch event {
+	case domain.HookPermissionRequest:
+		matcher, _ := domain.ParseHookMatcher("Write")
+		d, err = domain.NewHookDeclaration(domain.HookSourceUser, event, domain.HookFeedbackNone, domain.HookDigest(nil), "delegate", matcher, command, 5)
+		d.Delegatable = true
 	case domain.HookStop:
 		d, err = domain.NewStopHookDeclaration(domain.HookSourceProject, domain.HookFeedbackNone, strings.Repeat("a", 64), "check", command, 5)
 	case domain.HookPreCompact:
@@ -64,6 +68,23 @@ func runHookFixtureForEvent(t *testing.T, root, command string, event domain.Hoo
 	input, err := domain.NewHookInput(domain.SessionID(id), domain.ThreadID(id), domain.TurnID(id), "call", "exec_command", root, i, domain.HookExecProfile)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if event == domain.HookPermissionRequest {
+		p, err = domain.NewHookPlan(id, domain.HookWrite, []domain.HookReference{d.Reference})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, _ = domain.NewHookRunIdentity(p, 0)
+		write, _ := domain.NewHookWriteInput("file", "content")
+		base, _ := domain.NewHookInput(domain.SessionID(id), domain.ThreadID(id), domain.TurnID(id), "call", "Write", root, write, domain.HookWriteProfile)
+		input, err = domain.NewPermissionHookInput(base, id, domain.HookDigest(nil), domain.PermissionCandidate{Operation: "create", Diff: "entire candidate"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		input, err = input.WithDelegation()
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	if event == domain.HookPostToolUse {
 		response, _ := domain.NewHookExecResponse(domain.HookExecMetadata{Workdir: "", ExitKnown: true, ExitCode: 7})
@@ -112,6 +133,10 @@ func runHookFixtureForEvent(t *testing.T, root, command string, event domain.Hoo
 	}
 	return result
 }
+func TestDelegatedApprovalCanReadOnlyCandidateAndSystemResources(t *testing.T) {
+	testHookProcessIsolation(t, domain.HookPermissionRequest)
+}
+
 func TestHookProcessReceivesStdinWithoutGrantingWritesOrNetwork(t *testing.T) {
 	testHookProcessIsolation(t, domain.HookPreToolUse)
 }
@@ -137,6 +162,17 @@ func testHookProcessIsolation(t *testing.T, event domain.HookEvent) {
 	}
 	if event == domain.HookPreCompact {
 		command = strings.Replace(command, `"tool_name":"exec_command"`, `"custom_instructions":"preserve verification"`, 1)
+	}
+	if event == domain.HookPermissionRequest {
+		script := filepath.Join(root, "mutable")
+		writeBuiltinFixture(t, script, []byte("exit 0"), 0600)
+		command = fmt.Sprintf(`input=$(/bin/cat); case "$input" in *'"presentation":"entire candidate"'*) ;; *) exit 9;; esac
+test "$PWD" = /bin && test -z "$HOME$API_KEY$HTTPS_PROXY" || exit 8
+/bin/cat %q && exit 7
+/bin/sh %q && exit 6
+(printf bad > %q) && exit 5
+/usr/bin/nc -z 127.0.0.1 %d && exit 4
+printf '{}'`, private, script, filepath.Join(root, "forbidden-file"), port)
 	}
 	result := runHookFixtureForEvent(t, root, command, event)
 	if result.Status != domain.HookContinue || !result.ExitKnown || result.ExitCode != 0 {

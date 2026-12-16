@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,8 +22,10 @@ import (
 	"easycode/internal/domain"
 	"easycode/internal/headless"
 	"easycode/internal/protocol"
+	chatRuntime "easycode/internal/runtime"
 	"easycode/internal/secret"
 	"easycode/internal/session"
+	"easycode/internal/tool/builtin"
 	"easycode/internal/tui"
 
 	"github.com/coder/websocket"
@@ -64,11 +68,34 @@ func TestSessionBranchPreservesNativeContinuation(t *testing.T) {
 			}}, true))
 			dataHome := privateAppTempDir(t)
 			paths := dataPaths{sessionRoot: filepath.Join(dataHome, "sessions"), catalogPath: filepath.Join(dataHome, "catalog.json")}
-			owner, source, candidates := startBranchFixture(t, ctx, cfg, paths, workspace)
+			if err := os.Mkdir(filepath.Join(workspace, ".easycode"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			writeAppTestFile(t, filepath.Join(workspace, ".easycode", "hooks.json"), []byte(`{"hooks":{"SessionEnd":[{"matcher":"branch","hooks":[{"id":"retirement","type":"command","command":"true"}]}],"PreModelRequest":[{"matcher":"*","hooks":[{"id":"prepare","type":"command","command":"true"}]}],"PostModelRequest":[{"matcher":"*","hooks":[{"id":"published","type":"command","command":"true"}]}]}}`), 0600)
+			owner, source, candidates := startBranchFixtureWithHooks(t, ctx, cfg, paths, workspace, chatResourceHooks{
+				newHookRunner: func(*builtin.Workspace, builtin.CommandEnvironment, builtin.HookOutputParser) (chatRuntime.HookRunner, error) {
+					return &appHookRunner{}, nil
+				},
+			})
+			for _, entry := range source.session.HookEntries() {
+				view := source.session.HookView()
+				ref := entry.Declaration.Reference
+				cmd, err := protocol.NewManageHooksCommand(protocol.RequestID(ref.ID), protocol.HookControl{Expected: view.Version, Action: protocol.HookReviewTrust, Reference: ref})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = source.session.ManageHooks(ctx, cmd); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			appEffortTurn(t, source, "ARCHIVE_BEFORE_SWITCH", false)
 			waitCompactionIdle(t, source)
 			compactForSwitch(t, ctx, source)
+			checks := source.session.HookEntries()
+			if len(checks) != 3 || checks[0].Activity.Phase != "" || checks[1].Activity.Phase != "completed" || checks[2].Activity.Phase != "completed" || !strings.Contains(checks[2].Activity.Detail, "compaction") {
+				t.Fatal("summary observations or premature retirement")
+			}
 			appEffortTurn(t, source, "inspect @source", false)
 			waitCompactionIdle(t, source)
 			tasks := switchTaskSnapshot(t, ctx, source)
@@ -102,6 +129,23 @@ func TestSessionBranchPreservesNativeContinuation(t *testing.T) {
 				<-requests
 			}
 			branch := activateHistoricalBranchFixture(t, ctx, owner, source, candidates, 1, rewindPrompt)
+			if end := source.session.HookEntries()[0].Activity; end.Phase != "completed" || end.Detail != "branch" {
+				t.Fatal("branch did not retire the adopted source independently", end)
+			}
+			// 只有源实例注入了测试执行器。分支使用本机执行器，仅继承声明，不继承信任和运行状态。
+			fresh := branch.session.HookEntries()
+			if len(fresh) != len(checks) {
+				t.Fatalf("branch retained %d of %d hook declarations", len(fresh), len(checks))
+			}
+			for i, entry := range fresh {
+				want := domain.HookListEntry{Declaration: checks[i].Declaration, State: "untrusted", Code: domain.HookOK}
+				if runtime.GOOS == "linux" {
+					want.State, want.Code = "unsupported", domain.HookUnsupported
+				}
+				if entry != want {
+					t.Fatalf("unexpected branch hook %d: state=%s code=%s", i, entry.State, entry.Code)
+				}
+			}
 			if branch.identity.SessionID != source.identity.SessionID || branch.identity.ThreadID == source.identity.ThreadID ||
 				count.Load() != 6 || !bytes.Equal(readSwitchJournal(t, sourcePath), durable) {
 				t.Fatal("branch identity, source bytes or request count differ")
@@ -268,15 +312,19 @@ func checkBranchHeadlessContinue(t *testing.T, ctx context.Context, workspace, r
 
 func startBranchFixture(t *testing.T, ctx context.Context, cfg config.Config, paths dataPaths, workspace string) (*pickerOwner, *chatResources, <-chan *chatResources) {
 	t.Helper()
+	return startBranchFixtureWithHooks(t, ctx, cfg, paths, workspace, chatResourceHooks{})
+}
+
+func startBranchFixtureWithHooks(t *testing.T, ctx context.Context, cfg config.Config, paths dataPaths, workspace string, hooks chatResourceHooks) (*pickerOwner, *chatResources, <-chan *chatResources) {
+	t.Helper()
 	environment := &chatEnvironment{}
 	t.Cleanup(func() {
 		if err := environment.close(); err != nil {
 			t.Error(err)
 		}
 	})
-	source := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, workspace, chatResourceHooks{
-		interactiveApprovals: true, environment: environment, lifetime: ctx,
-	})
+	hooks.interactiveApprovals, hooks.environment, hooks.lifetime = true, environment, ctx
+	source := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, workspace, hooks)
 	if _, err := assembleChatModel(ctx, source); err != nil {
 		closeResumeTestResources(t, source)
 		t.Fatal(err)

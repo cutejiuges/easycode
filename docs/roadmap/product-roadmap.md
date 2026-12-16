@@ -23,13 +23,13 @@
 当前契约治理变更 `unify-current-contract-lifecycle` 收敛了固定 codec、prepared commit、宿主 owner 与副作用 admission。TUI、一次性 headless、stream-json 共用 AgentLoop；关闭期间排空事件，活动 transport 可显式取消，journal lease 保留至清理完成。Patch/Write grant 仅在批准 Sync 后生效，三种副作用工具统一验证结果关联并以 uncertain 收口错配结果。本次未引入迁移或兼容 reader，后续 P4/P6/P7/P8 能力及占位退出条件保持原有范围。
 
 > 状态：持续演进（各阶段按纵向切片验收）
-> 更新时间：2026-12-13
+> 更新时间：2026-12-16
 > 依赖设计：[`../architecture/overall-architecture.md`](../architecture/overall-architecture.md)
 > Tool 专题设计：[`../architecture/tool-system.md`](../architecture/tool-system.md)
 
-## 当前状态总览（2026-12-13）
+## 当前状态总览（2026-12-16）
 
-实现与测试逐项核对见[当前能力清单](capability-status.md)。P0–P8 是并行推进的阶段目标，不以某个后期切片交付推定整个阶段完成。当前已实现十项模型工具、本地 Skills、同步 PreToolUse/PostToolUse/PostToolUseFailure/Stop/PreCompact/PostCompact/SessionStart、三能力 PreToolUse 完整参数改写、结构化提问、任务清单、流式 Markdown、命令/Skill 首词补全、正文文件引用与路径补全、会话内 effort、会话命名、按标题查找、聊天内会话恢复、同 Provider 最新及历史回合分支、会话状态与用量、Provider 缓存、手动/自动压缩、双 Provider 推理阅读及启动推理/display/输出配置。本地 Plugin 技能包及受限 importer 已交付。仍缺少 effort 之外的运行中推理切换、跨 Provider fork、后台进程、插件可执行贡献/MCP、Subagent 与完整发布矩阵。
+实现与测试逐项核对见[当前能力清单](capability-status.md)。P0–P8 是并行推进的阶段目标，不以某个后期切片交付推定整个阶段完成。当前已交付十项模型工具、本地 Skills、15 种命令 Hook、单项预审和手动重载、三能力 PreToolUse 完整参数改写、结构化提问、任务清单、流式 Markdown、命令/Skill 首词补全、正文文件引用与路径补全、会话内 effort、会话命名、按标题查找、聊天内会话恢复、同 Provider 最新及历史回合分支、会话状态与用量、Provider 缓存、手动/自动压缩、双 Provider 推理阅读及启动推理/display/输出配置。原生插件技能和 Hook 声明及受限 importer 已交付。仍缺少 effort 之外的运行中推理切换、跨 Provider fork、后台进程、插件脚本执行、MCP、Subagent 与完整发布矩阵。
 
 下文“工作内容/交付物/验收标准”保留阶段的完整目标；已完成状态以本总览、各节进度和当前能力清单为准。所有迁移、历史 reader 或兼容窗口必须先有用户明确要求及新 OpenSpec，不因路线图提到未来发布而预先授权。
 
@@ -360,7 +360,7 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 - 实现 PatchDraftUpdated、ToolProgress 和有序 result collection。
 - 实现 tool call/result pairing 修复与拒绝策略。
 
-本地 Skill 为第八项模型工具；PreToolUse/PostToolUse/PostToolUseFailure 分别作为三项 mutation 的前置门禁、成功后检查与执行尝试失败诊断，Stop 作为成功无 calls 答复的完成检查与有界续轮，均已在 P6 接入；本地 Plugin 技能包提供静态技能贡献，结构化 Question 为第九项模型工具。其余 Hooks、插件可执行贡献/MCP 与 Agent/Subagent 仍在 P6/P7 建立真实契约后接入。
+本地 Skill 为第八项模型工具；PreToolUse/PostToolUse/PostToolUseFailure 分别作为三项 mutation 的前置门禁、成功后检查与执行尝试失败诊断，Stop 作为成功无 calls 答复的完成检查与有界续轮，均已在 P6 接入；本地原生插件可提供静态技能及 Hook 声明，结构化 Question 为第九项模型工具。MCP 与 Agent/Subagent 仍需在 P6/P7 建立真实契约后接入。
 
 ### 7.5 交付物
 
@@ -540,41 +540,47 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 
 支持 Claude 风格 hooks、渐进披露 skills、MCP 和本地 plugins，并保证来源权限、信任、缓存稳定和热加载安全。
 
-当前已交付本地 Skills 首个切片：固定 user/project 根发现、严格静态 frontmatter、`/skills` 列表、`/name` / `$name` 显式附件、Skill 主文档/同来源资源读取、缓存元数据来源与双 Provider 原生恢复。同步 PreToolUse/PostToolUse/PostToolUseFailure/Stop/PreCompact/PostCompact/SessionStart/UserPromptSubmit command Hooks 已实现；本地 Plugin 技能包与 plugin skills 已由后续切片交付；其余 Hook 事件、MCP、system skills、path activation、allowed-tools、fork 与热加载仍未实现，不能将本切片视为 P6 退出。
+当前已交付本地 Skills 首个切片：固定 user/project 根发现、严格静态 frontmatter、`/skills` 列表、`/name` / `$name` 显式附件、Skill 主文档/同来源资源读取、缓存元数据来源与双 Provider 原生恢复。后续已交付显式本地插件目录和技能导入。MCP、system skills、path activation、allowed-tools、fork 与自动重载仍待实现。
+
+#### 2026-12-13 命令 Hook
+
+[`complete-hooks` 归档验收](../../openspec/changes/archive/2026-12-13-complete-hooks/verification.md)记录了两种 Provider 协议的端到端验证。当前保留八种同步路径，加入独立 PermissionRequest 和六种观察事件。除 SessionEnd 外都支持预审后的异步观察。五种事件可显式附带后台模型反馈，只在请求安全边界交付。原生插件能贡献一份严格 JSON 声明，外部导入仍仅技能。`/hooks` 支持预审、重置、停用、恢复、独立委托与原子重载，`/plugins` 能按来源进入。
+
+P6 后续事项包括 MCP、自动热加载、跨平台执行沙箱、结果改写和具有真实触发源的[十五项事件缺口](capability-status.md#hook-后续缺口)。每项按独立变更补齐生产者、消费者、失败收口与验证。真实子代理的两个事件列入 P7 退出条件。
 
 ### PostToolUse 同步检查与显式模型反馈
 
 `add-post-tool-use-command-hooks` 交付三种真实成功 mutation 的后置检查。复用已有 FD 来源、只读/禁网沙箱与进程 owner，先信任后置计划、再批准原工具；真实结果与后置生命周期分别保存。默认 none 不披露正文；model 只接收严格 additionalContext，并与原结果共享有序预算 ticket。原 status/code、Provider native pairing 和稳定前缀保持，错误后不自动重试。
 
-后置计划/运行/terminal 支持严格当前回放、部分前缀恢复和内容/预算拒伪造；恢复不重读配置/脚本/artifact，不给未启动项制造运行记录或新的模型提示。TUI 保留真实工具成功并刷新后置详情，headless 不增加外部事件。P6 仍未退出：其余事件、async、改写、插件可执行贡献/MCP 和热加载继续待实现。主规格已同步，change 已归档；验证见[验收记录](../../openspec/changes/archive/2026-11-08-add-post-tool-use-command-hooks/verification.md)与[归档核对](../../openspec/changes/archive/2026-11-08-add-post-tool-use-command-hooks/archive.md)。
+后置计划/运行/terminal 支持严格当前回放、部分前缀恢复和内容/预算拒伪造；恢复不重读配置/脚本/artifact，不给未启动项制造运行记录或新的模型提示。TUI 保留真实工具成功并刷新后置详情，headless 不增加外部事件。主规格已同步，change 已归档；验证见[验收记录](../../openspec/changes/archive/2026-11-08-add-post-tool-use-command-hooks/verification.md)与[归档核对](../../openspec/changes/archive/2026-11-08-add-post-tool-use-command-hooks/archive.md)。
 
 ### PostToolUseFailure 执行尝试失败诊断
 
-本切片在既有后置生命周期内加入 failure 分支，优先补齐三种 mutation 的确定失败诊断。产品保持 Claude Code 的精确事件、默认拒绝、独立检查和显式反馈；内核保留双 Provider 原生历史、强类型边界、durable 执行尝试证据和零重跑恢复。正常非零退出不按命令文字推断测试失败，不做自动修复。双分支在候选前冻结/信任，单预算预留，事件选择与当前取消分离；失败/冲突主线和检查状态并列，中性计划通知不假定成功。详见[实现验收](../../openspec/changes/archive/2026-11-11-add-post-tool-use-failure-hooks/verification.md)。主规格已同步，change 已归档；最终契约、文档及证据核对见[归档记录](../../openspec/changes/archive/2026-11-11-add-post-tool-use-failure-hooks/archive.md)。P6 其余事件、插件可执行贡献/MCP 与热加载仍未交付。
+本切片在既有后置生命周期内加入 failure 分支，优先补齐三种 mutation 的确定失败诊断。产品保持 Claude Code 的精确事件、默认拒绝、独立检查和显式反馈；内核保留双 Provider 原生历史、强类型边界、durable 执行尝试证据和零重跑恢复。正常非零退出不按命令文字推断测试失败，不做自动修复。双分支在候选前冻结/信任，单预算预留，事件选择与当前取消分离；失败/冲突主线和检查状态并列，中性计划通知不假定成功。详见[实现验收](../../openspec/changes/archive/2026-11-11-add-post-tool-use-failure-hooks/verification.md)。主规格已同步，change 已归档；最终契约、文档及证据核对见[归档记录](../../openspec/changes/archive/2026-11-11-add-post-tool-use-failure-hooks/archive.md)。后续事件和原生插件声明的交付范围见[命令 Hook](#2026-12-13-命令-hook)。
 
 ### Stop 完成检查与有界同回合续轮
 
 `add-stop-command-hooks` 补齐成功无 calls 答复的完成门禁，优先形成 P6 的独立闭环。交互采用 Claude Code 的完成前检查、精确答复与 stop_hook_active，内核保留 Codex 的同回合阻断反馈及双方原生历史优势，并增加两次续轮上限、强类型来源与 durable 决定/交付分离。复用既有只读命令 owner、默认拒绝信任和输入队列，保持双 Provider opaque、缓存与工具权限。
 
-Stop 反馈及真实 Skill 纠正在必要摘要后原字节交付；恢复先关闭中断摘要，再本地交付冻结反馈并结束旧回合，零脚本/网络重跑。TUI 显示完成检查、准备续轮、交付后继续，独立 Hook 条目支持只读详情；headless 匹配直接要求信任。坏来源不能冒充无 Stop；合法无 Stop 保持旧行为。P6 未整体退出：其余事件、async、Plugins/MCP、热加载与跨平台 sandbox 仍待独立变更。[实现验收](../../openspec/changes/archive/2026-11-13-add-stop-command-hooks/verification.md)记录测试、固定参考快照和归档状态。
+Stop 反馈及真实 Skill 纠正在必要摘要后原字节交付；恢复先关闭中断摘要，再本地交付冻结反馈并结束旧回合，零脚本/网络重跑。TUI 显示完成检查、准备续轮、交付后继续，独立 Hook 条目支持只读详情；headless 匹配直接要求信任。坏来源不能冒充无 Stop；合法无 Stop 保持旧行为。[实现验收](../../openspec/changes/archive/2026-11-13-add-stop-command-hooks/verification.md)记录测试、固定参考快照和归档状态。
 
 ### 2026-11-14：PreToolUse 完整参数改写
 
 `add-pre-tool-use-input-rewrite` 补齐当前 P6 的三能力 block/rewrite 闭环，复用既有 runner、exclusive、普通审批、单结果预算、原生输出及恢复 owner。原始调用 O 不变；已 Sync 的候选 C 按冻结顺序传递，全通过后选 E，重新执行源 profile、目标证据、policy 和批准校验。必要 effect 与执行事实保存，模型说明优先按真实 bytes 计入原 ticket；低预算及未准入失败不制造副作用或伪 Post。界面和离线恢复消费同一不可变证明。
 
-边界是完整规范替换 16 KiB、Edit/apply_patch 来源语义固定、三项 mutation 和既有 Darwin sandbox；不含 allow/ask、async、结果改写、新事件、MCP 或完整跨平台支持。验收及未运行平台范围见 [verification.md](../../openspec/changes/archive/2026-11-15-add-pre-tool-use-input-rewrite/verification.md)。
+该切片当时只支持 16 KiB 内的完整参数替换，保留 Edit 与 apply_patch 的来源语义，适用于原有三类变更工具和 Darwin 沙箱。后续的 `allow` 建议、`ask` 强制确认和异步执行见[命令 Hook](#2026-12-13-命令-hook)。验收及未运行平台范围见 [verification.md](../../openspec/changes/archive/2026-11-15-add-pre-tool-use-input-rewrite/verification.md)。
 
 ### PreToolUse 首个切片的交付边界
 
 `add-pre-tool-use-command-hooks` 完成 user/project 冻结来源、三种 mutation 字面匹配、默认拒绝的单项内存信任、Darwin 只读/禁网命令、30 秒总预算、`/hooks` 浏览/reset/审查及四类 durable facts。两个 Provider 复用相同 gate，并保留原生 function/custom/tool_result 配对、普通审批和缓存前缀。恢复不重跑脚本，先补偿旧事实再 Load 新来源；无匹配保持旧行为。Exec 与 Hook 共用进程资源 owner，Skills 与 Hooks 共用 FD 安全打开骨架。
 
-PostToolUse、PostToolUseFailure、Stop、PreCompact、PostCompact 及 PreToolUse 参数改写由后续切片交付。P6 剩余计划包括更多生命周期事件、异步执行、结果改写、其他上下文扩展、插件可执行贡献、MCP 与热加载。当前回归分布在 `internal/extension/hook`、`internal/executor/process`、Runtime 与 Session 的 Hook 测试、`internal/app/hook_resume_test.go` 和 `internal/tui/hooks_test.go`。首个切片已归档。[验收记录](../../openspec/changes/archive/2026-11-20-add-pre-tool-use-command-hooks/verification.md)
+PostToolUse、PostToolUseFailure、Stop、PreCompact、PostCompact 及 PreToolUse 参数改写由后续切片交付。当前回归分布在 `internal/extension/hook`、`internal/executor/process`、Runtime 与 Session 的 Hook 测试、`internal/app/hook_resume_test.go` 和 `internal/tui/hooks_test.go`。首个切片已归档。[验收记录](../../openspec/changes/archive/2026-11-20-add-pre-tool-use-command-hooks/verification.md)
 
 ### 2026-11-12：本地 Plugin 技能包
 
 `add-local-plugin-skills` 用可重复 `--plugin-dir` 提供进程级显式来源，支持 EasyCode、Claude、Codex JSON 和 Agent Plugins 的静态技能子集，复用 Skill 准备、工具、预算、权限和双 Provider 原生恢复。`/plugins` 只读列表/详情和 `/skills`、补全共享最终快照；限定名保留两家引用规则，Codex 副文件调用限制按更严格结果合并。
 
-manifest ID 冲突先于扫描，原始枚举、候选、读取和合并目录均有界。根/manifest/正文/副文件变化拒绝新读取；来源关闭覆盖 pre-admission Prepare，超时不放弃 FD/清理 owner。恢复先收口旧事实再安装未来快照；无新 Session record、模型工具、内部版本或旧 reader。验证入口见[验收记录](../../openspec/changes/archive/2026-11-13-add-local-plugin-skills/verification.md)。主规格已同步，change 已归档；最终核对见[归档记录](../../openspec/changes/archive/2026-11-13-add-local-plugin-skills/archive.md)。本切片不表示 P6 退出，marketplace、安装/更新、插件脚本/Hook/MCP/Agent 贡献、热加载仍待独立设计。
+manifest ID 冲突先于扫描，原始枚举、候选、读取和合并目录均有界。根/manifest/正文/副文件变化拒绝新读取；来源关闭覆盖 pre-admission Prepare，超时不放弃 FD/清理 owner。恢复先收口旧事实再安装未来快照；无新 Session record、模型工具、内部版本或旧 reader。验证入口见[验收记录](../../openspec/changes/archive/2026-11-13-add-local-plugin-skills/verification.md)。主规格已同步，change 已归档；最终核对见[归档记录](../../openspec/changes/archive/2026-11-13-add-local-plugin-skills/archive.md)。后续原生插件可提供一份[命令 Hook 声明](#2026-12-13-命令-hook)。市场、安装更新、独立插件脚本、MCP、Agent 贡献和自动热加载仍待独立设计。
 
 ### PreCompact 压缩前检查
 
@@ -582,7 +588,7 @@ manifest ID 冲突先于扫描，原始枚举、候选、读取和合并目录�
 
 ### PostCompact 压缩后检查
 
-手动与阈值自动压缩在 checkpoint 成功 Sync、安装新窗口并更新宿主投影后，共用同步 PostCompact。用户在 TUI 中审查将读取当前摘要的本地命令，检查结果以退出状态报告。压缩成功和检查关闭分别保存，恢复只在本地结算未关闭的后置检查。非交互匹配跳过检查并保留原有 stream-json v1 输出。后台 Hook 和可执行插件贡献仍属后续切片。 [当前能力清单](capability-status.md) · [架构边界](../architecture/overall-architecture.md#1215-压缩后的-postcompact)
+手动与阈值自动压缩在 checkpoint 成功 Sync、安装新窗口并更新宿主投影后，共用同步 PostCompact。用户在 TUI 中审查将读取当前摘要的本地命令，检查结果以退出状态报告。压缩成功和检查关闭分别保存，恢复只在本地结算未关闭的后置检查。非交互匹配跳过检查并保留原有 stream-json v1 输出。 [当前能力清单](capability-status.md) · [架构边界](../architecture/overall-architecture.md#1215-压缩后的-postcompact)
 
 ### SessionStart 会话上下文
 
@@ -590,11 +596,11 @@ manifest ID 冲突先于扫描，原始枚举、候选、读取和合并目录�
 
 ### 提示词提交前的 UserPromptSubmit
 
-初始和追加输入先完成逐条检查，再交付通过项。首轮全部拒绝时不触发自动摘要或 SessionStart。工具后的已提交结果和 Stop 的冻结反馈沿原契约续写。当前执行范围是同步本地命令和固定的本地诊断。提示词附加上下文、异步、权限事件及插件可执行贡献仍属后续能力。 [主规格](../../openspec/specs/extension/user-prompt-submit-hooks/spec.md)
+初始和追加输入先完成逐条检查，再交付通过项。首轮全部拒绝时不触发自动摘要或 SessionStart。工具后的已提交结果和 Stop 的冻结反馈沿原契约续写。 [主规格](../../openspec/specs/extension/user-prompt-submit-hooks/spec.md)
 
 ### 10.2 架构选择
 
-- HookEngine 使用强类型 request/outcome，外部 wire 可兼容 Claude。
+- Hook 使用强类型输入与结果，复用熟悉的交互与输出字段，实际配置按本地严格 JSON 校验。
 - Stop hook 需要的 assistant 文本来自 HistoryProjector，不解析或拼接 Provider-native item。
 - Skill catalog 只注入 metadata，正文按需加载。
 - 每个 skill/resource 绑定 authority 和 source。
@@ -603,9 +609,9 @@ manifest ID 冲突先于扫描，原始枚举、候选、读取和合并目录�
 
 ### 10.3 工作内容
 
-- 实现首批 hooks、matcher、timeout、async、block/rewrite/context/result。
-- 实现受限 Hook 语义上下文，其中 last assistant message 由 HistoryProjector 提供。
-- 实现 project/plugin hook trust review。
+- 已提供本地命令的事件匹配、超时、异步、阻断、输入改写与受控上下文。工具结果改写需另行设计。
+- 受限 Hook 语义上下文复用 HistoryProjector，Stop 针对本次已保存的答复执行。
+- 已提供用户、项目与原生插件声明的独立信任审查。
 - 实现 system/user/project/plugin skills discovery 和 precedence。
 - 实现 `$skill`、Skill tool、path activation、allowed-tools、fork context。
 - 实现 MCP stdio 与目标网络 transport、tool discovery 和 lifecycle。
@@ -625,7 +631,7 @@ manifest ID 冲突先于扫描，原始枚举、候选、读取和合并目录�
 - 未信任的项目 hook/plugin 不执行命令。
 - 显式 skill 调用完整加载 SKILL.md；未使用 skill 只占用 metadata token。
 - skill 不能绕过 authority 读取其他环境资源。
-- plugin/skill 文件损坏时保留上一个合法 snapshot，并显示诊断。
+- 启动时隔离损坏插件。手动重载已绑定声明失败时保留整个旧快照并显示诊断。技能热更新仍需独立验证。
 - MCP server 失败不会使内置工具不可用。
 - 扩展加载顺序稳定，catalog/tool fingerprint 可预测。
 - manifest importer 不把 provider conversation wire 混入 extension model。
@@ -677,6 +683,7 @@ hook、skill、MCP、plugin 的信任、热加载、失败隔离和缓存回归�
 
 ### 11.5 验收标准
 
+- SubagentStart 只在子线程实际启动后触发一次，SubagentStop 只对对应终态触发一次。验证父子身份、独立的信任与审批边界、未启动失败、取消与完成竞争、唯一完成信封及恢复不重跑。禁止将普通回合或会话分支当作子代理。
 - foreground agent 返回结果后主 agent 可继续推理。
 - background agent 不阻塞主 turn，并能可靠通知完成、失败或取消。
 - full/last-N/none fork 的上下文内容符合定义，且不复制父线程不可继承状态。

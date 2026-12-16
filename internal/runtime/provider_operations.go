@@ -6,6 +6,7 @@ import "easycode/internal/provider"
 type providerOperations struct {
 	inputEncoding provider.UserInputEncoder
 	userInputs    provider.UserInputPreparer
+	async         provider.AsyncContextPreparer
 	toolOutputs   provider.ToolResultPreparer
 	stopEncoding  provider.StopFeedbackEncoder
 	stop          provider.StopContinuationPreparer
@@ -19,6 +20,7 @@ func bindProviderOperations(conversation provider.Conversation) providerOperatio
 	var operations providerOperations
 	operations.inputEncoding, _ = conversation.(provider.UserInputEncoder)
 	operations.userInputs, _ = conversation.(provider.UserInputPreparer)
+	operations.async, _ = conversation.(provider.AsyncContextPreparer)
 	operations.toolOutputs, _ = conversation.(provider.ToolResultPreparer)
 	operations.stopEncoding, _ = conversation.(provider.StopFeedbackEncoder)
 	operations.stop, _ = conversation.(provider.StopContinuationPreparer)

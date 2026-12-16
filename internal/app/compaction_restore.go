@@ -136,7 +136,7 @@ func validateCompactionUsageEvidence(ctx context.Context, validator provider.Com
 	return ctx.Err()
 }
 
-func reconcileInterruptedCompaction(ctx context.Context, writer managedJournal, operation *session.ReplayedCompaction) error {
+func reconcileInterruptedCompaction(ctx context.Context, writer chatRuntimeJournal, operation *session.ReplayedCompaction) error {
 	if operation == nil {
 		return nil
 	}
@@ -148,7 +148,7 @@ func reconcileInterruptedCompaction(ctx context.Context, writer managedJournal, 
 	return err
 }
 
-func reconcileInterruptedPostCompact(ctx context.Context, writer managedJournal, plan session.PostCompactRecoveryPlan) error {
+func reconcileInterruptedPostCompact(ctx context.Context, writer chatRuntimeJournal, plan session.PostCompactRecoveryPlan) error {
 	draft, err := plan.CloseDraft()
 	if err != nil {
 		return err

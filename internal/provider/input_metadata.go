@@ -10,12 +10,13 @@ import (
 
 // InputMetadata 是两家原生存储共用的关联元数据，不属于模型 wire。
 type InputMetadata struct {
-	Skills      []InputSkillMetadata  `json:"skills,omitempty"`
-	TurnID      domain.TurnID         `json:"turn_id"`
-	Placement   domain.InputPlacement `json:"placement"`
-	SampleIndex uint32                `json:"target_sample_index"`
-	InputIDs    []domain.InputID      `json:"input_ids"`
-	Files       []InputFileMetadata   `json:"files"`
+	Skills      []InputSkillMetadata      `json:"skills,omitempty"`
+	TurnID      domain.TurnID             `json:"turn_id"`
+	Placement   domain.InputPlacement     `json:"placement"`
+	SampleIndex uint32                    `json:"target_sample_index"`
+	InputIDs    []domain.InputID          `json:"input_ids"`
+	Files       []InputFileMetadata       `json:"files"`
+	Prompt      []domain.PromptAttachment `json:"prompt_contexts"`
 }
 
 // NewInputMetadata 将已校验关联复制为纯存储字段。
@@ -23,16 +24,16 @@ func NewInputMetadata(a domain.InputAssociation) (InputMetadata, error) {
 	if err := a.Validate(); err != nil {
 		return InputMetadata{}, err
 	}
-	return InputMetadata{TurnID: a.TurnID(), Placement: a.Placement(), SampleIndex: a.SampleIndex(), InputIDs: a.IDs(), Files: make([]InputFileMetadata, 0)}, nil
+	return InputMetadata{TurnID: a.TurnID(), Placement: a.Placement(), SampleIndex: a.SampleIndex(), InputIDs: a.IDs(), Files: make([]InputFileMetadata, 0), Prompt: make([]domain.PromptAttachment, 0)}, nil
 }
 
-// EncodeUserInputMessages 将有序的冻结原文、技能和文件正文交给原生消息编码器。
+// EncodeUserInputMessages 将有序的冻结原文、技能、文件和提示词检查上下文交给原生消息编码器。
 func EncodeUserInputMessages[M any](a domain.InputAssociation, inputs []domain.UserInput, encode func([]string) M) (InputMetadata, []M, error) {
 	metadata, err := NewInputMetadata(a)
 	if err != nil {
 		return InputMetadata{}, nil, err
 	}
-	if err := validateUserInputs(metadata.InputIDs, inputs); err != nil {
+	if err := ValidateUserInputs(a, inputs); err != nil {
 		return InputMetadata{}, nil, err
 	}
 	messages := make([]M, len(inputs))
@@ -45,7 +46,9 @@ func EncodeUserInputMessages[M any](a domain.InputAssociation, inputs []domain.U
 		if files.Len() > 0 {
 			metadata.Files = append(metadata.Files, InputFileMetadata{InputID: input.ID(), Attachments: files})
 		}
-		blocks, err := inputTextBlocks(input.Text(), skill, hasSkill, files)
+		prompt := input.PromptAttachments()
+		metadata.Prompt = append(metadata.Prompt, prompt...)
+		blocks, err := inputTextBlocks(input.Text(), skill, hasSkill, files, prompt)
 		if err != nil {
 			return InputMetadata{}, nil, err
 		}
@@ -74,7 +77,18 @@ func (m InputMetadata) Association() (domain.InputAssociation, error) {
 		}
 		seen[v.InputID] = true
 	}
-	return domain.NewInputAssociation(m.TurnID, m.Placement, m.SampleIndex, m.InputIDs)
+	a, err := domain.NewInputAssociation(m.TurnID, m.Placement, m.SampleIndex, m.InputIDs)
+	if err != nil || m.Prompt == nil {
+		return domain.InputAssociation{}, fmt.Errorf("invalid prompt context metadata")
+	}
+	proofs := make([]domain.PromptReceipt, len(m.Prompt))
+	for i, attachment := range m.Prompt {
+		if _, err := domain.NewHookFeedbackCandidate(attachment.Text); err != nil {
+			return domain.InputAssociation{}, err
+		}
+		proofs[i] = attachment.Receipt()
+	}
+	return a.WithPromptReceipts(proofs)
 }
 
 // InputFileMetadata 关联同一输入的完整有序文件集合，不保存推理策略。
@@ -113,11 +127,11 @@ func (v *InputFileMetadata) UnmarshalJSON(data []byte) error {
 	return err
 }
 
-// DecodeInputMetadata 只接受必需 files 数组的唯一当前结构，不修复或选择历史 reader。
+// DecodeInputMetadata 只接受必需 files 和 prompt_contexts 数组的唯一当前结构，不修复或选择历史 reader。
 func DecodeInputMetadata(data []byte) (InputMetadata, error) {
 	type fields InputMetadata
 	var value fields
-	if len(data) > MaxNativeCommitBytes || codec.DecodeObject(data, &value, "turn_id", "placement", "target_sample_index", "input_ids", "files") != nil {
+	if len(data) > MaxNativeCommitBytes || codec.UnmarshalRecord(data, &value) != nil {
 		return InputMetadata{}, fmt.Errorf("invalid input metadata encoding")
 	}
 	m := InputMetadata(value)
@@ -146,6 +160,7 @@ func (m InputMetadata) FileAttachments(id domain.InputID) domain.FileAttachments
 func (m InputMetadata) Clone() InputMetadata {
 	m.InputIDs = slices.Clone(m.InputIDs)
 	m.Skills = slices.Clone(m.Skills)
+	m.Prompt = slices.Clone(m.Prompt)
 	if m.Files != nil {
 		files := make([]InputFileMetadata, len(m.Files))
 		for i, group := range m.Files {
@@ -173,14 +188,29 @@ func (m InputMetadata) TextBlocks(id domain.InputID, text string) ([]string, err
 			return nil, err
 		}
 	}
-	if _, err = input.WithFileAttachments(files); err != nil {
+	if input, err = input.WithFileAttachments(files); err != nil {
 		return nil, err
 	}
-	return inputTextBlocks(text, skill, hasSkill, files)
+	prompt := m.PromptAttachments(id)
+	if _, err = input.WithPromptAttachments(prompt); err != nil {
+		return nil, err
+	}
+	return inputTextBlocks(text, skill, hasSkill, files, prompt)
 }
 
-func inputTextBlocks(text string, skill domain.SkillAttachment, hasSkill bool, files domain.FileAttachments) ([]string, error) {
-	blocks := make([]string, 1, 2+files.Len())
+// PromptAttachments 只返回本条输入已交付的检查正文，保持声明顺序。
+func (m InputMetadata) PromptAttachments(id domain.InputID) []domain.PromptAttachment {
+	var result []domain.PromptAttachment
+	for _, a := range m.Prompt {
+		if a.InputID == id {
+			result = append(result, a)
+		}
+	}
+	return result
+}
+
+func inputTextBlocks(text string, skill domain.SkillAttachment, hasSkill bool, files domain.FileAttachments, prompt []domain.PromptAttachment) ([]string, error) {
+	blocks := make([]string, 1, 2+files.Len()+len(prompt))
 	blocks[0] = text
 	if hasSkill {
 		blocks = append(blocks, skill.Content)
@@ -192,13 +222,16 @@ func inputTextBlocks(text string, skill domain.SkillAttachment, hasSkill bool, f
 		}
 		blocks = append(blocks, rendered)
 	}
+	for _, a := range prompt {
+		blocks = append(blocks, a.ModelText())
+	}
 	return blocks, nil
 }
 
 // Matches 校验原生元数据与 Session 回放关联一致。
 func (m InputMetadata) Matches(a domain.InputAssociation) bool {
-	_, err := m.Association()
-	return err == nil && a.Validate() == nil && m.TurnID == a.TurnID() && m.Placement == a.Placement() && m.SampleIndex == a.SampleIndex() && slices.Equal(m.InputIDs, a.IDs())
+	actual, err := m.Association()
+	return err == nil && a.Validate() == nil && slices.Equal(actual.PromptReceipts(), a.PromptReceipts()) && m.TurnID == a.TurnID() && m.Placement == a.Placement() && m.SampleIndex == a.SampleIndex() && slices.Equal(m.InputIDs, a.IDs())
 }
 
 // ValidateUserInputs 检查关联顺序、身份和正文完全一致。
@@ -206,10 +239,7 @@ func ValidateUserInputs(a domain.InputAssociation, inputs []domain.UserInput) er
 	if err := a.Validate(); err != nil {
 		return err
 	}
-	return validateUserInputs(a.IDs(), inputs)
-}
-
-func validateUserInputs(ids []domain.InputID, inputs []domain.UserInput) error {
+	ids := a.IDs()
 	if len(ids) != len(inputs) {
 		return fmt.Errorf("input count does not match association")
 	}
@@ -218,7 +248,20 @@ func validateUserInputs(ids []domain.InputID, inputs []domain.UserInput) error {
 			return fmt.Errorf("input does not match association")
 		}
 	}
+	if proofs := a.PromptReceipts(); len(proofs) > 0 && !slices.Equal(proofs, inputPromptReceipts(inputs)) {
+		return fmt.Errorf("prompt attachments do not match committed evidence")
+	}
 	return nil
+}
+
+func inputPromptReceipts(inputs []domain.UserInput) []domain.PromptReceipt {
+	var proofs []domain.PromptReceipt
+	for _, input := range inputs {
+		for _, attachment := range input.PromptAttachments() {
+			proofs = append(proofs, attachment.Receipt())
+		}
+	}
+	return proofs
 }
 
 // InputSkillMetadata 关联原生用户消息中的独立技能文本块。

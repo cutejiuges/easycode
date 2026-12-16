@@ -60,10 +60,10 @@ func TestRewindUsesLocalCompletionAndKeepsExactSelection(t *testing.T) {
 		{RewindSelection: RewindSelection{TurnID: domain.TurnID(resumeThreadA), InputID: domain.InputID(resumeThreadA)}, Number: 2, Summary: "same \x1b[2J"},
 		{RewindSelection: RewindSelection{TurnID: domain.TurnID(resumeThreadB), InputID: domain.InputID(resumeThreadB)}, Number: 4, Summary: "same \x1b[2J", HasMultipleInputs: true},
 	}
-	m = pickerUpdate(m, PickerResult{Request: browse, RewindEntries: entries, HasMore: true})
+	m = pickerUpdate(m, PickerResult{Request: browse, RewindEntries: entries, HasMore: true, Warning: "Some turns hidden by unfinished hooks"})
 	view := m.View()
 	if !strings.Contains(view, "> Current") || !strings.Contains(view, "Turn 2") || !strings.Contains(view, "Turn 4") ||
-		!strings.Contains(view, "latest 200") || strings.Contains(view, "\x1b") {
+		!strings.Contains(view, "latest 200") || !strings.Contains(view, "unfinished hooks") || strings.Contains(view, "\x1b") {
 		t.Fatalf("incorrect default, bound, identity or terminal output:\n%s", view)
 	}
 	m = pickerKey(pickerKey(m, tea.KeyUp), tea.KeyEnter)

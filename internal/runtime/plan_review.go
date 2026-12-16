@@ -20,7 +20,7 @@ func (state *agentLoopRunState) offerPlanReview(turn *activeLoopTurn) {
 	runtime := state.loop.runtime
 	projector := runtime.providerOperations.planProposal
 	if projector == nil || state.loop.interactiveStopped == nil ||
-		resumeSignalClosed(state.loop.interactiveStopped) || resumeSignalClosed(state.runContextDone) ||
+		state.hostClosed(state.loop.interactiveStopped) ||
 		!turn.completed || turn.worker.cancelRequested || turn.lastSample.TurnID != turn.turnID ||
 		turn.lastSample.Validate() != nil || turn.profile.WorkMode() != domain.WorkModePlan ||
 		state.selectedProfile.WorkMode() != domain.WorkModePlan || state.mode != loopModeAccepting ||

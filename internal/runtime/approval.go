@@ -40,6 +40,7 @@ func (state *approvalState) grant(capability tool.CapabilityID) *atomic.Bool {
 
 // approvalResolution 冻结实际决定及可关联的宿主发布事实。
 type approvalResolution struct {
+	hook      *session.ApprovalHookEvidence
 	outcome   tool.ApprovalOutcome
 	source    session.ApprovalDecisionSource
 	feedback  string
@@ -175,15 +176,26 @@ func (runtime *Runtime) waitForApproval(ctx context.Context, emit Emitter, reque
 	return decision, nil
 }
 
-func (runtime *Runtime) decideApproval(ctx context.Context, emit Emitter, request tool.ApprovalRequest, policy tool.PolicyDecision) (approvalResolution, error) {
+func (runtime *Runtime) decideApproval(ctx context.Context, emit Emitter, request tool.ApprovalRequest, invocation tool.Invocation, policy tool.PolicyDecision) (approvalResolution, error) {
+	state := runtime.toolTurn.toolCalls[request.InvocationID()]
+	forced := state != nil && state.pre != nil && domain.HookRequiresReview(state.pre.Finished)
+	if forced && policy == tool.PolicyAllow {
+		policy = tool.PolicyAsk
+	}
 	switch policy {
 	case tool.PolicyAllow:
 		return approvalResolution{outcome: tool.ApprovalOutcomeAllowOnce, source: session.ApprovalSourcePolicy}, nil
 	case tool.PolicyAsk:
-		if grant := runtime.approvals.grant(request.Capability()); grant != nil && grant.Load() {
+		if grant := runtime.approvals.grant(request.Capability()); grant != nil && grant.Load() && !forced {
 			return approvalResolution{outcome: tool.ApprovalOutcomeAllowFromSession, source: session.ApprovalSourceSessionGrant}, nil
 		}
 		if runtime.interactiveApprovals {
+			if state != nil {
+				resolved, err := runtime.checkPermissionHooks(ctx, emit, request, invocation, state, forced)
+				if err != nil || resolved.outcome != "" {
+					return resolved, err
+				}
+			}
 			return runtime.waitForApproval(ctx, emit, request)
 		}
 		if request.Capability() == tool.CapabilityExec && ctx.Err() != nil {
@@ -201,6 +213,8 @@ func (resolution approvalResolution) rejection(label string, invocation tool.Inv
 		status, code, verb = tool.ResultCancelled, "user_aborted", "cancelled"
 	} else if resolution.source == session.ApprovalSourceHeadless {
 		code = "approval_required"
+	} else if resolution.hook != nil {
+		code = string(resolution.hook.Code)
 	}
 	if invocation.Capability() == tool.CapabilityExec {
 		verb = "stopped"

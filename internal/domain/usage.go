@@ -47,8 +47,8 @@ func (metric UsageMetric) Value() (uint64, bool) {
 
 // UsageMetricFields 保存传输边界可表示的一个三态指标，不绑定编码格式。
 type UsageMetricFields struct {
-	State UsageMetricState
-	Value *uint64
+	State UsageMetricState `json:"state"`
+	Value *uint64          `json:"value,omitempty"`
 }
 
 func (metric UsageMetric) fields() UsageMetricFields {
@@ -104,11 +104,11 @@ type SampleUsage struct {
 
 // SampleUsageFields 保存三个编码边界共同使用的五项计量输入。
 type SampleUsageFields struct {
-	InputUncached   UsageMetricFields
-	CacheRead       UsageMetricFields
-	CacheWrite      UsageMetricFields
-	Output          UsageMetricFields
-	ReasoningOutput UsageMetricFields
+	InputUncached   UsageMetricFields `json:"input_uncached"`
+	CacheRead       UsageMetricFields `json:"cache_read"`
+	CacheWrite      UsageMetricFields `json:"cache_write"`
+	Output          UsageMetricFields `json:"output"`
+	ReasoningOutput UsageMetricFields `json:"reasoning_output"`
 }
 
 // Fields 返回计量字段，已知值的指针各自指向独立副本。

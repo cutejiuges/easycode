@@ -2,31 +2,33 @@ package runtime
 
 import (
 	"context"
+	"errors"
+
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/protocol"
 	"easycode/internal/session"
 	"easycode/internal/tool"
-	"errors"
-	"time"
 )
 
+func (r *Runtime) hookToolName(capability tool.CapabilityID) string {
+	view, err := r.toolCatalog.View(r.conversation.Family())
+	if err != nil {
+		return ""
+	}
+	for _, f := range view.Facades() {
+		if f.Capability() == capability {
+			return f.Name()
+		}
+	}
+	return ""
+}
 func (r *Runtime) hookInput(turn domain.TurnID, inv tool.Invocation, workspace string) (domain.HookInput, error) {
 	input, err := tool.HookInputForInvocation(inv)
 	if err != nil {
 		return domain.HookInput{}, err
 	}
-	name := ""
-	view, err := r.toolCatalog.View(r.conversation.Family())
-	if err != nil {
-		return domain.HookInput{}, err
-	}
-	for _, f := range view.Facades() {
-		if f.Capability() == inv.Capability() {
-			name = f.Name()
-			break
-		}
-	}
+	name := r.hookToolName(inv.Capability())
 	profile, err := tool.HookProfileForInvocation(inv)
 	if err != nil {
 		return domain.HookInput{}, err
@@ -121,7 +123,7 @@ func (r *Runtime) writeHookGateResult(ctx context.Context, turn domain.TurnID, i
 		return tool.InvocationResult{}, err
 	}
 	if !recovery {
-		if err = r.commitResultBudget(result); err != nil {
+		if err = r.commitResultBudget(result, state.resultSequence); err != nil {
 			r.poisoned.Store(true)
 			return tool.InvocationResult{}, err
 		}
@@ -165,10 +167,10 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 		}
 		return tool.InvocationResult{}, false, nil
 	}
-	r.hooks.mu.Lock()
-	snapshot, runner, workspace, now := r.hooks.snapshot.Clone(), r.hooks.runner, r.hooks.workspace, r.hooks.now
-	r.hooks.mu.Unlock()
-	if runner == nil {
+	cfg := r.captureHookExecution()
+	state.hookConfig = cfg
+	snapshot, workspace := cfg.snapshot, cfg.workspace
+	if cfg.runner == nil {
 		return tool.InvocationResult{}, false, nil
 	}
 	plainFailure := func(status tool.ResultStatus, code domain.HookCode) (tool.InvocationResult, bool, error) {
@@ -179,18 +181,39 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 	if ctx.Err() != nil {
 		return plainFailure(tool.ResultCancelled, domain.HookCancelled)
 	}
-	matched, err := snapshot.Match(domain.HookPreToolUse, domain.HookCapability(inv.Capability()))
+	capability := domain.HookCapability(inv.Capability())
+	matched, err := snapshot.Match(domain.HookPreToolUse, capability)
 	if err != nil {
-		code, ok := err.(domain.HookCode)
-		if !ok {
-			code = domain.HookConfigInvalid
+		return plainFailure(tool.ResultError, hookFailureCode(err))
+	}
+	state.permission, err = snapshot.Match(domain.HookPermissionRequest, capability)
+	if err != nil {
+		return plainFailure(tool.ResultError, hookFailureCode(err))
+	}
+	for _, event := range []domain.HookEvent{domain.HookPostToolUse, domain.HookPostToolUseFailure} {
+		post, err := snapshot.Match(event, capability)
+		if err != nil {
+			return plainFailure(tool.ResultError, hookFailureCode(err))
 		}
-		return plainFailure(tool.ResultError, code)
+		state.postChecks = append(state.postChecks, post...)
+	}
+	if !r.interactiveApprovals && len(matched) == 0 && len(state.postChecks) == 0 && snapshot.MatchesTool(capability) {
+		return plainFailure(tool.ResultDenied, domain.HookTrustRequired)
+	}
+	async := r.interactiveApprovals && snapshot.HasAsync(domain.HookPreToolUse)
+	if len(matched) == 0 && !async {
+		return tool.InvocationResult{}, false, nil
+	}
+	input, err := r.hookInput(turn, inv, workspace)
+	if async && err == nil {
+		target, _ := domain.NewToolHookTarget(string(inv.InvocationID()), capability)
+		if err := r.dispatchAsync(ctx, cfg, target, input, nil); err != nil {
+			return tool.InvocationResult{}, true, err
+		}
 	}
 	if len(matched) == 0 {
 		return tool.InvocationResult{}, false, nil
 	}
-	input, err := r.hookInput(turn, inv, workspace)
 	if err != nil {
 		code := domain.HookInputLimit
 		if errors.Is(err, domain.HookConfigInvalid) || errors.Is(err, domain.HookOutputInvalid) {
@@ -199,7 +222,7 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 		return plainFailure(tool.ResultError, code)
 	}
 	if r.interactiveApprovals {
-		if code := runner.Preflight(ctx); code != domain.HookOK {
+		if code := cfg.preflight(ctx); code != domain.HookOK {
 			status := tool.ResultError
 			if code == domain.HookCancelled {
 				status = tool.ResultCancelled
@@ -228,8 +251,7 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 	if !r.interactiveApprovals {
 		return r.finishHookGate(ctx, turn, inv, p, domain.HookBlock, domain.HookTrustRequired, 0, 0, nil)
 	}
-	remaining := 30 * time.Second
-	r.hooks.remaining[inv.InvocationID()] = remaining
+	remaining := state.hookRemaining
 	for ordinal, d := range matched {
 		if ctx.Err() != nil {
 			return r.finishHookGate(ctx, turn, inv, p, domain.HookCancel, domain.HookCancelled, ordinal, ordinal, nil)
@@ -260,20 +282,19 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 			}
 			return tool.InvocationResult{}, true, err
 		}
-		execution, left := runTimedHook(ctx, runner, now, remaining, id, d, input)
+		reportCheck := r.background.trackCheck(id, d)
+		execution, left := cfg.runTimedHook(ctx, remaining, id, d, input)
 		remaining = left
 		result := execution.Result
-		r.hooks.remaining[inv.InvocationID()] = remaining
-		_, executionErr := domain.NewHookExecution(result, d.Reference.Feedback, execution.Feedback, execution.Replacement)
-		if executionErr == nil {
-			executionErr = execution.Replacement.ValidateAgainst(input.RewriteContext())
-		}
+		state.hookRemaining = remaining
+		executionErr := execution.Replacement.ValidateAgainst(input.RewriteContext())
 		if executionErr == nil && !execution.Replacement.Empty() {
 			_, executionErr = tool.RewriteInvocation(inv, execution.Replacement.Input())
 		}
-		if executionErr != nil || !hookExecutionMatches(result, id) {
+		if executionErr != nil {
 			result = domain.HookRunResult{Identity: id, Status: domain.HookUncertain, Code: domain.HookOutcomeUncertain, Origin: "execution"}
 			execution.Replacement = domain.HookInputReplacement{}
+			execution.Feedback = domain.HookFeedbackCandidate{}
 		}
 		effect, effectErr := domain.NewUnchangedHookInputEffect(input.Input)
 		if effectErr == nil && !execution.Replacement.Empty() && !input.Input.Equal(execution.Replacement.Input()) {
@@ -284,6 +305,9 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 			return tool.InvocationResult{}, true, effectErr
 		}
 		frozen, err := domain.NewPreHookFinished(result, d.Reference, effect)
+		if err == nil {
+			frozen, err = frozen.WithPreDisclosure(execution.Feedback)
+		}
 		if err != nil {
 			r.poisoned.Store(true)
 			return tool.InvocationResult{}, true, err
@@ -294,6 +318,9 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 		}
 		if result.Status != domain.HookContinue {
 			out, blocked, err := r.finishHookGate(ctx, turn, inv, p, result.Status, result.Code, ordinal+1, ordinal, []session.RecordDraft{finished})
+			if err == nil {
+				reportCheck(result)
+			}
 			return out, blocked, err
 		}
 		batch := []session.RecordDraft{finished}
@@ -305,6 +332,8 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 		if err = r.appendPreFacts(context.WithoutCancel(ctx), turn, state, batch); err != nil {
 			return tool.InvocationResult{}, true, err
 		}
+		reportCheck(result)
+		state.preFeedback = append(state.preFeedback, execution.Feedback)
 		if ordinal < len(matched)-1 {
 			candidate, err := state.checkingInput()
 			if err != nil {

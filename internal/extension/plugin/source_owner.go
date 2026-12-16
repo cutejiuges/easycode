@@ -22,6 +22,7 @@ type Sources struct {
 	closing bool
 	loaded  bool
 	roots   []*os.File
+	hooks   []extension.PluginHook
 	active  map[*sourceHandle]struct{}
 	drained chan struct{}
 	done    chan struct{}

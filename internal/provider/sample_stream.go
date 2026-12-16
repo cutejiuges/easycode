@@ -11,6 +11,25 @@ import (
 	"easycode/internal/tool"
 )
 
+// samplingFailure 仅在实际打开请求或读流失败处标注来源，避免协议校验错误冒充断流。
+type samplingFailure struct {
+	cause  error
+	stream bool
+}
+
+func (e *samplingFailure) Error() string { return e.cause.Error() }
+func (e *samplingFailure) Unwrap() error { return e.cause }
+func SamplingFailureOrigin(err error) (stream, remote bool) {
+	var failure *samplingFailure
+	if errors.As(err, &failure) {
+		return failure.stream, true
+	}
+	return false, false
+}
+func missingSampleTerminal(message string) error {
+	return &samplingFailure{fault.New(fault.CodeStreamProtocol, message), true}
+}
+
 // SampleReduction 是单个原生帧产生的宿主投影和完成信号。
 type SampleReduction struct {
 	Semantic  *protocol.Event
@@ -79,7 +98,7 @@ func StartSample[E any](ctx context.Context, input TurnInput, operations *Conver
 		if errors.Is(err, context.Canceled) || strategy.Errors.CancelOpenWithParent && ctx.Err() != nil {
 			return nil, sampleCancellation()
 		}
-		return nil, fault.Wrap(fault.CodeProviderRequest, "provider request failed", err)
+		return nil, &samplingFailure{fault.Wrap(fault.CodeProviderRequest, "provider request failed", err), false}
 	}
 	transferred = true
 	return stream.Consume(ctx, cancel, operations, strategy.Errors), nil
@@ -163,7 +182,7 @@ func (stream SampleStream) collect(ctx context.Context, output sampleOutput, mes
 			return StreamEventCancelled, sampleCancellation()
 		}
 		if !ok {
-			return StreamEventFailed, fault.New(fault.CodeStreamProtocol, messages.MissingTerminal)
+			return StreamEventFailed, missingSampleTerminal(messages.MissingTerminal)
 		}
 		if message.Err != nil {
 			return sampleTransportTerminal(ctx, messages.MissingTerminal, message.Err)
@@ -278,13 +297,13 @@ func sampleTransportTerminal(ctx context.Context, missingTerminal string, err er
 		return StreamEventCancelled, sampleCancellation()
 	}
 	if transport.IsIdleTimeout(err) {
-		return StreamEventFailed, fault.Wrap(fault.CodeStreamIdleTimeout, "provider stream idle timeout", err)
+		return StreamEventFailed, &samplingFailure{fault.Wrap(fault.CodeStreamIdleTimeout, "provider stream idle timeout", err), true}
 	}
 	if errors.Is(err, io.EOF) {
-		return StreamEventFailed, fault.New(fault.CodeStreamProtocol, missingTerminal)
+		return StreamEventFailed, missingSampleTerminal(missingTerminal)
 	}
 	if transport.IsEventTooLarge(err) {
 		return StreamEventFailed, fault.Wrap(fault.CodeStreamProtocol, "provider stream event is too large", err)
 	}
-	return StreamEventFailed, fault.Wrap(fault.CodeStreamProtocol, "provider stream failed", err)
+	return StreamEventFailed, &samplingFailure{fault.Wrap(fault.CodeStreamProtocol, "provider stream failed", err), true}
 }

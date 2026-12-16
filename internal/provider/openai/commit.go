@@ -14,6 +14,8 @@ const (
 )
 
 type nativeHistoryCommit struct {
+	AsyncInput           *NativeItem                    `json:"async_input,omitempty"`
+	AsyncDelivery        *domain.AsyncHookDelivery      `json:"async_delivery,omitempty"`
 	SessionStartInput    *NativeItem                    `json:"session_start_input,omitempty"`
 	SessionStartMetadata *provider.SessionStartMetadata `json:"session_start_metadata,omitempty"`
 	FeedbackInput        *NativeItem                    `json:"feedback_input,omitempty"`
@@ -42,8 +44,12 @@ func encodeNativeCommit(entry nativeHistoryEntry) (provider.NativeCommitEnvelope
 		return provider.NativeCommitEnvelope{}, err
 	}
 	commit := nativeHistoryCommit{
-		Kind: cloned.Kind, UserInputs: cloned.UserInputs, InputMetadata: cloned.InputMetadata, FeedbackInput: cloned.FeedbackInput, FeedbackMetadata: cloned.FeedbackMetadata, SessionStartInput: cloned.SessionStartInput, SessionStartMetadata: cloned.SessionStartMetadata, Outputs: cloned.Outputs,
-		ToolOutputs: cloned.ToolOutputs,
+		Kind:       cloned.Kind,
+		AsyncInput: cloned.AsyncInput, AsyncDelivery: cloned.AsyncDelivery,
+		UserInputs: cloned.UserInputs, InputMetadata: cloned.InputMetadata,
+		FeedbackInput: cloned.FeedbackInput, FeedbackMetadata: cloned.FeedbackMetadata,
+		SessionStartInput: cloned.SessionStartInput, SessionStartMetadata: cloned.SessionStartMetadata,
+		Outputs: cloned.Outputs, ToolOutputs: cloned.ToolOutputs,
 	}
 	if cloned.Kind == nativeHistorySample {
 		commit.Usage = encodeRawUsage(cloned.Usage)
@@ -72,6 +78,12 @@ func decodeNativeCommit(envelope provider.NativeCommitEnvelope) (nativeHistoryEn
 	if err := codec.UnmarshalRecord(payload, &commit); err != nil {
 		return nativeHistoryEntry{}, fmt.Errorf("decode native commit: %w", err)
 	}
+	// 只有对应角色可以声明这些数组，空数组也不能跨角色出现。
+	if commit.Kind != nativeHistoryUserInputs && commit.UserInputs != nil ||
+		commit.Kind != nativeHistorySample && commit.Outputs != nil ||
+		commit.Kind != nativeHistoryToolOutputs && commit.ToolOutputs != nil {
+		return nativeHistoryEntry{}, fmt.Errorf("OpenAI native commit contains unrelated items")
+	}
 	entry := nativeHistoryEntry{
 		Kind: commit.Kind, Outputs: commit.Outputs,
 		ToolOutputs: commit.ToolOutputs,
@@ -80,6 +92,10 @@ func decodeNativeCommit(envelope provider.NativeCommitEnvelope) (nativeHistoryEn
 	entry.SessionStartInput = commit.SessionStartInput
 	entry.SessionStartMetadata = commit.SessionStartMetadata
 	entry.TurnID = entry.NativeSessionStartTarget().TurnID
+	entry.AsyncDelivery, entry.AsyncInput = commit.AsyncDelivery, commit.AsyncInput
+	if entry.AsyncDelivery != nil {
+		entry.TurnID = entry.AsyncDelivery.TurnID
+	}
 	entry.FeedbackMetadata = commit.FeedbackMetadata
 	entry.UserInputs = commit.UserInputs
 	entry.InputMetadata = commit.InputMetadata
@@ -103,6 +119,9 @@ func decodeNativeCommit(envelope provider.NativeCommitEnvelope) (nativeHistoryEn
 }
 
 func validateNativeHistoryEntry(entry nativeHistoryEntry) error {
+	if entry.Kind != nativeHistoryAsyncContext && (entry.AsyncInput != nil || entry.AsyncDelivery != nil) {
+		return fmt.Errorf("unrelated async hook context fields")
+	}
 	if entry.Kind != nativeHistorySessionStart && (entry.SessionStartInput != nil || entry.SessionStartMetadata != nil) {
 		return fmt.Errorf("unrelated session start context fields")
 	}
@@ -110,9 +129,15 @@ func validateNativeHistoryEntry(entry nativeHistoryEntry) error {
 		return fmt.Errorf("unrelated hook feedback fields")
 	}
 	switch entry.Kind {
-	case nativeHistorySessionStart:
+	case nativeHistorySessionStart, nativeHistoryAsyncContext:
 		if len(entry.UserInputs) != 0 || entry.InputMetadata != nil || len(entry.Outputs) != 0 || len(entry.ToolOutputs) != 0 || entry.Usage != (rawUsage{}) {
 			return fmt.Errorf("session start context contains unrelated fields")
+		}
+		if entry.Kind == nativeHistoryAsyncContext {
+			if entry.AsyncDelivery == nil || entry.TurnID != entry.AsyncDelivery.TurnID || entry.AsyncInput == nil || validateUserItem(*entry.AsyncInput) != nil {
+				return fmt.Errorf("invalid async hook context")
+			}
+			return entry.NativeAsyncContext().Validate()
 		}
 		if _, err := entrySessionStartContext(entry); err != nil {
 			return err
@@ -202,7 +227,7 @@ func validateNativeHistoryEntry(entry nativeHistoryEntry) error {
 }
 
 func validateUserItem(item NativeItem) error {
-	// 原文、可选 Skill 和文件都是有序文本；opaque 扩展仅允许模型输出持有。
+	// 各角色已按关联验证块数，这里验证有序文本类型。opaque 扩展仅允许模型输出持有。
 	encoded, err := codec.MarshalStable(item)
 	if err != nil {
 		return fmt.Errorf("user input encoding is invalid")
@@ -218,7 +243,7 @@ func validateUserItem(item NativeItem) error {
 	if err := codec.UnmarshalRecord(encoded, &current); err != nil {
 		return fmt.Errorf("user input shape is invalid")
 	}
-	if current.Role != "user" || current.Type != "message" || len(current.Content) < 1 || len(current.Content) > 2+domain.MaxFileReferences {
+	if current.Role != "user" || current.Type != "message" || len(current.Content) < 1 {
 		return fmt.Errorf("user input content is invalid")
 	}
 	for _, part := range current.Content {

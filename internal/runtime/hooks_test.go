@@ -113,12 +113,16 @@ func TestHookGateKeepsTrustSeparateAndCachesDurableDenial(t *testing.T) {
 	if entries[0].State != "trusted" || entries[1].State != "untrusted" {
 		t.Fatal("trust broadened")
 	}
-	target, _ := protocol.NewHookTrustTarget(r.sessionID, r.threadID, ds[0].Reference)
-	if err := r.ResetHookTrust(target); err != nil || r.HookEntries()[0].State != "untrusted" {
-		t.Fatal("reset failed", err)
+	if entries[0].Activity.Phase != "blocked" || entries[0].Activity.RunID == "" || entries[1].Activity.Phase != "" {
+		t.Fatal("latest run did not distinguish the blocking check from its unexecuted suffix")
+	}
+	target := protocol.HookControl{Expected: r.hookView().Version, Action: protocol.HookReset, Reference: ds[0].Reference}
+	if !r.applyHookChange(target, nil) || r.HookEntries()[0].State != "untrusted" {
+		t.Fatal("reset failed")
 	}
 	r.active.Store(true)
-	if err := r.ResetHookTrust(target); err == nil {
+	target.Expected = r.hookView().Version
+	if r.applyHookChange(target, nil) {
 		t.Fatal("active reset accepted")
 	}
 	r.active.Store(false)
@@ -216,5 +220,70 @@ func requireNoError(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestHookReviewSeparatesDelegationFromTrust(t *testing.T) {
+	r := newTestRuntime(t, newControlledConversation(), &fakeJournal{})
+	runner := &fakeHookRunner{}
+	d, err := domain.NewHookDeclaration(domain.HookSourceUser, domain.HookPermissionRequest, domain.HookFeedbackNone, domain.HookDigest(nil), "files", 3, "true", 5)
+	requireNoError(t, err)
+	d.Delegatable = true
+	for _, matcher := range []domain.HookMatcher{5, 7} {
+		other, err := domain.NewHookDeclaration(domain.HookSourceUser, domain.HookPermissionRequest, domain.HookFeedbackNone, domain.HookDigest(nil), "mixed", matcher, "true", 5)
+		requireNoError(t, err)
+		other.Delegatable = true
+		if other.Validate() == nil {
+			t.Fatal("accepted a command-capable delegate")
+		}
+	}
+	installRuntimeTestHooks(t, r, runner, "/workspace", []domain.HookDeclaration{d})
+	control := func(action protocol.HookAction) protocol.HookControl {
+		return protocol.HookControl{Action: action, Expected: r.hookView().Version, Reference: d.Reference}
+	}
+	apply := func(action protocol.HookAction, want bool) {
+		t.Helper()
+		if ok := r.applyHookChange(control(action), nil); ok != want {
+			t.Fatalf("%s returned %t", action, ok)
+		}
+	}
+	stale := control(protocol.HookReviewTrust)
+	apply(protocol.HookDelegate, false)
+	apply(protocol.HookReviewDeny, true)
+	apply(protocol.HookReviewTrust, false)
+	apply(protocol.HookReset, true)
+	apply(protocol.HookReviewTrust, true)
+	apply(protocol.HookDelegate, true)
+	if !r.hookDelegated(d.Reference) {
+		t.Fatal("delegation not applied")
+	}
+	apply(protocol.HookRevoke, true)
+	if !r.hookTrusted(d) || r.hookDelegated(d.Reference) {
+		t.Fatal("revocation changed trust or left delegation")
+	}
+	apply(protocol.HookDelegate, true)
+	apply(protocol.HookDisable, true)
+	snapshot := r.captureHookExecution().snapshot
+	if len(snapshot.Declarations()) != 0 || r.hookDelegated(d.Reference) || r.hookTrusted(d) {
+		t.Fatal("disabled check retained authority")
+	}
+	apply(protocol.HookEnable, true)
+	if r.hookTrusted(d) || r.applyHookChange(stale, nil) {
+		t.Fatal("prior decision revived")
+	}
+	apply(protocol.HookReviewTrust, true)
+	apply(protocol.HookDelegate, true)
+	d.Delegatable = false
+	candidate, err := domain.NewHookSnapshot([]domain.HookDeclaration{d}, nil)
+	requireNoError(t, err)
+	reload := protocol.HookControl{Action: protocol.HookReload, Expected: r.hookView().Version}
+	if !r.applyHookChange(reload, &hookChange{candidate: candidate}) || !r.hookTrusted(d) || r.hookDelegated(d.Reference) {
+		t.Fatal("eligibility not refreshed independently")
+	}
+	apply(protocol.HookDelegate, false)
+	stale = control(protocol.HookReviewTrust)
+	installRuntimeTestHooks(t, r, runner, "/workspace", []domain.HookDeclaration{d})
+	if r.applyHookChange(stale, nil) || r.hookTrusted(d) || runner.runs != 0 {
+		t.Fatal("review escaped activation or ran a command")
 	}
 }

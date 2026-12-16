@@ -211,6 +211,9 @@ func (v InputResultEvidence) ValidateResult(result InvocationResult) error {
 	if err != nil || ValidateResultInput(inv, result) != nil {
 		return errors.New("input result metadata mismatch")
 	}
+	if err := v.validatePreFeedback(result); err != nil {
+		return err
+	}
 	if v.selection.kind == InputGateRejected {
 		decision := v.selection.decision
 		status := ResultError

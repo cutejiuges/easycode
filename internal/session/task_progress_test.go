@@ -245,7 +245,7 @@ func TestTaskReplayEnforcesExclusiveNoApprovalAndNoHookGrammar(t *testing.T) {
 					requireNoError(t, err)
 				} else {
 					branch, _ := domain.NewPostHookBranch(event, refs, 0)
-					plan, err := domain.NewPostHookPlan(string(inv.InvocationID()), domain.HookPatch, []domain.PostHookBranch{branch}, 1024, 0)
+					plan, err := domain.NewPostHookPlan(string(inv.InvocationID()), domain.HookPatch, []domain.PostHookBranch{branch}, 1024, 0, 0)
 					requireNoError(t, err)
 					draft, err = NewToolPostHookPlannedDraft(testTurnID, plan)
 					requireNoError(t, err)

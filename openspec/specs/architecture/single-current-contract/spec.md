@@ -102,7 +102,7 @@ Provider 外部 wire 中已允许的未知原生 item 与 opaque 扩展 SHALL �
 
 ### Requirement: Hook execution uses one typed contract and shared owned lifecycle
 
-启用的 Hook 能力 SHALL 仅包含具备完整消费者、validator、strict decoder 和测试的同步 command Hook；当前已交付 PreToolUse、PostToolUse、PostToolUseFailure 与 Stop。未实现事件或行为不得保留可执行 kind、空 facade 或占位策略。Hook 输入/结果、信任命令/事件、执行计划、Session facts 和 recovery 子状态 MUST 使用封闭强类型，核心导出边界不得接受或返回 any 或动态 map，未知字段或 kind 必须失败关闭。
+Hook 能力 SHALL 限于 PreToolUse、PostToolUse、PostToolUseFailure、Stop、PreCompact、PostCompact、SessionStart、UserPromptSubmit、PermissionRequest、SessionEnd、Notification、StopFailure、Interrupt、PreModelRequest、PostModelRequest 的 command 声明。每种事件必须具备真实触发、严格解码、校验、实际消费和测试。未实现事件或行为不得保留可执行 kind、空 facade 或占位策略。Hook 输入/结果、信任命令/事件、执行计划、Session facts 和 recovery 子状态 MUST 使用封闭强类型，核心导出边界不得接受或返回 any 或动态 map，未知字段或 kind 必须失败关闭。
 
 Exec 与 Hook SHALL 共用语义一致的进程接受、并行 I/O、取消、退出观察和最终清理保证，同时分别保留审批、输出、sandbox 和结果策略；不得通过伪造模型调用或借用普通工具 grant 启动 Hook。共享进程边界不得依赖 Runtime、宿主、Provider wire、Tool result 或 Session。Skills 与 Hooks 共用文件打开骨架时 MUST 保留各自来源 authority 与既有安全语义，不得引入跨来源 fallback。
 
@@ -119,6 +119,10 @@ Exec 与 Hook SHALL 共用语义一致的进程接受、并行 I/O、取消、�
 #### Scenario: Construct without external resources
 - **WHEN** 只构造 Hook、共享 owner 或信任请求以及读取内存投影
 - **THEN** 没有文件打开、进程、网络、数据库或隐藏 goroutine
+
+#### Scenario: Require explicit capability and lifecycle ownership
+- **WHEN** 新事件进入边界，或将相同命令从同步改为异步
+- **THEN** 事件、匹配、执行模式、授权、输出、反馈上限、投递及可持久化目标均须显式匹配。未知组合在执行前拒绝，不继承其他分支的正文或审批能力。实例持有不可变描述，执行与清理由显式启动的单一所有者负责
 
 ### Requirement: Provider strategy selection stays at its owning boundary
 

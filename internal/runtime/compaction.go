@@ -158,12 +158,22 @@ func (runtime *Runtime) runCompaction(ctx context.Context, id domain.CompactionI
 }
 
 func (runtime *Runtime) runCompactionOwned(ctx context.Context, id domain.CompactionID, admission compactionAdmission, scope domain.CompactionScope, emit Emitter) (bool, error) {
+	originalFocus := admission.preview.Input().Instructions()
+	var request *modelAttempt
 	checkpointCommitted := false
 	fail := func(code protocol.CompactionFailureCode, started bool, prepared *provider.PreparedCompaction) (bool, error) {
 		if scope.Trigger == domain.CompactionAuto && !checkpointCommitted {
 			runtime.recordAutoCompactionFailure(admission.preview.Source().ContextRevision())
 		}
-		return checkpointCommitted, runtime.failScopedCompaction(scope, id, code, started, prepared, emit)
+		failure := runtime.failScopedCompaction(scope, id, code, started, prepared, emit)
+		if code == protocol.CompactionFailureCancelled || ctx.Err() != nil {
+			request.fail(ctx, "cancelled")
+		} else if code == protocol.CompactionFailureRequest || code == protocol.CompactionFailureTimeout {
+			request.fail(ctx, "provider_error")
+		} else {
+			request.fail(ctx, "local_error")
+		}
+		return checkpointCommitted, failure
 	}
 	check, rejection, err := runtime.planPreCompact(id, scope, admission.preview)
 	if err != nil {
@@ -221,8 +231,20 @@ func (runtime *Runtime) runCompactionOwned(ctx context.Context, id domain.Compac
 	if ctx.Err() != nil {
 		return fail(compactionFailureCode(ctx, ctx.Err()), true, nil)
 	}
+	if err := runtime.dispatchCompact(ctx, id, scope, originalFocus, nil); err != nil {
+		return fail(compactionFailureCode(ctx, err), true, nil)
+	}
+	o := domain.HookObservation{Kind: "compaction", TurnID: scope.TurnID, CompactionID: id, Trigger: scope.Trigger}
+	if scope.Trigger == domain.CompactionAuto {
+		o.Sample = &scope.SampleIndex
+	}
+	request = runtime.beginModelAttempt(ctx, o, admission.preview.Estimate())
+	if err := request.enter(ctx); err != nil {
+		return fail(compactionFailureCode(ctx, err), true, nil)
+	}
 	networkCtx, cancel := runtime.compactionDeadline(ctx, 120*time.Second)
 	prepared, err := admission.kernel.RunCompaction(networkCtx, id, admission.preview)
+	request.endNetwork()
 	code := compactionFailureCode(networkCtx, err)
 	cancel()
 	if err != nil {
@@ -322,6 +344,15 @@ func (runtime *Runtime) runCompactionOwned(ctx context.Context, id domain.Compac
 		target := domain.SessionStartTarget{Source: domain.SessionStartCompact, CompactionID: id, Scope: scope,
 			CheckpointSequence: records[0].Sequence, CheckpointRevision: view.Revision(), CheckpointDigest: checkpoint.Source().Digest()}
 		postErr = runtime.runCompactSessionStart(ctx, target, admission, emit)
+		if postErr == nil {
+			postErr = runtime.dispatchCompact(ctx, id, scope, "", &summary)
+		}
+		if postErr == nil {
+			postErr = runtime.dispatchSessionStart(ctx, target)
+		}
+	}
+	if postErr == nil {
+		request.complete(ctx, usage)
 	}
 	emit(event)
 	return checkpointCommitted, postErr

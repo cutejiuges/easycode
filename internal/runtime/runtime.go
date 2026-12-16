@@ -58,7 +58,7 @@ type Config struct {
 	ToolHistory               ToolHistoryObserver
 	HookHistory               HookHistoryObserver
 	StopHistory               StopHistoryObserver
-	SessionStartHistory       SessionStartHistoryObserver
+	NativeBatchHistory        NativeBatchHistoryObserver
 	ArtifactReferences        *tool.ArtifactReferences
 	SessionID                 domain.SessionID
 	ThreadID                  domain.ThreadID
@@ -82,6 +82,7 @@ type Config struct {
 
 // Runtime 持有一条会话级 Provider Conversation 和同一 thread journal。
 type Runtime struct {
+	background           hookBackground
 	initialSessionTitle  domain.SessionTitle
 	tasks                taskProgressProjection
 	interactiveQuestions bool
@@ -110,7 +111,7 @@ type Runtime struct {
 	toolHistory                  ToolHistoryObserver
 	hookHistory                  HookHistoryObserver
 	stopHistory                  StopHistoryObserver
-	sessionStartHistory          SessionStartHistoryObserver
+	nativeBatchHistory           NativeBatchHistoryObserver
 	sessionStartSource           domain.SessionStartSource
 	artifactReferences           *tool.ArtifactReferences
 	conversation                 provider.Conversation
@@ -224,6 +225,7 @@ func New(conversation provider.Conversation, config Config) (*Runtime, error) {
 	}
 	usage := config.ThreadUsage
 	return &Runtime{
+		background:             newHookBackground(),
 		parentThreadID:         config.ParentThreadID,
 		threadUsage:            &usage,
 		initialSessionTitle:    config.InitialSessionTitle,
@@ -235,7 +237,7 @@ func New(conversation provider.Conversation, config Config) (*Runtime, error) {
 		toolHistory:            config.ToolHistory,
 		hookHistory:            config.HookHistory,
 		stopHistory:            config.StopHistory,
-		sessionStartHistory:    config.SessionStartHistory,
+		nativeBatchHistory:     config.NativeBatchHistory,
 		interactiveQuestions:   config.InteractiveQuestions, newQuestionRequestID: config.GenerateQuestionRequestID,
 		userInputCommitted: protocol.NewUserInputCommitted,
 		textOutputStore:    config.TextOutputStore,
@@ -300,12 +302,34 @@ func (runtime *Runtime) runTurn(ctx context.Context, inputs []domain.UserInput, 
 		}
 		return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, err)
 	}
+	source := runtime.sessionStartSource
 	result := runtime.commitInitialInputs(ctx, turnID, inputs, control, emit)
 	if result.err != nil {
 		return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, result.err)
 	}
+	if result.committed && source != "" {
+		if err := runtime.dispatchSessionStart(ctx, domain.SessionStartTarget{Source: source, TurnID: turnID}); err != nil {
+			return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, err)
+		}
+	}
+	if result.committed {
+		if err := runtime.dispatchPromptChecks(ctx, turnID, 0, inputs); err != nil {
+			return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, err)
+		}
+	}
+	var request *modelAttempt
+	defer func() {
+		if resultErr != nil {
+			if ctx.Err() != nil {
+				request.fail(ctx, "cancelled")
+			} else {
+				request.fail(ctx, "local_error")
+			}
+		}
+	}()
 	usages := make([]domain.SampleUsage, 0, maxSamplesPerTurn)
 	totalCalls := 0
+	asyncContinued := false
 	stopBudget := stopTurnBudget{remaining: 30 * time.Second}
 	seenInvocationIDs := make(map[tool.InvocationID]struct{})
 	for sampleIndex := 0; ; sampleIndex++ {
@@ -314,7 +338,9 @@ func (runtime *Runtime) runTurn(ctx context.Context, inputs []domain.UserInput, 
 			return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, failure)
 		}
 		runtime.startSamplePresentation(uint32(sampleIndex))
-		terminal, sampleErr := runtime.runProviderSample(ctx, emit, turnID)
+		var terminal provider.StreamEvent
+		var sampleErr error
+		terminal, request, sampleErr = runtime.runProviderSample(ctx, emit, turnID, uint32(sampleIndex))
 		if sampleErr != nil {
 			return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, sampleErr)
 		}
@@ -330,21 +356,53 @@ func (runtime *Runtime) runTurn(ctx context.Context, inputs []domain.UserInput, 
 			discardPreparedSample(sample)
 			return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, inspectErr)
 		}
+		// 仅用于整轮成功时的汇总。线程计量等原生采样持久化并安装后才更新。
+		usages = append(usages, usage)
 		if len(ready) == 0 {
+			batch, err := runtime.prepareSampleBatch(turnID, sample, usage, 1)
+			if err != nil {
+				discardPreparedSample(sample)
+				return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, err)
+			}
+			if !asyncContinued && sampleIndex+1 < maxSamplesPerTurn && totalCalls < maxToolCallsPerTurn {
+				continued, err := runtime.commitAsyncContinuation(ctx, turnID, uint32(sampleIndex+1), &batch)
+				if err != nil {
+					discardPreparedSample(sample)
+					return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, err)
+				}
+				if continued {
+					asyncContinued = true
+					request.complete(ctx, usage)
+					if ctx.Err() != nil {
+						return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, ctx.Err())
+					}
+					continue
+				}
+			}
 			check, err := runtime.completionCheck(domain.AssistantSampleReference{TurnID: turnID, SampleIndex: uint32(sampleIndex)}, stopBudget)
 			if err != nil {
 				discardPreparedSample(sample)
 				return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, err)
 			}
 			if check == nil {
-				return runtime.commitFinalSample(ctx, emit, turnID, sample, usage, usages)
+				if err := runtime.commitFinalSample(ctx, emit, turnID, &batch, usages); err != nil {
+					return err
+				}
+				request.complete(ctx, usage)
+				return runtime.dispatchStop(ctx, turnID, uint32(sampleIndex), stopBudget.continuations > 0)
 			}
-			if err := runtime.commitStopSample(ctx, turnID, sample, usage, check); err != nil {
+			if err := runtime.commitStopSample(ctx, turnID, &batch, check); err != nil {
 				runtime.emitFailure(emit, turnID, err)
 				return err
 			}
-			usages = append(usages, usage)
+			request.complete(ctx, usage)
+			wasActive := stopBudget.continuations > 0
 			continued, err := runtime.runStopCheck(ctx, emit, check, &stopBudget, usages)
+			if !continued && check.state.Decision != nil && !runtime.poisoned.Load() {
+				if runErr := runtime.dispatchStop(ctx, turnID, uint32(sampleIndex), wasActive); runErr != nil {
+					return runErr
+				}
+			}
 			if !continued {
 				if err != nil && check.state.Decision == nil {
 					runtime.emitFailure(emit, turnID, err)
@@ -353,6 +411,9 @@ func (runtime *Runtime) runTurn(ctx context.Context, inputs []domain.UserInput, 
 			}
 			if err := runtime.deliverStopContinuation(ctx, emit, check, control, &promptBudget); err != nil {
 				return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, err)
+			}
+			if runErr := runtime.dispatchStop(ctx, turnID, uint32(sampleIndex), wasActive); runErr != nil {
+				return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, runErr)
 			}
 			continue
 		}
@@ -367,7 +428,7 @@ func (runtime *Runtime) runTurn(ctx context.Context, inputs []domain.UserInput, 
 		if commitErr != nil {
 			return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, commitErr)
 		}
-		usages = append(usages, usage)
+		request.complete(ctx, usage)
 		totalCalls += len(invocations)
 		results, executeErr := runtime.executeToolCalls(ctx, turnID, invocations, emit)
 		if len(results) != len(invocations) {
@@ -420,6 +481,13 @@ func (runtime *Runtime) runTurn(ctx context.Context, inputs []domain.UserInput, 
 				if result.err != nil && !result.preflightRejected {
 					return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, result.err)
 				}
+				if result.committed {
+					if err := runtime.dispatchPromptChecks(ctx, turnID, uint32(sampleIndex+1), pending); err != nil {
+						return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, err)
+					}
+				}
+			} else if err := runtime.commitAsyncAfterTools(ctx, turnID, uint32(sampleIndex+1)); err != nil {
+				return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, err)
 			}
 		}
 	}
@@ -604,7 +672,11 @@ func (runtime *Runtime) beginTurn(ctx context.Context, emit Emitter) (domain.Tur
 		runtime.emitFailure(emit, turnID, failure)
 		return turnID, failure
 	}
-	startedDraft, err := session.NewTurnStartedDraft(turnID)
+	activation, err := runtime.hookActivation()
+	if err != nil {
+		return turnID, err
+	}
+	startedDraft, err := session.NewTurnStartedDraft(turnID, activation)
 	if err != nil {
 		failure := fault.Wrap(fault.CodeTurnFailed, "build turn start failed", err)
 		runtime.emitFailure(emit, turnID, failure)
@@ -689,36 +761,44 @@ func (runtime *Runtime) consumeProviderStream(
 		return provider.StreamEvent{}, firstErr
 	}
 	if !terminalSeen {
-		return provider.StreamEvent{}, fault.New(fault.CodeStreamProtocol, "provider stream closed before terminal")
+		return provider.StreamEvent{}, fault.Wrap(fault.CodeStreamProtocol, "provider stream closed before terminal", errSampleStreamClosed)
 	}
 	return terminal, nil
 }
 
-func (runtime *Runtime) runProviderSample(
-	ctx context.Context,
-	emit Emitter,
-	turnID domain.TurnID,
-) (provider.StreamEvent, error) {
+func (runtime *Runtime) runProviderSample(ctx context.Context, emit Emitter, turnID domain.TurnID, index uint32) (provider.StreamEvent, *modelAttempt, error) {
 	providerInput, plan, err := runtime.planTurnInput()
 	if err != nil {
-		return provider.StreamEvent{}, err
+		return provider.StreamEvent{}, nil, err
 	}
 	if err := runtime.freezeCacheSources(plan); err != nil {
-		return provider.StreamEvent{}, err
+		return provider.StreamEvent{}, nil, err
+	}
+	if err := runtime.drainHookWork(ctx); err != nil {
+		return provider.StreamEvent{}, nil, err
+	}
+	request := runtime.beginModelAttempt(ctx, domain.HookObservation{Kind: "sampling", TurnID: turnID, Sample: &index}, plan.TotalEstimate())
+	if err := request.enter(ctx); err != nil {
+		return provider.StreamEvent{}, request, err
 	}
 	streamContext, cancelStream := context.WithCancel(ctx)
 	stream, err := runtime.conversation.Stream(streamContext, providerInput)
-	if err != nil {
-		cancelStream()
-		return provider.StreamEvent{}, err
+	var terminal provider.StreamEvent
+	switch {
+	case err != nil:
+	case stream == nil:
+		err = fault.New(fault.CodeStreamProtocol, "provider returned a nil stream")
+	default:
+		terminal, err = runtime.consumeProviderStream(ctx, cancelStream, stream, emit, turnID)
 	}
-	if stream == nil {
-		cancelStream()
-		return provider.StreamEvent{}, fault.New(fault.CodeStreamProtocol, "provider returned a nil stream")
-	}
-	terminal, err := runtime.consumeProviderStream(ctx, cancelStream, stream, emit, turnID)
+	request.endNetwork()
 	cancelStream()
-	return terminal, err
+	if err != nil {
+		request.sampleFailed(ctx, err, terminal)
+	} else if terminal.Kind() != provider.StreamEventCompleted {
+		request.sampleFailed(ctx, terminal.Error(), terminal)
+	}
+	return terminal, request, err
 }
 
 func (runtime *Runtime) finishFailedProviderStream(
@@ -765,16 +845,11 @@ func (runtime *Runtime) commitFinalSample(
 	ctx context.Context,
 	emit Emitter,
 	turnID domain.TurnID,
-	sample *provider.PreparedSample,
-	usage domain.SampleUsage,
-	previous []domain.SampleUsage,
+	batch *sampleBatch,
+	usages []domain.SampleUsage,
 ) error {
-	defer discardPreparedSample(sample)
-	batch, err := runtime.prepareSampleBatch(turnID, sample, usage, 1)
-	if err != nil {
-		return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, err)
-	}
-	turnUsage, err := domain.AggregateSampleUsage(append(previous, usage))
+	defer discardPreparedSample(batch.sample)
+	turnUsage, err := domain.AggregateSampleUsage(usages)
 	if err != nil {
 		failure := fault.Wrap(fault.CodeStreamProtocol, "turn usage is invalid", err)
 		return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, failure)
@@ -854,7 +929,7 @@ func (runtime *Runtime) commitCallSample(
 		invocations[index] = invocation
 		batch.drafts = append(batch.drafts, readyDraft)
 	}
-	records, err := runtime.commitSampleBatch(ctx, batch, "persist tool call sample failed")
+	records, err := runtime.commitSampleBatch(ctx, &batch, "persist tool call sample failed")
 	if err != nil {
 		return nil, err
 	}
@@ -1100,7 +1175,7 @@ func (runtime *Runtime) persistToolResult(ctx context.Context, turnID domain.Tur
 			return fault.New(fault.CodeSessionWrite, "artifact authorization failed")
 		}
 	}
-	if err := runtime.commitResultBudget(result); err != nil {
+	if err := runtime.commitResultBudget(result, resultRecordSequence(records)); err != nil {
 		runtime.poisoned.Store(true)
 		return err
 	}
@@ -1119,20 +1194,17 @@ func (runtime *Runtime) commitToolOutputs(ctx context.Context, turnID domain.Tur
 		if evidenceErr != nil {
 			return evidenceErr
 		}
-		var feedback []domain.FrozenHookFeedback
-		if state := runtime.hooks.post[result.InvocationID()]; state != nil {
-			if state.terminal == nil {
-				return fault.New(fault.CodeStreamProtocol, "post hooks are incomplete")
-			}
-			feedback = postFeedback(state)
-		}
+		call := runtime.toolTurn.toolCalls[result.InvocationID()]
 		var output tool.ModelOutput
 		var err error
-		if state := runtime.hooks.post[result.InvocationID()]; state != nil {
+		if post := call.post; post != nil {
+			if post.terminal == nil {
+				return fault.New(fault.CodeStreamProtocol, "post hooks are incomplete")
+			}
 			var selection tool.PostHookSelection
-			selection, err = tool.NewPostHookSelection(state.plan, state.admission, result)
+			selection, err = tool.NewPostHookSelection(post.plan, call.admission, result)
 			if err == nil {
-				output, err = tool.NewPostModelOutput(result, evidence, selection, feedback)
+				output, err = tool.NewPostModelOutput(result, evidence, selection, postFeedback(post))
 			}
 		} else {
 			output, err = tool.NewModelOutput(result, evidence)

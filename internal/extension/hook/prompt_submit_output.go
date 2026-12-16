@@ -7,8 +7,8 @@ import (
 	"easycode/internal/domain"
 )
 
-// parseUserPromptSubmitOutput 仅识别本地放行与阻断，丢弃自由文本。
-func parseUserPromptSubmitOutput(exit int, stdout []byte) domain.HookParsedOutput {
+// parseUserPromptSubmitOutput 区分本地拦截与严格授权的上下文输出。
+func parseUserPromptSubmitOutput(policy domain.HookFeedbackPolicy, exit int, stdout []byte) domain.HookParsedOutput {
 	result, terminal := classifyHookExit(exit, stdout, true)
 	if terminal || !utf8.Valid(stdout) {
 		return result
@@ -19,6 +19,9 @@ func parseUserPromptSubmitOutput(exit int, stdout []byte) domain.HookParsedOutpu
 	}
 	if len(members) == 0 {
 		return domain.HookParsedOutput{Status: domain.HookContinue, Code: domain.HookOK}
+	}
+	if _, ok := members["hookSpecificOutput"]; ok {
+		return parseContextOutput(domain.HookUserPromptSubmit, policy, exit, stdout)
 	}
 	var output struct {
 		Decision string `json:"decision"`

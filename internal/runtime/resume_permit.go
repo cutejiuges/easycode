@@ -14,6 +14,7 @@ type HandoffIntent uint8
 const (
 	HandoffResume HandoffIntent = iota + 1
 	HandoffBranch
+	hookAdministration
 )
 
 // ResumePermit 将一次交接绑定到源控制实例和意图，保持到释放获确认或源关闭。
@@ -52,7 +53,7 @@ func (session *ChatSession) Live() bool {
 	session.mu.Lock()
 	live, loop, cancelled := session.started && !session.closed && session.interactive, session.loop, session.runCancelled
 	session.mu.Unlock()
-	return live && !resumeSignalClosed(loop.hostLifetimeDone) && !resumeSignalClosed(cancelled) && resumeSignalClosed(loop.ready) &&
+	return live && !signalClosed(loop.hostLifetimeDone) && !signalClosed(cancelled) && signalClosed(loop.ready) &&
 		loop.state.Load() == agentLoopRunning && !session.runtime.poisoned.Load() && !session.runtime.journal.Poisoned()
 }
 
@@ -64,6 +65,10 @@ func (session *ChatSession) ReserveHandoff(ctx context.Context, intent HandoffIn
 	if intent != HandoffResume && intent != HandoffBranch {
 		return nil, fault.New(fault.CodeInvalidInput, "handoff intent is invalid")
 	}
+	return session.reserveIdle(ctx, intent)
+}
+
+func (session *ChatSession) reserveIdle(ctx context.Context, intent HandoffIntent) (*ResumePermit, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fault.Wrap(fault.CodeUserCancelled, "session handoff admission was cancelled", err)
 	}
@@ -156,8 +161,21 @@ func (state *agentLoopRunState) handleResume(request resumeRequest) error {
 	if state.resumePermit != nil || state.active != nil || state.compaction != nil || len(state.queue) != 0 {
 		return fault.New(fault.CodeSessionBusy, "session is not idle for handoff")
 	}
+	cancelled := func() bool {
+		return signalClosed(request.cancelled) || state.hostClosed(state.loop.interactiveStopped)
+	}
+	if request.permit.intent == hookAdministration {
+		if state.noticeDone != nil || state.loop.runtime.hookWorkBusy() {
+			return fault.New(fault.CodeSessionBusy, "hook work is still active")
+		}
+	} else if !cancelled() {
+		state.closeNotice()
+		if err := state.loop.runtime.quiesceHookWork(); err != nil {
+			return err
+		}
+	}
 	// 接收点只检查完成信号并安装许可。未获接收的请求不会留下许可。
-	if resumeSignalClosed(request.cancelled) || resumeSignalClosed(state.runContextDone) {
+	if cancelled() {
 		return fault.Wrap(fault.CodeUserCancelled, "session handoff admission was cancelled", context.Canceled)
 	}
 	state.resumePermit = request.permit
@@ -181,7 +199,7 @@ func allowsCommandDuringResume(kind protocol.CommandKind) bool {
 	}
 }
 
-func resumeSignalClosed(signal <-chan struct{}) bool {
+func signalClosed(signal <-chan struct{}) bool {
 	select {
 	case <-signal:
 		return true

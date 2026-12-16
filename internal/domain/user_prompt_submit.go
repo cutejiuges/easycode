@@ -27,14 +27,14 @@ func ValidateUserPromptSubmitReferences(refs []HookReference) error {
 	if len(refs) == 0 || len(refs) > MaxHookMatches {
 		return HookConfigInvalid
 	}
-	return validateHookReferences(HookUserPromptSubmit, refs)
+	return ValidateHookReferences(HookUserPromptSubmit, refs)
 }
 
 // ValidUserPromptSubmitRejection 限定检查导致输入返还时可公开的原因。
 func ValidUserPromptSubmitRejection(code HookCode) bool {
 	switch code {
 	case HookConfigInvalid, HookMatchLimit, HookTrustRequired, HookTrustDenied, HookDenied,
-		HookInputLimit, HookOutputInvalid, HookOutputLimit, HookExitFailed, HookStartFailed,
+		HookInputLimit, HookFeedbackNotAllowed, HookOutputInvalid, HookOutputLimit, HookExitFailed, HookStartFailed,
 		HookIOFailed, HookTimedOut, HookUnsupported, HookSandboxUnavailable, HookExecutionBudgetExhausted,
 		HookOutcomeUncertain:
 		return true
@@ -104,24 +104,4 @@ func decodePromptSubmitHookInput(data []byte) (HookInput, error) {
 		return HookInput{}, HookConfigInvalid
 	}
 	return makePromptSubmitHookInput(wire)
-}
-
-func (r HookRunResult) validUserPromptSubmitResult() bool {
-	const overflowBytes = MaxHookOutputBytes + 1
-	if r.StdoutBytes > overflowBytes || r.StderrBytes > overflowBytes {
-		return false
-	}
-	overflow := r.StdoutBytes == overflowBytes || r.StderrBytes == overflowBytes
-	switch r.Code {
-	case HookOutcomeUncertain:
-		return !r.CleanupConfirmed
-	case HookCancelled, HookTimedOut:
-		return true
-	case HookOutputLimit:
-		return overflow
-	case HookOK, HookDenied, HookExitFailed, HookStartFailed, HookOutputInvalid, HookIOFailed, HookUnsupported, HookSandboxUnavailable:
-		return !overflow
-	default:
-		return false
-	}
 }

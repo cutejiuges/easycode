@@ -100,6 +100,8 @@ func (state *agentLoopRunState) compactContext(request loopCommandRequest) {
 	worker := startLoopWorker(state.ctx, runtime, func(ctx context.Context, emit Emitter) error {
 		return runtime.runCompaction(ctx, id, admission, emit)
 	})
+	state.revokeNotice()
+	state.lastIdle = ""
 	state.compaction = &activeLoopCompaction{profile: state.selectedProfile, selectionRevision: state.selectionRevision, id: id, requestID: request.command.RequestID(), worker: worker}
 }
 

@@ -65,6 +65,13 @@ func OpenRelative(ctx context.Context, root *os.File, relative string, directory
 			return nil, openErr
 		}
 		fd = next
+		if options.RejectWritableRelative {
+			var stat unix.Stat_t
+			if unix.Fstat(fd, &stat) != nil || stat.Mode&0022 != 0 {
+				_ = unix.Close(fd)
+				return nil, Unsafe
+			}
+		}
 	}
 	file := os.NewFile(uintptr(fd), "local-extension-relative")
 	stat, err := file.Stat()

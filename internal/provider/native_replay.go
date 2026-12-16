@@ -128,6 +128,10 @@ func (r *nativeReplay[E, C]) commit(index int, record RestoreRecord) error {
 		return err
 	}
 	switch entry.NativeRole() {
+	case domain.NativeCommitAsyncHookContext:
+		if record.async == nil || !entry.NativeAsyncContext().Delivery.Equal(*record.async) {
+			return fmt.Errorf("native async context differs from committed evidence")
+		}
 	case domain.NativeCommitSessionStartContext:
 		actual, err := r.codec.SessionStart(entry)
 		if err != nil {

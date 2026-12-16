@@ -53,15 +53,42 @@ func acceptBoundInputBatch(plan *replayAccumulator, active *activeReplayTurn, ba
 		return err
 	}
 	commit, err := DecodeNativeCommitPayload(batch[1])
-	if err != nil {
-		return err
+	if err != nil || commit.Async != nil {
+		return replayCorrupt("invalid native input delivery")
 	}
 	a, err := domain.NewInputAssociation(active.turnID, payload.Placement, payload.TargetSampleIndex, payload.InputIDs)
 	if err != nil {
 		return err
 	}
+	if active.promptSubmit != nil {
+		a, err = a.WithPromptReceipts(active.promptSubmit.attachments)
+		if err != nil {
+			return replayCorrupt("invalid prompt attachment association")
+		}
+	}
 	for _, id := range payload.InputIDs {
+		target, _ := domain.NewUserPromptSubmitHookTarget(domain.PromptSubmitTarget{TurnID: active.turnID, InputID: id, SampleIndex: payload.TargetSampleIndex})
+		plan.runs.targets[target] = active.turnID
 		seen[id] = struct{}{}
+	}
+	if payload.Placement == domain.InputInitial {
+		// 仅首次提交可触发激活检查。没有同步计划时，空会话也可能来自恢复。
+		start, seen := plan.runs.starts[active.activationID]
+		if !seen {
+			start.TurnID = active.turnID
+			if plan.hasCommittedInput {
+				start.Source = domain.SessionStartResume
+			}
+			plan.runs.starts[active.activationID] = start
+		}
+		if start.TurnID == active.turnID {
+			for _, source := range []domain.SessionStartSource{domain.SessionStartStartup, domain.SessionStartResume} {
+				if start.Source == "" || start.Source == source {
+					target, _ := domain.NewSessionStartHookTarget(domain.SessionStartTarget{Source: source, TurnID: active.turnID})
+					plan.runs.targets[target] = active.turnID
+				}
+			}
+		}
 	}
 	if plan.historical != nil && payload.Placement == domain.InputInitial {
 		plan.historical.bindInput(payload.InputIDs, batch[1].Sequence)

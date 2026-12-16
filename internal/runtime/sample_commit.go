@@ -11,7 +11,7 @@ import (
 )
 
 // sampleBatch 将同一次采样的原生记录、用量和缓存观测绑定在一起。
-// 调用方只追加各自的回合终态、工具调用或 Stop 计划。
+// 调用方只追加各自的回合终态、工具调用、异步上下文或 Stop 计划。
 type sampleBatch struct {
 	sample      *provider.PreparedSample
 	usage       domain.SampleUsage
@@ -43,7 +43,7 @@ func (r *Runtime) prepareSampleBatch(turn domain.TurnID, sample *provider.Prepar
 }
 
 // commitSampleBatch 在同一个提交点安装原生历史并累计观测。写入或安装失败都不能继续采样。
-func (r *Runtime) commitSampleBatch(ctx context.Context, batch sampleBatch, writeFailure string) ([]session.Record, error) {
+func (r *Runtime) commitSampleBatch(ctx context.Context, batch *sampleBatch, writeFailure string) ([]session.Record, error) {
 	records, err := r.journal.AppendBatch(context.WithoutCancel(ctx), batch.drafts)
 	if err != nil {
 		r.sampleWriteFailed()
@@ -58,10 +58,15 @@ func (r *Runtime) commitSampleBatch(ctx context.Context, batch sampleBatch, writ
 		r.poisoned.Store(true)
 		return nil, fault.Wrap(fault.CodeStreamProtocol, "finalize prepared sample failed", err)
 	}
+	r.recordCommittedSample(batch)
+	return records, nil
+}
+
+// recordCommittedSample 只在普通采样或异步续轮的联合候选完成安装后调用一次。
+func (r *Runtime) recordCommittedSample(batch *sampleBatch) {
 	// 控制循环可能仍持有上一份窗口及统计，不能原地覆盖。
 	next := *r.threadUsage
 	next.Samples.Add(batch.usage)
 	r.threadUsage = &next
 	r.commitSampleObservation(batch.observation)
-	return records, nil
 }

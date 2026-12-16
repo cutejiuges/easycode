@@ -1,8 +1,10 @@
 package runtime
 
 import (
-	"easycode/internal/tool"
 	"errors"
+
+	"easycode/internal/domain"
+	"easycode/internal/tool"
 )
 
 func (runtime *Runtime) resultAllowance(capability tool.CapabilityID) (int, error) {
@@ -40,7 +42,7 @@ func (runtime *Runtime) freezeResultUsingEvidence(result tool.InvocationResult, 
 		return tool.FreezeInputRewriteResult(result, evidence, result.Budget().Allowance(), result.Budget().Reason())
 	}
 	if runtime.toolTurn.resultTicket == nil {
-		ticket, err := runtime.toolTurn.resultBudget.Reserve(result.Capability(), false)
+		ticket, err := runtime.toolTurn.resultBudget.Reserve(result.Capability(), domain.ModelFeedbackCount(evidence.Selection().Plan().Hooks) > 0)
 		if err != nil {
 			return tool.InvocationResult{}, err
 		}
@@ -51,6 +53,18 @@ func (runtime *Runtime) freezeResultUsingEvidence(result tool.InvocationResult, 
 	}
 	if runtime.toolTurn.resultTicketInvocation != result.InvocationID() || runtime.toolTurn.resultTicketCapability != result.Capability() {
 		return tool.InvocationResult{}, errors.New("result ticket invocation mismatch")
+	}
+	if state := runtime.toolTurn.toolCalls[result.InvocationID()]; state != nil && len(state.preFeedback) > 0 {
+		var plan *domain.PostHookPlan
+		if post := state.post; post != nil {
+			plan = &post.plan
+		}
+		var err error
+		result, err = tool.FreezePreFeedback(result, evidence, state.preFeedback, runtime.toolTurn.resultTicket.Reservation(), plan)
+		state.preFeedback = nil
+		if err != nil {
+			return tool.InvocationResult{}, err
+		}
 	}
 	return tool.FreezeInputRewriteResult(result, evidence, runtime.toolTurn.resultTicket.BaseAllowance(), result.Budget().Reason())
 }
@@ -71,7 +85,7 @@ func (runtime *Runtime) resultBodyAllowance(invocation tool.Invocation) (int, er
 	return tool.InputRewriteBodyAllowance(selection, allowance)
 }
 
-func (runtime *Runtime) commitResultBudget(result tool.InvocationResult) error {
+func (runtime *Runtime) commitResultBudget(result tool.InvocationResult, sequence uint64) error {
 	if runtime.toolTurn.resultBudget == nil {
 		return nil
 	}
@@ -80,6 +94,11 @@ func (runtime *Runtime) commitResultBudget(result tool.InvocationResult) error {
 	}
 	if err := runtime.toolTurn.resultTicket.CommitBase(result.Budget()); err != nil {
 		return err
+	}
+	if used := result.PreFeedbackBytes(); used > 0 {
+		if err := runtime.toolTurn.resultTicket.CommitFeedback(sequence, used); err != nil {
+			return err
+		}
 	}
 	if !runtime.toolTurn.resultTicketPost {
 		return runtime.closeResultTicket()

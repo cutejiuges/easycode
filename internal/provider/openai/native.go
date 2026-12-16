@@ -158,6 +158,7 @@ type nativeHistoryEntryKind = domain.NativeCommitRole
 const (
 	nativeHistoryHookFeedback = domain.NativeCommitHookFeedback
 	nativeHistorySessionStart = domain.NativeCommitSessionStartContext
+	nativeHistoryAsyncContext = domain.NativeCommitAsyncHookContext
 	nativeHistorySample       = domain.NativeCommitSample
 	nativeHistoryUserInputs   = domain.NativeCommitUserInputs
 	nativeHistoryToolOutputs  = domain.NativeCommitToolOutputs
@@ -165,6 +166,8 @@ const (
 
 // nativeHistoryEntry 是 Responses 原生历史唯一的当前内存模型。
 type nativeHistoryEntry struct {
+	AsyncInput           *NativeItem
+	AsyncDelivery        *domain.AsyncHookDelivery
 	SessionStartInput    *NativeItem
 	SessionStartMetadata *provider.SessionStartMetadata
 	FeedbackInput        *NativeItem
@@ -184,6 +187,14 @@ func (entry nativeHistoryEntry) clone() nativeHistoryEntry {
 		ToolOutputs: cloneNativeItems(entry.ToolOutputs), Usage: entry.Usage,
 	}
 	cloned.TurnID = entry.TurnID
+	if entry.AsyncInput != nil {
+		input := entry.AsyncInput.clone()
+		cloned.AsyncInput = &input
+	}
+	if entry.AsyncDelivery != nil {
+		delivery := entry.AsyncDelivery.Clone()
+		cloned.AsyncDelivery = &delivery
+	}
 	if entry.SessionStartInput != nil {
 		input := entry.SessionStartInput.clone()
 		cloned.SessionStartInput = &input

@@ -17,6 +17,6 @@ func newHookProcessLauncher(*Workspace, CommandEnvironment) hookProcessLauncher 
 func (unsupportedHookLauncher) preflight(context.Context) domain.HookCode {
 	return domain.HookUnsupported
 }
-func (unsupportedHookLauncher) startHook(context.Context, domain.HookDeclaration) (process.Handle, error) {
+func (unsupportedHookLauncher) startHook(context.Context, domain.HookDeclaration, bool) (process.Handle, error) {
 	return nil, process.Unsupported
 }

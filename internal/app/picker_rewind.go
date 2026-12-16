@@ -56,7 +56,7 @@ func newRewindPickerExecutor(binding providerBinding, model, cwd string) pickerR
 			}
 			return fail(err)
 		}
-		if loaded.Identity != source.identity || replay.InterruptedTail != nil || replay.ToolRecovery != nil ||
+		if loaded.Identity != source.identity || replay.HasOpenHookRuns() || replay.InterruptedTail != nil || replay.ToolRecovery != nil ||
 			replay.StopRecovery != nil || replay.InterruptedCompaction != nil || replay.InterruptedPostCompact != nil ||
 			replay.InterruptedSessionStart != nil {
 			err := writer.MarkBranchSourceUnsafe(errors.New("session rewind requires a closed source journal"))
@@ -68,6 +68,9 @@ func newRewindPickerExecutor(binding providerBinding, model, cwd string) pickerR
 			return fail(fault.Wrap(fault.CodeInvalidInput, "session rewind prompts are unavailable", err))
 		}
 		result.RewindEntries, result.HasMore = entries, more
+		if replay.HasBlockedHookCuts() {
+			result.Warning = "Some turns hidden because a hook was still running at the cut"
+		}
 		return result, candidates
 	}
 }

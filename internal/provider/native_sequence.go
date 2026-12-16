@@ -12,6 +12,7 @@ type nativeSequenceEntry interface {
 	NativeTurn() domain.TurnID
 	NativeInputMetadata() *InputMetadata
 	NativeSessionStartTarget() domain.SessionStartTarget
+	NativeAsyncContext() domain.AsyncHookContext
 }
 
 // NativeSequenceRules 提供时序检查所需的协议验证和原生配对。
@@ -23,19 +24,22 @@ type NativeSequenceRules[E nativeSequenceEntry, C any] struct {
 }
 
 type nativeSequence[E nativeSequenceEntry, C any] struct {
-	rules           NativeSequenceRules[E, C]
-	err             error
-	pending         []C
-	turn            domain.TurnID
-	awaitingInitial domain.TurnID
-	lastRole        domain.NativeCommitRole
-	index           int
-	nextSample      uint32
-	stopCount       int
-	sampleAllowed   bool
-	steeringAllowed bool
-	seenInputs      map[domain.InputID]struct{}
-	seenTurns       map[domain.TurnID]struct{}
+	rules                NativeSequenceRules[E, C]
+	err                  error
+	pending              []C
+	turn                 domain.TurnID
+	awaitingInitial      domain.TurnID
+	awaitingAsyncInitial bool
+	asyncContinued       bool
+	seenRuns             map[string]bool
+	lastRole             domain.NativeCommitRole
+	index                int
+	nextSample           uint32
+	stopCount            int
+	sampleAllowed        bool
+	steeringAllowed      bool
+	seenInputs           map[domain.InputID]struct{}
+	seenTurns            map[domain.TurnID]struct{}
 }
 
 func newNativeSequence[E nativeSequenceEntry, C any](rules NativeSequenceRules[E, C]) *nativeSequence[E, C] {
@@ -59,11 +63,20 @@ func (s *nativeSequence[E, C]) advance(entry E) error {
 	if err := s.rules.ValidateEntry(entry); err != nil {
 		return fmt.Errorf("entry %d is invalid: %w", s.index, err)
 	}
-	if s.awaitingInitial != "" && entry.NativeRole() != domain.NativeCommitUserInputs {
+	if s.awaitingInitial != "" && entry.NativeRole() != domain.NativeCommitUserInputs && !(s.awaitingAsyncInitial && entry.NativeRole() == domain.NativeCommitSessionStartContext) {
 		return fmt.Errorf("session start context requires adjacent initial user inputs")
 	}
 	switch entry.NativeRole() {
+	case domain.NativeCommitAsyncHookContext:
+		return s.acceptAsyncContext(entry)
 	case domain.NativeCommitSessionStartContext:
+		if s.awaitingAsyncInitial {
+			target := entry.NativeSessionStartTarget()
+			if target.TurnID != s.awaitingInitial || target.Source == domain.SessionStartCompact {
+				return fmt.Errorf("async context has unrelated session start")
+			}
+			s.awaitingAsyncInitial = false
+		}
 		return s.acceptSessionStart(entry.NativeSessionStartTarget())
 	case domain.NativeCommitUserInputs:
 		return s.acceptInputs(entry)
@@ -100,6 +113,46 @@ func (s *nativeSequence[E, C]) advance(entry E) error {
 	return nil
 }
 
+func (s *nativeSequence[E, C]) acceptAsyncContext(entry E) error {
+	delivery := entry.NativeAsyncContext().Delivery
+	if len(s.pending) != 0 || entry.NativeTurn() != delivery.TurnID {
+		return fmt.Errorf("async context has invalid turn or pending calls")
+	}
+	if s.seenRuns == nil {
+		s.seenRuns = make(map[string]bool)
+	}
+	for _, proof := range delivery.Receipts {
+		if s.seenRuns[proof.RunID] {
+			return fmt.Errorf("async context has already been delivered")
+		}
+		s.seenRuns[proof.RunID] = true
+	}
+	if delivery.Placement == domain.AsyncInitial {
+		if _, ok := s.seenTurns[delivery.TurnID]; ok {
+			return fmt.Errorf("async context has stale initial turn")
+		}
+		s.awaitingAsyncInitial = true
+		s.awaitingInitial = delivery.TurnID
+		return nil
+	}
+	if delivery.TurnID != s.turn || delivery.SampleIndex != s.nextSample {
+		return fmt.Errorf("async context does not match the next sample")
+	}
+	switch delivery.Placement {
+	case domain.AsyncAfterTools:
+		if s.lastRole != domain.NativeCommitToolOutputs || !s.steeringAllowed {
+			return fmt.Errorf("async context requires tool outputs")
+		}
+	case domain.AsyncContinuation:
+		if s.lastRole != domain.NativeCommitSample || s.sampleAllowed || s.asyncContinued {
+			return fmt.Errorf("invalid async continuation")
+		}
+		s.asyncContinued = true
+		s.sampleAllowed = true
+	}
+	return nil
+}
+
 func (s *nativeSequence[E, C]) acceptInputs(entry E) error {
 	if len(s.pending) != 0 {
 		return fmt.Errorf("user inputs precede pending tool outputs")
@@ -116,12 +169,14 @@ func (s *nativeSequence[E, C]) acceptInputs(entry E) error {
 			return fmt.Errorf("session start context does not match initial user inputs")
 		}
 		s.awaitingInitial = ""
+		s.awaitingAsyncInitial = false
 	}
 	if association.Placement() == domain.InputInitial {
 		if _, exists := s.seenTurns[association.TurnID()]; exists {
 			return fmt.Errorf("initial input is duplicated")
 		}
 		s.seenTurns[association.TurnID()] = struct{}{}
+		s.asyncContinued = false
 		s.turn, s.nextSample, s.stopCount = association.TurnID(), 0, 0
 	} else if !s.steeringAllowed || s.turn != association.TurnID() || s.nextSample != association.SampleIndex() {
 		return fmt.Errorf("steering input position is invalid")

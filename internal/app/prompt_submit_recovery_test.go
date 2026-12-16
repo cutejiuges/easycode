@@ -9,6 +9,9 @@ import (
 
 	"easycode/internal/config"
 	"easycode/internal/domain"
+	"easycode/internal/protocol"
+	"easycode/internal/provider"
+	"easycode/internal/provider/openai"
 	"easycode/internal/secret"
 	"easycode/internal/session"
 )
@@ -68,5 +71,67 @@ func TestPromptSubmitRecoveryClosesJournalBeforeLoadingHooks(t *testing.T) {
 			t.Fatal("second recovery modified the already closed prompt journal")
 		}
 		previous = current
+	}
+}
+
+func TestAsyncContextRestoreKeepsNativeCursorsOutsideUserRecall(t *testing.T) {
+	ctx := context.Background()
+	fixture := readAppTestFile(t, "../session/testdata/current/async_context.jsonl")
+	root, path, thread := installPreviewFixture(t, fixture)
+	preview, _, err := previewSession(ctx, root, thread, defaultPreviewDependencies())
+	if err != nil || len(preview.Messages) != 5 || preview.Messages[3].Message.Text != "second input" || len(preview.Messages[3].Message.Prompt) != 0 {
+		t.Fatal("hook context leaked into session preview or displaced user input", err)
+	}
+	service, err := openSessionService(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.close()
+	instance, err := openai.New(openai.Config{BaseURL: "https://example.invalid", Model: "fixture-model", APIKey: secret.New("fixture-key")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.Close()
+	assembled, err := service.resume(ctx, testSessionProvider(instance, "responses"), "fixture-model", thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := assembled.writer.Close(ctx); err != nil || !bytes.Equal(readSwitchJournal(t, path), fixture) {
+		t.Fatal("restore modified committed history", err)
+	}
+	q := newTranscriptQueries(thread, nil)
+	defer q.Close()
+	if err := q.bindTranscript(assembled.conversation.(provider.TranscriptProjector), mustAppToolCatalog(t), assembled.nativeCommits, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	query := protocol.TranscriptListQuery{ThreadID: thread, Mode: protocol.TranscriptMain, Limit: 5}
+	main, err := q.ListTranscript(ctx, query)
+	if err != nil || len(main.Items) != 5 || main.Items[4].Cursor.Sequence != 7 || main.Items[1].Text != "second input" {
+		t.Fatal("detail filtered after main window", err)
+	}
+	query.Mode, query.Limit = protocol.TranscriptDetail, 3
+	var cursors []protocol.TranscriptCursor
+	for {
+		page, err := q.ListTranscript(ctx, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range page.Items {
+			if item.Kind != domain.TranscriptPromptContext && item.Kind != domain.TranscriptAsyncHookContext {
+				continue
+			}
+			detail, err := q.ReadTranscriptBody(ctx, protocol.TranscriptBodyQuery{ThreadID: thread, Cursor: item.Cursor, Source: protocol.TranscriptText, Limit: 4096})
+			if err != nil || !bytes.Contains([]byte(detail.Text), []byte("shared fixture context")) || bytes.Contains([]byte(item.Text), []byte("fixture")) {
+				t.Fatal("missing detail or unsafe list summary", err)
+			}
+			cursors = append(cursors, item.Cursor)
+		}
+		if !page.NextBefore.Valid() {
+			break
+		}
+		query.Before = page.NextBefore
+	}
+	if len(cursors) != 3 || cursors[0] != (protocol.TranscriptCursor{Sequence: 34, Item: 1}) || cursors[1].Sequence != 31 || cursors[2].Sequence != 12 {
+		t.Fatal("identical bodies lost distinct commit cursors", cursors)
 	}
 }

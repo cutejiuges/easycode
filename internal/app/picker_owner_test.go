@@ -2,11 +2,20 @@ package app
 
 import (
 	"context"
+	"easycode/internal/domain"
+	"easycode/internal/extension/plugin"
+	"easycode/internal/protocol"
+	chatRuntime "easycode/internal/runtime"
 	"easycode/internal/session"
+	"easycode/internal/tool/builtin"
 	"easycode/internal/tui"
 	"errors"
+	"os"
+	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type pickerJournal struct {
@@ -89,5 +98,99 @@ func TestPickerOwnerParentCancellationWaitsForWorker(t *testing.T) {
 	close(release)
 	if err := owner.Wait(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestHookReloadKeepsFrozenPluginsAndPublishesOnAdoption(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	t.Setenv("HOME", privateAppTempDir(t))
+	paths, cwd, cfg := pickerFixture(t)
+	target := newPickerFixtureThread(t, ctx, paths, cwd)
+	dir := privateAppTempDir(t)
+	for _, path := range []string{filepath.Join(dir, ".easycode-plugin"), filepath.Join(cwd, ".easycode")} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const manifest = `{"name":"checks","hooks":"./hooks.json"}`
+	const original = `{"hooks":{"Stop":[{"hooks":[{"id":"check","type":"command","command":"true"}]}]}}`
+	const changed = `{"hooks":{"Stop":[{"hooks":[{"id":"check","type":"command","command":"false"}]}]}}`
+	pluginPath, projectPath := filepath.Join(dir, "hooks.json"), filepath.Join(cwd, ".easycode/hooks.json")
+	manifestPath := filepath.Join(dir, ".easycode-plugin/plugin.json")
+	writeAppTestFile(t, manifestPath, []byte(manifest), 0600)
+	writeAppTestFile(t, pluginPath, []byte(original), 0600)
+	writeAppTestFile(t, projectPath, []byte(original), 0600)
+	var checkpoint func()
+	env := &chatEnvironment{}
+	source := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, cwd, chatResourceHooks{
+		environment: env, interactiveApprovals: true, pluginDirs: []string{dir},
+		pluginOptions: plugin.Options{AfterRead: func() {
+			if checkpoint != nil {
+				checkpoint()
+			}
+		}},
+		newHookRunner: func(*builtin.Workspace, builtin.CommandEnvironment, builtin.HookOutputParser) (chatRuntime.HookRunner, error) {
+			return &blockingAppHook{}, nil
+		},
+	})
+	defer env.close()
+	defer source.close(context.Background())
+	if _, err := assembleChatModel(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	host := source.session
+	if len(source.plugins) != 1 || source.plugins[0].Hooks != 1 || source.plugins[0].Available != 0 || source.plugins[0].Status != domain.PluginAvailable {
+		t.Fatal("hook-only plugin not available")
+	}
+	run := func(callCtx context.Context, id string, action protocol.HookAction, ref domain.HookReference) (protocol.HookReceipt, error) {
+		c, err := protocol.NewManageHooksCommand(protocol.RequestID(id), protocol.HookControl{Expected: host.HookView().Version, Action: action, Reference: ref})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return host.ManageHooks(callCtx, c)
+	}
+	entries := host.HookEntries()
+	if len(entries) != 2 {
+		t.Fatal("missing plugin declarations")
+	}
+	if _, err := run(ctx, "trust", protocol.HookReviewTrust, entries[1].Declaration.Reference); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(ctx, "disable", protocol.HookDisable, entries[0].Declaration.Reference); err != nil {
+		t.Fatal(err)
+	}
+	before := host.HookView()
+	writeAppTestFile(t, projectPath, []byte(changed), 0600)
+	writeAppTestFile(t, manifestPath, []byte(manifest+" "), 0600)
+	if receipt, err := run(ctx, "bad", protocol.HookReload, domain.HookReference{}); err == nil || !slices.Equal(receipt.Sources, []string{"plugin:checks"}) || !slices.Equal(host.HookEntries(), before.Entries) {
+		t.Fatal("altered manifest published partial snapshot", err, receipt)
+	}
+	writeAppTestFile(t, manifestPath, []byte(manifest), 0600)
+	loadCtx, cancelLoad := context.WithCancel(ctx)
+	defer cancelLoad()
+	checkpoint = func() {
+		if held, err := host.ReserveHandoff(ctx, chatRuntime.HandoffBranch); held != nil || err == nil {
+			t.Fatal("handoff during reload")
+		}
+		cancelLoad()
+	}
+	if _, err := run(loadCtx, "cancel", protocol.HookReload, domain.HookReference{}); !errors.Is(err, context.Canceled) || host.HookView().Version != before.Version || !slices.Equal(host.HookEntries(), before.Entries) {
+		t.Fatal("cancelled reload leaked state", err)
+	}
+	checkpoint = nil
+	receipt, err := run(ctx, "reload", protocol.HookReload, domain.HookReference{})
+	after := host.HookEntries()
+	if err != nil || !slices.Equal(receipt.Sources, []string{"project"}) || after[0].State != "untrusted" || after[0].Declaration.Command != "false" || after[1].State != "trusted" {
+		t.Fatal("unexpected publication", err, receipt)
+	}
+	candidate := preparePickerCandidate(ctx, ctx, tui.PickerRequest{ID: 1, Operation: tui.PickerOpen, ThreadID: target, Source: source.identity.ThreadID}, cfg, paths, cwd, nil, env)
+	if candidate.resources == nil {
+		t.Fatal(candidate.result.Error)
+	}
+	defer candidate.resources.close(context.Background())
+	future := candidate.resources.session.HookEntries()
+	if len(future) != 2 || future[0].Declaration != after[0].Declaration || future[1].Declaration != after[1].Declaration || future[1].State == "trusted" {
+		t.Fatal("new instance lost declarations or inherited trust")
 	}
 }

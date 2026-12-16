@@ -46,6 +46,7 @@ func (config AgentLoopConfig) validate() error {
 
 // AgentLoop 是一个 Session-bound 的单 owner 输入控制循环。
 type AgentLoop struct {
+	notices            chan domain.HookObservation
 	runtime            *Runtime
 	effortSnapshot     func(domain.SessionID, domain.ThreadID, protocol.EffortSnapshotPayload) (protocol.Event, error)
 	config             AgentLoopConfig
@@ -71,7 +72,7 @@ func NewAgentLoop(runtime *Runtime, config AgentLoopConfig) (*AgentLoop, error) 
 	if err := config.validate(); err != nil {
 		return nil, fault.Wrap(fault.CodeInvalidConfiguration, "agent loop configuration is invalid", err)
 	}
-	return &AgentLoop{
+	return &AgentLoop{notices: make(chan domain.HookObservation),
 		runtime: runtime, config: config, effortSnapshot: protocol.NewEffortSnapshot,
 		claims: make(chan inputClaimRequest), resolutions: make(chan inputResolution),
 		requests: make(chan loopCommandRequest), lifecycle: make(chan loopLifecycleRequest),
@@ -145,6 +146,8 @@ func (loop *AgentLoop) submitRequest(ctx context.Context, request loopCommandReq
 		if request.hostStopped == nil {
 			return protocol.CommandResult{}, fault.New(fault.CodeInvalidInput, "work mode control requires an interactive host")
 		}
+		request.cancelled = ctx.Done()
+	case protocol.CommandManageHooks:
 		request.cancelled = ctx.Done()
 	case protocol.CommandQueryStatus, protocol.CommandApprovePlan:
 		if loop == nil || request.hostStopped == nil || request.hostStopped != loop.interactiveStopped {
@@ -247,6 +250,7 @@ type loopCommandRequest struct {
 	cancelled     <-chan struct{}
 	hostStopped   <-chan struct{}
 	inputRejected bool
+	hookChange    *hookChange
 }
 
 type loopCommandResponse struct {
@@ -327,6 +331,9 @@ func (ledger *recentRequestLedger) add(requestID protocol.RequestID) {
 }
 
 type agentLoopRunState struct {
+	lastIdle           domain.TurnID
+	noticeDone         chan struct{}
+	cancelNotice       context.CancelFunc
 	title              domain.SessionTitle
 	choice             domain.EffortChoice
 	selectedProfile    contextplan.ProviderProfile
@@ -429,6 +436,7 @@ func (state *agentLoopRunState) discardQueue(code protocol.ControlErrorCode) {
 }
 
 func (state *agentLoopRunState) startTurn(inputs []queuedInput) *activeLoopTurn {
+	state.revokeNotice()
 	profile, revision := state.selectedProfile, state.selectionRevision
 	state.refreshContextSnapshot()
 	control := &loopInputControl{loop: state.loop, reply: make(chan []domain.UserInput, 1), resolved: make(chan bool, 1)}
@@ -463,16 +471,17 @@ func (state *agentLoopRunState) activeChannels() (<-chan runtimePublication, <-c
 	return state.active.worker.events, state.active.worker.finished
 }
 
+// hostClosed 同时观察宿主主动停止、父生命周期结束和控制循环取消。
+func (state *agentLoopRunState) hostClosed(stopped <-chan struct{}) bool {
+	return signalClosed(stopped) || signalClosed(state.loop.hostLifetimeDone) || signalClosed(state.runContextDone)
+}
+
 func (state *agentLoopRunState) acceptInteractiveControl(request loopCommandRequest) bool {
-	select {
-	case <-request.cancelled:
+	switch {
+	case signalClosed(request.cancelled):
 		request.result <- loopCommandResponse{err: fault.New(fault.CodeUserCancelled, "command admission was cancelled")}
 		state.completeRequest(request.command.RequestID())
-	case <-request.hostStopped:
-		state.reject(request, protocol.ControlErrorSessionClosing, true)
-	case <-state.loop.hostLifetimeDone:
-		state.reject(request, protocol.ControlErrorSessionClosing, true)
-	case <-state.runContextDone:
+	case state.hostClosed(request.hostStopped):
 		state.reject(request, protocol.ControlErrorSessionClosing, true)
 	default:
 		return true
@@ -502,7 +511,7 @@ func (state *agentLoopRunState) handleCommand(request loopCommandRequest) {
 		state.reject(request, protocol.ControlErrorSessionClosing, true)
 		return
 	}
-	if state.resumePermit != nil && !allowsCommandDuringResume(request.command.Kind()) {
+	if state.resumePermit != nil && !allowsCommandDuringResume(request.command.Kind()) && !request.controlsHooks(state.resumePermit) {
 		state.reject(request, protocol.ControlErrorSessionBusy, true)
 		return
 	}
@@ -596,10 +605,17 @@ func (state *agentLoopRunState) handleCommand(request loopCommandRequest) {
 			disposition = protocol.CommandDispositionStopping
 			state.active.stopping = true
 		}
+		effective := !state.active.terminalSeen && !state.active.worker.cancelRequested
 		state.cancelActiveTurn()
+		if effective {
+			state.loop.runtime.cancelHookWork(state.active.turnID)
+		}
 		result, _ := protocol.NewAcceptedCommandResult(request.command, disposition)
 		state.emitResult(request, result)
 		state.completeRequest(requestID)
+		if effective {
+			state.loop.runtime.observe(context.WithoutCancel(state.ctx), domain.HookObservation{Event: domain.HookInterrupt, TurnID: state.active.turnID, Reason: string(request.command.Kind()), RequestID: string(requestID)})
+		}
 		if request.command.Kind() == protocol.CommandStopTurn {
 			state.returnAutomatic(protocol.InputReasonStopped)
 		}
@@ -628,8 +644,9 @@ func (state *agentLoopRunState) handleCommand(request loopCommandRequest) {
 		result, _ := protocol.NewAcceptedCommandResult(request.command, protocol.CommandDispositionResolving)
 		state.emitResult(request, result)
 		state.completeRequest(request.command.RequestID())
-	case protocol.CommandResetHookTrust:
-		if state.active != nil || state.compaction != nil || state.loop.runtime.ResetHookTrust(request.command.HookTrustTarget()) != nil {
+	case protocol.CommandManageHooks:
+		if !request.controlsHooks(state.resumePermit) || signalClosed(request.cancelled) || state.hostClosed(request.hostStopped) ||
+			!state.loop.runtime.applyHookChange(request.command.HookControl(), request.hookChange) {
 			state.reject(request, protocol.ControlErrorSessionBusy, true)
 			return
 		}
@@ -693,6 +710,7 @@ func (state *agentLoopRunState) cancelActive() {
 
 func (state *agentLoopRunState) cancelActiveTurn() {
 	if state.active != nil && state.active.worker.requestCancel() {
+		state.revokeNotice()
 		state.loop.runtime.interruptToolApproval(state.active.turnID)
 	}
 }
@@ -742,9 +760,11 @@ func (state *agentLoopRunState) handleTurnEvent(publication runtimePublication, 
 		state.installPublication(publication)
 	}
 	if event.Kind == protocol.EventTurnStarted {
+		state.lastIdle = ""
 		state.active.turnID = event.TurnID
 	}
 	if event.Kind == protocol.EventTurnCompleted || event.Kind == protocol.EventTurnFailed {
+		state.lastIdle = event.TurnID
 		state.active.terminalSeen = true
 		state.active.completed = event.Kind == protocol.EventTurnCompleted
 	}
@@ -830,14 +850,43 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 	for {
 		if state.active == nil {
 			if state.shouldExit() {
+				state.closeNotice()
+				if closeErr := loop.runtime.closeHookOwner(); closeErr != nil {
+					return errors.Join(state.runErr, closeErr)
+				}
 				return state.runErr
+			}
+			// 前台可能在取消后排空完成通道，回到空闲时仍须推进其他回合的等待项。
+			if state.compaction == nil && state.resumePermit == nil {
+				if err := loop.runtime.drainHookWork(state.ctx); err != nil {
+					state.runErr = err
+					state.mode = loopModeClosing
+					state.discardQueue(protocol.ControlErrorSessionFailed)
+					continue
+				}
 			}
 			state.startNext()
 		}
 		eventChannel, finishedChannel := state.activeChannels()
 		compactionEvents, compactionFinished := state.compactionChannels()
+		var hookDone <-chan hookCompletion
+		if state.active == nil && state.compaction == nil {
+			hookDone = loop.runtime.background.finished
+		}
 
 		select {
+		case o := <-loop.notices:
+			state.acceptNotice(o)
+		case <-state.noticeDone:
+			state.closeNotice()
+		case result := <-hookDone:
+			err := loop.runtime.settleHook(state.ctx, result)
+
+			if err != nil {
+				state.runErr = err
+				state.mode = loopModeClosing
+				state.discardQueue(protocol.ControlErrorSessionFailed)
+			}
 		case event, open := <-compactionEvents:
 			state.handleCompactionEvent(event, open)
 		case err, open := <-compactionFinished:

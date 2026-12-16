@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,5 +88,186 @@ func TestPreRewriteDurableInstallAndSyncFailuresPoisonBeforeOrdinaryEffects(t *t
 				}
 			})
 		}
+	}
+}
+
+func TestPermissionChecksResolveOnlyFrozenCandidate(t *testing.T) {
+	match, _ := domain.ParseHookMatcher("Edit|apply_patch")
+	check, _ := domain.NewHookDeclaration(domain.HookSourceUser, domain.HookPermissionRequest, domain.HookFeedbackNone, domain.HookDigest(nil), "review", match, "true", 5)
+	check.Delegatable = true
+	project, _ := domain.NewHookDeclaration(domain.HookSourceProject, domain.HookPermissionRequest, domain.HookFeedbackNone, domain.HookDigest(nil), "restrict", match, "true", 5)
+	pre, _ := domain.NewHookDeclaration(domain.HookSourceProject, domain.HookPreToolUse, domain.HookFeedbackModel, domain.HookDigest(nil), "ask", match, "true", 5)
+	for _, test := range []struct {
+		name            string
+		checks          []domain.HookDeclaration
+		decision        session.ApprovalDecisionSource
+		delegate, grant bool
+	}{
+		{"delegated", []domain.HookDeclaration{check}, session.ApprovalSourceHook, true, false},
+		{"later-deny", []domain.HookDeclaration{check, project}, session.ApprovalSourceHook, true, false},
+		{"trusted-only", []domain.HookDeclaration{check}, session.ApprovalSourceInteractive, false, false},
+		{"forced", []domain.HookDeclaration{check, pre}, session.ApprovalSourceInteractive, true, true},
+		{"grant", []domain.HookDeclaration{check}, session.ApprovalSourceSessionGrant, true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			j := &fakeJournal{}
+			r, inv, runner, _, executor := postRuntimeFixture(t, j)
+			installRuntimeTestHooks(t, r, runner, "/workspace", test.checks)
+			key := check.Reference.Key()
+			r.hooks.trust[key], r.hooks.delegated[key] = protocol.HookTrustSession, test.delegate
+			r.approvals.patchGrant.Store(test.grant)
+			var requested, resolved, checked int
+			respond := postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalAllowOnce)
+			emit := func(e protocol.Event) {
+				switch e.Kind {
+				case protocol.EventToolApprovalRequested:
+					requested++
+					if countRewriteFact(t, j, session.EventHookRunFinished) != checked {
+						t.Fatal("requested human approval before checks settled")
+					}
+				case protocol.EventToolApprovalResolved:
+					resolved++
+				}
+				respond(e)
+			}
+			runner.run = func(_ context.Context, id domain.HookRunIdentity, d domain.HookDeclaration, input domain.HookInput, _ time.Duration) domain.HookExecution {
+				result := domain.HookRunResult{Identity: id, Status: domain.HookContinue, Code: domain.HookOK, ExitKnown: true, CleanupConfirmed: true, Origin: "execution", Permission: domain.HookPermissionAllow}
+				if id.Event == domain.HookPreToolUse {
+					result.Permission = domain.HookPermissionAsk
+					text, _ := domain.NewHookFeedbackCandidate("reviewed")
+					return domain.HookExecution{Result: result, Feedback: text}
+				}
+				checked++
+				if checked > 1 {
+					result.Permission = ""
+				}
+				b, err := input.Bytes()
+				requireNoError(t, err)
+				wire, err := domain.DecodeHookInput(b)
+				if err != nil || wire.ToolUseID != string(inv.ProviderCallID()) || wire.CWD != "" || wire.Delegated() || input.Delegated() != (test.delegate && d == check) || countRewriteFact(t, j, session.EventHookRunStarted) != checked {
+					t.Fatal("mismatched permission candidate or missing admission", err)
+				}
+				if d == project {
+					result.Status, result.Code, result.ExitCode, result.Permission = domain.HookBlock, domain.HookDenied, 2, ""
+				}
+				return domain.HookExecution{Result: result}
+			}
+			result, _, err := r.executeApproved(context.Background(), emit, runtimeTurnID, inv)
+			requireNoError(t, err)
+			if (requested == 1) != (test.decision == session.ApprovalSourceInteractive) || requested != resolved || r.approvals.patchGrant.Load() != test.grant || countRewriteFact(t, j, session.EventToolApprovalDecided) != 1 {
+				t.Fatal("unexpected prompt, grant or decision count", requested, resolved)
+			}
+			for _, batch := range j.snapshot() {
+				for _, d := range batch {
+					if d.EventKind() == session.EventToolApprovalDecided {
+						p, err := session.DecodeToolApprovalDecidedPayload(session.Record{EventKind: d.EventKind(), Payload: d.PayloadBytes()})
+						if err != nil || p.Source != test.decision {
+							t.Fatal("approval source", p.Source, err)
+						}
+					}
+				}
+			}
+			if (checked == 0) != (test.name == "grant") || (result.Code() == string(domain.HookDenied)) != (test.name == "later-deny") || (executor.calls == 1) != (test.name != "later-deny") || (result.PreFeedbackBytes() > 0) != (test.name == "forced") {
+				t.Fatal("wrong effects", checked, executor.calls, result.Code(), result.PreFeedbackBytes())
+			}
+			_, _, err = r.executeApproved(context.Background(), emit, runtimeTurnID, inv)
+			if r.toolTurn.resultBudget.TurnUsed() != result.Budget().ActualBytes()+result.PreFeedbackBytes() || r.toolTurn.resultBudget.BeginSample(1) != nil {
+				t.Fatal("shared result ticket was charged twice or not closed")
+			}
+			if err != nil || executor.calls > 1 || countRewriteFact(t, j, session.EventToolApprovalDecided) != 1 {
+				t.Fatal("replayed approval or execution", err)
+			}
+			if test.name == "delegated" {
+				// 相同指纹换成新的 invocation，检查返回无决定时仍须重新询问。
+				patch, _ := inv.Patch()
+				ready, _ := tool.NewPatchReadyCall("retry", inv.WireKind(), patch.Input())
+				inv, err = tool.NewInvocation("01890f3e-7bcd-7abc-8abc-0123456789ae", ready)
+				requireNoError(t, err)
+				seedRuntimeToolCall(t, r, runtimeTurnID, inv, 1, 0)
+				_, attempts, _ := rewriteCandidateFixture(t, r, inv)
+				respond = postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalDeny)
+				result, _, err = r.executeApproved(context.Background(), emit, runtimeTurnID, inv)
+				if err != nil || result.Status() != tool.ResultDenied || attempts() != 0 || checked != 2 || requested != 1 || resolved != 1 {
+					t.Fatal("delegation reused across candidates", err, result.Code(), checked, requested)
+				}
+			}
+		})
+	}
+}
+
+func TestPermissionFailuresCannotFallThroughToHumanReview(t *testing.T) {
+	for _, phase := range []string{"overflow", "sandbox", "cancel", "start-sync", "finish-sync", "approval-sync", "headless-async"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			fail := map[string]session.EventKind{"start-sync": session.EventHookRunStarted, "finish-sync": session.EventHookRunFinished, "approval-sync": session.EventToolApprovalDecided}[phase]
+			j := &hookFaultJournal{kind: fail, after: true, failure: errors.New("unconfirmed Sync")}
+			r, inv, runner, prepare, execute := postRuntimeFixture(t, j)
+			check, _ := domain.NewHookDeclaration(domain.HookSourceUser, domain.HookPermissionRequest, domain.HookFeedbackNone, domain.HookDigest(nil), "review", 1, "true", 5)
+			if phase == "headless-async" {
+				check.Reference.Async = true
+				check, _ = domain.NewHookCommand(check.Reference, check.Scope, check.Command)
+				r.interactiveApprovals = false
+			} else {
+				check.Delegatable = true
+			}
+			installRuntimeTestHooks(t, r, runner, "/workspace", []domain.HookDeclaration{check})
+			key := check.Reference.Key()
+			r.hooks.trust[key], r.hooks.delegated[key] = protocol.HookTrustSession, check.Delegatable
+			if phase == "overflow" {
+				patch, _ := inv.Patch()
+				c := prepare.candidate
+				large, err := tool.NewPatchCandidate(patch, c.Evidence(), c.FinalBytes(), strings.Repeat("\\", tool.MaxApprovalDiffBytes), c.Fingerprint(), c.ResultMetadata())
+				requireNoError(t, err)
+				prepare.candidate = large
+			}
+			runner.run = func(_ context.Context, id domain.HookRunIdentity, _ domain.HookDeclaration, _ domain.HookInput, _ time.Duration) domain.HookExecution {
+				result := domain.HookRunResult{Identity: id, Origin: "execution", CleanupConfirmed: true}
+				switch phase {
+				case "sandbox":
+					result.Status, result.Code = domain.HookError, domain.HookSandboxUnavailable
+				case "cancel":
+					cancel()
+					result.Status, result.Code, result.Cancelled = domain.HookCancel, domain.HookCancelled, true
+				default:
+					result.Status, result.Code, result.Permission, result.ExitKnown = domain.HookContinue, domain.HookOK, domain.HookPermissionAllow, true
+				}
+				return domain.HookExecution{Result: result}
+			}
+			result, _, err := r.executeApproved(ctx, func(e protocol.Event) { t.Fatalf("unexpected prompt: %s", e.Kind) }, runtimeTurnID, inv)
+			if (err != nil) != (fail != "") || r.poisoned.Load() != (fail != "") || execute.calls != 0 || runner.calls > 1 {
+				t.Fatal("failed permission check escaped", err, runner.calls, execute.calls)
+			}
+			if phase == "headless-async" && (prepare.calls != 0 || result.Code() != string(domain.HookTrustRequired)) || phase == "overflow" && (runner.calls != 0 || result.Code() != string(domain.HookInputLimit)) || phase == "sandbox" && result.Code() != string(domain.HookSandboxUnavailable) || phase == "start-sync" && runner.calls != 0 || phase == "cancel" && result.Status() != tool.ResultCancelled {
+				t.Fatal("wrong permission failure", result.Code(), runner.calls)
+			}
+		})
+	}
+}
+
+func TestAsyncPermissionCannotReplaceOrUndoHumanDecision(t *testing.T) {
+	j := &fakeJournal{}
+	r, inv, _, _, executor := postRuntimeFixture(t, j)
+	check := probeDeclaration(t, domain.HookPermissionRequest, true)
+	release := make(chan struct{})
+	installProbes(t, r, func(ctx context.Context, id domain.HookRunIdentity, input domain.HookInput, _ time.Duration) domain.HookExecution {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		exec := probeSuccess(id)
+		exec.Result.Status, exec.Result.Code, exec.Result.ExitCode = domain.HookError, domain.HookExitFailed, 2
+		return exec
+	}, check)
+	ctx := context.Background()
+	result, _, err := r.executeApproved(ctx, postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalAllowOnce), runtimeTurnID, inv)
+	close(release)
+	defer r.quiesceHookWork()
+	if err != nil || result.Status() != tool.ResultSuccess || executor.calls != 1 || countRewriteFact(t, j, session.EventHookRunStarted) != 1 || countRewriteFact(t, j, session.EventHookRunFinished) != 0 {
+		t.Fatal("observer changed the approval path", err, result.Code())
+	}
+	requireNoError(t, r.settleHook(ctx, <-r.background.finished))
+	if countRewriteFact(t, j, session.EventToolApprovalDecided) != 1 || countRewriteFact(t, j, session.EventToolCallResult) != 1 || countRewriteFact(t, j, session.EventHookRunFinished) != 1 || r.hookWorkBusy() {
+		t.Fatal("late observer repeated approval or left pending work")
 	}
 }

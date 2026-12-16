@@ -10,9 +10,9 @@ import (
 )
 
 // HookOutputParser 是纯内存输出策略；受控字节不传播到执行结果。
-type HookOutputParser func(domain.HookEvent, domain.HookFeedbackPolicy, int, []byte, domain.HookRewriteContext) domain.HookParsedOutput
+type HookOutputParser func(domain.HookRunIdentity, domain.HookFeedbackPolicy, int, []byte, domain.HookRewriteContext) domain.HookParsedOutput
 type hookProcessLauncher interface {
-	startHook(context.Context, domain.HookDeclaration) (process.Handle, error)
+	startHook(context.Context, domain.HookDeclaration, bool) (process.Handle, error)
 	preflight(context.Context) domain.HookCode
 }
 
@@ -35,10 +35,11 @@ func (r *HookRunner) Preflight(ctx context.Context) domain.HookCode { return r.l
 type hookProcessStart struct {
 	launcher    hookProcessLauncher
 	declaration domain.HookDeclaration
+	delegated   bool
 }
 
 func (l hookProcessStart) Start(ctx context.Context) (process.Handle, error) {
-	return l.launcher.startHook(ctx, l.declaration)
+	return l.launcher.startHook(ctx, l.declaration, l.delegated)
 }
 
 type hookOutputBuffer struct {
@@ -56,17 +57,13 @@ func (b *hookOutputBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Run 在已 durable 的 Hook started 后接收一次检查；返回前完成全部 owned 清理。
+// Run 接收一次已准入的检查，返回前完成全部进程清理。
 func (r *HookRunner) Run(ctx context.Context, id domain.HookRunIdentity, d domain.HookDeclaration, input domain.HookInput, timeout time.Duration) domain.HookExecution {
 	result := domain.HookRunResult{Identity: id, Status: domain.HookError, Code: domain.HookStartFailed, CleanupConfirmed: true, Origin: "execution"}
-	if id.Validate() != nil || d.Validate() != nil || input.Validate() != nil || input.Event != id.Event || !input.MatchesTarget(id.Target) || d.Reference.Event != id.Event || timeout <= 0 || timeout > time.Duration(d.Reference.TimeoutSeconds)*time.Second {
+	if id.Validate() != nil || id.Async != d.Reference.Async || d.Validate() != nil || input.Event != id.Event || !input.MatchesTarget(id.Target) || d.Reference.Event != id.Event || timeout <= 0 || timeout > time.Duration(d.Reference.TimeoutSeconds)*time.Second {
 		return domain.HookExecution{Result: result}
 	}
-	if target, ok := id.Target.SessionStart(); ok {
-		if !d.Scope.MatchesSessionStart(target.Source) {
-			return domain.HookExecution{Result: result}
-		}
-	} else if _, scope, compact := id.Target.Compaction(); compact && !d.Scope.MatchesCompaction(scope.Trigger) {
+	if !input.MatchesScope(d.Scope, id.Target) || input.Delegated() && !d.Delegatable {
 		return domain.HookExecution{Result: result}
 	}
 	if ctx == nil || ctx.Err() != nil {
@@ -81,7 +78,7 @@ func (r *HookRunner) Run(ctx context.Context, id domain.HookRunIdentity, d domai
 		return domain.HookExecution{Result: result}
 	}
 	out, stderr := &hookOutputBuffer{}, &hookOutputBuffer{}
-	owner, err := process.New(process.Config{Launcher: hookProcessStart{r.launcher, d}, Clock: r.clock, Input: b, Stdout: out, Stderr: stderr, Timeout: timeout})
+	owner, err := process.New(process.Config{Launcher: hookProcessStart{r.launcher, d, input.Delegated()}, Clock: r.clock, Input: b, Stdout: out, Stderr: stderr, Timeout: timeout})
 	if err != nil {
 		return domain.HookExecution{Result: result}
 	}
@@ -120,15 +117,13 @@ func classifyHookExecution(id domain.HookRunIdentity, policy domain.HookFeedback
 	case owned.StartError != nil:
 		result.Code = domain.HookStartFailed
 	default:
-		parsed := parse(id.Event, policy, owned.ExitCode, stdout, context)
-		result.Status, result.Code = parsed.Status, parsed.Code
+		parsed := parse(id, policy, owned.ExitCode, stdout, context)
+		result.Status, result.Code, result.Permission = parsed.Status, parsed.Code, parsed.Permission
 		feedback = parsed.Feedback
 		replacement = parsed.Replacement
 	}
-	if id.Event == domain.HookPostCompact || id.Event == domain.HookSessionStart || id.Event == domain.HookUserPromptSubmit {
-		result.StdoutBytes = min(result.StdoutBytes, domain.MaxHookOutputBytes+1)
-		result.StderrBytes = min(result.StderrBytes, domain.MaxHookOutputBytes+1)
-	}
+	result.StdoutBytes = min(result.StdoutBytes, domain.HookOutputOverflowBytes)
+	result.StderrBytes = min(result.StderrBytes, domain.HookOutputOverflowBytes)
 	execution, validationErr := domain.NewHookExecution(result, policy, feedback, replacement)
 	if !replacement.Empty() && replacement.ValidateAgainst(context) != nil {
 		validationErr = domain.HookConfigInvalid

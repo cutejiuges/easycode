@@ -8,7 +8,6 @@ import (
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/protocol"
-	"easycode/internal/provider"
 	"easycode/internal/session"
 )
 
@@ -22,20 +21,15 @@ type stopTurnBudget struct {
 type stopCheck struct {
 	state        session.ReplayedStop
 	declarations []domain.HookDeclaration
-	runner       HookRunner
-	workspace    string
-	availability domain.HookCode
-	now          func() time.Time
+	hookExecutionConfig
 }
 
 func (r *Runtime) completionCheck(sample domain.AssistantSampleReference, budget stopTurnBudget) (*stopCheck, error) {
-	r.hooks.mu.Lock()
-	snapshot, runner, workspace, availability, now := r.hooks.snapshot.Clone(), r.hooks.runner, r.hooks.workspace, r.hooks.availability, r.hooks.now
-	r.hooks.mu.Unlock()
-	if runner == nil {
+	execution := r.captureHookExecution()
+	if execution.runner == nil {
 		return nil, nil
 	}
-	ds, matchErr := snapshot.StopChecks()
+	ds, matchErr := execution.snapshot.StopChecks()
 	if matchErr == nil && len(ds) == 0 {
 		return nil, nil
 	}
@@ -57,15 +51,11 @@ func (r *Runtime) completionCheck(sample domain.AssistantSampleReference, budget
 	if err != nil {
 		return nil, err
 	}
-	return &stopCheck{state: session.ReplayedStop{Plan: plan}, declarations: ds, runner: runner, workspace: workspace, availability: availability, now: now}, nil
+	return &stopCheck{state: session.ReplayedStop{Plan: plan}, declarations: ds, hookExecutionConfig: execution}, nil
 }
 
-func (r *Runtime) commitStopSample(ctx context.Context, turn domain.TurnID, sample *provider.PreparedSample, usage domain.SampleUsage, check *stopCheck) error {
-	defer discardPreparedSample(sample)
-	batch, err := r.prepareSampleBatch(turn, sample, usage, 1)
-	if err != nil {
-		return err
-	}
+func (r *Runtime) commitStopSample(ctx context.Context, turn domain.TurnID, batch *sampleBatch, check *stopCheck) error {
+	defer discardPreparedSample(batch.sample)
 	planned, err := session.NewTurnStopHookPlannedDraft(check.state.Plan)
 	if err != nil {
 		return err
@@ -169,8 +159,11 @@ func (r *Runtime) runStopCheck(ctx context.Context, emit Emitter, check *stopChe
 	if !r.interactiveApprovals {
 		return finishPlan(domain.StopBlocked, domain.HookTrustRequired)
 	}
-	if check.availability != domain.HookOK {
-		return finishPlan(domain.StopError, check.availability)
+	if code := check.preflight(ctx); code != domain.HookOK {
+		if ctx.Err() != nil {
+			return finishPlan(domain.StopCancelled, domain.HookCancelled)
+		}
+		return finishPlan(domain.StopError, code)
 	}
 	text, err := r.conversation.ProjectAssistantSample(p.Sample())
 	if err != nil {
@@ -223,13 +216,10 @@ func (r *Runtime) runStopCheck(ctx context.Context, emit Emitter, check *stopChe
 			return false, err
 		}
 		r.emitHookActivity(p.Sample().TurnID, protocol.HookActivityPayload{Target: p.Target(), PlanDigest: p.Digest(), Reference: declaration.Reference, State: "checking", Code: domain.HookOK})
-		execution, left := runTimedHook(ctx, check.runner, check.now, budget.remaining, id, declaration, input)
+		reportCheck := r.background.trackCheck(id, declaration)
+		execution, left := check.runTimedHook(ctx, budget.remaining, id, declaration, input)
 		budget.remaining = left
 		result := execution.Result
-		if !validHookExecution(execution, id, declaration.Reference.Feedback) {
-			result = domain.HookRunResult{Identity: id, Status: domain.HookUncertain, Code: domain.HookOutcomeUncertain, Origin: "execution"}
-			execution.Feedback = domain.HookFeedbackCandidate{}
-		}
 		finished, err := domain.NewEmptyHookFinished(result, declaration.Reference)
 		if err != nil {
 			return false, err
@@ -241,6 +231,7 @@ func (r *Runtime) runStopCheck(ctx context.Context, emit Emitter, check *stopChe
 		check.state.Finished = append(check.state.Finished, finished)
 		check.state.Started, check.state.StartedSequence = nil, 0
 		publishResult := func() {
+			reportCheck(result)
 			r.emitHookActivity(p.Sample().TurnID, protocol.HookActivityPayload{Target: p.Target(), PlanDigest: p.Digest(), Reference: declaration.Reference, State: protocol.HookActivityState(result.Status), Code: result.Code, StdoutBytes: result.StdoutBytes, StderrBytes: result.StderrBytes})
 		}
 		if result.Status == domain.HookContinue && ordinal+1 < len(check.declarations) && ctx.Err() == nil {
