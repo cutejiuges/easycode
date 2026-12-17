@@ -123,7 +123,7 @@ func TestRewindActivationGuardsUneditedDraftFromBufferedEnter(t *testing.T) {
 	s := &rewindInputSession{}
 	target := resumeCandidate(t, resumeThreadB, "").WithSessionTitle("Past (Branch)")
 	target.session, target.outputs = s, s.Outputs()
-	result := PickerResult{Request: confirmation, Stage: PickerPrepared, Chat: &target, BranchThreadID: resumeThreadB, BranchPublication: BranchPublished}
+	result := PickerResult{Request: confirmation, Stage: PickerPrepared, Chat: &target, CreatedThreadID: resumeThreadB, CreationPublication: CreationPublished}
 	m = pickerUpdate(m, result)
 	m = pickerKey(m, tea.KeyEnter)
 	if m.phase != shellRetiring || m.chat.browser.thread != resumeThreadA || len(host.accepted) != 1 || len(s.submits) != 0 {

@@ -207,7 +207,7 @@ func TestPlanReviewConfirmationOwnsOnlyItsRequest(t *testing.T) {
 	committed, _ := protocol.NewUserInputCommitted(input)
 	model = updateModel(t, model, planReviewTurnItem(t, request, ref, committed))
 	model, cmd = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyCtrlC})
-	if cmd == nil || model.planReview.waiting() || len(model.composer.history.entries) != 1 || model.composer.history.entries[0] != normalizeComposerText(input.Text()) || model.transcript[len(model.transcript)-1].text != input.Text() {
+	if cmd == nil || model.planReview.waiting() || len(model.composer.history.entries) != 1 || model.composer.history.entries[0].text != normalizeComposerText(input.Text()) || model.transcript[len(model.transcript)-1].text != input.Text() {
 		t.Fatal("committed input or active interrupt did not follow the normal path")
 	}
 	cmd()

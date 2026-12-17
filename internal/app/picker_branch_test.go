@@ -50,13 +50,13 @@ func TestBranchPublicationRejectsSourceLossAtAdmission(t *testing.T) {
 	entered := make(chan struct{})
 	admitted := make(chan bool, 1)
 	const target domain.ThreadID = "01900000-0000-7000-8000-000000000101"
-	owner.branch = func(ctx, _ context.Context, request tui.PickerRequest, _ *chatResources, _ *rewindCandidate, admit func(domain.ThreadID) bool) pickerExecution {
+	owner.create = func(ctx, _ context.Context, request tui.PickerRequest, _ *chatResources, _ *rewindCandidate, admit func(session.Identity) bool) pickerExecution {
 		close(entered)
 		select {
 		case <-sourceCtx.Done():
 		case <-ctx.Done():
 		}
-		admitted <- admit(target)
+		admitted <- admit(session.Identity{SessionID: source.identity.SessionID, ThreadID: target})
 		return pickerExecution{result: tui.PickerResult{Request: request, Error: "branch source lost"}}
 	}
 	owner.Start(ctx)
@@ -79,8 +79,8 @@ func TestBranchPublicationRejectsSourceLossAtAdmission(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("publication gate did not complete")
 	}
-	if err := owner.Wait(); err == nil || owner.lastBranch.notice.Message() != "" {
-		t.Fatalf("source loss did not prevent publication: %v, %#v", err, owner.lastBranch)
+	if err := owner.Wait(); err == nil || owner.lastCreation.notice.Message() != "" {
+		t.Fatalf("source loss did not prevent publication: %v, %#v", err, owner.lastCreation)
 	}
 }
 
@@ -105,7 +105,7 @@ func TestRewindPickerTransfersOrReleasesItsSourcePermit(t *testing.T) {
 			Request: request, RewindEntries: []tui.RewindEntry{{RewindSelection: selected, Number: 2, Summary: "prompt"}},
 		}, map[tui.RewindSelection]rewindCandidate{selected: {}}
 	}
-	owner.branch = func(ctx, _ context.Context, request tui.PickerRequest, _ *chatResources, candidate *rewindCandidate, _ func(domain.ThreadID) bool) pickerExecution {
+	owner.create = func(ctx, _ context.Context, request tui.PickerRequest, _ *chatResources, candidate *rewindCandidate, _ func(session.Identity) bool) pickerExecution {
 		if request.BrowseID != 0 {
 			confirmEntered <- candidate != nil
 			select {
@@ -230,7 +230,7 @@ func TestRewindProjectionMismatchKeepsSourceWritable(t *testing.T) {
 	confirm := tui.PickerRequest{ID: 2, Operation: tui.PickerBranch, Source: browse.Source, BrowseID: browse.ID, RewindSelection: entry.RewindSelection}
 	submitPickerRequest(t, owner, confirm)
 	failed := awaitPickerStage(t, ctx, owner, tui.PickerCancelled)
-	if failed.BranchPublication != tui.BranchNotPublished || !strings.Contains(failed.Error, "reopen rewind") ||
+	if failed.CreationPublication != tui.CreationNotPublished || !strings.Contains(failed.Error, "reopen rewind") ||
 		calls.Load() != 2 || !bytes.Equal(journal, readPickerJournal(t, path)) {
 		t.Fatalf("stale source projection changed the durable outcome: %+v", failed)
 	}
@@ -240,11 +240,13 @@ func TestRewindProjectionMismatchKeepsSourceWritable(t *testing.T) {
 func TestBranchTerminalCancellationPreservesAdmittedOutcome(t *testing.T) {
 	for _, scenario := range []struct {
 		name        string
-		publication tui.BranchPublication
+		command     string
+		publication session.Publication
 		message     string
 	}{
-		{"published", tui.BranchPublished, "Resume with easycode --resume "},
-		{"uncertain", tui.BranchPublicationUncertain, "publication durability is uncertain for "},
+		{"published", "/branch Trial", session.Published, "Resume with easycode --resume "},
+		{"uncertain", "/branch Trial", session.PublicationUncertain, "publication durability is uncertain for "},
+		{"fresh", "/new Trial", session.PublicationUncertain, "New session publication durability is uncertain for "},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			ctx, stop := context.WithTimeout(context.Background(), 8*time.Second)
@@ -254,10 +256,14 @@ func TestBranchTerminalCancellationPreservesAdmittedOutcome(t *testing.T) {
 			owner.initial = source
 			admitted := make(chan bool, 1)
 			const target domain.ThreadID = "01900000-0000-7000-8000-000000000102"
-			owner.branch = func(ctx, _ context.Context, request tui.PickerRequest, _ *chatResources, _ *rewindCandidate, admit func(domain.ThreadID) bool) pickerExecution {
-				admitted <- admit(target)
+			owner.create = func(ctx, _ context.Context, request tui.PickerRequest, _ *chatResources, _ *rewindCandidate, admit func(session.Identity) bool) pickerExecution {
+				sessionID := source.identity.SessionID
+				if request.Operation == tui.PickerFresh {
+					sessionID = domain.SessionID(target)
+				}
+				admitted <- admit(session.Identity{SessionID: sessionID, ThreadID: target})
 				<-ctx.Done()
-				return pickerExecution{result: tui.PickerResult{Request: request, BranchThreadID: target, BranchPublication: scenario.publication}}
+				return pickerExecution{publication: scenario.publication, result: tui.PickerResult{Request: request}}
 			}
 			input, user := io.Pipe()
 			defer input.Close()
@@ -273,7 +279,7 @@ func TestBranchTerminalCancellationPreservesAdmittedOutcome(t *testing.T) {
 				stopTerminal()
 				_ = owner.Wait()
 			}()
-			go func() { _, _ = io.WriteString(user, "/branch Trial\r") }()
+			go func() { _, _ = io.WriteString(user, scenario.command+"\r") }()
 			select {
 			case allowed := <-admitted:
 				if !allowed {
@@ -285,12 +291,12 @@ func TestBranchTerminalCancellationPreservesAdmittedOutcome(t *testing.T) {
 			stopTerminal()
 			select {
 			case outcome := <-done:
-				notice := outcome.BranchNotice.Message()
+				notice := outcome.CreationNotice.Message()
 				if outcome.ExitCode() != 130 || outcome.Report != ReportComplete || !strings.Contains(notice, scenario.message+string(target)) {
 					t.Fatalf("terminal cancellation omitted its branch result: %#v, %q", outcome, notice)
 				}
 				withFailure := interactiveCleanupOutcome(outcome, errors.New("injected cleanup failure"))
-				if withFailure.ExitCode() != 1 || withFailure.BranchNotice.Message() != notice {
+				if withFailure.ExitCode() != 1 || withFailure.CreationNotice.Message() != notice {
 					t.Fatalf("environment cleanup lost the branch result: %#v", withFailure)
 				}
 			case <-ctx.Done():
@@ -298,6 +304,52 @@ func TestBranchTerminalCancellationPreservesAdmittedOutcome(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFreshPublicationSurvivesMismatchedCandidate(t *testing.T) {
+	ctx, stop := context.WithTimeout(context.Background(), 8*time.Second)
+	defer stop()
+	source, _, _ := startBranchGateSource(t, ctx)
+	owner := newPickerOwner(nil)
+	owner.initial = source
+	id, err := session.GenerateRootIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := &pickerJournal{}
+	owner.create = func(_, _ context.Context, r tui.PickerRequest, _ *chatResources, _ *rewindCandidate, admit func(session.Identity) bool) pickerExecution {
+		if r.ID == 2 {
+			return pickerExecution{result: tui.PickerResult{Request: r, Error: "retry refused"}}
+		}
+		wrong := session.Identity{SessionID: source.identity.SessionID, ThreadID: id.ThreadID}
+		if admit(wrong) || !admit(id) || admit(id) {
+			t.Error("incorrect admission binding")
+		}
+		return pickerExecution{publication: session.Published, result: tui.PickerResult{Request: r},
+			resources: &chatResources{writer: candidate, identity: wrong, sharedRoots: true}}
+	}
+	owner.Start(ctx)
+	defer func() {
+		owner.Stop()
+		if err := owner.Wait(); err != nil {
+			t.Error(err)
+		}
+	}()
+	request := tui.PickerRequest{ID: 1, Operation: tui.PickerFresh, Source: source.identity.ThreadID}
+	submitPickerRequest(t, owner, request)
+	result := awaitPickerStage(t, ctx, owner, tui.PickerCancelled)
+	if result.CreatedThreadID != id.ThreadID || result.CreationPublication != tui.CreationPublished || owner.Accept(1) || candidate.closes.Load() != 1 {
+		t.Fatal("candidate mismatch lost the publication or leaked resources")
+	}
+	// 失败回执在途时按下 Esc，不得二次结算或抢占下一次请求。
+	owner.CancelResume(request)
+	request.ID++
+	submitPickerRequest(t, owner, request)
+	retry := awaitPickerStage(t, ctx, owner, tui.PickerCancelled)
+	if retry.Request != request || retry.CreatedThreadID != "" || retry.Error != "retry refused" {
+		t.Fatal("late cancellation or previous publication leaked into the retry")
+	}
+	confirmTitle(t, ctx, source.session, "resume-source", "Still active")
 }
 
 func TestContinueRevalidatesSelectedWorkspaceBeforeRepair(t *testing.T) {
@@ -384,11 +436,11 @@ func TestBranchInvalidProviderEvidenceClosesSourceWritesBeforePublication(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	creation := &branchCreation{source: source, target: target, admit: func(domain.ThreadID) bool {
+	creation := &journalCreation{branchSource: source, target: session.Identity{SessionID: loaded.Identity.SessionID, ThreadID: target}, admit: func(session.Identity) bool {
 		t.Error("invalid provider evidence reached publication")
 		return false
 	}}
-	_, err = service.branch(ctx, testSessionProvider(instance, "responses"), "gpt-test", creation, func(context.Context) error { return nil })
+	_, err = service.createStaged(ctx, testSessionProvider(instance, "responses"), "gpt-test", "", creation, func(context.Context) error { return nil })
 	if !session.IsBranchSourceUnsafe(err) || !source.Poisoned() || !bytes.Equal(readPickerJournal(t, path), invalid) {
 		t.Fatalf("branch did not preserve bytes and stop the corrupt source: %v", err)
 	}

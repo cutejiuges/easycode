@@ -70,7 +70,7 @@ func TestCancelledCandidateRetainsTargetArtifactMaintenanceAndSource(t *testing.
 	}
 	targetBytes := readAppTestFile(t, targetPath)
 
-	owner := newPickerOwner(newPickerExecutor(cfg, paths, cwd, nil, environment))
+	owner := newPickerOwner(newPickerOperations(cfg, paths, cwd, nil, environment).execute)
 	owner.initial = source
 	owner.Start(ctx)
 	t.Cleanup(func() {
@@ -124,7 +124,7 @@ func TestInChatResumeOwnerHandlesControllerExitBeforeAccept(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	execute := newPickerExecutor(cfg, paths, cwd, nil, environment)
+	execute := newPickerOperations(cfg, paths, cwd, nil, environment).execute
 	prepared := make(chan *chatResources, 1)
 	owner := newPickerOwner(func(operation, lifetime context.Context, request tui.PickerRequest) pickerExecution {
 		execution := execute(operation, lifetime, request)

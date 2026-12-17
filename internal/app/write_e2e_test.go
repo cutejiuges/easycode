@@ -78,10 +78,7 @@ func TestWriteEndToEndCreateReadOverwriteAndVerify(t *testing.T) {
 				model = "claude-test"
 			}
 			resources := mustOpenChatResourcesWithHooks(t, context.Background(), cacheFixtureConfig(t, config.Config{Provider: config.Provider{Family: family, BaseURL: server.URL, APIKey: secret.New("write-e2e-fixture"), Model: model}}, false), dataPaths{sessionRoot: filepath.Join(dataRoot, "sessions")}, "", false, root, chatResourceHooks{interactiveApprovals: true})
-			control, err := startTUIControlSession(context.Background(), resources.runtime)
-			if err != nil {
-				t.Fatal(err)
-			}
+			control := mustStartTUIControlSession(t, context.Background(), resources)
 			events, err := submitInteractiveFixture(t, control, context.Background(), "Create and then rewrite the files")
 			if err != nil {
 				t.Fatal(err)

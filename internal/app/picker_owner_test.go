@@ -101,6 +101,29 @@ func TestPickerOwnerParentCancellationWaitsForWorker(t *testing.T) {
 	}
 }
 
+func TestPickerStopReleasesOwnerWhenTerminalStopsReading(t *testing.T) {
+	entered := make(chan struct{})
+	owner := newPickerOwner(func(ctx, _ context.Context, r tui.PickerRequest) pickerExecution {
+		close(entered)
+		<-ctx.Done()
+		return pickerExecution{result: tui.PickerResult{Request: r, Fatal: true, Error: "Cleanup failed"}}
+	})
+	// 前一条预览还未被终端取走，停止后不再有消费者。
+	owner.results <- tui.PickerResult{Stage: tui.PickerCompleted}
+	owner.Start(t.Context())
+	submitPickerRequest(t, owner, tui.PickerRequest{ID: 1, Operation: tui.PickerList})
+	<-entered
+	owner.Stop()
+	select {
+	case <-owner.done:
+		if owner.Wait() == nil {
+			t.Fatal("stop lost the cleanup failure")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("stop blocked on a terminal that no longer reads results")
+	}
+}
+
 func TestHookReloadKeepsFrozenPluginsAndPublishesOnAdoption(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -184,7 +207,7 @@ func TestHookReloadKeepsFrozenPluginsAndPublishesOnAdoption(t *testing.T) {
 	if err != nil || !slices.Equal(receipt.Sources, []string{"project"}) || after[0].State != "untrusted" || after[0].Declaration.Command != "false" || after[1].State != "trusted" {
 		t.Fatal("unexpected publication", err, receipt)
 	}
-	candidate := preparePickerCandidate(ctx, ctx, tui.PickerRequest{ID: 1, Operation: tui.PickerOpen, ThreadID: target, Source: source.identity.ThreadID}, cfg, paths, cwd, nil, env)
+	candidate := newPickerOperations(cfg, paths, cwd, nil, env).execute(ctx, ctx, tui.PickerRequest{ID: 1, Operation: tui.PickerOpen, ThreadID: target, Source: source.identity.ThreadID})
 	if candidate.resources == nil {
 		t.Fatal(candidate.result.Error)
 	}

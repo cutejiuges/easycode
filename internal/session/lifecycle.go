@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -55,19 +56,9 @@ func CreateRootJournal(
 	if repository == nil {
 		return nil, nil, fmt.Errorf("session repository is required")
 	}
-	if !identity.SessionID.Valid() || !identity.ThreadID.Valid() {
-		return nil, nil, fmt.Errorf("root session identity is invalid")
-	}
-	if !config.Provider.Valid() || strings.TrimSpace(config.ProviderWire) == "" || strings.TrimSpace(config.Model) == "" {
-		return nil, nil, fmt.Errorf("root session provider metadata is invalid")
-	}
-	creationCWD, err := NormalizeCreationCWD(config.CreationCWD)
+	drafts, err := rootJournalDrafts(identity, config)
 	if err != nil {
 		return nil, nil, err
-	}
-	createdAt := config.CreatedAt.UTC()
-	if config.CreatedAt.IsZero() {
-		createdAt = time.Now().UTC()
 	}
 	lease, err := repository.Create(ctx, identity.ThreadID)
 	if err != nil {
@@ -77,24 +68,83 @@ func CreateRootJournal(
 	if err != nil {
 		return nil, nil, errors.Join(err, lease.Close())
 	}
+	records, err := writer.AppendBatch(ctx, drafts)
+	if err != nil {
+		closeErr := writer.Close(context.Background())
+		return nil, nil, errors.Join(err, closeErr)
+	}
+	return writer, records, nil
+}
+
+func rootJournalDrafts(identity Identity, config RootJournalConfig) ([]RecordDraft, error) {
+	if !identity.SessionID.Valid() || !identity.ThreadID.Valid() {
+		return nil, fmt.Errorf("root session identity is invalid")
+	}
+	if !config.Provider.Valid() || strings.TrimSpace(config.ProviderWire) == "" || strings.TrimSpace(config.Model) == "" {
+		return nil, fmt.Errorf("root session provider metadata is invalid")
+	}
+	creationCWD, err := NormalizeCreationCWD(config.CreationCWD)
+	if err != nil {
+		return nil, err
+	}
+	createdAt := config.CreatedAt.UTC()
+	if config.CreatedAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
 	sessionDraft, err := NewSessionMetaDraft(SessionMetaPayload{
 		RootThreadID: identity.ThreadID, CreatedAt: createdAt,
 		Provider: config.Provider, ProviderWire: config.ProviderWire,
 		Model: config.Model, CreationCWD: creationCWD,
 	})
 	if err != nil {
-		closeErr := writer.Close(context.Background())
-		return nil, nil, errors.Join(err, closeErr)
+		return nil, err
 	}
 	threadDraft, err := NewThreadMetaDraft(ThreadMetaPayload{Root: true})
 	if err != nil {
-		closeErr := writer.Close(context.Background())
-		return nil, nil, errors.Join(err, closeErr)
+		return nil, err
 	}
-	records, err := writer.AppendBatch(ctx, []RecordDraft{sessionDraft, threadDraft})
+	return []RecordDraft{sessionDraft, threadDraft}, nil
+}
+
+// PrepareRoot 在私有日志内写完根元数据和可选标题，发布前校验实际可回放的初态。
+func (repository *Repository) PrepareRoot(ctx context.Context, id Identity, config RootJournalConfig, title domain.SessionTitle) (*JournalStage, LoadResult, error) {
+	if err := contextError(ctx); err != nil {
+		return nil, LoadResult{}, err
+	}
+	drafts, err := rootJournalDrafts(id, config)
 	if err != nil {
-		closeErr := writer.Close(context.Background())
-		return nil, nil, errors.Join(err, closeErr)
+		return nil, LoadResult{}, err
 	}
-	return writer, records, nil
+	stage, loaded, err := repository.stageJournal(ctx, id.ThreadID, func(stage *JournalStage) error {
+		file, _, err := stage.lease.beginIO()
+		if err != nil {
+			return err
+		}
+		defer stage.lease.endIO()
+		if err := writeStagedBatch(ctx, file, id, 1, drafts); err != nil || title == "" {
+			return err
+		}
+		name, err := NewSessionTitleUpdatedDraft(title)
+		if err != nil {
+			return err
+		}
+		return writeStagedBatch(ctx, file, id, 3, []RecordDraft{name})
+	})
+	if err != nil {
+		return nil, LoadResult{}, err
+	}
+	meta, err := planMetadata(ctx, loaded)
+	if err == nil && (!loaded.InitialRoot() || meta.Identity != id || meta.Title != title ||
+		!bytes.Equal(loaded.Records[0].Payload, drafts[0].PayloadBytes())) {
+		err = fmt.Errorf("staged root journal does not match the requested session")
+	}
+	if err != nil {
+		return nil, LoadResult{}, errors.Join(err, stage.Close())
+	}
+	return stage, loaded, nil
+}
+
+// InitialRoot 根据已通过回放校验的提交前缀识别空白根，未提交的可修复尾部不参与判断。
+func (loaded LoadResult) InitialRoot() bool {
+	return len(loaded.Records) == 2 || len(loaded.Records) == 3 && loaded.Records[2].EventKind == EventSessionTitleUpdated
 }

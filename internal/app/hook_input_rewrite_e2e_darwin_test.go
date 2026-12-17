@@ -123,10 +123,7 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 					}
 					resources := mustOpenChatResourcesWithHooks(t, context.Background(), cfg, dataPaths{sessionRoot: root}, "", false, workspace, hooks)
 					defer resources.close(context.Background())
-					control, err := startTUIControlSession(context.Background(), resources.runtime)
-					if err != nil {
-						t.Fatal(err)
-					}
+					control := mustStartTUIControlSession(t, context.Background(), resources)
 					defer control.Shutdown(context.Background())
 					events, err := submitInteractiveFixture(t, control, context.Background(), "read then use rewritten input")
 					if err != nil {

@@ -146,7 +146,7 @@ func run(
 }
 
 func renderOutcome(outcome app.Outcome, mode headless.Mode, output io.Writer, errorOutput io.Writer) int {
-	if notice := outcome.BranchNotice.Message(); notice != "" {
+	if notice := outcome.CreationNotice.Message(); notice != "" {
 		defer func() { _, _ = fmt.Fprintln(errorOutput, notice) }()
 	}
 	if outcome.Class == app.ExitSuccess {

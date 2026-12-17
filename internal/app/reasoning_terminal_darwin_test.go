@@ -220,10 +220,7 @@ func TestReasoningTerminalHelper(t *testing.T) {
 	}
 	resources := mustOpenChatResources(t, ctx, cfg, filepath.Join(t.TempDir(), "sessions"), "", cwd)
 	defer resources.close(context.Background())
-	control, err := startTUIControlSession(ctx, resources.runtime)
-	if err != nil {
-		t.Fatal(err)
-	}
+	control := mustStartTUIControlSession(t, ctx, resources)
 	defer control.Shutdown(context.Background())
 	inner := tui.NewModel(ctx, "reasoning-smoke", control).WithInferenceSettings(resources.inference).WithTranscriptQueries(resources.identity.ThreadID, reasoningTerminalQueries{resources.transcriptQueries, ack}).WithMarkdownColor(os.Getenv("NO_COLOR") == "")
 	program := tea.NewProgram(reasoningTerminalModel{inner: inner, ack: ack, release: release, once: once, source: source}, tea.WithContext(ctx), tea.WithoutSignalHandler())

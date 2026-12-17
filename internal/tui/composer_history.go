@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"easycode/internal/domain"
 	"easycode/internal/protocol"
 )
 
@@ -13,8 +15,13 @@ type composerDraft struct {
 	rewind recalledDraft
 }
 
+type historyEntry struct {
+	text   string
+	intent domain.InputSkillIntent
+}
+
 type composerHistory struct {
-	entries  []string
+	entries  []historyEntry
 	bytes    int
 	browsing bool
 	index    int
@@ -28,23 +35,54 @@ func (h *composerHistory) endNavigation() {
 }
 
 func (h *composerHistory) add(text string) {
+	h.addWithIntent(text, domain.InputSkillDefault)
+}
+
+func (h *composerHistory) addWithIntent(text string, intent domain.InputSkillIntent) {
+	// 编辑器快照按值复制，写入前与正被浏览或等待确认的快照分离。
+	entries := make([]historyEntry, len(h.entries), len(h.entries)+1)
+	copy(entries, h.entries)
+	h.entries = entries
+	h.record(text, intent)
+}
+
+func (h *composerHistory) record(text string, intent domain.InputSkillIntent) {
 	text = normalizeComposerText(text)
-	if !utf8.ValidString(text) || len(text) > protocol.MaxInputBytes || strings.TrimSpace(text) == "" {
+	if len(text) > protocol.MaxInputBytes || !utf8.ValidString(text) || strings.TrimSpace(text) == "" {
 		return
 	}
 	h.endNavigation()
-	if len(h.entries) > 0 && h.entries[len(h.entries)-1] == text {
+	if intent != domain.InputSkillDefault {
+		head, _ := domain.SplitInputHead(text)
+		if !isFreshSlash(head) {
+			intent = domain.InputSkillDefault
+		}
+	}
+	if n := len(h.entries); n > 0 && h.entries[n-1].text == text {
+		h.entries[n-1].intent = intent
 		return
 	}
-	entries := append(append([]string(nil), h.entries...), text)
-	size := h.bytes + len(text)
-	start := 0
-	for len(entries)-start > 100 || size > 8<<20 {
-		size -= len(entries[start])
-		start++
+	h.entries = append(h.entries, historyEntry{text: text, intent: intent})
+	h.bytes += len(text)
+	for len(h.entries) > 100 || h.bytes > 8<<20 {
+		h.bytes -= len(h.entries[0].text)
+		h.entries[0] = historyEntry{}
+		h.entries = h.entries[1:]
 	}
-	h.entries = append([]string(nil), entries[start:]...)
-	h.bytes = size
+}
+
+// WithInputHistory 一次分离召回列表，批量载入时不为每条历史输入复制整个窗口。
+func (model Model) WithInputHistory(history domain.SemanticHistoryView) Model {
+	h := &model.composer.history
+	h.entries = slices.Clone(h.entries)
+	for _, turn := range history.Turns {
+		for _, message := range turn.Messages {
+			if message.Role == domain.SemanticUser {
+				h.record(message.Text, historicalInputIntent(message.HasSkill))
+			}
+		}
+	}
+	return model
 }
 
 func (c *composer) recall(delta int) {
@@ -70,10 +108,14 @@ func (c *composer) recall(delta int) {
 		h.endNavigation()
 	} else {
 		h.index = target
-		c.text = h.entries[target]
+		entry := h.entries[target]
+		c.text = entry.text
 		c.cursor = len(c.text)
-		if c.text == h.saved.text {
+		if c.text == h.saved.text && h.saved.rewind != (recalledDraft{}) {
 			c.rewind = h.saved.rewind
+		} else if entry.intent != domain.InputSkillDefault {
+			head, _ := domain.SplitInputHead(entry.text)
+			c.rewind = recalledDraft{head: head, intent: entry.intent}
 		} else {
 			c.rewind = recalledDraft{}
 		}

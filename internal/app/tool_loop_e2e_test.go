@@ -51,10 +51,7 @@ func TestInteractivePatchDenyFeedbackAndConflictForBothProviders(t *testing.T) {
 					}}, dataPaths{sessionRoot: filepath.Join(t.TempDir(), "sessions")}, "", false, workspace,
 					chatResourceHooks{interactiveApprovals: true},
 				)
-				controlSession, err := startTUIControlSession(context.Background(), resources.runtime)
-				if err != nil {
-					t.Fatal(err)
-				}
+				controlSession := mustStartTUIControlSession(t, context.Background(), resources)
 				events, err := submitInteractiveFixture(t, controlSession, context.Background(), "Update main.go")
 				if err != nil {
 					t.Fatal(err)

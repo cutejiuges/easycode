@@ -76,7 +76,7 @@ type Model struct {
 	idleTurn                  domain.TurnID
 	handoffEnabled            bool
 	handoffIntent             *chatHandoffIntent
-	branchNotice              string
+	creation                  creationFeedback
 	resumed                   bool
 	handoffNotice             string
 	handoffNoticeScroll       int
@@ -188,18 +188,6 @@ func NewModel(
 	return model
 }
 
-// WithInputHistory 从已有语义视图初始化有界输入召回，不保留历史视图或参与 transcript 渲染。
-func (model Model) WithInputHistory(history domain.SemanticHistoryView) Model {
-	for _, turn := range history.Turns {
-		for _, message := range turn.Messages {
-			if message.Role == domain.SemanticUser {
-				model.composer.history.add(message.Text)
-			}
-		}
-	}
-	return model
-}
-
 // Init 返回初始命令。
 func (model Model) Init() tea.Cmd {
 	return tea.Batch(waitForControl(model.outputs), model.initialTranscriptQuery(), model.initialTaskQuery(), model.initialFileWait())
@@ -295,6 +283,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		model.browser.markdown.preserveAnchor = true
 		model.width = value.Width
 		model.height = value.Height
+		model.creation.wrap(model.widthOrDefault())
 		if model.recalledSend == rewindProceed && !model.recalledSendFits() {
 			model.recalledSend = rewindBack
 		}
@@ -596,7 +585,7 @@ func (model Model) handleComposerKey(press *chatKey) (tea.Model, tea.Cmd) {
 			return model, nil
 		}
 		if model.handoffEnabled && isHandoffSlash(head) && selectedHead == head &&
-			(!newline || isBranchSlash(head) && model.composer.cursor == len(model.composer.text)) {
+			(!newline || isCreationSlash(head) && model.composer.cursor == len(model.composer.text)) {
 			return model.submitHandoff(head, remainder)
 		}
 	}
@@ -623,8 +612,11 @@ func (model Model) handleComposerKey(press *chatKey) (tea.Model, tea.Cmd) {
 		}
 		return model, nil
 	}
-	if !key.Paste && key.Type == tea.KeyCtrlG && model.branchNotice != "" && !model.handoffBusy() {
-		model.handoffNotice, model.handoffNoticeScroll = model.branchNotice, 0
+	if !key.Paste && key.Type == tea.KeyCtrlG && model.creation.wrapped != "" && !model.controlBusy() {
+		model.handoffNotice, model.handoffNoticeScroll = model.creation.summary(), 0
+		if model.creation.sourceDirectory != "" {
+			model.handoffNotice += "\nOriginal directory: " + model.creation.sourceDirectory
+		}
 		if title := model.title.line(); title != "" {
 			model.handoffNotice += "\n" + title
 		}
@@ -1235,7 +1227,7 @@ func (model Model) chatView() string {
 		}
 		if status == "" && model.errorSummary != "" {
 			head, _ := domain.SplitInputHead(model.composer.text)
-			if head == "/"+helpCommandName || isStatusSlash(head) || head == "/rename" || isBranchSlash(head) || head == "/"+rewindCommandName || model.workMode.enabled {
+			if head == "/"+helpCommandName || isStatusSlash(head) || head == "/rename" || isCreationSlash(head) || head == "/"+rewindCommandName || model.workMode.enabled {
 				status = "Error: " + model.errorSummary
 			}
 		}
@@ -1247,11 +1239,11 @@ func (model Model) chatView() string {
 			if model.compaction.sessionStart.present() {
 				status = model.compactionStatus
 			}
-			if status != "" && model.branchNotice != "" {
-				status = model.handoffStatus() + status
-			}
 		}
 		if status != "" {
+			if model.creation.wrapped != "" {
+				status = model.handoffStatus() + status
+			}
 			return model.fitChatView(status, model.composerWorkModeView(model.composer.inputView(model.chatComposerEditable())))
 		}
 		footer := model.composerWorkModeView(model.composer.view(model.chatComposerEditable()))

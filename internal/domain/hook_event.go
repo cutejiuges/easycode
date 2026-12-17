@@ -113,7 +113,7 @@ func (e HookEvent) validFilter(v string) bool {
 	case HookNotification:
 		return v == "permission_prompt" || v == "question_prompt" || v == "idle_prompt"
 	case HookSessionEnd:
-		return v == "exit" || v == "shutdown" || v == "resume" || v == "branch"
+		return v == "exit" || v == "shutdown" || v == "resume" || v == "branch" || v == "clear"
 	case HookStopFailure:
 		return v == "provider_error" || v == "stream_error"
 	case HookInterrupt:

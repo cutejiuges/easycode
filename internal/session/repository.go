@@ -27,16 +27,16 @@ type JournalLocation struct {
 }
 
 type securePathHooks struct {
-	beforeOpenRoot      func(string)
-	afterOpenRoot       func(string)
-	beforeOpenComponent func(string)
-	afterOpenComponent  func(string)
-	beforeOpenJournal   func(string)
-	afterOpenJournal    func(string)
-	beforeBranchPublish func(string)
-	afterBranchRename   func(string)
-	syncBranchFile      func(*os.File) error
-	syncBranchDirectory func(*os.File) error
+	beforeOpenRoot       func(string)
+	afterOpenRoot        func(string)
+	beforeOpenComponent  func(string)
+	afterOpenComponent   func(string)
+	beforeOpenJournal    func(string)
+	afterOpenJournal     func(string)
+	beforeJournalPublish func(string)
+	afterJournalRename   func(string)
+	syncJournalFile      func(*os.File) error
+	syncJournalDirectory func(*os.File) error
 }
 
 func callSecurePathHook(hook func(string), value string) {

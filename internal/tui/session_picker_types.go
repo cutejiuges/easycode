@@ -32,7 +32,7 @@ type SessionPreview struct {
 	Incomplete, Truncated bool
 }
 
-// PickerOperation 区分实际存在的启动操作。
+// PickerOperation 区分启动选择器与交互会话支持的操作。
 type PickerOperation uint8
 
 const (
@@ -43,7 +43,13 @@ const (
 	PickerOpen
 	PickerBranch
 	PickerRewind
+	PickerFresh
 )
+
+// CreatesJournal 表示本次请求会发布新的正式日志。
+func (op PickerOperation) CreatesJournal() bool {
+	return op == PickerBranch || op == PickerFresh
+}
 
 // RewindSelection 标识所选的完整回合及其首条已提交输入。
 type RewindSelection struct {
@@ -87,31 +93,33 @@ const (
 	PickerCancelled
 )
 
-// BranchPublication 区分本地分支创建的持久化结果。
-type BranchPublication uint8
+// CreationPublication 区分新根和分支创建的持久化结果。
+type CreationPublication uint8
 
 const (
-	BranchNotPublished BranchPublication = iota
-	BranchPublished
-	BranchPublicationUncertain
+	CreationNotPublished CreationPublication = iota
+	CreationPublished
+	CreationPublicationUncertain
 )
 
 // PickerResult 是宿主已完成操作的投影，不携带存储句柄。
 type PickerResult struct {
-	Request           PickerRequest
-	Stage             PickerStage
-	Entries           []SessionEntry
-	HasMore           bool
-	Warning           string
-	Preview           SessionPreview
-	Chat              *Model
-	Error             string
-	Fatal             bool
-	DirectoryMismatch bool
-	BranchThreadID    domain.ThreadID
-	BranchPublication BranchPublication
-	RewindEntries     []RewindEntry
-	RewindDraft       RewindDraft
+	Request             PickerRequest
+	Stage               PickerStage
+	Entries             []SessionEntry
+	HasMore             bool
+	Warning             string
+	Preview             SessionPreview
+	Chat                *Model
+	Error               string
+	Fatal               bool
+	DirectoryMismatch   bool
+	CreatedThreadID     domain.ThreadID
+	CreatedSessionID    domain.SessionID
+	SourceCWD           string
+	CreationPublication CreationPublication
+	RewindEntries       []RewindEntry
+	RewindDraft         RewindDraft
 }
 
 // PickerHost 只向界面提供操作接收、结果和资源接收确认。

@@ -25,6 +25,13 @@ func (draft *recalledDraft) edited(text string) {
 	}
 }
 
+func historicalInputIntent(hasSkill bool) domain.InputSkillIntent {
+	if hasSkill {
+		return domain.InputSkillRequired
+	}
+	return domain.InputSkillLiteral
+}
+
 func (m *Model) installRewindDraft(draft RewindDraft) error {
 	if err := domain.ValidateUserText(draft.Text); err != nil {
 		return err
@@ -36,10 +43,7 @@ func (m *Model) installRewindDraft(draft RewindDraft) error {
 	head, _ := domain.SplitInputHead(m.composer.text)
 	if strings.HasPrefix(head, "/") || strings.HasPrefix(head, "$") {
 		m.composer.rewind.head = strings.Clone(head)
-		m.composer.rewind.intent = domain.InputSkillLiteral
-		if draft.HasSkill {
-			m.composer.rewind.intent = domain.InputSkillRequired
-		}
+		m.composer.rewind.intent = historicalInputIntent(draft.HasSkill)
 	}
 	m.completion.suppressPastedInput(m.composer)
 	m.suppressPastedFiles()

@@ -181,10 +181,7 @@ func TestEffortTerminalHelper(t *testing.T) {
 	writeAppTestFile(t, skillPath, []byte("---\nname: effort\ndescription: same name skill\n---\nsame-name-effort-marker\n"), 0600)
 	resources := mustOpenChatResources(t, ctx, cfg, filepath.Join(t.TempDir(), "sessions"), "", cwd)
 	defer resources.close(context.Background())
-	control, err := startTUIControlSession(ctx, resources.runtime)
-	if err != nil {
-		t.Fatal(err)
-	}
+	control := mustStartTUIControlSession(t, ctx, resources)
 	defer control.Shutdown(context.Background())
 	inner := tui.NewModel(ctx, "effort-smoke", control).WithInferenceSettings(resources.inference).WithSkills(resources.skills).WithMarkdownColor(os.Getenv("NO_COLOR") == "")
 	program := tea.NewProgram(effortTerminalModel{inner: inner, ack: ack, release: release, once: once}, tea.WithContext(ctx), tea.WithoutSignalHandler())

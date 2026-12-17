@@ -58,10 +58,7 @@ func TestStopBothProvidersRealRunnerSameTurnAndRestore(t *testing.T) {
 				root := filepath.Join(t.TempDir(), "sessions")
 				resources := mustOpenChatResourcesWithHooks(t, context.Background(), cfg, dataPaths{sessionRoot: root}, "", false, workspace, chatResourceHooks{interactiveApprovals: true})
 				defer resources.close(context.Background())
-				control, err := startTUIControlSession(context.Background(), resources.runtime)
-				if err != nil {
-					t.Fatal(err)
-				}
+				control := mustStartTUIControlSession(t, context.Background(), resources)
 				defer control.Shutdown(context.Background())
 				events, err := submitInteractiveFixture(t, control, context.Background(), "complete the task")
 				if err != nil {

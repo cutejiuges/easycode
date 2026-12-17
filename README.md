@@ -40,9 +40,21 @@ easycode resume
 
 查看帮助或速查时，Esc 只关闭当前界面。Ctrl+C 会停止正在进行的回合或手动压缩。空闲时，Ctrl+C 在完整帮助页只关闭该页，在速查中会退出程序。
 
+### 在当前工作区开始新会话
+
+空闲时输入 `/clear` 或 `/new`，可以直接开始另一项任务。也可以输入 `/clear 排查 @parser 缓存`，把命令后的文字作为标题。标题中的 `@` 按普通文字处理。与命令同名的技能用 `$clear`、`$new` 调用。
+
+新会话使用当前目录、工作区文件、模型和启动配置，从 Default 模式开始。聊天记录、任务、用量、临时推理设置和授权各自独立。新建本身不会向模型发送消息。原会话仍可用 `/resume <原线程 ID>` 打开。按 Ctrl+G 查看完整返回命令，按 Esc 收起。若原会话来自其他目录，详情会提示回到原目录，用兼容配置运行 `easycode --resume <原线程 ID>`。
+
+准备期间可按 Esc 或 Ctrl+C 取消切换。**新会话连同标题一起保存，即使还没发消息。** 如果取消时已经保存，界面会给出新线程 ID。它仍可在会话列表中找到，也可能成为 `--continue` 选中的最近会话。界面开始关闭原会话后，切换已被接受。若提示保存状态不确定，请保留显示的线程 ID，以便核对。[新会话规格](openspec/specs/session/fresh-session/spec.md)
+
+### 从已有对话创建分支
+
 在已有对话的空闲会话中，输入 `/branch [标题]` 或 `/fork [标题]` 从当前已提交历史创建分支。成功后进入分支，界面给出返回源线程的 `/resume <thread-id>`。分支沿用当前工作区和模型，各自保存后续对话及标题。可通过会话列表、选择器或 `easycode --resume <thread-id>` 恢复。工作区文件由两条对话共用，修改仍按当前线程的工具审批执行。 [会话分支规格](openspec/specs/session/branch/spec.md)
 
 想修改前一轮的提示时，在空闲会话输入 `/rewind`。用上下键选择回合，按 Enter 查看范围，再选择 `Branch before this prompt` 确认。列表最多显示最近 200 个在当前线程内已结束并已提交初始输入的回合，切点前须已有提交输入。新分支从所选回合开始前继续，使用当前工作区文件，并将该回合的首条初始输入填入编辑框。修改文字后按 Enter 提交。原样发送时，按 Enter 打开确认，再选择 `Send unchanged`。草稿只在这次进入分支时回填，原对话可通过界面给出的 `/resume <thread-id>` 继续。
+
+### 先规划再实施
 
 在空闲会话中输入 `/plan` 或按 `Shift+Tab` 进入只读 Plan Mode。模型可以读取和搜索工作区、查看已授权输出和技能、提问并维护任务进度。此时修改文件和执行命令的工具不可用。
 
@@ -76,7 +88,7 @@ easycode resume
 | `PreCompact`、`PostCompact` | `manual`、`auto` | 摘要请求前、保存压缩结果后 |
 | `SessionStart` | `startup`、`resume`、`compact` | 新会话、恢复或切换压缩窗口后 |
 | `Notification` | `permission_prompt`、`question_prompt`、`idle_prompt` | 用户持续未操作，审批或问题等待约 6 秒，回合结束后空闲约 60 秒 |
-| `SessionEnd` | `exit`、`shutdown`、`resume`、`branch` | 当前交互实例退出或交接 |
+| `SessionEnd` | `exit`、`shutdown`、`resume`、`branch`、`clear` | 当前交互实例退出或交接。`/clear` 和 `/new` 都匹配 `clear` |
 | `Interrupt`、`StopFailure` | 前者 `interrupt`、`stop_turn`，后者 `provider_error`、`stream_error` | 接受中断，或模型故障导致本回合失败 |
 | `PreModelRequest`、`PostModelRequest` | `sampling`、`compaction` | 采样或摘要的逻辑请求前后，不按流片段触发 |
 

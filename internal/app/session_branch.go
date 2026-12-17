@@ -9,33 +9,36 @@ import (
 	"easycode/internal/session"
 )
 
-// branchCreation 由交接 worker 持有，保留发布与后续装配各自的结果。
-type branchCreation struct {
-	source      *session.JournalWriter
-	target      domain.ThreadID
-	title       domain.SessionTitle
-	historical  *session.HistoricalCut
-	admit       func(domain.ThreadID) bool
-	publication session.BranchPublication
+// journalCreation 由交接 worker 持有，保留发布与后续装配各自的结果。
+type journalCreation struct {
+	branchSource *session.JournalWriter
+	target       session.Identity
+	title        domain.SessionTitle
+	historical   *session.HistoricalCut
+	admit        func(session.Identity) bool
+	publication  session.Publication
 }
 
-func (service *sessionService) branch(
+func (service *sessionService) createStaged(
 	ctx context.Context,
 	binding sessionProvider,
-	model string,
-	creation *branchCreation,
+	model, creationCWD string,
+	creation *journalCreation,
 	checkEnvironment func(context.Context) error,
 ) (_ assembledSession, resultErr error) {
-	var stage *session.BranchStage
+	var stage *session.JournalStage
 	var loaded session.LoadResult
 	var err error
-	if creation.historical == nil {
-		stage, loaded, err = service.repository.PrepareBranch(ctx, creation.source, creation.target, creation.title)
+	if creation.branchSource == nil {
+		config := rootConfig(binding, model, creationCWD)
+		stage, loaded, err = service.repository.PrepareRoot(ctx, creation.target, config, creation.title)
+	} else if creation.historical == nil {
+		stage, loaded, err = service.repository.PrepareBranch(ctx, creation.branchSource, creation.target.ThreadID, creation.title)
 	} else {
-		stage, loaded, err = service.repository.PrepareHistoricalBranch(ctx, creation.source, creation.target, creation.title, *creation.historical)
+		stage, loaded, err = service.repository.PrepareHistoricalBranch(ctx, creation.branchSource, creation.target.ThreadID, creation.title, *creation.historical)
 	}
 	if err != nil {
-		if session.IsBranchCleanupFailure(err) {
+		if session.IsStageCleanupFailure(err) {
 			service.recovery.cleanup(err)
 		}
 		switch {
@@ -48,7 +51,7 @@ func (service *sessionService) branch(
 		case ctx.Err() != nil:
 			return assembledSession{}, ctx.Err()
 		default:
-			return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "prepare session branch failed", err)
+			return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "prepare session journal failed", err)
 		}
 	}
 	defer func() {
@@ -59,45 +62,51 @@ func (service *sessionService) branch(
 		}
 	}()
 
-	validated, _, err := service.restore(ctx, binding, model, creation.target, loaded)
-	if err != nil {
-		if fault.Project(err).Code == fault.CodeSessionCorruption {
-			return assembledSession{}, fault.Wrap(fault.CodeSessionCorruption, "source session committed history is invalid", creation.source.MarkBranchSourceUnsafe(err))
+	var validated assembledSession
+	if creation.branchSource == nil {
+		validated, err = emptySession(binding, loaded.Identity, creationCWD)
+		validated.title = creation.title
+	} else {
+		validated, _, err = service.restore(ctx, binding, model, creation.target.ThreadID, loaded)
+		if err != nil && fault.Project(err).Code == fault.CodeSessionCorruption {
+			return assembledSession{}, fault.Wrap(fault.CodeSessionCorruption, "source session committed history is invalid", creation.branchSource.MarkBranchSourceUnsafe(err))
 		}
+	}
+	if err != nil {
 		return assembledSession{}, err
 	}
 	if err := stage.Sync(ctx); err != nil {
-		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "sync staged session branch failed", err)
+		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "sync staged session journal failed", err)
 	}
 	if err := checkEnvironment(ctx); err != nil {
-		return assembledSession{}, fault.New(fault.CodeInvalidConfiguration, "session branch workspace or storage is unavailable")
+		return assembledSession{}, fault.New(fault.CodeInvalidConfiguration, "session journal workspace or storage is unavailable")
 	}
 	if !creation.admit(creation.target) {
-		return assembledSession{}, fault.New(fault.CodeUserCancelled, "session branch publication was not admitted")
+		return assembledSession{}, fault.New(fault.CodeUserCancelled, "session journal publication was not admitted")
 	}
 	creation.publication, err = stage.Publish()
 	if err != nil {
-		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "publish session branch failed", err)
+		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "publish session journal failed", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return assembledSession{}, err
 	}
 	lease, err := stage.TakeLease()
 	if err != nil {
-		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "take session branch journal lease failed", err)
+		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "take session journal lease failed", err)
 	}
 	closeErr := stage.Close()
 	stage = nil
 	if closeErr != nil {
 		closeErr = errors.Join(closeErr, lease.Close())
 		service.recovery.cleanup(closeErr)
-		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "close session branch stage failed", closeErr)
+		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "close session journal stage failed", closeErr)
 	}
 	writer, err := session.StartJournalWriter(lease, loaded.Identity, loaded.NextSequence)
 	if err != nil {
 		closeErr := lease.Close()
 		service.recovery.cleanup(closeErr)
-		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "start session branch writer failed", errors.Join(err, closeErr))
+		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "start session journal writer failed", errors.Join(err, closeErr))
 	}
 	validated.writer = writer
 	return validated, nil

@@ -19,9 +19,19 @@ import (
 	"easycode/internal/protocol"
 	"easycode/internal/secret"
 	"easycode/internal/tool"
+	"easycode/internal/tui"
 )
 
 func TestBranchArtifactHistoryKeepsOutputAuthorityWithItsProducer(t *testing.T) {
+	checkCreationAuthority(t, false)
+}
+
+func TestFreshSessionDropsSourceAuthority(t *testing.T) {
+	checkCreationAuthority(t, true)
+}
+
+func checkCreationAuthority(t *testing.T, fresh bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	var samples atomic.Int32
@@ -69,6 +79,15 @@ func TestBranchArtifactHistoryKeepsOutputAuthorityWithItsProducer(t *testing.T) 
 	const excluded = "source follow-up after command"
 	appEffortTurn(t, source, excluded, false)
 	waitCompactionIdle(t, source)
+	if fresh {
+		target, _ := finishCreationFixture(t, ctx, owner, tui.PickerRequest{ID: 1, Operation: tui.PickerFresh, Source: sourceThread}, candidates)
+		query.ThreadID = target.identity.ThreadID
+		if _, err := target.transcriptQueries.ReadToolOutput(ctx, query); !errors.Is(err, tool.ArtifactReadUnauthorized) {
+			t.Fatalf("fresh session accessed source output: %v", err)
+		}
+		checkCreationWriteAccess(t, ctx, target, workspace)
+		return
+	}
 	branch := activateHistoricalBranchFixture(t, ctx, owner, source, candidates, 1, excluded)
 	branchThread := branch.identity.ThreadID
 	list := branchArtifactList(t, ctx, branch)
@@ -82,20 +101,11 @@ func TestBranchArtifactHistoryKeepsOutputAuthorityWithItsProducer(t *testing.T) 
 	if _, err := branch.transcriptQueries.ReadToolOutput(ctx, query); !errors.Is(err, tool.ArtifactReadUnauthorized) {
 		t.Fatalf("inherited raw output query returned %v", err)
 	}
-	branchActions := submitBranchArtifactTurn(t, ctx, branch, "branch-grant", protocol.ApprovalDeny)
+	checkCreationWriteAccess(t, ctx, branch, workspace)
 	list = branchArtifactList(t, ctx, branch)
 	if len(list) != 2 || !list[0].Stderr.Readable || list[0].Stderr.SourceThreadID != "" ||
 		list[1].Stderr.SourceThreadID != sourceThread || list[1].Stderr.Readable {
 		t.Fatalf("current branch and ancestor output authorities were merged: %+v", list)
-	}
-	if branchActions["guarded"].Code != "write_requires_full_read" || branchActions["branch-grant"].Code != "approval_denied" {
-		t.Fatalf("branch inherited source Read evidence or Write grant: %+v", branchActions)
-	}
-	if content, err := os.ReadFile(filepath.Join(workspace, "guarded")); err != nil || string(content) != "original" {
-		t.Fatal("branch overwrote the source-read file", err)
-	}
-	if _, err := os.Stat(filepath.Join(workspace, "branch-grant")); !os.IsNotExist(err) {
-		t.Fatal("branch created a file after fresh approval was denied", err)
 	}
 	query.InvocationID = list[0].Activity.InvocationID
 	own, err := branch.transcriptQueries.ReadToolOutput(ctx, query)
@@ -181,4 +191,18 @@ func branchArtifactList(t *testing.T, ctx context.Context, resources *chatResour
 		t.Fatal("commands were not projected")
 	}
 	return calls
+}
+
+func checkCreationWriteAccess(t *testing.T, ctx context.Context, target *chatResources, workspace string) {
+	t.Helper()
+	actions := submitBranchArtifactTurn(t, ctx, target, "branch-grant", protocol.ApprovalDeny)
+	if actions["guarded"].Code != "write_requires_full_read" || actions["branch-grant"].Code != "approval_denied" {
+		t.Fatalf("target inherited source Read evidence or Write grant: %+v", actions)
+	}
+	if content, err := os.ReadFile(filepath.Join(workspace, "guarded")); err != nil || string(content) != "original" {
+		t.Fatal("target overwrote the source-read file", err)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "branch-grant")); !os.IsNotExist(err) {
+		t.Fatal("target created a file after fresh approval was denied", err)
+	}
 }

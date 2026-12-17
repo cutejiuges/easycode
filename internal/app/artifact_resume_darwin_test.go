@@ -24,11 +24,7 @@ import (
 
 func runArtifactTestTurn(t *testing.T, resources *chatResources, prompt string) {
 	t.Helper()
-	control, err := startTUIControlSession(context.Background(), resources.runtime)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resources.session = control
+	control := resources.session
 	events, err := submitInteractiveFixture(t, control, context.Background(), prompt)
 	if err != nil {
 		t.Fatal(err)
@@ -52,9 +48,6 @@ func runArtifactTestTurn(t *testing.T, resources *chatResources, prompt string) 
 	}
 	if !completed {
 		t.Fatal("artifact turn did not complete")
-	}
-	if err := control.Shutdown(context.Background()); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -97,8 +90,10 @@ func TestArtifactResumeKeepsNativeRequestAndReadOnlyHistory(t *testing.T) {
 			}
 			cfg := config.Config{Provider: config.Provider{Family: family, Model: model, BaseURL: server.URL, APIKey: secret.New("artifact-fixture")}}
 			resources := mustOpenChatResourcesWithHooks(t, ctx, cfg, dataPaths{sessionRoot: root}, "", false, workspace, chatResourceHooks{interactiveApprovals: true})
-			defer func() { _ = resources.close(ctx) }()
+			defer closeAppTestResources(t, resources)
+			mustStartTUIControlSession(t, ctx, resources)
 			runArtifactTestTurn(t, resources, "run and inspect")
+			waitCompactionIdle(t, resources)
 			<-requests
 			<-requests
 			finalRequest := <-requests
@@ -190,7 +185,7 @@ func TestArtifactResumeKeepsNativeRequestAndReadOnlyHistory(t *testing.T) {
 				}
 			}
 			resumed := mustOpenChatResources(t, ctx, cfg, root, string(thread), workspace)
-			defer func() { _ = resumed.close(ctx) }()
+			defer closeAppTestResources(t, resumed)
 			if _, err := os.Stat(orphan); !os.IsNotExist(err) {
 				t.Fatal("validated resume did not remove orphan")
 			}
@@ -216,6 +211,7 @@ func TestArtifactResumeKeepsNativeRequestAndReadOnlyHistory(t *testing.T) {
 			if after, _ := os.ReadFile(journalPath); !bytes.Equal(after, baseline) || count.Load() != 4 {
 				t.Fatal("resume/query rewrote completed journal or called Provider")
 			}
+			mustStartTUIControlSession(t, ctx, resumed)
 			runArtifactTestTurn(t, resumed, "next")
 			restored := <-requests
 			if !bytes.Equal(restored, uninterrupted) {

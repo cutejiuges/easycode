@@ -7,16 +7,16 @@ import (
 	"os"
 )
 
-var errUnsupportedBranchPublication = errors.New("secure branch journal publication is unsupported on this platform")
+var errUnsupportedPublication = errors.New("secure journal publication is unsupported on this platform")
 
-func (*secureRoot) hooksForBranch() securePathHooks    { return securePathHooks{} }
-func (*secureRoot) syncBranchFile(*os.File) error      { return errUnsupportedBranchPublication }
-func (*secureRoot) syncBranchDirectory(*os.File) error { return errUnsupportedBranchPublication }
-func (*secureRoot) checkBranchRoute(string, *os.File, string, *os.File) error {
-	return errUnsupportedBranchPublication
+func (*secureRoot) publicationHooks() securePathHooks   { return securePathHooks{} }
+func (*secureRoot) syncJournalFile(*os.File) error      { return errUnsupportedPublication }
+func (*secureRoot) syncJournalDirectory(*os.File) error { return errUnsupportedPublication }
+func (*secureRoot) checkJournalRoute(string, *os.File, string, *os.File) error {
+	return errUnsupportedPublication
 }
-func checkBranchJournalEntry(*os.File, string, *os.File) error {
-	return errUnsupportedBranchPublication
+func checkJournalEntry(*os.File, string, *os.File) error {
+	return errUnsupportedPublication
 }
-func unlinkBranchStage(*os.File, string) error             { return errUnsupportedBranchPublication }
-func renameBranchNoReplace(*os.File, string, string) error { return errUnsupportedBranchPublication }
+func unlinkJournalStage(*os.File, string) error             { return errUnsupportedPublication }
+func renameJournalNoReplace(*os.File, string, string) error { return errUnsupportedPublication }

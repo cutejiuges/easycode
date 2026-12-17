@@ -118,7 +118,7 @@ func TestPromptSubmitHookReviewAndReturnedInput(t *testing.T) {
 			t.Fatal("returned input omitted declaration or fixed diagnostic")
 		}
 		model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyCtrlR})
-		if len(model.inputs) != 0 || model.composer.text != "original prompt\nanother draft" || len(model.composer.history.entries) != 1 || model.composer.history.entries[0] != "original prompt" {
+		if len(model.inputs) != 0 || model.composer.text != "original prompt\nanother draft" || len(model.composer.history.entries) != 1 || model.composer.history.entries[0].text != "original prompt" {
 			t.Fatalf("recall lost either draft: %q", model.composer.text)
 		}
 	})

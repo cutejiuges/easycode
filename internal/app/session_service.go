@@ -39,6 +39,7 @@ type chatRuntimeJournal interface {
 }
 
 type assembledSession struct {
+	creationCWD    string
 	hookRecovery   []session.RecordDraft
 	title          domain.SessionTitle
 	parentThreadID domain.ThreadID
@@ -82,19 +83,33 @@ func (service *sessionService) create(
 	if err != nil {
 		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "create session identity failed", err)
 	}
+	config := rootConfig(binding, model, creationCWD)
+	assembled, err := emptySession(binding, identity, config.CreationCWD)
+	if err != nil {
+		return assembledSession{}, err
+	}
+	writer, _, err := session.CreateRootJournal(ctx, service.repository, identity, config)
+	if err != nil {
+		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "create session journal failed", err)
+	}
+	assembled.writer = writer
+	return assembled, nil
+}
+
+func rootConfig(binding sessionProvider, model, cwd string) session.RootJournalConfig {
+	return session.RootJournalConfig{
+		Provider: binding.factory.Family(), ProviderWire: binding.wire, Model: model,
+		CreationCWD: cwd, CreatedAt: time.Now().UTC(),
+	}
+}
+
+func emptySession(binding sessionProvider, identity session.Identity, cwd string) (assembledSession, error) {
 	conversation, err := binding.factory.NewConversation(identity.ThreadID)
 	if err != nil {
 		return assembledSession{}, fault.Wrap(fault.CodeProviderUnavailable, "create conversation failed", err)
 	}
-	writer, _, err := session.CreateRootJournal(ctx, service.repository, identity, session.RootJournalConfig{
-		Provider: binding.factory.Family(), ProviderWire: binding.wire, Model: model,
-		CreationCWD: creationCWD, CreatedAt: time.Now().UTC(),
-	})
-	if err != nil {
-		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "create session journal failed", err)
-	}
 	return assembledSession{
-		identity: identity, conversation: conversation, writer: writer,
+		identity: identity, conversation: conversation, creationCWD: cwd,
 		history: conversation.ProjectHistory(), tasks: domain.NewNoTaskProgress(),
 	}, nil
 }
@@ -130,12 +145,12 @@ func (service *sessionService) resume(
 	if err != nil {
 		return assembledSession{}, err
 	}
-	if plan.Branch != nil {
-		if err := service.repository.ConfirmBranchDurability(ctx, lease); err != nil {
+	if plan.Branch != nil || loaded.InitialRoot() {
+		if err := service.repository.ConfirmJournalDurability(ctx, lease); err != nil {
 			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 				return assembledSession{}, err
 			}
-			return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "confirm session branch durability failed", err)
+			return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "confirm session journal durability failed", err)
 		}
 	}
 	if loaded.NeedsRepair() {
@@ -304,7 +319,7 @@ func (service *sessionService) restore(
 		return assembledSession{}, session.ReplayPlan{}, fault.New(fault.CodeSessionCorruption, "task progress history is invalid")
 	}
 	return assembledSession{
-		compactions: compactions, identity: plan.Identity, conversation: conversation,
+		creationCWD: metadata.CreationCWD, compactions: compactions, identity: plan.Identity, conversation: conversation,
 		parentThreadID: plan.ThreadMetadata.ParentThreadID, threadUsage: usage,
 		title: plan.Title,
 		tools: plan.Tools,

@@ -18,14 +18,16 @@ func (r *Runtime) ActivateHooks() {
 	b.mu.Unlock()
 }
 
-// RetireHooks 只登记原因，实际退役由持有控制权的循环在交还 writer 前完成。
-func (r *Runtime) RetireHooks(reason string) {
+// retireHooks 只登记原因，实际退役由持有控制权的循环在交还 writer 前完成。
+func (r *Runtime) retireHooks(reason string) bool {
 	b := &r.background
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.active && !b.retired && b.retireReason == "" {
 		b.retireReason = reason
+		return true
 	}
+	return false
 }
 
 func (r *Runtime) closeHookOwner() error {

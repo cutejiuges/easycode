@@ -18,22 +18,22 @@ const (
 
 // StartupModel 在唯一终端事件循环中组合当前聊天和选择器。
 type StartupModel struct {
-	host                    PickerHost
-	config                  PickerConfig
-	chat                    *Model
-	picker                  pickerModel
-	rewind                  rewindPicker
-	phase                   pickerPhase
-	request                 PickerRequest
-	generation              uint64
-	draft                   composer
-	width, height           int
-	exitCode                int
-	finalNotice             string
-	cancelNotice            string
-	branchTarget            domain.ThreadID
-	reportedBranchRequestID uint64
-	closing                 bool
+	host                      PickerHost
+	config                    PickerConfig
+	chat                      *Model
+	picker                    pickerModel
+	rewind                    rewindPicker
+	phase                     pickerPhase
+	request                   PickerRequest
+	generation                uint64
+	draft                     composer
+	width, height             int
+	exitCode                  int
+	finalNotice               string
+	cancelNotice              string
+	creationTarget            chatScope
+	reportedCreationRequestID uint64
+	closing                   bool
 }
 
 // NewStartupModel 只构造内存状态，启动选择器由 Init 发起。
@@ -54,8 +54,8 @@ func NewChatShell(host InteractivePickerHost, config PickerConfig, initial Model
 // ExitCode 返回终端界面的退出结果。
 func (m StartupModel) ExitCode() int { return m.exitCode }
 
-// ReportedBranchRequestID 返回已安装到终端投影的最近一次分支发布结果请求号。
-func (m StartupModel) ReportedBranchRequestID() uint64 { return m.reportedBranchRequestID }
+// ReportedCreationRequestID 返回已安装到终端投影的最近一次会话创建结果请求号。
+func (m StartupModel) ReportedCreationRequestID() uint64 { return m.reportedCreationRequestID }
 
 // Init 启动初始投影和唯一的宿主结果等待。
 func (m StartupModel) Init() tea.Cmd {
@@ -180,18 +180,15 @@ func (m *StartupModel) cancelResume() {
 }
 
 func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
+	stale := result.Request != m.request || m.phase == shellChat
 	if result.Fatal {
-		if result.Request.Operation == PickerBranch || result.Request.Operation == PickerRewind {
-			if result.Request != m.request || m.phase == shellChat {
-				return m, waitPicker(m.host)
-			}
-			if result.Request.Operation == PickerBranch {
-				return m.stop(1, m.branchResultNotice(result, result.Error))
-			}
+		if stale && (result.Request.Operation.CreatesJournal() || result.Request.Operation == PickerRewind) {
+			return m, waitPicker(m.host)
 		}
+		// 退出画面不能滚动，发布结论留给宿主在清理后完整报告。
 		return m.stop(1, result.Error)
 	}
-	if result.Request != m.request || m.phase == shellChat {
+	if stale {
 		return m, waitPicker(m.host)
 	}
 	switch result.Stage {
@@ -208,14 +205,19 @@ func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
 		if m.cancelNotice != "" {
 			notice = m.cancelNotice
 		}
-		if result.Request.Operation == PickerBranch {
-			m.returnFromBranch(result, notice)
+		if result.Request.Operation.CreatesJournal() {
+			m.returnFromCreation(result, notice)
 		} else {
 			m.returnToChat(notice, result.DirectoryMismatch)
 		}
 	case PickerPrepared:
 		if m.phase != shellRecovering {
 			break
+		}
+		if result.Request.Operation == PickerFresh && m.chat != nil && m.chat.handoffBusy() {
+			m.cancelNotice = "Session busy. Handle pending inputs before switching."
+			m.cancelResume()
+			return m, waitPicker(m.host)
 		}
 		if !m.validPickerCandidate(result) {
 			if m.chat != nil {
@@ -227,32 +229,32 @@ func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
 		}
 		if m.host.Accept(result.Request.ID) {
 			m.phase = shellRetiring
-			m.branchTarget = result.BranchThreadID
-		} else if result.Request.BrowseID != 0 {
+			m.creationTarget = result.createdScope()
+		} else if result.Request.BrowseID != 0 || result.Request.Operation == PickerFresh {
 			m.cancelResume()
 		} else {
 			m.phase = shellCancelling
 		}
 	case PickerActivated:
-		if result.Request.Operation == PickerBranch && m.phase != shellRetiring {
+		if result.Request.Operation.CreatesJournal() && m.phase != shellRetiring {
 			break
 		}
 		if m.phase != shellRetiring || !m.validPickerCandidate(result) {
 			return m.stop(1, "Session host delivered an invalid conversation")
 		}
-		resumed := m.chat != nil
-		chat := *result.Chat
-		if result.Request.Operation == PickerBranch {
-			chat.branchNotice = "Branched session " + string(result.BranchThreadID) + "\nReturn to source: /resume " + string(result.Request.Source)
-			m.reportedBranchRequestID = result.Request.ID
-		}
-		m.mount(chat, resumed)
+		resumed := m.chat != nil && result.Request.Operation != PickerFresh
+		m.mount(*result.Chat, resumed)
 		if result.Request.BrowseID != 0 {
 			if err := m.chat.installRewindDraft(result.RewindDraft); err != nil {
-				return m.stop(1, m.branchResultNotice(result, "The historical draft could not be opened"))
+				return m.stop(1, "The historical draft could not be opened")
 			}
 		}
-		return m, tea.Batch(waitPicker(m.host), m.activateChat())
+		if result.Request.Operation.CreatesJournal() {
+			m.chat.showReturnPath(result)
+			m.reportedCreationRequestID = result.Request.ID
+		}
+		activate := m.activateChat()
+		return m, tea.Batch(waitPicker(m.host), activate)
 	case PickerCompleted:
 		if m.phase == shellCancelling || m.phase == shellRetiring {
 			break
@@ -268,36 +270,32 @@ func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
 	return m, waitPicker(m.host)
 }
 
+func (r PickerResult) createdScope() chatScope {
+	return chatScope{sessionID: r.CreatedSessionID, threadID: r.CreatedThreadID}
+}
+
 func (m StartupModel) validPickerCandidate(result PickerResult) bool {
 	if result.Chat == nil || !result.Chat.main.initialReady {
 		return false
 	}
 	target := result.Request.ThreadID
-	if result.Request.Operation == PickerBranch {
-		target = result.BranchThreadID
-		if result.BranchPublication != BranchPublished || !target.Valid() || target == result.Request.Source ||
-			m.phase == shellRetiring && target != m.branchTarget || result.Chat.title.value.Validate() != nil {
+	if result.Request.Operation.CreatesJournal() {
+		target = result.CreatedThreadID
+		if result.CreationPublication != CreationPublished || !target.Valid() || target == result.Request.Source ||
+			m.phase == shellRetiring && result.createdScope() != m.creationTarget {
+			return false
+		}
+		if result.Request.Operation == PickerFresh {
+			chat := result.Chat
+			return m.chat != nil && chat.scope.valid() && chat.scope == result.createdScope() &&
+				chat.scope.sessionID != m.chat.scope.sessionID && chat.browser.thread == target &&
+				chat.title.value == result.Request.Title && len(chat.main.items) == 0 && len(chat.transcript) == 0
+		}
+		if result.Chat.title.value.Validate() != nil {
 			return false
 		}
 	}
 	return result.Chat.browser.thread == target
-}
-
-func (m *StartupModel) branchResultNotice(result PickerResult, base string) string {
-	status := "Branch was not created"
-	if result.BranchPublication != BranchNotPublished && (!result.BranchThreadID.Valid() || result.BranchThreadID == result.Request.Source) {
-		status = "Branch publication could not be confirmed"
-	} else if result.BranchPublication == BranchPublished {
-		status = "Branch created. Open it with /resume " + string(result.BranchThreadID)
-		m.reportedBranchRequestID = result.Request.ID
-	} else if result.BranchPublication == BranchPublicationUncertain {
-		status = "Branch publication is uncertain. Target thread: " + string(result.BranchThreadID)
-		m.reportedBranchRequestID = result.Request.ID
-	}
-	if base != "" {
-		status += "\n" + pickerSafe(base, 1024)
-	}
-	return status
 }
 
 func (m *StartupModel) applyPickerResult(result PickerResult) {
@@ -332,16 +330,28 @@ func (m *StartupModel) returnToChat(notice string, directoryMismatch bool) {
 	m.finishHandoff()
 }
 
-func (m *StartupModel) returnFromBranch(result PickerResult, notice string) {
-	m.chat.branchNotice = m.branchResultNotice(result, notice)
-	m.chat.returnFromHandoff(m.draft, "", false)
+func (m *StartupModel) returnFromCreation(result PickerResult, notice string) {
+	summary, located := result.creationStatus()
+	if located {
+		if notice != "" {
+			summary += "\n" + pickerSafe(notice, 1024)
+		}
+		m.chat.creation.saved = summary
+		m.chat.creation.fresh = result.Request.Operation == PickerFresh || m.chat.creation.fresh
+		m.chat.creation.wrap(m.chat.widthOrDefault())
+		m.reportedCreationRequestID = result.Request.ID
+		summary = ""
+	} else if notice != "" {
+		summary += ". " + notice
+	}
+	m.chat.returnFromHandoff(m.draft, summary, false)
 	m.finishHandoff()
 }
 
 func (m *StartupModel) finishHandoff() {
 	m.phase = shellChat
 	m.cancelNotice = ""
-	m.branchTarget = ""
+	m.creationTarget = chatScope{}
 	m.picker = pickerModel{}
 	m.rewind = rewindPicker{}
 	m.draft = composer{}
@@ -361,14 +371,14 @@ func (m StartupModel) stop(code int, notice string) (tea.Model, tea.Cmd) {
 func (m *StartupModel) mount(chat Model, resumed bool) {
 	if _, available := m.host.(InteractivePickerHost); available {
 		chat.handoffEnabled = true
-		chat = chat.WithSkills(chat.skills)
+		chat.rebuildCompletion()
 	}
 	chat.resumed = resumed
 	m.generation++
 	m.chat, m.phase = &chat, shellChat
 	m.picker, m.draft = pickerModel{}, composer{}
 	m.rewind = rewindPicker{}
-	m.branchTarget = ""
+	m.creationTarget = chatScope{}
 }
 
 func (m *StartupModel) activateChat() tea.Cmd {
@@ -393,12 +403,12 @@ func (m StartupModel) updateChat(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.draft = intent.draft
 		m.picker = pickerModel{config: m.config, source: chat.browser.thread, width: m.width, height: m.height}
 		m.phase = shellOpening
-		if intent.operation == PickerBranch || intent.target.Valid() {
+		if intent.operation.CreatesJournal() || intent.target.Valid() {
 			m.phase = shellRecovering
 		}
 		if !m.submitPicker(PickerRequest{Operation: intent.operation, Source: chat.browser.thread, ThreadID: intent.target, Title: intent.title}) {
-			if intent.operation == PickerBranch {
-				m.returnFromBranch(PickerResult{Request: m.request}, "Session host is closing")
+			if intent.operation.CreatesJournal() {
+				m.returnFromCreation(PickerResult{Request: m.request}, "Session host is closing")
 			} else {
 				m.returnToChat(m.picker.failure, false)
 			}

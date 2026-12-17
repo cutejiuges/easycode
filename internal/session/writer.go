@@ -295,6 +295,24 @@ func (writer *JournalWriter) handleRequest(nextSequence uint64, request writerRe
 }
 
 func (writer *JournalWriter) append(nextSequence uint64, drafts []RecordDraft) ([]Record, int64, error) {
+	records, data, err := encodeJournalBatch(writer.identity, nextSequence, drafts, writer.clock)
+	if err != nil {
+		return nil, 0, err
+	}
+	written, err := writer.file.Write(data)
+	if err != nil {
+		return nil, 0, &journalMutationUncertain{cause: fmt.Errorf("append session batch: %w", err)}
+	}
+	if written != len(data) {
+		return nil, 0, &journalMutationUncertain{cause: fmt.Errorf("append session batch: %w", io.ErrShortWrite)}
+	}
+	if err := writer.file.Sync(); err != nil {
+		return nil, 0, &journalMutationUncertain{cause: fmt.Errorf("sync session batch: %w", err)}
+	}
+	return cloneRecords(records), int64(written), nil
+}
+
+func encodeJournalBatch(identity Identity, nextSequence uint64, drafts []RecordDraft, clock func() time.Time) ([]Record, []byte, error) {
 	batchSize := uint32(len(drafts))
 	batchID := nextSequence
 	var buffer bytes.Buffer
@@ -302,34 +320,24 @@ func (writer *JournalWriter) append(nextSequence uint64, drafts []RecordDraft) (
 	for index, draft := range drafts {
 		record := Record{
 			Sequence:  nextSequence + uint64(index),
-			Timestamp: writer.clock().UTC(), SessionID: writer.identity.SessionID,
-			ThreadID: writer.identity.ThreadID, ParentThreadID: draft.parentThreadID,
+			Timestamp: clock().UTC(), SessionID: identity.SessionID,
+			ThreadID: identity.ThreadID, ParentThreadID: draft.parentThreadID,
 			TurnID: draft.turnID, EventKind: draft.descriptor.Kind,
 			BatchID: batchID, BatchIndex: uint32(index), BatchSize: batchSize,
 			Payload: draft.PayloadBytes(),
 		}
 		sealed, encoded, err := EncodeRecord(record)
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, err
 		}
 		if buffer.Len()+len(encoded)+1 > MaxBatchBytes {
-			return nil, 0, fmt.Errorf("session batch exceeds size limit")
+			return nil, nil, fmt.Errorf("session batch exceeds size limit")
 		}
 		buffer.Write(encoded)
 		buffer.WriteByte('\n')
 		records = append(records, sealed)
 	}
-	written, err := writer.file.Write(buffer.Bytes())
-	if err != nil {
-		return nil, 0, &journalMutationUncertain{cause: fmt.Errorf("append session batch: %w", err)}
-	}
-	if written != buffer.Len() {
-		return nil, 0, &journalMutationUncertain{cause: fmt.Errorf("append session batch: %w", io.ErrShortWrite)}
-	}
-	if err := writer.file.Sync(); err != nil {
-		return nil, 0, &journalMutationUncertain{cause: fmt.Errorf("sync session batch: %w", err)}
-	}
-	return cloneRecords(records), int64(written), nil
+	return records, buffer.Bytes(), nil
 }
 
 func (writer *JournalWriter) branchPrefix(ctx context.Context, destination io.Writer, historical HistoricalCut) (branchCut, error) {

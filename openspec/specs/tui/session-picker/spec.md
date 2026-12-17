@@ -214,3 +214,37 @@ model/wire 的转义展示 SHALL 限制为 256 个 code point，目录为 512 �
 #### Scenario: Show the source recovery command in the activated branch
 - **WHEN** 分支目标通过校验并被接管，用户在源关闭期间调整为窄屏并按 Esc
 - **THEN** 完成源关闭后显示新分支，保留可读的完整源恢复命令及目标历史。Esc 不回滚已接受交接，等待期间按键不会成为目标输入
+
+### Requirement: Fresh session handoff reports a usable way back
+
+提交 `/clear [标题]` 或 `/new [标题]` SHALL 直接请求一次创建和切换，不另开选择器或二次确认。准备、取消和旧实例关闭阶段独占按键并展示真实进度。重复 Enter、文字及粘贴不得创建第二个目标或进入目标输入。接管接受前 Esc 或 Ctrl+C 请求取消，等待实际发布结论、清理和许可释放。源健康且可返回时恢复原编辑状态。接管前继续处理本次源实例的有效回执。若有返还输入或未决控制使其不能切换，则停止接管。恢复草稿时保留其光标、召回位置、首词意图和期间到达的有效结果，返还输入仍在原列表供用户处理。已接受后 Esc 不撤回，Ctrl+C 交由宿主退出清理。过期候选及旧界面的异步结果不得改变当前会话。即使随后重新进入相同 ThreadID，激活前的旧回执也不得生效。
+
+成功接管 MUST 在源最终关闭后显示空白聊天、新线程身份、可选标题和返回原线程的完整命令。同目录用 `/resume <源 ThreadID>`。若源通过跨目录入口启动，在本地详情安全显示受限的原创建目录，说明须在该目录使用兼容配置并给出 `easycode --resume <源 ThreadID>`，不得绕开聊天内目录限制或将目录插入命令。新界面不得显示为恢复或分支，不自动发送输入，不操作终端模拟器的外部滚动缓冲。
+
+未进入目标时 SHALL 分别报告未创建、已保存可通过 `/resume <目标 ThreadID>` 恢复、保存结果不确定且只能提供目标完整 ID。当前会话的直接返回入口 SHALL 保留到下一次成功切换，与最近一次未进入目标且有定位依据的创建结果分别展示。普通输入、查看状态和未创建的失败尝试不覆盖已有的返回信息。窄屏或无色时仍可通过换行或 Ctrl+G 的可滚动详情读完提示，Esc 返回，极小尺寸恢复后仍能获取完整命令。
+
+已保存或不确定的结果 SHALL 与本次请求和创建种类匹配。候选就绪、接管接受及旧请求的回执均不能证明本次结果已经展示。正常交付时无需重复报告。终端未能交付或输出失败时，宿主在清理后用安全 CLI 诊断补报创建种类、同一分类及完整目标 ID，保持原退出类别和错误优先级，不带标题、目录或输入正文。不得因无法确认展示而重试创建。
+
+#### Scenario: Read the return path after a fresh start
+- **WHEN** 用户在分支上发起新建，旧实例关闭期间缩窄终端、按 Esc 并粘贴文字
+- **THEN** 目标只在旧实例关闭后启用，输入框和聊天记录为空。用户仍可读到完整源分支恢复命令
+
+#### Scenario: Start from a thread created in a different directory
+- **WHEN** 用户从启动时跨目录恢复的会话新建
+- **THEN** 目标属于当前启动工作区，旧会话提示使用完整独立恢复命令，进程目录不变
+
+#### Scenario: Retain two distinct recovery destinations
+- **WHEN** 从 A 成功进入 B，又在 B 创建 C 后取消进入，接着发生一次未发布失败，终端使用窄屏且关闭颜色
+- **THEN** B 仍是当前会话。用户能通过详情区分返回 A 和打开已保存的 C，读完两条命令并返回原稿。右侧裁剪或重排不得混淆两个 ID
+
+#### Scenario: Reject stale output after returning to the same thread
+- **WHEN** 从 A 新建 B，再恢复 A 后收到旧 A 的异步转录、任务、状态、文件结果或上一尝试的接管消息
+- **THEN** 新激活的 A 只显示当前有效事实，草稿与焦点不受影响，不重新执行旧请求或暴露 B 的状态
+
+#### Scenario: Keep the publication result despite losing focus
+- **WHEN** 用户在新根已发布但尚未接管时取消，或输出在结果交付前失败
+- **THEN** 前者保留目标，清理后可在健康源看到恢复命令，后者由 CLI 在清理后报告完整目标 ID。结果不确定时不得承诺可恢复
+
+#### Scenario: Exit after accepting but before displaying the target
+- **WHEN** 先前创建的提示已展示，本次新根已获接管但在安装目标界面前收到退出信号或发生源关闭失败
+- **THEN** 等待资源清理后报告本次新根已保存和完整目标 ID，不用上次提示抵消本次结果，不泄漏标题、目录或原始错误正文

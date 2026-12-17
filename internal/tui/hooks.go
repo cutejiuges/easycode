@@ -354,7 +354,7 @@ func hookScopeLabel(d domain.HookDeclaration) string {
 	case domain.HookInterrupt:
 		return label + " (interrupt, stop_turn)"
 	case domain.HookSessionEnd:
-		return label + " (exit, shutdown, resume, branch)"
+		return label + " (exit, shutdown, resume, branch, clear)"
 	case domain.HookNotification:
 		return label + " (permission_prompt, question_prompt, idle_prompt)"
 	case domain.HookStopFailure:

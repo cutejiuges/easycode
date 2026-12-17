@@ -52,10 +52,7 @@ func TestWriteRecoveryPairsEveryTailWithoutReplayingFilesOrGrants(t *testing.T) 
 			}
 			cfg := config.Config{Provider: config.Provider{Family: family, BaseURL: server.URL, APIKey: secret.New("resume-fixture"), Model: model}}
 			resources := mustOpenChatResourcesWithHooks(t, context.Background(), cfg, dataPaths{sessionRoot: dataRoot}, "", false, root, chatResourceHooks{interactiveApprovals: true})
-			control, err := startTUIControlSession(context.Background(), resources.runtime)
-			if err != nil {
-				t.Fatal(err)
-			}
+			control := mustStartTUIControlSession(t, context.Background(), resources)
 			events, err := submitInteractiveFixture(t, control, context.Background(), "create")
 			if err != nil {
 				t.Fatal(err)

@@ -118,7 +118,7 @@ func TestInChatCommandsKeepPreCompactCancellationInChat(t *testing.T) {
 	chat.prepareCompaction(id, domain.ManualCompactionScope())
 	chat.compaction.stage = compactionChecking
 	model, host := resumeTestShell(chat)
-	for _, draft := range []string{"/resume " + string(resumeThreadB), "/rename New title", "/branch New branch", "/rewind"} {
+	for _, draft := range []string{"/resume " + string(resumeThreadB), "/rename New title", "/branch New branch", "/clear Another task", "/rewind"} {
 		model.chat.composer.clear()
 		model = resumeType(model, draft)
 		updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -153,15 +153,15 @@ func TestBranchCompletionKeepsPreCompletionDraftAndPublication(t *testing.T) {
 	model = pickerUpdate(model, tea.WindowSizeMsg{Width: 71, Height: 19})
 	model = pickerKey(model, tea.KeyCtrlC)
 	branch := resumeCandidate(t, resumeThreadB, "branch history").WithSessionTitle(request.Title)
-	result := PickerResult{Request: request, Stage: PickerPrepared, Chat: &branch, BranchThreadID: resumeThreadB, BranchPublication: BranchPublished}
+	result := PickerResult{Request: request, Stage: PickerPrepared, Chat: &branch, CreatedThreadID: resumeThreadB, CreationPublication: CreationPublished}
 	model = pickerUpdate(model, result)
-	if len(host.cancelRequests) != 1 || len(host.accepted) != 0 || model.ReportedBranchRequestID() != 0 || model.phase != shellCancelling {
+	if len(host.cancelRequests) != 1 || len(host.accepted) != 0 || model.ReportedCreationRequestID() != 0 || model.phase != shellCancelling {
 		t.Fatal("a late candidate was accepted or counted as a delivered result")
 	}
 	result.Stage = PickerCancelled
 	model = pickerUpdate(model, result)
 	if model.phase != shellChat || model.chat.browser.thread != resumeThreadA || model.chat.composer.text != draft ||
-		model.chat.composer.cursor != len("/bra") || model.chat.composer.width != 71 || model.ReportedBranchRequestID() != request.ID ||
+		model.chat.composer.cursor != len("/bra") || model.chat.composer.width != 71 || model.ReportedCreationRequestID() != request.ID ||
 		!strings.Contains(strings.ReplaceAll(model.View(), "\n", ""), "Open it with /resume "+string(resumeThreadB)) {
 		t.Fatalf("cancel lost the source draft or the published branch: %s", model.View())
 	}
@@ -169,6 +169,110 @@ func TestBranchCompletionKeepsPreCompletionDraftAndPublication(t *testing.T) {
 	model = pickerUpdate(model, tea.WindowSizeMsg{Width: 35, Height: 5})
 	if !strings.Contains(model.View(), "Ctrl+G: branch details") {
 		t.Fatal("previous SessionStart status hid the new branch notice on a narrow terminal")
+	}
+}
+
+func TestFreshHandoffKeepsReturnPathAndSavedTarget(t *testing.T) {
+	files := &fileQueryFixture{}
+	model, host := resumeTestShell(resumeChatFixture(resumeThreadA, protocol.TranscriptListPage{}).WithFileQueries(files))
+	model = pickerKey(resumeType(model, "/new Review @parser"), tea.KeyEnter)
+	r := model.request
+	if r.Operation != PickerFresh || r.Title != "Review @parser" || len(files.queries) != 0 || !strings.Contains(model.View(), "Creating new session") {
+		t.Fatal("fresh command escaped local handling")
+	}
+	b := resumeCandidate(t, resumeThreadB, "").WithSessionTitle(r.Title)
+	result := PickerResult{Request: r, Stage: PickerPrepared, Chat: &b, CreatedThreadID: resumeThreadB, CreatedSessionID: b.scope.sessionID, CreationPublication: CreationPublished}
+	model = pickerUpdate(pickerKey(model, tea.KeyEnter), result)
+	model = pickerKey(model, tea.KeyEsc)
+	result.Stage = PickerActivated
+	model = pickerUpdate(model, result)
+	if len(host.requests) != 1 || len(host.accepted) != 1 || model.chat.resumed || model.chat.composer.text != "" ||
+		!strings.Contains(model.View(), "New session "+string(resumeThreadB)) || !strings.Contains(model.View(), "Session: Review @parser") {
+		t.Fatal(model.View())
+	}
+
+	cross := *model.chat
+	result.SourceCWD = "/other/\x1b[31mproject"
+	cross.showReturnPath(result)
+	if !strings.Contains(cross.creation.returnPath, "easycode --resume "+string(resumeThreadA)) ||
+		strings.Contains(cross.creation.returnPath, "/other/") || !strings.Contains(cross.creation.sourceDirectory, "/other/") || strings.Contains(cross.creation.sourceDirectory, "\x1b") {
+		t.Fatal("cross-directory return hint lost its safe local scope")
+	}
+
+	const threadC domain.ThreadID = "01900000-0000-7000-8000-000000000003"
+	model = resumeType(model, "/cle next")
+	model.chat.composer.moveTo(len("/cle"))
+	model = pickerKey(model, tea.KeyEnter)
+	c := resumeCandidate(t, threadC, "").WithSessionTitle("next")
+	result = PickerResult{Request: model.request, Stage: PickerPrepared, Chat: &c, CreatedThreadID: threadC, CreatedSessionID: c.scope.sessionID, CreationPublication: CreationPublished}
+	model.chat.inputs = []inputPreview{{text: "late draft", state: protocol.InputReturned}}
+	model = pickerUpdate(model, result)
+	if len(host.cancelRequests) != 1 || len(host.accepted) != 1 {
+		t.Fatal("returned input did not prevent adoption")
+	}
+	result.Stage = PickerCancelled
+	model = pickerUpdate(model, result)
+	if model.chat.composer.text != "/cle next" || model.chat.composer.cursor != len("/cle") || model.chat.inputs[0].text != "late draft" {
+		t.Fatal("cancelled switch lost the source editor or returned text")
+	}
+	model = pickerKey(model, tea.KeyCtrlG)
+	if !strings.Contains(model.chat.handoffNotice, "/resume "+string(threadC)) {
+		t.Fatal("saved session is hidden until returned input is discarded")
+	}
+	model = pickerKey(model, tea.KeyEsc)
+	if len(model.chat.inputs) != 1 || model.chat.inputs[0].text != "late draft" {
+		t.Fatal("checking the saved session discarded returned input")
+	}
+	model = pickerKey(model, tea.KeyCtrlD)
+	model.chat.composer.clear()
+	model = pickerKey(resumeType(model, "/clear"), tea.KeyEnter)
+	model = pickerUpdate(model, PickerResult{Request: model.request, Stage: PickerCancelled, Error: "Not available"})
+	model = pickerUpdate(model, tea.WindowSizeMsg{Width: 32, Height: 5})
+	if !strings.Contains(model.View(), "Ctrl+G") {
+		t.Fatal(model.View())
+	}
+	model = pickerKey(model, tea.KeyCtrlG)
+	var details string
+	for range 12 {
+		details += strings.ReplaceAll(model.View(), "\n", "")
+		model = pickerKey(model, tea.KeyPgDown)
+	}
+	model = pickerKey(model, tea.KeyEsc)
+	if !strings.Contains(details, "/resume "+string(resumeThreadA)) || !strings.Contains(details, "/resume "+string(threadC)) ||
+		model.chat.composer.text != "/clear" || model.chat.browser.thread != resumeThreadB {
+		t.Fatalf("unreachable creation details: %s", details)
+	}
+	// 最后一帧可能只显示半个 ID，退出后已无法打开详情。
+	model = pickerKey(model, tea.KeyEnter)
+	model = pickerUpdate(model, tea.WindowSizeMsg{Width: 18, Height: 2})
+	model = pickerUpdate(model, PickerResult{Request: model.request, Fatal: true, Error: "Cleanup failed",
+		CreatedThreadID: "01900000-0000-7000-8000-000000000004", CreationPublication: CreationPublished})
+	if model.ExitCode() != 1 || model.ReportedCreationRequestID() != result.Request.ID {
+		t.Fatalf("truncated final frame suppressed the CLI recovery command: %s", model.View())
+	}
+}
+
+func TestFreshHandoffRequiresAnEmptyCandidate(t *testing.T) {
+	model, host := resumeTestShell(resumeChatFixture(resumeThreadA, protocol.TranscriptListPage{}))
+	model = pickerUpdate(model, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("/clear\t")})
+	model = pickerKey(model, tea.KeyEnter)
+	if len(host.requests) != 0 || !strings.Contains(model.View(), "prohibited character") {
+		t.Fatal("invalid title became a new session")
+	}
+	model.chat.composer.clear()
+	model = pickerKey(resumeType(model, "/clear"), tea.KeyEnter)
+	model = pickerUpdate(model, PickerResult{Request: model.request, Stage: PickerCancelled, Error: "Workspace unavailable"})
+	model = pickerKey(model, tea.KeyEnter)
+	model = pickerUpdate(model, PickerResult{Request: model.request, Stage: PickerCancelled, Error: "Storage unavailable"})
+	if view := model.View(); strings.Contains(view, "Workspace unavailable") || !strings.Contains(view, "Storage unavailable") {
+		t.Fatalf("a failed retry kept the earlier failure: %s", view)
+	}
+	model = pickerKey(model, tea.KeyEnter)
+	for i, dirty := range []Model{resumeCandidate(t, resumeThreadB, "unexpected"), resumeCandidate(t, resumeThreadB, "").WithSessionTitle("wrong")} {
+		pickerUpdate(model, PickerResult{Request: model.request, Stage: PickerPrepared, Chat: &dirty, CreatedThreadID: resumeThreadB, CreatedSessionID: dirty.scope.sessionID, CreationPublication: CreationPublished})
+		if len(host.accepted) != 0 || len(host.cancelRequests) != i+1 {
+			t.Fatal("fresh candidate with historical content or unexpected title was accepted")
+		}
 	}
 }
 
@@ -193,16 +297,16 @@ func TestBranchAliasPreservesLiteralTitleAndMountsValidatedTarget(t *testing.T) 
 		t.Fatalf("alias lost the final backslash: %#v", request)
 	}
 	branch := resumeCandidate(t, resumeThreadB, "branch history").WithSessionTitle(request.Title)
-	result := PickerResult{Request: request, Stage: PickerPrepared, Chat: &branch, BranchThreadID: resumeThreadB, BranchPublication: BranchPublished}
+	result := PickerResult{Request: request, Stage: PickerPrepared, Chat: &branch, CreatedThreadID: resumeThreadB, CreationPublication: CreationPublished}
 	model = pickerUpdate(model, result)
 	model = pickerKey(model, tea.KeyEsc)
 	model = pickerUpdate(model, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("during handoff")})
-	if len(host.accepted) != 1 || len(host.cancelRequests) != 0 || model.phase != shellRetiring || model.ReportedBranchRequestID() != 0 {
+	if len(host.accepted) != 1 || len(host.cancelRequests) != 0 || model.phase != shellRetiring || model.ReportedCreationRequestID() != 0 {
 		t.Fatal("input crossed the accepted handoff or its report was premature")
 	}
 	result.Stage = PickerActivated
 	model = pickerUpdate(model, result)
-	if model.phase != shellChat || model.chat.composer.text != "" || model.ReportedBranchRequestID() != request.ID ||
+	if model.phase != shellChat || model.chat.composer.text != "" || model.ReportedCreationRequestID() != request.ID ||
 		!strings.Contains(model.View(), "branch history") || !strings.Contains(model.View(), "Session: dir\\") {
 		t.Fatalf("branch activation did not mount the prepared target: %s", model.View())
 	}

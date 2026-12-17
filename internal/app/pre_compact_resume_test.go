@@ -90,10 +90,7 @@ func TestPreCompactResumeClosesBeforePendingStopContinuation(t *testing.T) {
 	paths := dataPaths{sessionRoot: root}
 	resources := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, workspace, chatResourceHooks{interactiveApprovals: true, loadHooks: load, newHookRunner: makeRunner})
 	defer resources.close(context.Background())
-	control, err := startTUIControlSession(ctx, resources.runtime)
-	if err != nil {
-		t.Fatal(err)
-	}
+	control := mustStartTUIControlSession(t, ctx, resources)
 	defer control.Shutdown(context.Background())
 	result, err := appendInteractiveText(ctx, control, strings.Repeat("historical work ", 3500))
 	if err != nil || result.Status() != protocol.CommandStatusAccepted {
