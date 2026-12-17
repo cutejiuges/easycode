@@ -46,10 +46,14 @@ func TestInChatResumeOwnerKeepsSourceUntilCandidateIsAccepted(t *testing.T) {
 	source := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, cwd, chatResourceHooks{interactiveApprovals: true, environment: environment})
 	defer environment.close()
 	defer source.close(context.Background())
+	control := source.session
 	if _, err := assembleChatModel(ctx, source); err != nil {
 		t.Fatal(err)
 	}
-	execute := newPickerExecutor(cfg, paths, cwd, nil, environment)
+	if !control.Live() {
+		t.Fatal("assembly replaced the session that owns the control loop")
+	}
+	execute := newPickerOperations(cfg, paths, cwd, nil, environment).execute
 	prepared := make(chan struct{})
 	adopted := make(chan *chatResources, 1)
 	owner := newPickerOwner(func(opCtx, life context.Context, request tui.PickerRequest) pickerExecution {
@@ -216,7 +220,8 @@ func TestInChatResumeFreezesSourcesAndRejectsReplacementRoots(t *testing.T) {
 	oldInstructions, oldExtensions := environment.instructions, environment.extensions
 	writeAppTestFile(t, instructions, []byte("changed on disk"), 0600)
 	request := tui.PickerRequest{ID: 1, Operation: tui.PickerOpen, Source: source.identity.ThreadID, ThreadID: target}
-	candidate := preparePickerCandidate(ctx, ctx, request, cfg, paths, cwd, nil, environment)
+	operations := newPickerOperations(cfg, paths, cwd, nil, environment)
+	candidate := operations.execute(ctx, ctx, request)
 	if candidate.result.Error != "" || candidate.resources == nil {
 		t.Fatalf("target did not recover with frozen sources: %q", candidate.result.Error)
 	}
@@ -233,7 +238,7 @@ func TestInChatResumeFreezesSourcesAndRejectsReplacementRoots(t *testing.T) {
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		candidate = preparePickerCandidate(ctx, ctx, request, cfg, paths, cwd, nil, environment)
+		candidate = operations.execute(ctx, ctx, request)
 		entries, listErr := os.ReadDir(dir)
 		if candidate.resources != nil || candidate.result.Error == "" || listErr != nil || len(entries) != 0 {
 			t.Fatalf("recovery used the substituted root: %q, %v, %v", candidate.result.Error, entries, listErr)
@@ -248,10 +253,21 @@ func TestInChatResumeFreezesSourcesAndRejectsReplacementRoots(t *testing.T) {
 }
 
 func TestTerminalOutputFailureDuringHandoffWaitsForOwnedLeases(t *testing.T) {
+	for _, action := range []string{"resume", "fresh"} {
+		t.Run(action, func(t *testing.T) {
+			checkHandoffOutputFailure(t, action == "fresh")
+		})
+	}
+}
+
+func checkHandoffOutputFailure(t *testing.T, fresh bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	paths, cwd, cfg := pickerFixture(t)
-	target := newPickerFixtureThread(t, ctx, paths, cwd)
+	var target domain.ThreadID
+	if !fresh {
+		target = newPickerFixtureThread(t, ctx, paths, cwd)
+	}
 	environment := &chatEnvironment{}
 	source := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, cwd, chatResourceHooks{interactiveApprovals: true, environment: environment})
 	defer environment.close()
@@ -260,13 +276,15 @@ func TestTerminalOutputFailureDuringHandoffWaitsForOwnedLeases(t *testing.T) {
 		source.close(context.Background())
 		t.Fatal(err)
 	}
-	blocked := &blockedPickerClose{managedJournal: source.writer, release: make(chan struct{})}
+	blocked := &blockedPickerClose{managedJournal: source.writer, release: make(chan struct{}), fail: fresh}
 	source.writer = blocked
 	var unblock sync.Once
 	release := func() { unblock.Do(func() { close(blocked.release) }) }
 	defer release()
-	owner := newPickerOwner(newPickerExecutor(cfg, paths, cwd, nil, environment))
+	operations := newPickerOperations(cfg, paths, cwd, nil, environment)
+	owner := newPickerOwner(operations.execute)
 	owner.initial = source
+	owner.create = operations.create
 	shell := tui.NewChatShell(owner, tui.PickerConfig{Family: domain.ProviderOpenAI, Wire: "responses", Model: "gpt-test", CWD: cwd}, chat)
 	input, user := io.Pipe()
 	defer input.Close()
@@ -283,7 +301,11 @@ func TestTerminalOutputFailureDuringHandoffWaitsForOwnedLeases(t *testing.T) {
 		release()
 		<-owner.done
 	}()
-	go func() { _, _ = io.WriteString(user, "/resume "+string(target)+"\r") }()
+	command := "/resume " + string(target)
+	if fresh {
+		command = "/clear private-title"
+	}
+	go func() { _, _ = io.WriteString(user, command+"\r") }()
 	select {
 	case <-output.failed:
 	case <-ctx.Done():
@@ -296,11 +318,22 @@ func TestTerminalOutputFailureDuringHandoffWaitsForOwnedLeases(t *testing.T) {
 	}
 	repo := environment.roots.repository
 	requirePickerLeaseBusy(t, ctx, repo, source.identity.ThreadID)
+	if fresh {
+		// 终端已进入退役投影，宿主只能在释放屏障后再次创建目标。
+		owner.mu.Lock()
+		target = owner.offered.execution.resources.identity.ThreadID
+		owner.mu.Unlock()
+	}
 	requirePickerLeaseBusy(t, ctx, repo, target)
 	release()
 	select {
 	case outcome := <-done:
-		if outcome.Class != ExitRuntimeFailure || outcome.Failure.Code != fault.CodeOutput {
+		if fresh {
+			if outcome.Class != ExitRuntimeFailure || outcome.Failure.Code == fault.CodeOutput ||
+				outcome.CreationNotice.Message() != "New session saved. Resume with easycode --resume "+string(target) {
+				t.Fatalf("lost cleanup priority or fresh publication: %#v", outcome)
+			}
+		} else if outcome.Class != ExitRuntimeFailure || outcome.Failure.Code != fault.CodeOutput {
 			t.Fatalf("output failure was lost: %#v", outcome)
 		}
 	case <-ctx.Done():
@@ -320,12 +353,17 @@ func TestTerminalOutputFailureDuringHandoffWaitsForOwnedLeases(t *testing.T) {
 type blockedPickerClose struct {
 	managedJournal
 	release chan struct{}
+	fail    bool
 }
 
 func (j *blockedPickerClose) Close(ctx context.Context) error {
 	select {
 	case <-j.release:
-		return j.managedJournal.Close(ctx)
+		err := j.managedJournal.Close(ctx)
+		if err == nil && j.fail {
+			return io.ErrClosedPipe
+		}
+		return err
 	case <-ctx.Done():
 		return ctx.Err()
 	}

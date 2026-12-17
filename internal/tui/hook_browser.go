@@ -375,7 +375,7 @@ func (m Model) handleHooksKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) canReviewHook() bool { return m.widthOrDefault() >= 20 && m.heightOrDefault() >= 6 }
 func (m Model) hooksBusy() bool {
-	return m.hooks.busy || m.hasActiveOperation() || m.pending != nil || m.retracting != nil || m.cancelling || m.pendingContext == protocol.CommandCompactContext || m.handoffIntent != nil || m.workMode.pending != nil || m.planReview.waiting() || slices.ContainsFunc(m.inputs, func(v inputPreview) bool { return v.state == "" || v.state == protocol.InputClaimed })
+	return m.controlBusy() || slices.ContainsFunc(m.inputs, func(v inputPreview) bool { return v.state == "" || v.state == protocol.InputClaimed })
 }
 
 func (b hookBrowser) wrappedRows(width int) ([]string, []int) {

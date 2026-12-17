@@ -107,10 +107,7 @@ func testHookResumeReconcilesEveryBatch(t *testing.T, event domain.HookEvent, re
 				return runner, nil
 			}
 			resources := mustOpenChatResourcesWithHooks(t, context.Background(), cfg, dataPaths{sessionRoot: root}, "", false, workspace, chatResourceHooks{interactiveApprovals: true, newHookRunner: makeRunner})
-			control, err := startTUIControlSession(context.Background(), resources.runtime)
-			if err != nil {
-				t.Fatal(err)
-			}
+			control := mustStartTUIControlSession(t, context.Background(), resources)
 			events, err := submitInteractiveFixture(t, control, context.Background(), "seed")
 			if err != nil {
 				t.Fatal(err)

@@ -75,10 +75,7 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 				Family: family, Model: model, BaseURL: server.URL, APIKey: secret.New("exec-private-key"),
 			}}, false), dataPaths{sessionRoot: root}, "", false, workspace, chatResourceHooks{interactiveApprovals: true})
 			defer resources.close(context.Background())
-			control, err := startTUIControlSession(context.Background(), resources.runtime)
-			if err != nil {
-				t.Fatal(err)
-			}
+			control := mustStartTUIControlSession(t, context.Background(), resources)
 			defer control.Shutdown(context.Background())
 			events, err := submitInteractiveFixture(t, control, context.Background(), "Read, edit, run checks, and summarize")
 			if err != nil {

@@ -1,5 +1,7 @@
 package tui
 
+import "easycode/internal/protocol"
+
 type chatFocus uint8
 
 const (
@@ -66,4 +68,10 @@ func (model Model) focus() chatFocus {
 
 func (model Model) chatComposerEditable() bool {
 	return model.focus() == focusComposer && model.pending == nil && model.workMode.pending == nil && model.retracting == nil && !model.cancelling
+}
+
+func (m Model) controlBusy() bool {
+	return m.hooks.busy || m.hasActiveOperation() || m.pending != nil ||
+		m.retracting != nil || m.cancelling || m.pendingContext == protocol.CommandCompactContext ||
+		m.handoffIntent != nil || m.workMode.pending != nil || m.planReview.waiting()
 }

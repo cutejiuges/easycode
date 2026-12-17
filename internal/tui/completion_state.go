@@ -66,14 +66,15 @@ func (s *completionState) refreshTarget(c composer) {
 		s.suppression = completionNotSuppressed
 	}
 	// 刚输完精确命令时让高亮和提交意图一致，之后的显式改选仍然有效。
-	exactStatus := c.cursor == s.target.end && previous.token != s.target.token && isStatusSlash(s.target.token)
+	exactBuiltin := c.cursor == s.target.end && previous.token != s.target.token &&
+		(isStatusSlash(s.target.token) || s.catalog != nil && s.catalog.handoffEnabled && isFreshSlash(s.target.token))
 	sameTarget := previousValid && previous.start == s.target.start && previous.sigil == s.target.sigil
-	if sameTarget && !exactStatus && previous.query == s.target.query {
+	if sameTarget && !exactBuiltin && previous.query == s.target.query {
 		return
 	}
 	s.matches = s.catalog.match(s.target)
 	s.selected, s.top = 0, 0
-	if sameTarget && !exactStatus {
+	if sameTarget && !exactBuiltin {
 		for i, match := range s.matches {
 			if s.catalog.entries[match.index].id == selected {
 				s.selected = i

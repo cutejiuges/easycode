@@ -11,92 +11,84 @@ import (
 	"easycode/internal/tui"
 )
 
-func newPickerExecutor(applicationConfig config.Config, paths dataPaths, cwd string, pluginDirs []string, environment *chatEnvironment) pickerExecutor {
-	discovery := &pickerDiscovery{paths: paths, cwd: cwd}
-	pluginDirs = append([]string(nil), pluginDirs...)
-	return func(ctx, lifetime context.Context, request tui.PickerRequest) pickerExecution {
-		result := tui.PickerResult{Request: request}
-		if ctx.Err() != nil {
-			result.Error = "Session picker operation cancelled"
-			return pickerExecution{result: result}
-		}
-		if request.Operation == tui.PickerOpen {
-			discovery.snapshot = nil
-		}
-		switch {
-		case request.Operation == tui.PickerResume || (request.Operation == tui.PickerOpen && request.ThreadID.Valid()):
-			return preparePickerCandidate(ctx, lifetime, request, applicationConfig, paths, cwd, pluginDirs, environment)
-		case request.Operation == tui.PickerPreview:
-			deps := defaultPreviewDependencies()
-			if environment.roots != nil {
-				deps.open = environment.borrowRepository(ctx)
-				deps.closeRepository = keepBorrowedRepository
-			}
-			var err error
-			result.Preview, result.Fatal, err = previewSession(ctx, paths.sessionRoot, request.ThreadID, deps)
-			if err != nil {
-				result.Error = "Session preview is unavailable"
-			}
-		default:
-			if environment.roots != nil {
-				deps := defaultSessionListDependencies()
-				deps.openRepository = environment.borrowRepository(ctx)
-				deps.closeRepository = keepBorrowedRepository
-				discovery.dependencies = &deps
-				defer func() { discovery.dependencies = nil }()
-			}
-			var err error
-			result, err = discovery.list(ctx, request)
-			if err != nil {
-				result.Error = "Session discovery failed; refresh to retry"
-			}
-		}
+// pickerOperations 由同一个交接 worker 串行使用。发现、恢复和创建共用启动时冻结的配置与目录。
+type pickerOperations struct {
+	config      config.Config
+	discovery   pickerDiscovery
+	pluginDirs  []string
+	environment *chatEnvironment
+}
+
+func newPickerOperations(cfg config.Config, paths dataPaths, cwd string, pluginDirs []string, environment *chatEnvironment) *pickerOperations {
+	return &pickerOperations{
+		config: cfg, discovery: pickerDiscovery{paths: paths, cwd: cwd},
+		pluginDirs: append([]string(nil), pluginDirs...), environment: environment,
+	}
+}
+
+func (p *pickerOperations) execute(ctx, lifetime context.Context, request tui.PickerRequest) pickerExecution {
+	discovery := &p.discovery
+	result := tui.PickerResult{Request: request}
+	if ctx.Err() != nil {
+		result.Error = "Session picker operation cancelled"
 		return pickerExecution{result: result}
 	}
+	if request.Operation == tui.PickerOpen {
+		discovery.snapshot = nil
+	}
+	switch {
+	case request.Operation == tui.PickerResume || (request.Operation == tui.PickerOpen && request.ThreadID.Valid()):
+		return p.finishPickerCandidate(ctx, lifetime, pickerExecution{result: result}, nil)
+	case request.Operation == tui.PickerPreview:
+		deps := defaultPreviewDependencies()
+		if p.environment.roots != nil {
+			deps.open = p.environment.borrowRepository(ctx)
+			deps.closeRepository = keepBorrowedRepository
+		}
+		var err error
+		result.Preview, result.Fatal, err = previewSession(ctx, discovery.paths.sessionRoot, request.ThreadID, deps)
+		if err != nil {
+			result.Error = "Session preview is unavailable"
+		}
+	default:
+		if p.environment.roots != nil {
+			deps := defaultSessionListDependencies()
+			deps.openRepository = p.environment.borrowRepository(ctx)
+			deps.closeRepository = keepBorrowedRepository
+			discovery.dependencies = &deps
+			defer func() { discovery.dependencies = nil }()
+		}
+		var err error
+		result, err = discovery.list(ctx, request)
+		if err != nil {
+			result.Error = "Session discovery failed; refresh to retry"
+		}
+	}
+	return pickerExecution{result: result}
 }
 
-func preparePickerCandidate(
+func (p *pickerOperations) create(
 	ctx, lifetime context.Context,
 	request tui.PickerRequest,
-	applicationConfig config.Config,
-	paths dataPaths,
-	cwd string,
-	pluginDirs []string,
-	environment *chatEnvironment,
+	source *chatResources,
+	selection *rewindCandidate,
+	admit func(session.Identity) bool,
 ) pickerExecution {
-	attempt := &recoveryAttempt{}
-	execution := pickerExecution{result: tui.PickerResult{Request: request}, recovery: attempt}
-	hooks := chatResourceHooks{
-		interactiveApprovals: true, recovery: attempt, pluginDirs: pluginDirs, pluginCWD: cwd,
-		environment: environment, lifetime: lifetime,
-	}
-	if request.Source.Valid() {
-		hooks.expectedResumeCWD = cwd
-	}
-	resources, err := openChatResourcesWithHooks(ctx, applicationConfig, paths, string(request.ThreadID), false, cwd, hooks)
-	if err != nil {
-		execution.result.Error = pickerFailure(err)
-		if errors.Is(err, errResumeDirectory) {
-			execution.result.DirectoryMismatch = true
-			execution.result.Error = "From the session's creation directory, run easycode --resume " +
-				string(request.ThreadID) + " with compatible configuration"
+	execution := pickerExecution{result: tui.PickerResult{Request: request}}
+	creation := &journalCreation{title: request.Title, admit: admit}
+	var err error
+	if request.Operation == tui.PickerFresh {
+		creation.target, err = session.GenerateRootIdentity()
+		if source.creationCWD != p.discovery.cwd {
+			execution.result.SourceCWD = source.creationCWD
 		}
-		execution.result.Fatal = attempt.cleanupErr != nil || (!request.Source.Valid() && attempt.fatal())
-		return execution
-	}
-	return finishPickerCandidate(ctx, lifetime, execution, resources)
-}
-
-func newBranchPickerExecutor(applicationConfig config.Config, paths dataPaths, cwd string, pluginDirs []string, environment *chatEnvironment) pickerBranchExecutor {
-	pluginDirs = append([]string(nil), pluginDirs...)
-	return func(ctx, lifetime context.Context, request tui.PickerRequest, source *chatResources, selection *rewindCandidate, admit func(domain.ThreadID) bool) pickerExecution {
-		attempt := &recoveryAttempt{}
-		execution := pickerExecution{result: tui.PickerResult{Request: request}, recovery: attempt}
+	} else {
 		writer, ok := source.writer.(*session.JournalWriter)
 		if !ok {
 			execution.result.Error = "Source session journal is unavailable"
 			return execution
 		}
+		creation.branchSource = writer
 		if selection != nil {
 			draft, err := source.transcriptQueries.rewindDraft(ctx, request.RewindSelection, *selection)
 			if err != nil {
@@ -104,44 +96,50 @@ func newBranchPickerExecutor(applicationConfig config.Config, paths dataPaths, c
 				return execution
 			}
 			execution.draft = draft
-		}
-		target, err := domain.GenerateThreadID()
-		if err != nil {
-			execution.result.Error = "Session branch identity could not be generated"
-			return execution
-		}
-		creation := &branchCreation{source: writer, target: target, title: request.Title, admit: admit}
-		if selection != nil {
 			creation.historical = &selection.cut
 		}
-		hooks := chatResourceHooks{
-			interactiveApprovals: true, recovery: attempt, pluginDirs: pluginDirs, pluginCWD: cwd,
-			environment: environment, lifetime: lifetime, expectedResumeCWD: cwd, branch: creation,
-		}
-		resources, err := openChatResourcesWithHooks(ctx, applicationConfig, paths, "", false, cwd, hooks)
-		switch creation.publication {
-		case session.BranchPublished:
-			execution.result.BranchPublication = tui.BranchPublished
-			execution.result.BranchThreadID = target
-		case session.BranchPublicationUncertain:
-			execution.result.BranchPublication = tui.BranchPublicationUncertain
-			execution.result.BranchThreadID = target
-		}
-		if err != nil {
-			execution.result.Error = pickerFailure(err)
-			execution.result.Fatal = attempt.cleanupErr != nil || session.IsBranchSourceUnsafe(err)
-			return execution
-		}
-		return finishPickerCandidate(ctx, lifetime, execution, resources)
+		creation.target.SessionID = source.identity.SessionID
+		creation.target.ThreadID, err = domain.GenerateThreadID()
 	}
+	if err != nil {
+		execution.result.Error = "Session identity could not be generated"
+		return execution
+	}
+	return p.finishPickerCandidate(ctx, lifetime, execution, creation)
 }
 
-func finishPickerCandidate(ctx, lifetime context.Context, execution pickerExecution, resources *chatResources) pickerExecution {
+// finishPickerCandidate 统一候选的资源、控制循环与首屏装配。发布事实独立于后续准备结果。
+func (p *pickerOperations) finishPickerCandidate(ctx, lifetime context.Context, execution pickerExecution, creation *journalCreation) pickerExecution {
+	request := execution.result.Request
+	cwd := p.discovery.cwd
+	attempt := &recoveryAttempt{}
+	execution.recovery = attempt
+	hooks := chatResourceHooks{
+		interactiveApprovals: true, recovery: attempt, pluginDirs: p.pluginDirs, pluginCWD: cwd,
+		environment: p.environment, lifetime: lifetime, creation: creation,
+	}
+	if request.Source.Valid() && request.Operation != tui.PickerFresh {
+		hooks.expectedResumeCWD = cwd
+	}
+	resources, err := openChatResourcesWithHooks(ctx, p.config, p.discovery.paths, string(request.ThreadID), false, cwd, hooks)
+	if creation != nil {
+		execution.publication = creation.publication
+	}
+	if err != nil {
+		execution.result.Error = pickerFailure(err)
+		if errors.Is(err, errResumeDirectory) && creation == nil {
+			execution.result.DirectoryMismatch = true
+			execution.result.Error = "From the session's creation directory, run easycode --resume " +
+				string(request.ThreadID) + " with compatible configuration"
+		}
+		execution.result.Fatal = attempt.cleanupErr != nil || session.IsBranchSourceUnsafe(err) || (!request.Source.Valid() && attempt.fatal())
+		return execution
+	}
 	execution.resources = resources
 	if ctx.Err() != nil {
 		execution.result.Error = "Session recovery cancelled"
-		if execution.result.Request.Operation == tui.PickerBranch {
-			execution.result.Error = "Session branch cancelled"
+		if creation != nil {
+			execution.result.Error = pickerCancellation(request).Error
 		}
 		return execution
 	}
@@ -151,7 +149,7 @@ func finishPickerCandidate(ctx, lifetime context.Context, execution pickerExecut
 	}
 	if err != nil {
 		execution.result.Error = "Target session could not be prepared"
-		execution.result.Fatal = !execution.result.Request.Source.Valid() && execution.recovery.fatal()
+		execution.result.Fatal = !request.Source.Valid() && attempt.fatal()
 		return execution
 	}
 	execution.result.Chat = &model

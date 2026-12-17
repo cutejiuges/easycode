@@ -62,7 +62,7 @@ func previewBody(preview SessionPreview) string {
 // View 只渲染当前拥有终端焦点的投影。
 func (m StartupModel) View() string {
 	if m.closing && m.finalNotice != "" {
-		if m.request.Operation == PickerBranch {
+		if m.request.Operation.CreatesJournal() {
 			return pickerWrapped(pickerEscaped(m.finalNotice, 2048, true), m.width, m.height, 0)
 		}
 		return pickerWrapped(pickerSafe(m.finalNotice, 1024), m.width, m.height, 0)
@@ -76,11 +76,17 @@ func (m StartupModel) View() string {
 		}
 		return pickerWrapped("Opening session chooser…\nEsc: cancel", m.width, m.height, 0)
 	case shellRecovering:
+		if m.request.Operation == PickerFresh {
+			return pickerWrapped("Creating new session…\nEsc: cancel", m.width, m.height, 0)
+		}
 		if m.request.Operation == PickerBranch {
 			return pickerWrapped("Creating branch…\nEsc: cancel", m.width, m.height, 0)
 		}
 		return pickerWrapped("Resuming session…\nEsc: cancel", m.width, m.height, 0)
 	case shellCancelling:
+		if m.request.Operation == PickerFresh {
+			return pickerWrapped("Cancelling new session — waiting for cleanup", m.width, m.height, 0)
+		}
 		if m.request.Operation == PickerBranch {
 			return pickerWrapped("Cancelling branch — waiting for cleanup", m.width, m.height, 0)
 		}

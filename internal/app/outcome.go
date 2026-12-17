@@ -27,29 +27,34 @@ const (
 
 // Outcome 携带退出分类和安全错误，不保留底层 cause。
 type Outcome struct {
-	Class        ExitClass
-	Report       ReportState
-	Failure      fault.Summary
-	BranchNotice BranchNotice
+	Class          ExitClass
+	Report         ReportState
+	Failure        fault.Summary
+	CreationNotice CreationNotice
 }
 
-// BranchNotice 携带终端未确认交付的已发布或状态不确定的本地分支。
-type BranchNotice struct {
+// CreationNotice 携带终端未确认交付的已发布或状态不确定的新根或分支。
+type CreationNotice struct {
+	operation   tui.PickerOperation
 	threadID    domain.ThreadID
-	publication tui.BranchPublication
+	publication tui.CreationPublication
 }
 
 // Message 仅使用持久化分类和通过校验的 canonical ID 生成 CLI 诊断。
-func (notice BranchNotice) Message() string {
+func (notice CreationNotice) Message() string {
 	if !notice.threadID.Valid() {
 		return ""
 	}
 	id := string(notice.threadID)
+	kind := "Session branch"
+	if notice.operation == tui.PickerFresh {
+		kind = "New session"
+	}
 	switch notice.publication {
-	case tui.BranchPublished:
-		return "Session branch saved. Resume with easycode --resume " + id
-	case tui.BranchPublicationUncertain:
-		return "Session branch publication durability is uncertain for " + id
+	case tui.CreationPublished:
+		return kind + " saved. Resume with easycode --resume " + id
+	case tui.CreationPublicationUncertain:
+		return kind + " publication durability is uncertain for " + id
 	default:
 		return ""
 	}

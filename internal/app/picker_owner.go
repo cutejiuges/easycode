@@ -5,21 +5,22 @@ import (
 	"errors"
 	"sync"
 
-	"easycode/internal/domain"
 	"easycode/internal/fault"
 	chatRuntime "easycode/internal/runtime"
+	"easycode/internal/session"
 	"easycode/internal/tui"
 )
 
 type pickerExecution struct {
-	result    tui.PickerResult
-	resources *chatResources
-	recovery  *recoveryAttempt
-	draft     tui.RewindDraft
+	publication session.Publication
+	result      tui.PickerResult
+	resources   *chatResources
+	recovery    *recoveryAttempt
+	draft       tui.RewindDraft
 }
 
 type pickerExecutor func(context.Context, context.Context, tui.PickerRequest) pickerExecution
-type pickerBranchExecutor func(context.Context, context.Context, tui.PickerRequest, *chatResources, *rewindCandidate, func(domain.ThreadID) bool) pickerExecution
+type pickerCreationExecutor func(context.Context, context.Context, tui.PickerRequest, *chatResources, *rewindCandidate, func(session.Identity) bool) pickerExecution
 type pickerRewindExecutor func(context.Context, tui.PickerRequest, *chatResources) (tui.PickerResult, map[tui.RewindSelection]rewindCandidate)
 
 // pickerOwner 串行处理终端请求，只有 worker 持有和关闭活动实例与待接管候选。
@@ -27,6 +28,7 @@ type pickerOwner struct {
 	mu           sync.Mutex
 	pending      *tui.PickerRequest
 	cancelResume *tui.PickerRequest
+	stopRun      context.CancelFunc
 	activeCancel context.CancelFunc
 	activeDone   <-chan struct{}
 	parentDone   <-chan struct{}
@@ -34,24 +36,22 @@ type pickerOwner struct {
 	latest       tui.PickerRequest
 	offered      *pickerCandidate
 	accepted     bool
-	branchActive bool
 	rewindReady  bool
 	stopping     bool
-	started      bool
 	wake         chan struct{}
 	results      chan tui.PickerResult
 	done         chan struct{}
 	execute      pickerExecutor
-	branch       pickerBranchExecutor
+	create       pickerCreationExecutor
 	rewind       pickerRewindExecutor
 	initial      *chatResources
 	finalErr     error
-	lastBranch   branchReport
+	lastCreation creationReport
 }
 
-type branchReport struct {
+type creationReport struct {
 	requestID uint64
-	notice    BranchNotice
+	notice    CreationNotice
 }
 
 type pickerCandidate struct {
@@ -71,15 +71,28 @@ func (o *pickerOwner) signal() {
 	}
 }
 
+func (o *pickerOwner) creationActiveLocked() bool {
+	return o.latest.Operation.CreatesJournal() || o.latest.Operation == tui.PickerRewind
+}
+
+// finishRequestLocked 在交付最终回执前撤销取消资格，只保留请求号拒绝重放。
+func (o *pickerOwner) finishRequestLocked(id uint64) {
+	if o.latest.ID == id {
+		o.latest = tui.PickerRequest{ID: id}
+		o.activeCancel, o.activeDone = nil, nil
+		o.rewindReady = false
+	}
+}
+
 func (o *pickerOwner) Submit(r tui.PickerRequest) bool {
-	if r.ID == 0 || r.Operation < tui.PickerList || r.Operation > tui.PickerRewind ||
+	if r.ID == 0 || r.Operation < tui.PickerList || r.Operation > tui.PickerFresh ||
 		((r.Operation == tui.PickerPreview || r.Operation == tui.PickerResume) && !r.ThreadID.Valid()) ||
 		(r.Operation == tui.PickerOpen && !r.Source.Valid()) || (r.Source != "" && !r.Source.Valid()) ||
-		(r.Operation != tui.PickerBranch && r.Title != "") {
+		(!r.Operation.CreatesJournal() && r.Title != "") {
 		return false
 	}
-	if r.Operation == tui.PickerBranch &&
-		(o.branch == nil || !r.Source.Valid() || r.ThreadID != "" || r.All || (r.Title != "" && r.Title.Validate() != nil)) {
+	if r.Operation.CreatesJournal() &&
+		(o.create == nil || !r.Source.Valid() || r.ThreadID != "" || r.All || (r.Title != "" && r.Title.Validate() != nil)) {
 		return false
 	}
 	if r.Operation == tui.PickerRewind && (o.rewind == nil || !r.Source.Valid() || r.ThreadID != "" || r.All) {
@@ -105,14 +118,13 @@ func (o *pickerOwner) Submit(r tui.PickerRequest) bool {
 			o.mu.Unlock()
 			return false
 		}
-	} else if o.branchActive {
+	} else if o.creationActiveLocked() {
 		o.mu.Unlock()
 		return false
 	}
 	o.latest = r
 	o.generation++
 	o.pending = &r
-	o.branchActive = r.Operation == tui.PickerBranch || r.Operation == tui.PickerRewind
 	o.rewindReady = false
 	cancel := o.activeCancel
 	o.mu.Unlock()
@@ -128,7 +140,7 @@ func (o *pickerOwner) Results() <-chan tui.PickerResult { return o.results }
 // CancelPending 只废弃当前列表或预览请求，保留聊天内恢复许可。
 func (o *pickerOwner) CancelPending() {
 	o.mu.Lock()
-	if o.offered != nil || o.accepted || o.branchActive || o.cancelResume != nil {
+	if o.offered != nil || o.accepted || o.creationActiveLocked() || o.cancelResume != nil {
 		o.mu.Unlock()
 		return
 	}
@@ -168,7 +180,7 @@ func (o *pickerOwner) Accept(id uint64) bool {
 		o.mu.Unlock()
 		return false
 	}
-	if !chatLive(candidate.execution.resources) || (candidate.permit != nil && !candidate.permit.Valid()) {
+	if !chatLive(candidate.execution.resources) || (candidate.permit != nil && !candidate.permit.AcceptHandoff()) {
 		o.mu.Unlock()
 		return false
 	}
@@ -180,28 +192,29 @@ func (o *pickerOwner) Accept(id uint64) bool {
 
 func (o *pickerOwner) Stop() {
 	o.mu.Lock()
-	o.generation++
 	o.stopping = true
 	o.pending = nil
-	cancel := o.activeCancel
+	cancel := o.stopRun
 	o.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	o.signal()
 }
 
 func (o *pickerOwner) Start(ctx context.Context) {
+	// 停止时同时唤醒请求、结果投递和空闲等待，不能依赖终端继续消费。
+	runCtx, cancel := context.WithCancel(ctx)
 	done := ctx.Done()
 	o.mu.Lock()
-	if o.started {
+	if o.stopRun != nil {
 		o.mu.Unlock()
+		cancel()
 		return
 	}
-	o.started = true
 	o.parentDone = done
+	o.stopRun = cancel
 	o.mu.Unlock()
-	go o.run(ctx)
+	go o.run(runCtx)
 }
 
 func (o *pickerOwner) Wait() error { <-o.done; return o.finalErr }
@@ -310,6 +323,17 @@ func (s *pickerRun) discardCandidate() error {
 	return closePickerResources(candidate.execution.resources)
 }
 
+func pickerHandoffIntent(op tui.PickerOperation) chatRuntime.HandoffIntent {
+	switch op {
+	case tui.PickerBranch, tui.PickerRewind:
+		return chatRuntime.HandoffBranch
+	case tui.PickerFresh:
+		return chatRuntime.HandoffFresh
+	default:
+		return chatRuntime.HandoffResume
+	}
+}
+
 func (s *pickerRun) serve(ctx context.Context, generation uint64, request tui.PickerRequest) bool {
 	o := s.owner
 	operation, cancel, admitted := o.admit(ctx, generation)
@@ -324,17 +348,14 @@ func (s *pickerRun) serve(ctx context.Context, generation uint64, request tui.Pi
 	}()
 	if request.Source.Valid() {
 		if s.current == nil || request.Source != s.current.identity.ThreadID {
-			if request.Operation == tui.PickerBranch || request.Operation == tui.PickerRewind {
-				return s.returnToSource(ctx, tui.PickerResult{Request: request, Error: "Current session changed before branch preparation"})
+			if request.Operation.CreatesJournal() || request.Operation == tui.PickerRewind {
+				return s.returnToSource(ctx, tui.PickerResult{Request: request, Error: "Current session changed before session preparation"})
 			}
 			return true
 		}
-		intent := chatRuntime.HandoffResume
-		if request.Operation == tui.PickerBranch || request.Operation == tui.PickerRewind {
-			intent = chatRuntime.HandoffBranch
-		}
+		intent := pickerHandoffIntent(request.Operation)
 		if request.Operation == tui.PickerOpen || request.Operation == tui.PickerRewind ||
-			(request.Operation == tui.PickerBranch && request.BrowseID == 0) {
+			(request.Operation.CreatesJournal() && request.BrowseID == 0) {
 			permit, err := s.current.session.ReserveHandoff(operation, intent)
 			if err != nil {
 				if operation.Err() != nil {
@@ -362,8 +383,8 @@ func (s *pickerRun) serve(ctx context.Context, generation uint64, request tui.Pi
 	}
 	lifetime, closeLifetime := context.WithCancel(ctx)
 	var execution pickerExecution
-	if request.Operation == tui.PickerBranch {
-		execution = s.executeBranch(operation, lifetime, generation, request)
+	if request.Operation.CreatesJournal() {
+		execution = s.executeCreation(operation, lifetime, generation, request)
 	} else {
 		execution = o.execute(operation, lifetime, request)
 	}
@@ -406,7 +427,7 @@ func (s *pickerRun) serve(ctx context.Context, generation uint64, request tui.Pi
 	if !valid {
 		return true
 	}
-	if request.Source.Valid() && (request.Operation == tui.PickerBranch || request.Operation == tui.PickerResume ||
+	if request.Source.Valid() && (request.Operation.CreatesJournal() || request.Operation == tui.PickerResume ||
 		(request.Operation == tui.PickerOpen && request.ThreadID.Valid())) {
 		return s.returnToSource(ctx, execution.result)
 	}
@@ -438,7 +459,7 @@ func (s *pickerRun) browseRewind(ctx, operation context.Context, generation uint
 	return true
 }
 
-func (s *pickerRun) executeBranch(
+func (s *pickerRun) executeCreation(
 	ctx, lifetime context.Context,
 	generation uint64,
 	request tui.PickerRequest,
@@ -455,32 +476,41 @@ func (s *pickerRun) executeBranch(
 		selection = &chosen
 		s.rewind = nil
 	}
-	var admittedTarget domain.ThreadID
-	execution := o.branch(ctx, lifetime, request, source, selection, func(target domain.ThreadID) bool {
+	intent := pickerHandoffIntent(request.Operation)
+	var admitted session.Identity
+	execution := o.create(ctx, lifetime, request, source, selection, func(target session.Identity) bool {
 		o.mu.Lock()
 		defer o.mu.Unlock()
+		sameSession := target.SessionID == source.identity.SessionID
 		if !o.currentOperation(generation) || o.latest != request || pickerCancelled(o.parentDone) ||
-			!permit.Matches(source.session, chatRuntime.HandoffBranch) ||
-			admittedTarget != "" || !target.Valid() || target == request.Source {
+			!permit.Matches(source.session, intent) || admitted.ThreadID != "" ||
+			!target.ThreadID.Valid() || !target.SessionID.Valid() || target.ThreadID == request.Source ||
+			sameSession != (intent == chatRuntime.HandoffBranch) {
 			return false
 		}
-		admittedTarget = target
+		admitted = target
 		return true
 	})
+	// 发布事实取自持有租约的创建路径，候选及首屏不参与确定发布结果。
 	result := &execution.result
-	if result.Request != request || (result.BranchPublication != tui.BranchNotPublished &&
-		(!admittedTarget.Valid() || result.BranchThreadID != admittedTarget)) ||
-		(execution.resources != nil && (result.BranchPublication != tui.BranchPublished ||
-			execution.resources.identity.ThreadID != admittedTarget ||
-			execution.resources.identity.SessionID != source.identity.SessionID)) {
-		*result = tui.PickerResult{Request: request, Error: "Session branch result did not match its attempt", Fatal: true}
-		return execution
-	}
-	if result.BranchPublication != tui.BranchNotPublished {
-		o.lastBranch = branchReport{
-			requestID: request.ID,
-			notice:    BranchNotice{threadID: admittedTarget, publication: result.BranchPublication},
+	if execution.publication != session.NotPublished && admitted.ThreadID.Valid() {
+		publication := tui.CreationPublished
+		if execution.publication == session.PublicationUncertain {
+			publication = tui.CreationPublicationUncertain
 		}
+		o.lastCreation = creationReport{
+			requestID: request.ID,
+			notice:    CreationNotice{threadID: admitted.ThreadID, publication: publication, operation: request.Operation},
+		}
+		result.CreatedSessionID = admitted.SessionID
+		result.CreatedThreadID = admitted.ThreadID
+		result.CreationPublication = publication
+	}
+	target := execution.resources
+	if result.Request != request || (execution.publication != session.NotPublished && !admitted.ThreadID.Valid()) ||
+		(target != nil && (execution.publication != session.Published || target.identity != admitted ||
+			intent == chatRuntime.HandoffFresh && (target.title != request.Title || target.resumed || len(target.history.Turns) != 0))) {
+		*result = tui.PickerResult{Request: request, Error: "Created session did not match its request", Fatal: result.Fatal}
 	}
 	return execution
 }
@@ -488,6 +518,8 @@ func (s *pickerRun) executeBranch(
 func pickerCancellation(request tui.PickerRequest) tui.PickerResult {
 	message := "Resume cancelled"
 	switch request.Operation {
+	case tui.PickerFresh:
+		message = "New session cancelled"
 	case tui.PickerBranch:
 		message = "Session branch cancelled"
 	case tui.PickerRewind:
@@ -530,13 +562,12 @@ func (s *pickerRun) returnToSource(ctx context.Context, result tui.PickerResult)
 		result = pickerCancellation(*o.cancelResume)
 		o.cancelResume = nil
 	}
-	o.branchActive = false
-	o.rewindReady = false
+	o.finishRequestLocked(result.Request.ID)
 	o.mu.Unlock()
-	if result.Request.Operation == tui.PickerBranch {
-		if retained := o.lastBranch; retained.requestID == result.Request.ID {
-			result.BranchThreadID = retained.notice.threadID
-			result.BranchPublication = retained.notice.publication
+	if result.Request.Operation.CreatesJournal() {
+		if retained := o.lastCreation; retained.requestID == result.Request.ID {
+			result.CreatedThreadID = retained.notice.threadID
+			result.CreationPublication = retained.notice.publication
 		}
 	} else if s.recovery != nil {
 		if s.recovery.uncertain {
@@ -561,25 +592,18 @@ func (s *pickerRun) activate(ctx context.Context) bool {
 	candidate.cancel()
 	s.permit = nil
 	source := s.current
-	if source != nil && source.runtime != nil {
-		reason := "resume"
-		if candidate.execution.result.Request.Operation == tui.PickerBranch {
-			reason = "branch"
-		}
-		source.runtime.RetireHooks(reason)
-	}
 	s.current = nil
 	if err := closePickerResources(source); err != nil {
 		o.finalErr = err
 		return false
 	}
 	o.mu.Lock()
-	stopping := o.stopping
-	o.mu.Unlock()
-	if stopping || ctx.Err() != nil {
+	if o.stopping || pickerCancelled(o.parentDone) {
+		o.mu.Unlock()
 		return false
 	}
 	if !chatLive(candidate.execution.resources) {
+		o.mu.Unlock()
 		o.finalErr = errors.New("target session ended during handoff")
 		return false
 	}
@@ -589,13 +613,11 @@ func (s *pickerRun) activate(ctx context.Context) bool {
 	}
 	s.candidate = nil
 	s.recovery = nil
-	o.mu.Lock()
 	o.offered = nil
 	o.accepted = false
-	o.branchActive = false
-	o.rewindReady = false
-	o.mu.Unlock()
 	result := candidate.execution.result
+	o.finishRequestLocked(result.Request.ID)
+	o.mu.Unlock()
 	result.Stage = tui.PickerActivated
 	result.RewindDraft = candidate.execution.draft
 	s.publish(ctx, result)

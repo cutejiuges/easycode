@@ -175,7 +175,9 @@ func TestHookObserversUseCommittedAttemptsAndLeaveJournalUntouched(t *testing.T)
 		t.Fatalf("wrong sampling pair: %+v", observed)
 	}
 	before := len(j.snapshot())
-	r.RetireHooks("branch")
+	if !r.retireHooks("branch") || r.retireHooks("shutdown") {
+		t.Fatal("shutdown replaced an accepted handoff reason")
+	}
 	requireNoError(t, r.closeHookOwner())
 	requireNoError(t, r.closeHookOwner())
 	if len(observed) != 3 || observed[2].Reason != "branch" || observed[2].TurnID != "" || len(j.snapshot()) != before || countRewriteFact(t, j, session.EventHookRunStarted) != 0 {

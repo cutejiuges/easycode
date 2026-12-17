@@ -201,6 +201,24 @@ func TestSessionServiceInChatRevalidatesBeforeRepair(t *testing.T) {
 		t.Fatal("incompatible recovery ran a Provider")
 	}
 
+	// 回放通过后正式条目消失，不能通过原句柄修复已移走的根日志。
+	replay := service.plan
+	service.plan = func(ctx context.Context, loaded session.LoadResult) (session.ReplayPlan, error) {
+		result, err := replay(ctx, loaded)
+		if move := os.Rename(path, path+".moved"); move != nil {
+			t.Fatal(move)
+		}
+		return result, err
+	}
+	if _, err := service.resume(context.Background(), testSessionProvider(factory, "responses"), "gpt-test", identity.ThreadID); !errors.Is(err, &fault.Error{Code: fault.CodeSessionWrite}) {
+		t.Fatalf("unconfirmed root = %v", err)
+	}
+	assertRecoveryFileBytes(t, path+".moved", torn)
+	if err := os.Rename(path+".moved", path); err != nil {
+		t.Fatal(err)
+	}
+	service.plan = replay
+
 	// 启动恢复允许使用原有跨目录入口。
 	service.expectedResumeCWD = ""
 	resumed, err := service.resume(context.Background(), testSessionProvider(factory, "responses"), "gpt-test", identity.ThreadID)

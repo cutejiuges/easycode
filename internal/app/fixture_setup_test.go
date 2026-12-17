@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"easycode/internal/config"
+	chatRuntime "easycode/internal/runtime"
 )
 
 // readAppTestFile 只读取调用方指定的 fixture 或事实文件，不修复或重写内容。
@@ -43,6 +44,14 @@ func mustOpenChatResourcesWithHooks(t *testing.T, ctx context.Context, cfg confi
 		t.Fatal(err)
 	}
 	return resources
+}
+
+func mustStartTUIControlSession(t *testing.T, ctx context.Context, resources *chatResources) *chatRuntime.ChatSession {
+	t.Helper()
+	if err := resources.session.StartInteractive(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return resources.session
 }
 
 func closeAppTestResources(t *testing.T, resources *chatResources) {

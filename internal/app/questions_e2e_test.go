@@ -74,10 +74,7 @@ func TestQuestionEndToEndBothProviders(t *testing.T) {
 				cfg = reasoningFixtureConfig(t, cfg)
 				resources := mustOpenChatResourcesWithHooks(t, ctx, cfg, dataPaths{sessionRoot: root}, "", false, workspace, chatResourceHooks{interactiveApprovals: mode != "unavailable"})
 				defer func() { _ = resources.close(context.Background()) }()
-				control, err := startTUIControlSession(ctx, resources.runtime)
-				if err != nil {
-					t.Fatal(err)
-				}
+				control := mustStartTUIControlSession(t, ctx, resources)
 				defer func() { _ = control.Shutdown(context.Background()) }()
 				events, err := submitInteractiveFixture(t, control, ctx, "Read, ask and write")
 				if err != nil {

@@ -82,6 +82,28 @@ func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 	}
 }
 
+func TestFreshCompletionKeepsTheVisibleChoiceAndSkill(t *testing.T) {
+	chat := resumeChatFixture(resumeThreadA, protocol.TranscriptListPage{}).WithSkills([]domain.SkillListEntry{
+		completionSkillEntry(t, "clear", "Skill"), completionSkillEntry(t, "new-feature", "Feature"),
+	})
+	shell, host := resumeTestShell(chat)
+	for prefix, expected := range map[string]string{"/cle": "/clear ", "$cle": "$clear "} {
+		found := pickerKey(resumeType(shell, prefix), tea.KeyTab)
+		if found.chat.composer.text != expected || len(host.requests) != 0 {
+			t.Fatal(found.View())
+		}
+	}
+	shell = pickerKey(resumeType(shell, "/ne"), tea.KeyDown)
+	shell = resumeType(shell, "w")
+	if !strings.Contains(shell.View(), "> /new ") {
+		t.Fatal(shell.View())
+	}
+	shell = pickerKey(pickerKey(shell, tea.KeyDown), tea.KeyEnter)
+	if shell.chat.composer.text != "/new-feature " || len(host.requests) != 0 {
+		t.Fatal("a selected skill executed the fresh command")
+	}
+}
+
 func TestHelpAcceptsTheVisibleChoiceAndConsumesOnlySuccess(t *testing.T) {
 	enter := tea.KeyMsg{Type: tea.KeyEnter}
 	m := completionModel(t, "unsent draft")
@@ -94,7 +116,7 @@ func TestHelpAcceptsTheVisibleChoiceAndConsumesOnlySuccess(t *testing.T) {
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
 	m, cmd := updateModelWithCommand(t, m, enter)
 	if cmd != nil || m.composer.text != "" || m.help.surface == helpPanel ||
-		len(m.composer.history.entries) != 1 || m.composer.history.entries[0] != "/hel" {
+		len(m.composer.history.entries) != 1 || m.composer.history.entries[0].text != "/hel" {
 		t.Fatal("closing help restored the draft, submitted the prefix or changed history")
 	}
 	m = m.WithSkills([]domain.SkillListEntry{completionSkillEntry(t, "helper", "Manual help")})

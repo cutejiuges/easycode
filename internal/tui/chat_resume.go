@@ -4,12 +4,15 @@ import (
 	"strings"
 
 	"easycode/internal/domain"
+	"easycode/internal/protocol"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
 
 const (
 	resumeCommandName = "resume"
+	clearCommandName  = "clear"
+	newCommandName    = "new"
 	branchCommandName = "branch"
 	forkCommandName   = "fork"
 	rewindCommandName = "rewind"
@@ -26,8 +29,16 @@ func isBranchCommandName(name string) bool {
 	return name == branchCommandName || name == forkCommandName
 }
 
-func isBranchSlash(head string) bool {
-	return strings.HasPrefix(head, "/") && isBranchCommandName(head[1:])
+func isFreshCommandName(name string) bool {
+	return name == clearCommandName || name == newCommandName
+}
+
+func isFreshSlash(head string) bool {
+	return strings.HasPrefix(head, "/") && isFreshCommandName(head[1:])
+}
+
+func isCreationSlash(head string) bool {
+	return strings.HasPrefix(head, "/") && (isBranchCommandName(head[1:]) || isFreshCommandName(head[1:]))
 }
 
 func isHandoffSlash(head string) bool {
@@ -35,7 +46,7 @@ func isHandoffSlash(head string) bool {
 }
 
 func isHandoffCommandName(name string) bool {
-	return name == resumeCommandName || name == rewindCommandName || isBranchCommandName(name)
+	return name == resumeCommandName || name == rewindCommandName || isBranchCommandName(name) || isFreshCommandName(name)
 }
 
 func (model Model) submitHandoff(head, argument string) (tea.Model, tea.Cmd) {
@@ -49,9 +60,12 @@ func (model Model) submitHandoff(head, argument string) (tea.Model, tea.Cmd) {
 			return model, nil
 		}
 		intent.operation = PickerRewind
-	case isBranchSlash(head):
+	case isCreationSlash(head):
 		intent.operation = PickerBranch
-		title, err := branchTitleArgument(argument)
+		if isFreshCommandName(head[1:]) {
+			intent.operation = PickerFresh
+		}
+		title, err := creationTitleArgument(argument)
 		if err != nil {
 			model.errorSummary = "invalid_input: " + err.Error()
 			return model, nil
@@ -82,11 +96,11 @@ func (model Model) submitHandoff(head, argument string) (tea.Model, tea.Cmd) {
 }
 
 func (model Model) handoffBusy() bool {
-	return model.hasActiveOperation() || model.pending != nil ||
-		model.retracting != nil || model.workMode.pending != nil || len(model.inputs) != 0 || model.cancelling
+	return model.controlBusy() || len(model.inputs) != 0 || model.title.request != nil ||
+		model.effortFeedback != nil && model.effortFeedback.kind == protocol.CommandSetEffort
 }
 
-func branchTitleArgument(argument string) (domain.SessionTitle, error) {
+func creationTitleArgument(argument string) (domain.SessionTitle, error) {
 	if !hasSessionTitleArgument(argument) {
 		return "", nil
 	}
@@ -134,13 +148,75 @@ func (model *Model) handleHandoffNoticeKey(key tea.KeyMsg) {
 	model.handoffNoticeScroll = min(max(0, model.handoffNoticeScroll), max(0, rows-model.heightOrDefault()))
 }
 
+// creationFeedback 分开保留当前会话的返回路径和最近一次未进入的目标。
+// 只有提示变化或窗口缩放时需要重新换行，普通渲染直接复用。
+type creationFeedback struct {
+	returnPath, sourceDirectory string
+	saved, wrapped              string
+	fresh                       bool
+}
+
+func (n creationFeedback) summary() string {
+	if n.returnPath == "" {
+		return n.saved
+	}
+	if n.saved == "" {
+		return n.returnPath
+	}
+	return n.returnPath + "\n" + n.saved
+}
+
+func (n *creationFeedback) wrap(width int) {
+	if text := n.summary(); text != "" {
+		n.wrapped = ansi.Hardwrap(text, width, true) + "\n"
+	}
+}
+
+func (model *Model) showReturnPath(result PickerResult) {
+	id, source := string(result.CreatedThreadID), string(result.Request.Source)
+	if result.Request.Operation == PickerBranch {
+		model.creation.returnPath = "Branched session " + id + "\nReturn to source: /resume " + source
+		return
+	}
+	model.creation.fresh = true
+	model.creation.returnPath = "New session " + id
+	if result.SourceCWD == "" {
+		model.creation.returnPath += "\nReturn to previous session with /resume " + source
+	} else {
+		model.creation.sourceDirectory = pickerSafe(result.SourceCWD, 512)
+		model.creation.returnPath += "\nOpen the original directory with a compatible configuration (Ctrl+G for details).\nRun easycode --resume " + source
+	}
+}
+
+// creationStatus 仅在结果能定位到本次目标时允许持久展示并确认交付。
+func (r PickerResult) creationStatus() (string, bool) {
+	kind := "Branch"
+	if r.Request.Operation == PickerFresh {
+		kind = "New session"
+	}
+	if r.CreationPublication == CreationNotPublished {
+		return kind + " was not created", false
+	}
+	if r.CreatedThreadID.Valid() && r.CreatedThreadID != r.Request.Source {
+		switch r.CreationPublication {
+		case CreationPublished:
+			return kind + " created. Open it with /resume " + string(r.CreatedThreadID), true
+		case CreationPublicationUncertain:
+			return kind + " publication is uncertain. Target thread: " + string(r.CreatedThreadID), true
+		}
+	}
+	return kind + " publication could not be confirmed", false
+}
+
 func (model Model) handoffStatus() string {
-	if model.branchNotice != "" {
-		wrapped := ansi.Hardwrap(model.branchNotice, model.widthOrDefault(), true)
+	if wrapped := model.creation.wrapped; wrapped != "" {
 		if renderedChatRows(wrapped) > max(1, model.heightOrDefault()-model.composerChatRows()-4) {
+			if model.creation.fresh {
+				return "Ctrl+G: session details\n"
+			}
 			return "Ctrl+G: branch details\n"
 		}
-		return wrapped + "\n"
+		return wrapped
 	}
 	if !model.resumed {
 		return ""

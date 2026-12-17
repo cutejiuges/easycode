@@ -219,21 +219,8 @@ func TestSessionBranchPreservesNativeContinuation(t *testing.T) {
 				sample.Usage.ReasoningOutput.Value == nil || *sample.Usage.ReasoningOutput.Value != 30 {
 				t.Fatal("branch continuation did not record exactly one sample with reasoning")
 			}
-			first, second := switchCacheSnapshot(t, ctx, branch), switchCacheSnapshot(t, ctx, restarted)
-			if first.StableFingerprint == "" || first.StableFingerprint != second.StableFingerprint ||
-				first.LastSample == nil || second.LastSample == nil ||
-				first.LastSample.RequestFingerprint != second.LastSample.RequestFingerprint ||
-				first.LastSample.NativeFingerprint != second.LastSample.NativeFingerprint {
-				t.Fatal("branch changed stable content or native fingerprint")
-			}
-			if family == domain.ProviderOpenAI {
-				key, _ := domain.ThreadCacheKey(branch.identity.ThreadID)
-				if !bytes.Contains(left, []byte(key)) || bytes.Contains(left, []byte("previous_response_id")) {
-					t.Fatal("OpenAI branch reused source routing or omitted its key")
-				}
-			} else if !bytes.Contains(left, []byte(`"ttl":"1h"`)) {
-				t.Fatal("Anthropic branch lost its cache marker policy")
-			}
+			assertSwitchCacheEqual(t, ctx, branch, restarted)
+			assertCreationCachePolicy(t, family, branch.identity.ThreadID, left)
 			appEffortTurn(t, branch, "update branch tasks", false)
 			waitCompactionIdle(t, branch)
 			updated := switchTaskSnapshot(t, ctx, branch)
@@ -329,15 +316,16 @@ func startBranchFixtureWithHooks(t *testing.T, ctx context.Context, cfg config.C
 		closeResumeTestResources(t, source)
 		t.Fatal(err)
 	}
-	owner := newPickerOwner(newPickerExecutor(cfg, paths, workspace, nil, environment))
+	operations := newPickerOperations(cfg, paths, workspace, nil, environment)
+	owner := newPickerOwner(operations.execute)
 	binding, err := bindProvider(cfg.Provider.Family)
 	if err != nil {
 		t.Fatal(err)
 	}
 	owner.rewind = newRewindPickerExecutor(binding, cfg.Provider.Model, workspace)
-	executor := newBranchPickerExecutor(cfg, paths, workspace, nil, environment)
+	executor := operations.create
 	candidates := make(chan *chatResources, 1)
-	owner.branch = func(operation, lifetime context.Context, request tui.PickerRequest, source *chatResources, selection *rewindCandidate, admit func(domain.ThreadID) bool) pickerExecution {
+	owner.create = func(operation, lifetime context.Context, request tui.PickerRequest, source *chatResources, selection *rewindCandidate, admit func(session.Identity) bool) pickerExecution {
 		result := executor(operation, lifetime, request, source, selection, admit)
 		candidates <- result.resources
 		return result
@@ -365,31 +353,31 @@ func activateHistoricalBranchFixture(t *testing.T, ctx context.Context, owner *p
 	}
 	entry := list.RewindEntries[len(list.RewindEntries)-1]
 	request := tui.PickerRequest{ID: browse.ID + 1, Operation: tui.PickerBranch, Source: browse.Source, BrowseID: browse.ID, RewindSelection: entry.RewindSelection}
-	branch, activated := finishBranchFixture(t, ctx, owner, request, candidates)
+	branch, activated := finishCreationFixture(t, ctx, owner, request, candidates)
 	if activated.RewindDraft.Text != prompt {
 		t.Fatal("activation did not return the verified prompt")
 	}
 	return branch
 }
 
-func finishBranchFixture(t *testing.T, ctx context.Context, owner *pickerOwner, request tui.PickerRequest, candidates <-chan *chatResources) (*chatResources, tui.PickerResult) {
+func finishCreationFixture(t *testing.T, ctx context.Context, owner *pickerOwner, request tui.PickerRequest, candidates <-chan *chatResources) (*chatResources, tui.PickerResult) {
 	t.Helper()
 	if !owner.Submit(request) {
-		t.Fatal("branch admission failed")
+		t.Fatal("creation admission failed")
 	}
 	ready := waitSwitchResult(t, ctx, owner)
 	if ready.Request != request || ready.Stage != tui.PickerPrepared || ready.Chat == nil || ready.RewindDraft.Text != "" || !owner.Accept(request.ID) {
-		t.Fatalf("branch not ready: %+v", ready)
+		t.Fatalf("creation not ready: %+v", ready)
 	}
 	activated := waitSwitchResult(t, ctx, owner)
 	if activated.Request != request || activated.Stage != tui.PickerActivated || activated.Chat == nil ||
-		activated.BranchThreadID != ready.BranchThreadID || !activated.BranchThreadID.Valid() {
-		t.Fatalf("branch not activated: %+v", activated)
+		activated.CreatedThreadID != ready.CreatedThreadID || !activated.CreatedThreadID.Valid() {
+		t.Fatalf("creation not activated: %+v", activated)
 	}
 	// 只获取与该尝试绑定的 fixture 资源，生产入口始终仅暴露 typed TUI 结果。
 	branch := <-candidates
-	if branch == nil || branch.identity.ThreadID != activated.BranchThreadID {
-		t.Fatal("activated branch did not retain the bound resources")
+	if branch == nil || branch.identity.ThreadID != activated.CreatedThreadID {
+		t.Fatal("activated session did not retain the bound resources")
 	}
 	return branch, activated
 }
@@ -467,5 +455,27 @@ func TestSessionBranchStartsOpenAIWebSocketWithoutSourceCursor(t *testing.T) {
 		!bytes.Contains(body, []byte("original question")) || !bytes.Contains(body, []byte("answer-1")) ||
 		bytes.Contains(body, []byte("original follow-up")) || bytes.Contains(body, []byte("answer-2")) {
 		t.Fatal("branch did not send a full request over its own connection and cache key")
+	}
+	waitCompactionIdle(t, branch)
+	fresh, _ := finishCreationFixture(t, ctx, owner, tui.PickerRequest{ID: 3, Operation: tui.PickerFresh, Source: branch.identity.ThreadID}, candidates)
+	appEffortTurn(t, fresh, "fresh question", false)
+	body = <-requests
+	freshKey, _ := domain.ThreadCacheKey(fresh.identity.ThreadID)
+	if connections.Load() != 3 || attempts.Load() != 4 || !bytes.Contains(body, []byte(freshKey)) ||
+		bytes.Contains(body, []byte("previous_response_id")) || bytes.Contains(body, []byte("branch question")) ||
+		bytes.Contains(body, []byte("original question")) || !bytes.Contains(body, []byte("fresh question")) {
+		t.Fatal("fresh session inherited branch history or cursor")
+	}
+}
+
+func assertCreationCachePolicy(t *testing.T, family domain.ProviderFamily, thread domain.ThreadID, request []byte) {
+	t.Helper()
+	if family == domain.ProviderOpenAI {
+		key, _ := domain.ThreadCacheKey(thread)
+		if !bytes.Contains(request, []byte(key)) || bytes.Contains(request, []byte("previous_response_id")) {
+			t.Fatal("OpenAI session reused source routing or omitted its key")
+		}
+	} else if !bytes.Contains(request, []byte(`"ttl":"1h"`)) {
+		t.Fatal("Anthropic session lost its cache marker policy")
 	}
 }

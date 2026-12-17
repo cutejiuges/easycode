@@ -51,7 +51,7 @@ func TestHistoricalBranchKeepsExactCutAndFullSourceWitness(t *testing.T) {
 	if err := stage.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if published, err := stage.Publish(); err != nil || published != BranchPublished {
+	if published, err := stage.Publish(); err != nil || published != Published {
 		t.Fatalf("publish historical branch = %v, %v", published, err)
 	}
 	prefix := bytes.Join(bytes.SplitN(content, []byte{'\n'}, 11)[:10], []byte{'\n'})

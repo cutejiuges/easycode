@@ -104,6 +104,15 @@ func TestResumePermitSerializesPreparationAndDirectControls(t *testing.T) {
 	if err := first.Release(ctx); err != nil {
 		t.Fatal(err)
 	}
+	fresh, err := source.ReserveHandoff(ctx, HandoffFresh)
+	requireNoError(t, err)
+	if !fresh.Matches(source, HandoffFresh) || fresh.Matches(source, HandoffBranch) {
+		t.Fatal("fresh permit reused a branch intent")
+	}
+	if _, err := source.ReserveHandoff(ctx, HandoffResume); fault.Project(err).Code != fault.CodeSessionBusy {
+		t.Fatalf("resume bypassed fresh reservation: %v", err)
+	}
+	requireNoError(t, fresh.Release(ctx))
 	second, err := source.ReserveHandoff(ctx, HandoffResume)
 	requireNoError(t, err)
 	if err := first.Release(ctx); err != nil || !second.Valid() {

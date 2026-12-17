@@ -111,7 +111,7 @@ func TestInChatResumePreservesCanonicalProviderContinuation(t *testing.T) {
 				t.Fatal(err)
 			}
 			appEffortSet(t, source, "source-effort", appEffortChoice(t, "low"))
-			execute := newPickerExecutor(cfg, paths, workspace, nil, environment)
+			execute := newPickerOperations(cfg, paths, workspace, nil, environment).execute
 			candidates := make(chan *chatResources, 1)
 			owner := newPickerOwner(func(operation, lifetime context.Context, request tui.PickerRequest) pickerExecution {
 				execution := execute(operation, lifetime, request)
@@ -177,13 +177,7 @@ func TestInChatResumePreservesCanonicalProviderContinuation(t *testing.T) {
 			}
 			assertRequestFingerprintEqual(t, left, right)
 			checkSwitchedNativeOrder(t, family, left)
-			leftCache, rightCache := switchCacheSnapshot(t, ctx, switched), switchCacheSnapshot(t, ctx, restarted)
-			if leftCache.StableFingerprint == "" || leftCache.StableFingerprint != rightCache.StableFingerprint ||
-				leftCache.LastSample == nil || rightCache.LastSample == nil ||
-				leftCache.LastSample.RequestFingerprint != rightCache.LastSample.RequestFingerprint ||
-				leftCache.LastSample.NativeFingerprint != rightCache.LastSample.NativeFingerprint {
-				t.Fatal("switch changed stable, native or request cache fingerprints")
-			}
+			assertSwitchCacheEqual(t, ctx, switched, restarted)
 			owner.Stop()
 			if err := owner.Wait(); err != nil {
 				t.Fatal(err)
@@ -253,4 +247,15 @@ func switchJournalRecord(t *testing.T, data []byte, first bool) session.Record {
 		t.Fatal(err)
 	}
 	return record
+}
+
+func assertSwitchCacheEqual(t *testing.T, ctx context.Context, switched, restarted *chatResources) {
+	t.Helper()
+	leftCache, rightCache := switchCacheSnapshot(t, ctx, switched), switchCacheSnapshot(t, ctx, restarted)
+	if leftCache.StableFingerprint == "" || leftCache.StableFingerprint != rightCache.StableFingerprint ||
+		leftCache.LastSample == nil || rightCache.LastSample == nil ||
+		leftCache.LastSample.RequestFingerprint != rightCache.LastSample.RequestFingerprint ||
+		leftCache.LastSample.NativeFingerprint != rightCache.LastSample.NativeFingerprint {
+		t.Fatal("switch changed stable, native or request cache fingerprints")
+	}
 }

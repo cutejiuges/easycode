@@ -98,10 +98,7 @@ func TestWriteSSEChunksCancellationEOFAndLimitsPrecedeSideEffects(t *testing.T) 
 					model = "claude-test"
 				}
 				resources := mustOpenChatResourcesWithHooks(t, context.Background(), config.Config{Provider: config.Provider{Family: family, BaseURL: server.URL, APIKey: secret.New("stream-fixture"), Model: model}}, dataPaths{sessionRoot: filepath.Join(t.TempDir(), "sessions")}, "", false, root, chatResourceHooks{interactiveApprovals: true})
-				control, err := startTUIControlSession(context.Background(), resources.runtime)
-				if err != nil {
-					t.Fatal(err)
-				}
+				control := mustStartTUIControlSession(t, context.Background(), resources)
 				events, err := submitInteractiveFixture(t, control, ctx, "write")
 				if err != nil {
 					t.Fatal(err)

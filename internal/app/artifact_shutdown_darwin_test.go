@@ -68,11 +68,7 @@ func TestArtifactShutdownRetainsRealLeaseWhileDiskBlocked(t *testing.T) {
 			defer server.Close()
 			cfg := config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, BaseURL: server.URL, Model: "gpt-test", APIKey: secret.New("artifact-test")}}
 			resources := mustOpenChatResourcesWithHooks(t, context.Background(), cfg, dataPaths{sessionRoot: root}, "", false, workspace, chatResourceHooks{interactiveApprovals: true, wrapOutputStore: func(store tool.CommandOutputStore) tool.CommandOutputStore { return gateArtifactStore{store, gate} }})
-			host, err := startTUIControlSession(context.Background(), resources.runtime)
-			if err != nil {
-				t.Fatal(err)
-			}
-			resources.session = host
+			host := mustStartTUIControlSession(t, context.Background(), resources)
 			events, err := submitInteractiveFixture(t, host, context.Background(), "run")
 			if err != nil {
 				t.Fatal(err)

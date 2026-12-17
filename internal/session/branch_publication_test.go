@@ -17,18 +17,18 @@ import (
 	"easycode/internal/domain"
 )
 
-func TestBranchPublicationRejectsReplacementAndDoesNotOverwrite(t *testing.T) {
+func TestPublicationRejectsReplacementAndDoesNotOverwrite(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
 		name          string
-		want          BranchPublication
+		want          Publication
 		replaceBefore bool
 		replaceAfter  bool
 		conflict      bool
 	}{
-		{name: "date directory replaced before rename", want: BranchNotPublished, replaceBefore: true},
-		{name: "date directory replaced after rename", want: BranchPublicationUncertain, replaceAfter: true},
-		{name: "existing canonical entry", want: BranchNotPublished, conflict: true},
+		{name: "date directory replaced before rename", want: NotPublished, replaceBefore: true},
+		{name: "date directory replaced after rename", want: PublicationUncertain, replaceAfter: true},
+		{name: "existing canonical entry", want: NotPublished, conflict: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,9 +43,9 @@ func TestBranchPublicationRejectsReplacementAndDoesNotOverwrite(t *testing.T) {
 			}
 			var hooks securePathHooks
 			if tc.replaceBefore {
-				hooks.beforeBranchPublish = moveDirectory
+				hooks.beforeJournalPublish = moveDirectory
 			} else if tc.replaceAfter {
-				hooks.afterBranchRename = moveDirectory
+				hooks.afterJournalRename = moveDirectory
 			}
 			repo := openBranchTestRepository(t, hooks)
 			source := openBranchTestSource(t, repo, readCurrentFixture(t, "root.jsonl"))
@@ -104,7 +104,7 @@ func TestBranchDirectorySyncFailureCanBeConfirmedOnExplicitResume(t *testing.T) 
 	ctx := context.Background()
 	failure := errors.New("fixture directory sync failure")
 	fail := true
-	repo := openBranchTestRepository(t, securePathHooks{syncBranchDirectory: func(directory *os.File) error {
+	repo := openBranchTestRepository(t, securePathHooks{syncJournalDirectory: func(directory *os.File) error {
 		if fail {
 			return failure
 		}
@@ -117,7 +117,7 @@ func TestBranchDirectorySyncFailureCanBeConfirmedOnExplicitResume(t *testing.T) 
 	if err := stage.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if publication, err := stage.Publish(); publication != BranchPublicationUncertain || !errors.Is(err, failure) {
+	if publication, err := stage.Publish(); publication != PublicationUncertain || !errors.Is(err, failure) {
 		t.Fatalf("publish = %v, %v", publication, err)
 	}
 	if err := stage.Close(); err != nil {
@@ -128,24 +128,66 @@ func TestBranchDirectorySyncFailureCanBeConfirmedOnExplicitResume(t *testing.T) 
 	requireNoError(t, err)
 	defer lease.Close()
 	loaded := loadFixtureJournal(t, ctx, lease)
-	if err := repo.ConfirmBranchDurability(ctx, lease); !errors.Is(err, failure) {
+	if err := repo.ConfirmJournalDurability(ctx, lease); !errors.Is(err, failure) {
 		t.Fatalf("confirmation incorrectly passed: %v", err)
 	}
 	if after := readBranchTestJournal(t, repo, testBranchID); !bytes.Equal(after, before) {
 		t.Fatal("failed confirmation changed the journal")
 	}
 	fail = false
-	if err := repo.ConfirmBranchDurability(ctx, lease); err != nil {
+	if err := repo.ConfirmJournalDurability(ctx, lease); err != nil {
 		t.Fatal(err)
 	}
 	writer := startBranchTestWriter(t, lease, loaded)
 	appendBranchTitle(t, writer, "Confirmed later", 12, testBranchID)
 }
 
+func TestFreshRootPublishesOnlyCompleteBatches(t *testing.T) {
+	ctx := context.Background()
+	repo := openBranchTestRepository(t, securePathHooks{})
+	config := RootJournalConfig{Provider: domain.ProviderOpenAI, ProviderWire: "responses", Model: "gpt-test", CreationCWD: t.TempDir()}
+	for _, title := range []domain.SessionTitle{"invalid\nname", "", "Visible @title"} {
+		id, err := GenerateRootIdentity()
+		requireNoError(t, err)
+		stage, _, err := repo.PrepareRoot(ctx, id, config, title)
+		if lease, openErr := repo.Open(ctx, id.ThreadID); !errors.Is(openErr, fs.ErrNotExist) {
+			t.Fatalf("premature publication: %v %v", lease, openErr)
+		}
+		if title.Validate() != nil && title != "" {
+			if err == nil || stage != nil {
+				t.Fatal("invalid title left a publishable root")
+			}
+			continue
+		}
+		requireNoError(t, err)
+		t.Cleanup(func() { _ = stage.Close() })
+		requireNoError(t, stage.Sync(ctx))
+		state, err := stage.Publish()
+		requireNoError(t, err)
+		if state != Published {
+			t.Fatal(state)
+		}
+		requireNoError(t, stage.Close())
+		lease, err := repo.Open(ctx, id.ThreadID)
+		requireNoError(t, err)
+		loaded := loadFixtureJournal(t, ctx, lease)
+		plan, err := NewReplayPlanner().Plan(loaded)
+		requireNoError(t, err)
+		next := uint64(3)
+		if title != "" {
+			next++
+		}
+		if plan.Identity != id || plan.Title != title || !plan.ThreadMetadata.Root || plan.Branch != nil || plan.NextSequence != next || len(plan.NativeCommits) != 0 || plan.SessionMetadata.CreationCWD != config.CreationCWD {
+			t.Fatal("reopened the wrong initial state")
+		}
+		appendBranchTitle(t, startBranchTestWriter(t, lease, loaded), "Next", next, id.ThreadID)
+	}
+}
+
 func TestBranchFailedStageSyncDoesNotPublish(t *testing.T) {
 	ctx := context.Background()
 	failure := errors.New("fixture file sync failure")
-	repo := openBranchTestRepository(t, securePathHooks{syncBranchFile: func(*os.File) error { return failure }})
+	repo := openBranchTestRepository(t, securePathHooks{syncJournalFile: func(*os.File) error { return failure }})
 	source := openBranchTestSource(t, repo, readCurrentFixture(t, "root.jsonl"))
 	stage, _, err := repo.PrepareBranch(ctx, source, testBranchID, "")
 	requireNoError(t, err)
@@ -153,7 +195,7 @@ func TestBranchFailedStageSyncDoesNotPublish(t *testing.T) {
 	if err := stage.Sync(ctx); !errors.Is(err, failure) {
 		t.Fatalf("stage sync error = %v", err)
 	}
-	if publication, err := stage.Publish(); publication != BranchNotPublished || err == nil {
+	if publication, err := stage.Publish(); publication != NotPublished || err == nil {
 		t.Fatalf("unsynced stage publish = %v, %v", publication, err)
 	}
 	if err := stage.Close(); err != nil {
@@ -185,7 +227,7 @@ func TestBranchPrepareReportsUnsafeSourceAndUnconfirmedStageCleanup(t *testing.T
 			return
 		}
 		for _, entry := range entries {
-			if strings.HasPrefix(entry.Name(), ".branch-stage-") {
+			if strings.HasPrefix(entry.Name(), ".journal-stage-") {
 				substituted = filepath.Join(dir, entry.Name())
 				if err := os.Rename(substituted, substituted+"-moved"); err != nil {
 					stageErr = err
@@ -200,7 +242,7 @@ func TestBranchPrepareReportsUnsafeSourceAndUnconfirmedStageCleanup(t *testing.T
 	writer := startOwnedJournalWriter(underlying, loaded.Identity, loaded.NextSequence, loaded.committedBytes, time.Now, journalRequestCapacity)
 	defer writer.Close(ctx)
 	stage, _, err := repo.PrepareBranch(ctx, writer, testBranchID, "")
-	if stageErr != nil || stage != nil || !IsBranchSourceUnsafe(err) || !IsBranchCleanupFailure(err) || !writer.Poisoned() {
+	if stageErr != nil || stage != nil || !IsBranchSourceUnsafe(err) || !IsStageCleanupFailure(err) || !writer.Poisoned() {
 		t.Fatalf("prepare distinguishing source and cleanup error: stage=%v, error=%v, injection=%v", stage, err, stageErr)
 	}
 	if body, err := os.ReadFile(substituted); err != nil || string(body) != "foreign staging entry" {

@@ -70,10 +70,11 @@ type chatResourceHooks struct {
 	environment            *chatEnvironment
 	lifetime               context.Context
 	expectedResumeCWD      string
-	branch                 *branchCreation
+	creation               *journalCreation
 }
 
 type chatResources struct {
+	creationCWD       string
 	title             domain.SessionTitle
 	inference         domain.InferenceSettings
 	skills            []domain.SkillListEntry
@@ -367,8 +368,8 @@ func openChatResourcesWithSnapshot(
 	cleanup.add(providerInstance.Close)
 	boundSession := binding.bindSession(providerInstance)
 	var assembled assembledSession
-	if hooks.branch != nil {
-		assembled, err = service.branch(ctx, boundSession, applicationConfig.Provider.Model, hooks.branch, artifactLayout.Check)
+	if hooks.creation != nil {
+		assembled, err = service.createStaged(ctx, boundSession, applicationConfig.Provider.Model, creationCWD, hooks.creation, artifactLayout.Check)
 	} else if resumeThreadID == "" {
 		assembled, err = service.create(
 			ctx, boundSession, applicationConfig.Provider.Model, creationCWD,
@@ -465,7 +466,7 @@ func openChatResourcesWithSnapshot(
 		return nil, err
 	}
 	cleanup.add(queries.Close)
-	restored := resumeThreadID != "" || hooks.branch != nil
+	restored := resumeThreadID != "" || hooks.creation != nil && hooks.creation.branchSource != nil
 	journal := hooks.recovery.journalForRecovery(assembled.writer)
 	runtimeInstance, err := chatRuntime.New(assembled.conversation, chatRuntime.Config{
 		InitialSessionTitle: assembled.title,
@@ -553,7 +554,7 @@ func openChatResourcesWithSnapshot(
 		fileSource:    fileSource,
 		pluginSources: pluginSources, plugins: extensions.views,
 		artifactLayout: artifactLayout, artifactStore: artifactStore, transcriptQueries: queries,
-		identity: assembled.identity,
+		identity: assembled.identity, creationCWD: assembled.creationCWD,
 		provider: providerInstance, workspace: workspace, service: service, writer: assembled.writer,
 		skills: skillSource.Entries(), runtime: runtimeInstance, session: chatRuntime.NewChatSession(runtimeInstance), history: assembled.history,
 		repair: assembled.repair, resumed: restored, sharedRoots: hooks.environment != nil,
@@ -733,12 +734,22 @@ func (resources *chatResources) forceCloseProvider() error {
 
 // assembleChatModel 复用活动聊天的控制会话和全部投影装配。
 func assembleChatModel(ctx context.Context, resources *chatResources) (tui.Model, error) {
-	control, err := startTUIControlSession(ctx, resources.runtime)
-	if err != nil {
+	control := resources.session
+	if err := control.StartInteractive(ctx); err != nil {
 		return tui.Model{}, err
 	}
-	resources.session = control
-	return tui.NewModel(ctx, Version, control).WithSessionTitle(resources.title).WithTaskProgressScope(resources.identity.SessionID, resources.identity.ThreadID).WithInferenceSettings(resources.inference).WithSkills(resources.skills).WithPlugins(resources.plugins).WithHooks(resources.session.HookEntries()).WithMarkdownColor(markdownColorEnabled(os.Getenv("NO_COLOR"), os.Getenv("TERM"), term.IsTerminal(os.Stdout.Fd()))).WithInputHistory(resources.history).WithTranscriptQueries(resources.identity.ThreadID, resources.transcriptQueries).WithFileQueries(resources.fileSource), nil
+	color := markdownColorEnabled(os.Getenv("NO_COLOR"), os.Getenv("TERM"), term.IsTerminal(os.Stdout.Fd()))
+	return tui.NewModel(ctx, Version, control).
+		WithSessionTitle(resources.title).
+		WithTaskProgressScope(resources.identity.SessionID, resources.identity.ThreadID).
+		WithInferenceSettings(resources.inference).
+		WithSkills(resources.skills).
+		WithPlugins(resources.plugins).
+		WithHooks(control.HookEntries()).
+		WithMarkdownColor(color).
+		WithInputHistory(resources.history).
+		WithTranscriptQueries(resources.identity.ThreadID, resources.transcriptQueries).
+		WithFileQueries(resources.fileSource), nil
 }
 
 // markdownColorEnabled 由启动边界的显式环境和终端事实选择样式。

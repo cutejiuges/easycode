@@ -58,10 +58,7 @@ func TestHookBothProvidersRealSandboxAndThreeCapabilities(t *testing.T) {
 					cfg := cacheFixtureConfig(t, config.Config{Provider: config.Provider{Family: family, Model: "fixture-model", BaseURL: server.URL, APIKey: secret.New("HOOK-API-PRIVATE")}}, true)
 					resources := mustOpenChatResourcesWithHooks(t, context.Background(), cfg, dataPaths{sessionRoot: root}, "", false, workspace, chatResourceHooks{interactiveApprovals: true})
 					defer resources.close(context.Background())
-					control, err := startTUIControlSession(context.Background(), resources.runtime)
-					if err != nil {
-						t.Fatal(err)
-					}
+					control := mustStartTUIControlSession(t, context.Background(), resources)
 					defer control.Shutdown(context.Background())
 					events, err := submitInteractiveFixture(t, control, context.Background(), "perform tool")
 					if err != nil {

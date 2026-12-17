@@ -743,13 +743,19 @@ Catalog 关闭后，app 按所选 thread ID 重新取得 journal lease。`sessio
 
 Catalog 从最后合法标题事实投影快照条目的 `title`，空字符串代表未命名。排序时间继续取最新已提交记录。Picker 在最多 200 条已加载元数据中独立匹配标题，预览从 journal 重新验证并使用独立展示字段。标题没有 Provider 原生 item、普通输入或缓存来源。在线恢复先收口本地补偿，再装配互动标题控制。验收见 [add-session-titles](../../openspec/changes/archive/2026-11-19-add-session-titles/verification.md)。
 
+### 新建根会话
+
+`/clear` 与 `/new` 通过聊天宿主的同一条交接路径创建独立根。TUI 只提交意图和可选标题。源控制循环收口已接纳的后台工作，持有空闲许可时阻止输入、改名及其他交接。宿主绑定请求、源实例和新生成的 SessionID、ThreadID。首次发布前再核对许可、工作区与目录身份。会话服务复用普通启动的 `session_meta` 与根 `thread_meta`，可选的 `session_title_updated` 单独成批。两批在同一个私有文件内回放校验，共用分支的独占租约和排他发布。可写恢复识别相同形态的初始根，修复尾部之前先重验文件和目录持久性。
+
+宿主分别保存发布结果与候选。已保存的根即使未接管，也能在租约释放后通过索引重建发现。发布不确定时保留目标 ID，不激活或自动重试。接受前复核源和候选仍有效，且新根身份、标题与空首屏匹配。接受时一并登记源 `SessionEnd` 原因 `clear`，源成功关闭后才激活目标。目标借用宿主冻结的配置、工作区、项目指令、技能与插件来源，使用最近成功发布的 Hook 声明。会话状态、工具授权、连接和缓存诊断从新实例开始。直接进入时首次真实对话触发 `SessionStart` 的 `startup`，单独重开则为 `resume`。[新会话规格](../../openspec/specs/session/fresh-session/spec.md)
+
 ### 会话分支
 
 `/branch` 与 `/fork` 从最新提交建立分支。`/rewind` 复用同一个交接 owner，从浏览到确认持有源的空闲许可。源 writer 通过租约所持描述符提供由 Sync 确认的字节范围。回放以当前线程段已收口回合的 `TurnID` 和首条已提交初始输入的 `InputID` 绑定候选。切点位于该轮 `turn_started` 前的完整批次边界，保留前缀须已有真实输入，并保留确立源归属的分支标记。确认复核浏览身份、源和整个已同步范围的 SHA-256，包括目标会舍弃的后缀。 [回合切点](../../internal/session/historical_cut.go) · [宿主浏览](../../internal/app/picker_rewind.go)
 
 目标 journal 原样保留到切点的字节，以单条 `thread_forked` 绑定父子身份、切点序号、前缀 SHA-256 和标题。Loader 按实际行验证血缘，在最终写入归属与文件名相符后才允许生成修复凭据。
 
-私有暂存通过完整回放和原生验证、文件 Sync、排他发布、目录 Sync 与规范路径复核后确认创建。目标 lease 从暂存持续到活动 writer 关闭。接管前等待源所有者实际关闭。发布状态和目标 ID 独立于界面结果保存，终端退出时由既有 CLI 输出安全诊断。分支继续使用有效原生窗口和任务状态，权限与连接状态由新实例建立。 [分支规格](../../openspec/specs/session/branch/spec.md)
+私有暂存通过完整回放和原生验证、文件 Sync、排他发布、目录 Sync 与规范路径复核后确认创建。目标 lease 从暂存持续到活动 writer 关闭。接受交接后，等待源所有者实际关闭才激活分支。发布状态和目标 ID 独立于界面结果保存，终端退出时由既有 CLI 输出安全诊断。分支继续使用有效原生窗口和任务状态，权限与连接状态由新实例建立。 [分支规格](../../openspec/specs/session/branch/spec.md)
 
 ### 10.5 自动压缩与活动回合
 
@@ -888,7 +894,7 @@ Session 使用 `session_start_hook_planned`、`session_start_hook_started`、`se
 
 #### 12.1.10 观察事件
 
-Notification、SessionEnd、Interrupt、StopFailure、PreModelRequest、PostModelRequest 属于纯观察。无论同步或异步都只接受提前审查的授权，结果只留在实例内，不写运行记录、不送模、不恢复。Notification 对仍在等待的审批、问题和回合后空闲状态计时，真实交互重置或抑制提醒，重绘不算用户活动。SessionEnd 只对真正活动的交互实例退役一次，区分 exit、shutdown、resume、branch，使用有界同步清理。Interrupt 依据实际接受的中断或停止，StopFailure 区分提供方和流错误。模型请求事件按采样或压缩的逻辑请求成对观察，不按 SSE 片段或握手回退重复发送。
+Notification、SessionEnd、Interrupt、StopFailure、PreModelRequest、PostModelRequest 属于纯观察。无论同步或异步都只接受提前审查的授权，结果只留在实例内，不写运行记录、不送模、不恢复。Notification 对仍在等待的审批、问题和回合后空闲状态计时，真实交互重置或抑制提醒，重绘不算用户活动。SessionEnd 只对真正活动的交互实例退役一次，区分 exit、shutdown、resume、branch、clear，使用有界同步清理。Interrupt 依据实际接受的中断或停止，StopFailure 区分提供方和流错误。模型请求事件按采样或压缩的逻辑请求成对观察，不按 SSE 片段或握手回退重复发送。
 
 #### 12.1.11 宿主管理与配置发布
 
@@ -980,7 +986,7 @@ Provider 当前 native kind 封闭为 `user_inputs`/`sample`/`tool_outputs`/`hoo
 input-only 崩溃尾部先在本地 durable 收口；工具安全点的 steering 尾部复用现有工具补偿路径，不重跑工具或自动联网。内存队列与 returned tray 不持久化，重启不猜测未保存输入。外部 headless JSONL 仍为 v1，自动 admission 增加 entry_id，input.status 不含正文；一次性 text/JSON 过滤新增内部输入事件。
 
 
-已实现多行、字素编辑、显式粘贴与有界历史。粘贴识别以 Bubble Tea 解码后的事件为准。原始终端缓冲和 RuneError 的限制见[踩坑记录](../roadmap/pitfall-log.md)。当前本地命令为 `/help`、`/status`、`/usage`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level|auto|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan [off|review]`，显式 Skill 使用 `/<name>` / `$name`。已支持命令和显式 Skill 的首词补全。尚无 `/clear`、`/model`、`/provider`、`/permissions`、`/mcp`、`/agents`、`/cost`、`/doctor`。`easycode resume` 是独立 CLI 入口。
+已实现多行、字素编辑、显式粘贴与有界历史。粘贴识别以 Bubble Tea 解码后的事件为准。原始终端缓冲和 RuneError 的限制见[踩坑记录](../roadmap/pitfall-log.md)。当前本地命令为 `/help`、`/status`、`/usage`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level|auto|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/clear [标题]`、`/new [标题]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan [off|review]`，显式 Skill 使用 `/<name>` / `$name`。已支持命令和显式 Skill 的首词补全。尚无 `/model`、`/provider`、`/permissions`、`/mcp`、`/agents`、`/cost`、`/doctor`。`easycode resume` 是独立 CLI 入口。
 
 `/rewind` 只向终端投影有界摘要和回合编号。确认先创建分支，源 owner 完成关闭并激活目标后，才将原始用户正文作为临时草稿放入编辑框。未编辑时普通提交键只打开默认返回的发送确认。实际编辑或主动选择原样发送后，强类型输入草稿依据原首词是否保留，选择普通分派、正文或显式 Skill 解释。新输入按当前工作区和权限准备附件，冷恢复使用普通空编辑框。 [终端选择器](../../internal/tui/rewind_picker.go) · [草稿回填](../../internal/tui/rewind_draft.go) · [输入契约](../../internal/domain/file_mentions.go)
 

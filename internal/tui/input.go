@@ -140,7 +140,7 @@ func (model Model) projectControlItem(item protocol.ControlItem) (tea.Model, tea
 				// 用户已确认过发送，取回时保留首词意图。
 				rewind.unedited = false
 				model.inputs = append(model.inputs, inputPreview{id: result.EntryID(), text: text, rewind: rewind})
-				model.composer.history.add(text)
+				model.composer.history.addWithIntent(text, rewind.intent)
 				model.composer.clear()
 			} else {
 				model.interruptNext = false

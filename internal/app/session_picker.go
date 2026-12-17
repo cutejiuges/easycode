@@ -77,8 +77,9 @@ func runInteractiveProgram(ctx context.Context, options Options, cfg config.Conf
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	environment := &chatEnvironment{}
-	owner := newPickerOwner(newPickerExecutor(cfg, paths, cwd, options.PluginDirs, environment))
-	owner.branch = newBranchPickerExecutor(cfg, paths, cwd, options.PluginDirs, environment)
+	operations := newPickerOperations(cfg, paths, cwd, options.PluginDirs, environment)
+	owner := newPickerOwner(operations.execute)
+	owner.create = operations.create
 	owner.rewind = newRewindPickerExecutor(binding, cfg.Provider.Model, cwd)
 	var model tui.StartupModel
 	if startupPicker {
@@ -107,7 +108,7 @@ func runInteractiveProgram(ctx context.Context, options Options, cfg config.Conf
 func interactiveCleanupOutcome(outcome Outcome, cleanupErr error) Outcome {
 	if cleanupErr != nil {
 		failure := runtimeFailure(cleanupErr)
-		failure.BranchNotice = outcome.BranchNotice
+		failure.CreationNotice = outcome.CreationNotice
 		return failure
 	}
 	return outcome
@@ -132,9 +133,9 @@ func runPickerTerminal(runCtx context.Context, cancel context.CancelFunc, option
 	cleanupErr := owner.Wait()
 	finalModel, available := final.(tui.StartupModel)
 	delivered := available && err == nil && !output.hasFailed() &&
-		finalModel.ReportedBranchRequestID() == owner.lastBranch.requestID
+		finalModel.ReportedCreationRequestID() == owner.lastCreation.requestID
 	if !delivered {
-		defer func() { outcome.BranchNotice = owner.lastBranch.notice }()
+		defer func() { outcome.CreationNotice = owner.lastCreation.notice }()
 	}
 	if errors.Is(cleanupErr, context.DeadlineExceeded) {
 		return sessionListFailure("session cleanup timed out")

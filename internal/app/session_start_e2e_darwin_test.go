@@ -23,6 +23,7 @@ import (
 	"easycode/internal/secret"
 	"easycode/internal/session"
 	"easycode/internal/tool/builtin"
+	"easycode/internal/tui"
 )
 
 func TestSessionStartRealRunnerBothProvidersAndCheckpointRestore(t *testing.T) {
@@ -213,6 +214,28 @@ func TestSessionStartBranchUsesDeferredResumeContext(t *testing.T) {
 		bytes.Contains(live, []byte("excluded-rewind-prompt")) ||
 		bytes.Count(live, []byte("context-resume")) != 1 || !bytes.Contains(live, []byte("branch prompt")) {
 		t.Fatal("branch continuation changed inherited or newly authorized context")
+	}
+	// 空根本身不启动检查，同一个初态首次直入和独立重开使用不同来源。
+	fresh, _ := finishCreationFixture(t, ctx, owner, tui.PickerRequest{ID: 3, Source: branch.identity.ThreadID, Operation: tui.PickerFresh}, candidates)
+	emptyPath, err := fresh.service.repository.JournalPath(fresh.identity.ThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := readSwitchJournal(t, emptyPath)
+	if bytes.Count(initial, []byte("\n")) != 2 || len(recorder.snapshot()) != len(captured) {
+		t.Fatal("new root already ran a hook or a model request")
+	}
+	root, _ := installThreadFixture(t, initial, fresh.identity.ThreadID)
+	restored := mustOpenChatResourcesWithHooks(t, ctx, cfg, dataPaths{sessionRoot: root}, string(fresh.identity.ThreadID), false, workspace, chatResourceHooks{interactiveApprovals: true})
+	defer closeResumeTestResources(t, restored)
+	if err := restored.session.StartInteractive(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := runSessionStartFixtureTurn(t, ctx, fresh, "first new prompt"); !slices.Equal(got, []domain.SessionStartSource{domain.SessionStartStartup}) {
+		t.Fatal("new root did not use startup", got)
+	}
+	if got := runSessionStartFixtureTurn(t, ctx, restored, "first restored prompt"); !slices.Equal(got, []domain.SessionStartSource{domain.SessionStartResume}) {
+		t.Fatal("reopened empty root did not use resume", got)
 	}
 }
 

@@ -8,12 +8,13 @@ import (
 	"easycode/internal/protocol"
 )
 
-// HandoffIntent 区分共享空闲许可的恢复和分支入口。
+// HandoffIntent 区分共享空闲许可的恢复、分支和新根入口。
 type HandoffIntent uint8
 
 const (
 	HandoffResume HandoffIntent = iota + 1
 	HandoffBranch
+	HandoffFresh
 	hookAdministration
 )
 
@@ -32,6 +33,22 @@ func (p *ResumePermit) Valid() bool {
 // Matches 核对当前许可是否属于同一个活跃源和交接意图。
 func (p *ResumePermit) Matches(source *ChatSession, intent HandoffIntent) bool {
 	return p != nil && p.source == source && p.intent == intent && p.Valid()
+}
+
+// AcceptHandoff 只在宿主接受候选的临界区内调用，与关闭竞争唯一退役原因。
+func (p *ResumePermit) AcceptHandoff() bool {
+	if !p.Valid() {
+		return false
+	}
+	switch p.intent {
+	case HandoffFresh:
+		return p.source.runtime.retireHooks("clear")
+	case HandoffBranch:
+		return p.source.runtime.retireHooks("branch")
+	case HandoffResume:
+		return p.source.runtime.retireHooks("resume")
+	}
+	return false
 }
 
 // Release 在交接未被接受时，等待 owner 确认释放此许可。
@@ -62,7 +79,7 @@ func (session *ChatSession) ReserveHandoff(ctx context.Context, intent HandoffIn
 	if ctx == nil {
 		return nil, fault.New(fault.CodeInvalidInput, "handoff context is required")
 	}
-	if intent != HandoffResume && intent != HandoffBranch {
+	if intent != HandoffResume && intent != HandoffBranch && intent != HandoffFresh {
 		return nil, fault.New(fault.CodeInvalidInput, "handoff intent is invalid")
 	}
 	return session.reserveIdle(ctx, intent)

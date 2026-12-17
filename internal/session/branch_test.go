@@ -61,7 +61,7 @@ func TestBranchLineageKeepsCanonicalRecordsAndRepairsOnlyCurrentTail(t *testing.
 		plan.SessionMetadata.RootThreadID != testThreadID || plan.Title != "Second branch" || len(plan.NativeCommits) != 2 {
 		t.Fatalf("lineage plan identity = %#v, branch = %#v, title = %q, error = %v", plan.Identity, plan.Branch, plan.Title, err)
 	}
-	if err := repo.ConfirmBranchDurability(ctx, lease); err != nil {
+	if err := repo.ConfirmJournalDurability(ctx, lease); err != nil {
 		t.Fatal(err)
 	}
 	report, err := loader.Repair(ctx, lease, loaded)
@@ -136,7 +136,7 @@ func TestBranchReplayRetainsAncestorArtifactError(t *testing.T) {
 	}
 }
 
-func TestBranchPublicationUsesOneLeaseAndDoesNotDependOnParentProcess(t *testing.T) {
+func TestPublicationUsesOneLeaseAndDoesNotDependOnParentProcess(t *testing.T) {
 	ctx := context.Background()
 	repo := openBranchTestRepository(t, securePathHooks{})
 	root := readCurrentFixture(t, "root.jsonl")
@@ -155,7 +155,7 @@ func TestBranchPublicationUsesOneLeaseAndDoesNotDependOnParentProcess(t *testing
 	if err := stage.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if outcome, err := stage.Publish(); err != nil || outcome != BranchPublished {
+	if outcome, err := stage.Publish(); err != nil || outcome != Published {
 		t.Fatalf("publish = %v, %v", outcome, err)
 	}
 	if lease, err := repo.Open(ctx, testBranchID); !IsJournalBusy(err) {

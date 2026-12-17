@@ -1,5 +1,7 @@
 # EasyCode 产品与工程 Roadmap
 
+2026-12-16 新增 `/clear [标题]` 和 `/new [标题]`。可在当前工作区开始独立根会话，保留原会话供恢复。空会话随创建保存，沿用现有最近会话排序。新会话的首次真实对话按 `startup` 处理。 [主规格](../../openspec/specs/session/fresh-session/spec.md) · [操作说明](../../README.md#在当前工作区开始新会话)
+
 2026-12-13 新增交互命令 `/status` 和 `/usage`。运行中即可核对当前操作与下一次操作的设置，并区分当前窗口估算和本线程累计用量。两页复用本地提交与恢复证据，查询不改变后续模型请求或缓存策略。 [使用说明](../../README.md#查看会话状态和用量) · [计量边界](../architecture/overall-architecture.md#当前线程用量)
 
 2026-11-24 新增历史回合分支 `/rewind`。用户可从当前线程段的合格回合开始前创建独立分支，将该轮首条初始输入作为待发送草稿。分支沿用当前工作区文件和切点上的有效原生历史，原对话可通过 `/resume` 恢复。根线程首轮前的空前缀、跨祖先段或回合内切点，以及跨 Provider 摘要分支仍在后续范围。 [主规格](../../openspec/specs/session/branch/spec.md) · [终端回归](../../internal/tui/rewind_test.go)
@@ -472,7 +474,7 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 
 ### 9.0 当前进度（2026-12-16）
 
-已实现多行/字素输入、同轮追加与返还、流式 Markdown 与代码/表格/原文阅读、紧凑工具主线及 Ctrl+O 分页详情、完整 Patch/Write/Exec 审批、结构化问卷、Hook 信任、上下文与缓存面板、会话状态与用量面板、当前任务清单、启动和聊天内恢复选择器及会话分支。当前本地命令为 `/help`、`/status`、`/usage`、`/cache`、`/context`、`/compact`、`/effort`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename`、`/resume`、`/branch`、`/fork`、`/rewind`、`/plan`、`/plan off`、`/plan review`，以及 Skill 显式入口。命令/Skill 首词补全和被动 thinking/summary 活动提示及 Ctrl+O 阅读已交付。启动推理配置、会话内 effort 与 `/context` 设置已实现。其他推理字段切换、后台任务 UI、费用面板和常驻综合状态栏仍属后续目标。
+已实现多行/字素输入、同轮追加与返还、流式 Markdown 与代码/表格/原文阅读、紧凑工具主线及 Ctrl+O 分页详情、完整 Patch/Write/Exec 审批、结构化问卷、Hook 信任、上下文与缓存面板、会话状态与用量面板、当前任务清单、启动和聊天内恢复选择器、新建会话及会话分支。当前本地命令为 `/help`、`/status`、`/usage`、`/cache`、`/context`、`/compact`、`/effort`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename`、`/resume`、`/clear`、`/new`、`/branch`、`/fork`、`/rewind`、`/plan`、`/plan off`、`/plan review`，以及 Skill 显式入口。命令/Skill 首词补全和被动 thinking/summary 活动提示及 Ctrl+O 阅读已交付。启动推理配置、会话内 effort 与 `/context` 设置已实现。其他推理字段切换、后台任务 UI、费用面板和常驻综合状态栏仍属后续目标。
 
 交互帮助沿用首词补全目录，`/help` 分页列出实际可用的快捷键、命令和手动技能。空输入时可用 `?` 速查，继续输入即收起。浏览期间保留活动回合，问卷、Hook 信任和工具审批仍优先。帮助仅供查阅，命令执行仍从聊天输入区发起。
 
