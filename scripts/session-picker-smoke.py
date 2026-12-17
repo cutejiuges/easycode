@@ -222,7 +222,7 @@ def main():
                 ("wait", "Return to source: /resume {source}"),
                 ("resize", (8, 30)), ("wait", "Ctrl+G: branch details"),
                 ("send", b"\x07"), ("wrapped", "Return to source: /resume {source}"),
-                ("send", b"\x1b"), ("resize", (28, 100)),
+                ("send", b"\x1b"), ("wait", "Ctrl+G: branch details"), ("resize", (28, 100)),
                 ("send", "/resume {source}\r"), ("wait", "Resumed session {source}"),
                 ("send", "/resume\r"), ("wait", "Current directory"),
                 ("send", "Alternative"), ("wait", "> Alternative"), ("send", b"\r"),

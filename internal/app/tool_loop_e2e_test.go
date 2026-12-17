@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"easycode/internal/config"
@@ -107,18 +106,10 @@ func TestToolLoopCrashPointsReconcileLocallyForBothProviders(t *testing.T) {
 			workspace := t.TempDir()
 			readPath := filepath.Join(workspace, "README.md")
 			writeAppTestFile(t, readPath, []byte("original before crash\n"), 0o600)
-			var requestMu sync.Mutex
-			var requests [][]byte
+			var requests requestRecorder
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-				body, err := io.ReadAll(request.Body)
-				if err != nil {
-					t.Errorf("read request: %v", err)
-					return
-				}
-				requestMu.Lock()
-				requests = append(requests, append([]byte(nil), body...))
-				sample := len(requests)
-				requestMu.Unlock()
+				n, _ := requests.record(t, request)
+				sample := n + 1
 				writer.Header().Set("Content-Type", "text/event-stream")
 				if sample <= 2 {
 					test.serve(writer, sample)
@@ -153,53 +144,53 @@ func TestToolLoopCrashPointsReconcileLocallyForBothProviders(t *testing.T) {
 			for _, checkpoint := range checkpoints {
 				t.Run(checkpoint.name, func(t *testing.T) {
 					writeJournalPrefix(t, journalPath, baseline, checkpoint.sequence)
-					requestMu.Lock()
-					beforeResume := len(requests)
-					requestMu.Unlock()
-					resumed := mustOpenChatResources(t,
-						context.Background(), applicationConfig, dataRoot, string(threadID), workspace,
-					)
-					requestMu.Lock()
-					afterResume := len(requests)
-					requestMu.Unlock()
-					if afterResume != beforeResume {
-						t.Fatalf("resume made Provider requests: before=%d after=%d", beforeResume, afterResume)
+					ctx := context.Background()
+					before := len(requests.snapshot())
+					resumed := mustOpenChatResources(t, ctx, applicationConfig, dataRoot, string(threadID), workspace)
+					if len(requests.snapshot()) != before {
+						t.Fatal("recovery contacted provider")
 					}
 					reconciledJournal := readAppTestFile(t, journalPath)
-					submitAppTurn(t, resumed, "continue after recovery")
+					mustStartTUIControlSession(t, ctx, resumed)
+					direct := submitObservedFollowUp(t, ctx, resumed, "continue after recovery")
 					closeAppTestResources(t, resumed)
-					requestMu.Lock()
-					if len(requests) != beforeResume+1 {
-						t.Fatalf("next input request count = %d, want %d", len(requests), beforeResume+1)
+					if len(requests.snapshot()) != before+1 {
+						t.Fatal("unexpected continuation count")
 					}
-					directRequest := append([]byte(nil), requests[len(requests)-1]...)
-					requestMu.Unlock()
-					writeAppTestFile(t, journalPath, reconciledJournal, 0o600)
-					restarted := mustOpenChatResources(t,
-						context.Background(), applicationConfig, dataRoot, string(threadID), workspace,
-					)
-					requestMu.Lock()
-					beforeRestartedInput := len(requests)
-					requestMu.Unlock()
-					submitAppTurn(t, restarted, "continue after recovery")
+					writeAppTestFile(t, journalPath, reconciledJournal, 0600)
+					if checkpoint.name == "started" {
+						// 模拟首次补偿已写入不确定结果和输出，但尚未写入回合终态。
+						loaded, _ := loadToolLoopPlan(t, dataRoot, threadID)
+						writeJournalPrefix(t, journalPath, reconciledJournal, loaded.Records[len(loaded.Records)-2].Sequence)
+						second := mustOpenChatResources(t, context.Background(), applicationConfig, dataRoot, string(threadID), workspace)
+						closeAppTestResources(t, second)
+						after, _ := loadToolLoopPlan(t, dataRoot, threadID)
+						failure, err := session.DecodeTurnFailedPayload(after.Records[len(after.Records)-1])
+						if err != nil || failure.Code != "outcome_uncertain" || failure.Cancelled || len(after.Records) != len(loaded.Records) {
+							t.Fatalf("repeated recovery lost uncertain result: %+v, %v", failure, err)
+						}
+					}
+					restarted := mustOpenChatResources(t, ctx, applicationConfig, dataRoot, string(threadID), workspace)
+					if len(requests.snapshot()) != before+1 {
+						t.Fatal("repeated recovery contacted provider")
+					}
+					mustStartTUIControlSession(t, ctx, restarted)
+					replayed := submitObservedFollowUp(t, ctx, restarted, "continue after recovery")
 					closeAppTestResources(t, restarted)
-					requestMu.Lock()
-					if len(requests) != beforeRestartedInput+1 {
-						t.Fatalf("restarted input request count = %d, want %d", len(requests), beforeRestartedInput+1)
+					bodies := requests.snapshot()
+					if len(bodies) != before+2 || !bytes.Equal(bodies[before], bodies[before+1]) ||
+						direct == nil || replayed == nil || direct.RequestFingerprint != replayed.RequestFingerprint ||
+						direct.NativeFingerprint != replayed.NativeFingerprint {
+						t.Fatal("direct and restarted reconciled requests differ")
 					}
-					restartedRequest := append([]byte(nil), requests[len(requests)-1]...)
-					requestMu.Unlock()
-					if !bytes.Equal(directRequest, restartedRequest) {
-						t.Fatalf("direct and restarted reconciled requests differ:\n%s\n%s", directRequest, restartedRequest)
-					}
-					body := string(restartedRequest)
+					body := string(bodies[before+1])
 					if !strings.Contains(body, "continue after recovery") ||
 						!strings.Contains(body, checkpoint.outputMarker) ||
 						strings.Contains(body, "changed after crash") {
 						t.Fatalf("recovered request does not preserve local compensation: %s", body)
 					}
 					_, plan := loadToolLoopPlan(t, dataRoot, threadID)
-					if plan.ToolRecovery != nil || plan.InterruptedTail != nil || len(plan.Turns) != 2 ||
+					if plan.ToolRecovery != nil || plan.InterruptedTail != nil || len(plan.Turns) != 2 || len(plan.SampleUsages) != 2 || len(plan.Tools) != 1 ||
 						plan.Turns[0].State != session.ReplayedTurnFailed ||
 						plan.Turns[1].State != session.ReplayedTurnCompleted {
 						t.Fatalf("reconciled replay plan = %#v", plan)
@@ -353,4 +344,127 @@ func writeAnthropicToolUse(writer io.Writer, index int, callID string, name stri
 	encodedArguments, _ := json.Marshal(arguments)
 	_, _ = fmt.Fprintf(writer, "data: {\"type\":\"content_block_delta\",\"index\":%d,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":%s}}\n\n", index, encodedArguments)
 	_, _ = fmt.Fprintf(writer, "data: {\"type\":\"content_block_stop\",\"index\":%d}\n\n", index)
+}
+
+func TestProviderCallIDScopeAcrossSamplesAndTurns(t *testing.T) {
+	for _, family := range []domain.ProviderFamily{domain.ProviderOpenAI, domain.ProviderAnthropic} {
+		t.Run(string(family), func(t *testing.T) {
+			ctx := context.Background()
+			work := t.TempDir()
+			writeAppTestFile(t, filepath.Join(work, "README.md"), []byte("read once\n"), 0600)
+			var requests requestRecorder
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n, _ := requests.record(t, r)
+				w.Header().Set("Content-Type", "text/event-stream")
+				// 两次续聊使用相同的响应序列，较早的失败样本仅复用配对 ID。
+				if n >= 5 {
+					n -= 3
+				}
+				ids := []string{"Call-1"}
+				switch n {
+				case 1:
+					ids = []string{"uncommitted", "Call-1"}
+				case 3:
+					ids = []string{"call-1"}
+				case 4:
+					if family == domain.ProviderOpenAI {
+						writeOpenAIAppTurn(w, n)
+					} else {
+						writeAnthropicAppTurn(w, n)
+					}
+					return
+				}
+				const args = `{"file_path":"README.md"}`
+				if family == domain.ProviderOpenAI {
+					fmt.Fprintf(w, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-%d\"}}\n\n", n)
+					for i, id := range ids {
+						writeOpenAIFunctionCall(w, i, fmt.Sprintf("fc-%d-%d", n, i), id, "Read", args)
+					}
+					fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-%d\"}}\n\n", n)
+				} else {
+					fmt.Fprintf(w, "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg-%d\",\"model\":\"claude-test\"}}\n\n", n)
+					for i, id := range ids {
+						writeAnthropicToolUse(w, i, id, "Read", args)
+					}
+					io.WriteString(w, "data: {\"type\":\"message_stop\"}\n\n")
+				}
+			}))
+			defer server.Close()
+			cfg := cacheFixtureConfig(t, config.Config{Provider: config.Provider{Family: family, Model: "claude-test", BaseURL: server.URL, APIKey: secret.New("fixture")}}, true)
+			live := mustOpenChatResources(t, ctx, cfg, filepath.Join(t.TempDir(), "sessions"), "", work)
+			defer live.close(ctx)
+			mustStartTUIControlSession(t, ctx, live)
+			events, err := submitInteractiveFixture(t, live.session, ctx, "read")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var failures, ready int
+			for e := range events {
+				switch e.Kind {
+				case protocol.EventTurnFailed:
+					p, _ := protocol.DecodeTurnFailed(e)
+					if p.Code != "stream_protocol_error" {
+						t.Fatal(p.Code)
+					}
+					failures++
+				case protocol.EventToolReady:
+					ready++
+				case protocol.EventToolApprovalRequested, protocol.EventTurnCompleted:
+					t.Errorf("unexpected %v", e.Kind)
+				}
+			}
+			thread := live.identity.ThreadID
+			path, err := live.service.repository.JournalPath(thread)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := copyCompletionJournal(t, thread, readAppTestFile(t, path))
+			if failures != 1 || ready != 1 || len(requests.snapshot()) != 2 {
+				t.Errorf("failures %d ready %d requests %d", failures, ready, len(requests.snapshot()))
+			}
+			loaded, plan := loadToolLoopPlan(t, root, thread)
+			failure, err := session.DecodeTurnFailedPayload(loaded.Records[len(loaded.Records)-1])
+			if err != nil || failure.Code != "stream_protocol_error" || len(plan.Tools) != 1 || !plan.Tools[0].HasResult || len(plan.SampleUsages) != 1 || len(plan.NativeCommits) != 3 {
+				t.Fatal("candidate crossed the commit boundary", err)
+			}
+			restored := mustOpenChatResources(t, ctx, cfg, root, string(thread), work)
+			mustStartTUIControlSession(t, ctx, restored)
+			compareFollowUpObservations(t, ctx, live, restored)
+			bodies := requests.snapshot()
+			if len(bodies) != 8 || !bytes.Equal(bodies[2], bodies[5]) || !bytes.Equal(bodies[4], bodies[7]) || bytes.Contains(bodies[2], []byte("uncommitted")) {
+				t.Fatal("rejected sample affected next request")
+			}
+			closeAppTestResources(t, restored)
+			_, plan = loadToolLoopPlan(t, root, thread)
+			if len(plan.Tools) != 3 || len(plan.SampleUsages) != 4 || plan.Tools[0].Invocation.InvocationID() == plan.Tools[1].Invocation.InvocationID() {
+				t.Fatal("turn identity did not reset")
+			}
+		})
+	}
+}
+
+func submitObservedFollowUp(t *testing.T, ctx context.Context, host *chatResources, text string) *protocol.CacheObservationPayload {
+	t.Helper()
+	events, err := submitInteractiveFixture(t, host.session, ctx, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed := false
+	for e := range events {
+		if e.Kind == protocol.EventTurnCompleted {
+			completed = true
+		}
+	}
+	if !completed {
+		t.Fatal("follow-up failed")
+	}
+	return completionCacheSnapshot(t, ctx, host).LastSample
+}
+
+func compareFollowUpObservations(t *testing.T, ctx context.Context, first, restarted *chatResources) {
+	t.Helper()
+	a, b := submitObservedFollowUp(t, ctx, first, "again"), submitObservedFollowUp(t, ctx, restarted, "again")
+	if a == nil || b == nil || a.RequestFingerprint != b.RequestFingerprint || a.NativeFingerprint != b.NativeFingerprint {
+		t.Fatal("request fingerprints differ")
+	}
 }

@@ -1,5 +1,18 @@
 # 测试维护与归档精简
 
+## 架构检查（2026-12-17）
+
+`make verify` 的普通测试运行 `internal/architecture`。`loadRepositorySource` 解析 `cmd` 和 `internal` 下全部生产 Go 文件，包含其他平台及 build tag，排除 `_test.go`、`testdata`、`testsupport` 和 `testutil`。解析失败直接报错。静态诊断按规则、仓库路径及符号或导入定位。
+
+| 检查入口 | 可自动判定的边界 | 补充验证 |
+| --- | --- | --- |
+| `TestDependencyDirections`、`TestProductionPackageVariables`、`TestAllConstructorsHaveExplicitLifecycle`、`TestProviderFlowDependsOnBoundStrategies` | 依赖方向与环、全局变量、构造路径的可识别副作用和 Provider 策略装配 | 真实启动、取消、关闭及资源所有权靠行为测试 |
+| `TestContractBoundaries`、`TestContractBoundaryExamples` | 核心签名、本包别名和命名容器、JSON 导入及默认配置、受管字段和直接版本分派、Prepared 完成回调、五处占位和接入路径 | `TestCodecIndependentOfThirdPartyGlobals` 隔离第三方全局配置。回调执行、严格解码和持久化靠行为测试 |
+
+`TestReadArrayDistinguishesFramingAndInputErrors` 区分字节截断和读错，同时覆盖条目间取消与同一条目分段读取时取消。已启动的底层读取由调用方管理，取消后不会再发起下一次读取。`TestCatalogSnapshotReadFailureReleasesStore` 验证取消及读取失败释放资源。`TestCatalogRebuildsUnusableSnapshot` 验证无效内容不在打开时安装或重写，后续协调从 journal 重建。可用 `go test ./internal/architecture ./internal/codec ./internal/session/catalog` 集中复核这些边界。
+
+导入图取所有平台文件的并集。同名类型保留各平台定义。预留身份检查覆盖可识别的 `protocol.Event` 值和指针。版本分派要求各分支实际选用不同解码器，共享头部不会遮蔽分派，仅读取额外元数据不会触发诊断。语法检查不能证明跨包间接别名、多层包装或动态派发的行为。无法确定接收者类型的字段访问、无标记的新占位及内容修订的业务含义仍需评审。
+
 ## 当前规则（2026-11-25）
 
 测试长期保持保守克制：只覆盖关键业务链路、必要契约、已知缺陷及安全、持久化、并发和资源所有权等高风险。已有用例能检出同一风险时扩充或复用；不逐函数配测试，不因比例有余量增加 getter、透传、实现镜像或排列组合。普通交互优先由少量代表集成与原生 PTY 承接。

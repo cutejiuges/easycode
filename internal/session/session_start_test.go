@@ -272,3 +272,67 @@ func TestAsyncContextRejectsReplayAndRepairsOnlyUncommittedPrefix(t *testing.T) 
 		}
 	}
 }
+
+func TestReplayContinuationAfterPairedTools(t *testing.T) {
+	repo, lease := installCurrentFixture(t, readCurrentFixture(t, "async_context.jsonl"))
+	defer repo.Close()
+	defer lease.Close()
+	loaded := loadFixtureJournal(t, context.Background(), lease)
+	// 保留首次实际准入和完成的凭据。在反馈被消费前插入一个已配对工具组。
+	f := newReplayFixture(t)
+	f.records, f.next = loaded.Records[:9:9], 10
+	turn := loaded.Records[8].TurnID
+	sample := mustDraft(t, EventProviderNativeCommit, turn, validNativeCommit())
+	usage := mustDraft(t, EventSampleUsage, turn, testSampleUsage(t))
+	inv := testReplayInvocation(t, "01890f3e-7bcd-7abc-8abc-0123456789ab", "first")
+	ready, started, result := mustReadyDraftForReplay(t, inv, 0, 0), mustStartedDraftForReplay(t, inv), mustResultDraftForReplay(t, inv)
+	ready.turnID, started.turnID, result.turnID = turn, turn, turn
+	f.appendBatch(sample, usage, ready)
+	f.appendBatch(started)
+	f.appendBatch(result)
+	f.appendBatch(mustDraft(t, EventProviderNativeCommit, turn, validToolOutputsCommit()))
+	boundary := *f
+	delivery, err := DecodeNativeCommitPayload(loaded.Records[11])
+	requireNoError(t, err)
+	planner := NewReplayPlanner()
+	delivery.Async.Placement = domain.AsyncAfterTools
+	after := mustDraft(t, EventProviderNativeCommit, turn, delivery)
+	steer, err := domain.NewInputAssociation(turn, domain.InputSteering, 1, []domain.InputID{domain.InputID(testTurnID)})
+	requireNoError(t, err)
+	inputs, err := NewTurnInputsCommittedDraft(steer)
+	requireNoError(t, err)
+	for _, ds := range [][]RecordDraft{{after}, {after, inputs, sample}} {
+		f.appendBatch(ds...)
+		plan, err := planner.Plan(f.loaded())
+		if err != nil || plan.ToolRecovery == nil || !plan.ToolRecovery.Outputs().Committed() || len(plan.SampleUsages) != 1 {
+			t.Fatal("lost paired group", err)
+		}
+		*f = boundary
+	}
+	delivery.Async.Placement, delivery.Async.SampleIndex = domain.AsyncContinuation, 2
+	f.appendBatch(sample, usage, mustDraft(t, EventProviderNativeCommit, turn, delivery))
+	plan, err := planner.Plan(f.loaded())
+	_, metaErr := planner.PlanMetadata(f.loaded())
+	if err != nil || metaErr != nil || plan.InterruptedTail == nil || plan.ToolRecovery != nil || len(plan.SampleUsages) != 2 {
+		t.Fatal("continuation", err, metaErr)
+	}
+	continued := *f
+	next := testReplayInvocation(t, "01890f3e-7bcd-7abc-8abc-0123456789ac", "next")
+	second, err := NewToolCallReadyDraft(turn, next, 2, 0)
+	requireNoError(t, err)
+	f.appendBatch(sample, usage, second)
+	plan, err = planner.Plan(f.loaded())
+	if err != nil || plan.ToolRecovery == nil || len(plan.ToolRecovery.Calls()) != 1 || plan.InterruptedTail != nil {
+		t.Fatal("lost next tool group", err)
+	}
+	*f = continued
+	stop, err := domain.NewUnavailableStopPlan(domain.AssistantSampleReference{TurnID: turn, SampleIndex: 2}, 0, domain.HookConfigInvalid)
+	requireNoError(t, err)
+	draft, err := NewTurnStopHookPlannedDraft(stop)
+	requireNoError(t, err)
+	f.appendBatch(sample, usage, draft)
+	plan, err = planner.Plan(f.loaded())
+	if err != nil || plan.StopRecovery == nil || plan.InterruptedTail != nil {
+		t.Fatal("lost stop", err)
+	}
+}

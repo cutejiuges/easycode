@@ -4,6 +4,12 @@
 
 ## 当前契约与生命周期基线
 
+`session.replay` 校验完整批次和可修复尾部后，按当前回合仍需完成的工作分流。未闭合的 Stop 优先。待配对调用或刚配对的工具输出交给工具恢复，工具后独立的异步上下文或追加输入保留该边界。已提交无调用样本、用量与异步续轮的三条记录后，若无新工具或 Stop 则按普通中断处理。`hadToolSample` 只用于压缩前置条件。
+
+`ToolRecoveryPlan` 的未配对状态只携带尚待结算的调用。配对时先归纳本组全部工具结果和同步 Pre、Post 的不确定事实，再释放调用。已配对的计划只记录确定或不确定，不再允许编码输出。独立审批与异步运行不参与归因。下一批新样本重置本组结论，已有终态不重写。
+
+目录只用元数据核对，离线预览另验证原生历史且不改日志。在线恢复在连续租约下先验证再修复。完成前置检查及同步审批结算后，App 为普通中断补一次 `session_interrupted`，Runtime 负责工具或 Stop 补偿。独立异步运行最后结算，已有回合终态不得因后续记录再次打开。
+
 当前十项工具包括 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question 和 TaskProgress。结构化问题和回答的不可变值位于 `protocol/question_values.go`，tool 使用类型别名组合 Invocation/Result，避免 protocol 反向依赖 tool。Provider 只处理各自原生 wire；Runtime 拥有等待与回答接收；TUI 仅编辑草稿和提交 typed 控制命令。恢复时 app 按原生提交 seq 把已验证的 ready/result 绑定为纯内存 RestoreRecord 事实，两家在安装历史前核对完整题目及冻结输出一致，防止两套事实各自合法却彼此不同。
 
 `Exclusive()` 是有序调度屏障，`RequiresApproval()` 只对 Patch/Write/Exec 为真。Question 在 started Sync 后发布 `user_question_requested`；回答通过 `resolve_user_question` 接收前验证完整 Session/Provider 编码和预算，result Sync 后才发布 `user_question_resolved`。不可变 `ToolOutputPreflight` 只持有单项原生调用快照，不在控制 owner 上访问活动 Conversation。取消接收后的回答义务由既有 turn worker 完成，关闭仍等待同一个 owner。

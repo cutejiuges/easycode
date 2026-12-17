@@ -107,7 +107,7 @@ func validateBoundInputAssociation(plan *replayAccumulator, active *activeReplay
 		if stopDelivery || active.initialInputs || active.nextSampleIndex != 0 {
 			return replayCorrupt("initial inputs are duplicated")
 		}
-	} else if !active.initialInputs || (!stopDelivery && !active.toolOutputsCommitted) || stopDelivery && (active.stop == nil || !active.stop.PendingFeedback()) || active.inputAtSample || payload.TargetSampleIndex != active.nextSampleIndex {
+	} else if !active.initialInputs || (!stopDelivery && !active.outputs.Committed()) || stopDelivery && (active.stop == nil || !active.stop.PendingFeedback()) || active.inputAtSample || payload.TargetSampleIndex != active.nextSampleIndex {
 		return replayCorrupt("steering input target is invalid")
 	}
 	if err := plan.acceptPromptSubmitInputs(active, payload.InputIDs); err != nil {

@@ -9,6 +9,13 @@ import (
 	"easycode/internal/tool"
 )
 
+// confirmedToolUncertainty 只在目标结果及相应检查事实已提交和安装后返回。
+// 直接返回该类型才允许继续记账，合并了其他提交错误的失败不再具备此资格。
+type confirmedToolUncertainty struct{ cause *fault.Error }
+
+func (e confirmedToolUncertainty) Error() string { return e.cause.Error() }
+func (e confirmedToolUncertainty) Unwrap() error { return e.cause }
+
 // scheduleToolCalls 以只读批次和独占屏障调度同一 sample，按调用顺序提交结果。
 func (runtime *Runtime) scheduleToolCalls(ctx context.Context, turnID domain.TurnID, invocations []tool.Invocation, emit Emitter) ([]tool.InvocationResult, error) {
 	runtime.readObservations.beginGroup()
@@ -30,6 +37,9 @@ func (runtime *Runtime) scheduleToolCalls(ctx context.Context, turnID domain.Tur
 			}
 			call := runtime.toolTurn.toolCalls[invocation.InvocationID()]
 			// 前序尚未持久收口时，保留可恢复的前缀及触发失败的原始错误。
+			if _, confirmed := err.(confirmedToolUncertainty); runtime.poisoned.Load() && !confirmed {
+				return nil, err
+			}
 			if result.Validate() != nil || call == nil || !call.hasResult || (call.post != nil && call.post.terminal == nil) || runtime.journal.Poisoned() {
 				return nil, err
 			}

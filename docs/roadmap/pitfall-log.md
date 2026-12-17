@@ -2,6 +2,26 @@
 
 > 本文按事件发生时记录事实，不作为当前功能清单。版本数字、工具数量、平台验收和当时未实现项需结合后续条目与[当前能力清单](capability-status.md)阅读；当前内部格式没有 canary/schema_version 等版本门禁。
 
+## 2026-12-17　同步检查完成时先核对提交，再更新活动视图
+
+同步 PreToolUse 的不确定结果和目标取消已提交，调用方仍须收到失败。过去只在返回错误为空时结算活动，导致 `/hooks` 仍显示 `running`。现在先确认提交和投影，更新活动后再返回回合失败。`TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary` 同时核对同步 Pre 和 Post 的活动、原工具结果、日志和宿主事件。
+
+## 2026-12-17　分支详情里的 Esc 与下一条恢复命令要分开投递
+
+原生冒烟在退出窄屏详情后立即改变窗口并发送 `/resume`，偶发停留在详情。将 Esc 与命令合并为一次 PTY 写入可稳定复现相同症状。`scripts/session-picker-smoke.py` 等待窄屏的 `Ctrl+G: branch details` 再次出现，再扩大窗口、发送恢复命令，不依赖固定延时。
+
+## 2026-12-17　拒绝新副作用与允许完成当前组需要分别判断
+
+故障注入确认，单看 Runtime 的 poisoned 状态会漏写失败终态，带未启动 Post 计划时还会漏掉配对。只看内存中的结果又会在投影安装失败后继续写入。当前组仅从已确认的出口获得收尾资格。`TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary` 覆盖在线路径。`TestToolLoopCrashPointsReconcileLocallyForBothProviders` 在补齐原生输出后再次切断，验证再次恢复仍保留 `outcome_uncertain` 且只写一次终态。
+
+## 2026-12-17　异步续轮后按历史工具标记误判尾部
+
+同一回合曾经提交过工具并不意味着现在还要配对。在已配对输出之后，独立异步反馈仍停在原工具边界，完整的无调用样本与异步反馈同批提交则已跨过该边界。原 EOF 分类为后一种情况构造了空调用且未配对的非法计划。`TestReplayContinuationAfterPairedTools` 覆盖两种位置以及后续新工具与 Stop，`TestRestoreAsyncContinuationAfterTools` 在两个本地 Provider 上固定交付顺序并截取真实前缀。
+
+## 2026-12-17　跨样本复用 Provider 调用 ID 导致成功回合无法恢复
+
+本地两种协议都能复现。单个 PreparedSample 通过验证且 InvocationID 不同，第二组仍可能复用第一组的原生 ID。将原值登记放入 `commitCallSample` 的整组入口，和回放使用同一身份规则。`TestProviderCallIDScopeAcrossSamplesAndTurns` 核对前一组、下一显式输入和恢复后的完整请求，`TestRunTurnToolDurabilityFailuresPreventLaterSideEffects` 覆盖失败终态 Sync 无法确认。
+
 ### [P2/P5/P6][2026-12-17] 新建失败后的重试与终端退出
 
 - 交付最终回执前应撤销旧请求的取消资格，保留递增请求号。否则迟到的 Esc 会阻塞下一次新建。见[重试回归](../../internal/app/picker_branch_test.go)。

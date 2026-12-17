@@ -40,7 +40,7 @@
 | 结构化提问 | `AskUserQuestion` / `request_user_input` | 1–4 题，单选/多选/其他文字/说明/明确跳过及复核；exclusive 但不需权限批准；headless 返回 `user_input_unavailable`，恢复不重问 |
 | 任务进度 | `TodoWrite` / `update_plan` | 完整替换、空数组清除、最多 20 项，成功 result Sync 后应用；无普通批准/Tool Hook，`completed` 仅模型报告 |
 
-十项工具共享原生 call/output 配对、结果预算和恢复。连续只读批次最多 8 路；Patch/Write/Exec/Question/Task 为独占屏障，只有前三项需要普通副作用批准。验证入口包括 `internal/app/tool_loop_e2e_test.go`、`internal/app/questions_e2e_test.go` 与 `internal/app/hook_e2e_darwin_test.go`。
+十项工具共享原生 call/output 配对、结果预算和恢复。同一回合内重复的 Provider 调用 ID 会使整次采样在提交前被拒绝，新回合可复用。连续只读批次最多 8 路；Patch/Write/Exec/Question/Task 为独占屏障，只有前三项需要普通副作用批准。验证入口包括 `internal/app/tool_loop_e2e_test.go`、`internal/app/questions_e2e_test.go` 与 `internal/app/hook_e2e_darwin_test.go`。
 
 PreToolUse Hook 是三项 mutation 的前置门禁，**不占用模型工具项**。它读取用户、项目和显式插件的冻结声明、逐项默认拒绝的内存信任，并在候选和普通批准前执行；Darwin 只读工作区、禁网，每项默认 5 秒/最大 30 秒，同步前置每调用总执行预算 30 秒，stdin 最大 512 KiB、双输出各 16 KiB。headless 同步匹配项返回 `hook_trust_required`，无匹配沿用普通 `approval_required`。四类 durable facts 保证恢复只补偿、不重跑；不保存原始 stdout/stderr 或自由文本 reason。PostToolUse 已支持成功 Patch/Write/Exec 的同步只读检查：执行前独立信任，真实结果先 Sync，默认 none、显式 model 结构化反馈，4 KiB/项与 16 KiB/调用、分段预算及零重跑恢复。后置错误保持工具真实成功，Ctrl+O 后置详情按 durable sequence 刷新。PostToolUseFailure 已覆盖已准入 error/conflict、启动失败和确认清理超时；正常非零 exit 仍走成功分支。success/failure/none 与检查 disposition 独立，双分支先信任、只 reserve 一次，失败输入只含安全摘要。取消不改写原错误，恢复零外部副作用，计划通知中性。PreToolUse 已增加三项 mutation 的完整参数改写：唯一当前 finished 保存 unchanged/replaced input_effect，串行 O/C/E 选择，重新验证目标与普通审批，执行准入独立于 Post，模型说明按真实准入和恢复事实计费；原生调用保持 O，恢复验证后零重跑。活动摘要与 Ctrl+O 详情区分候选、选择和拒绝，极窄屏停用无法完整审查的批准。
 
@@ -77,6 +77,8 @@ UserPromptSubmit 在输入进入自动压缩预算、SessionStart 或原生交�
 | ConfigChange、InstructionsLoaded、Setup | 配置事务、可追踪指令装载或明确安装入口。仅手动重载 Hook 不产生这些事件 |
 
 ## 历史、上下文、缓存与展示
+
+2026-12-17 更新了[工具回合恢复](../../openspec/specs/session/resume/spec.md)。工具已配对且异步续轮已提交后中断，恢复只补缺失的回合终态及独立检查记录。当前工具组有已确认的不确定结果或同步检查证据时，即使原生输出已提交，恢复仍保留 `outcome_uncertain` 原因。恢复不会自动重跑工具或脚本。详见[架构治理验收记录](architecture-governance.md)。
 
 | 领域 | 当前实现 | 仍未实现 |
 | --- | --- | --- |

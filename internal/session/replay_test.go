@@ -88,13 +88,25 @@ func TestReplayPlannerReportsToolRecoveryStates(t *testing.T) {
 			plan, err := NewReplayPlanner().Plan(fixture.loaded())
 			requireNoError(t, err)
 			if plan.ToolRecovery == nil || plan.ToolRecovery.TurnID() != testTurnID ||
-				plan.ToolRecovery.NextSampleIndex() != 1 || plan.ToolRecovery.ToolOutputsCommitted() != test.outputsCommitted ||
+				plan.ToolRecovery.NextSampleIndex() != 1 || plan.ToolRecovery.Outputs().Committed() != test.outputsCommitted ||
 				len(plan.ToolRecovery.Calls()) != test.wantCalls {
 				t.Fatalf("tool recovery = %#v", plan.ToolRecovery)
 			}
 			calls := plan.ToolRecovery.Calls()
 			if test.wantCalls == 1 && calls[0].State != test.wantState {
 				t.Fatalf("tool recovery call = %#v", calls[0])
+			}
+			if test.outputsCommitted {
+				next := testReplayInvocation(t, "01890f3e-7bcd-7abc-8abc-0123456789ac", "call-1")
+				fixture.appendBatch(mustDraft(t, EventProviderNativeCommit, testTurnID, validNativeCommit()),
+					mustDraft(t, EventSampleUsage, testTurnID, testSampleUsage(t)), mustReadyDraftForReplay(t, next, 1, 0))
+				_, full := NewReplayPlanner().Plan(fixture.loaded())
+				_, metadata := NewReplayPlanner().PlanMetadata(fixture.loaded())
+				for _, err := range []error{full, metadata} {
+					if err == nil || !strings.Contains(err.Error(), "provider call ID is duplicated") {
+						t.Fatalf("reused provider ID: %v", err)
+					}
+				}
 			}
 		})
 	}

@@ -80,12 +80,33 @@ type ReplayedToolCall struct {
 	preStartBudgetDenied bool
 }
 
+// ToolOutputState 只描述当前工具组的配对事实，不写入日志。
+type ToolOutputState uint8
+
+const (
+	ToolOutputsPending ToolOutputState = iota
+	ToolOutputsPaired
+	ToolOutputsPairedUncertain
+)
+
+// Committed 表示该组原生输出已提交，恢复只能补回合终态。
+func (state ToolOutputState) Committed() bool {
+	return state == ToolOutputsPaired || state == ToolOutputsPairedUncertain
+}
+
+// OutcomeUncertain 只采纳当前调用已经确认的结果与同步检查证据。
+func (call *ReplayedToolCall) OutcomeUncertain() bool {
+	return call.Result.Status() == tool.ResultOutcomeUncertain ||
+		call.Hooks != nil && call.Hooks.Decision != nil && call.Hooks.Decision.Status == domain.HookUncertain ||
+		call.PostHooks != nil && call.PostHooks.Terminal != nil && call.PostHooks.Terminal.Disposition == domain.PostHookUncertain
+}
+
 // ToolRecoveryPlan 描述活动Tool Loop尾部唯一允许的恢复动作输入。
 type ToolRecoveryPlan struct {
-	turnID               domain.TurnID
-	nextSampleIndex      uint32
-	calls                []ReplayedToolCall
-	toolOutputsCommitted bool
+	turnID          domain.TurnID
+	nextSampleIndex uint32
+	calls           []ReplayedToolCall
+	outputs         ToolOutputState
 }
 
 // NewToolRecoveryPlan 创建经过完整校验的活动工具turn恢复计划。
@@ -93,11 +114,11 @@ func NewToolRecoveryPlan(
 	turnID domain.TurnID,
 	nextSampleIndex uint32,
 	calls []ReplayedToolCall,
-	toolOutputsCommitted bool,
+	outputs ToolOutputState,
 ) (ToolRecoveryPlan, error) {
 	plan := ToolRecoveryPlan{
 		turnID: turnID, nextSampleIndex: nextSampleIndex,
-		calls: cloneReplayedToolCalls(calls), toolOutputsCommitted: toolOutputsCommitted,
+		calls: cloneReplayedToolCalls(calls), outputs: outputs,
 	}
 	if err := plan.Validate(); err != nil {
 		return ToolRecoveryPlan{}, err
@@ -116,14 +137,14 @@ func (plan ToolRecoveryPlan) Calls() []ReplayedToolCall {
 	return cloneReplayedToolCalls(plan.calls)
 }
 
-// ToolOutputsCommitted 表示当前调用组的Provider原生outputs已经durable。
-func (plan ToolRecoveryPlan) ToolOutputsCommitted() bool { return plan.toolOutputsCommitted }
+// Outputs 返回回放时确定的整组配对状态。
+func (plan ToolRecoveryPlan) Outputs() ToolOutputState { return plan.outputs }
 
 // Clone 返回不共享可变slice的恢复计划。
 func (plan ToolRecoveryPlan) Clone() ToolRecoveryPlan {
 	return ToolRecoveryPlan{
 		turnID: plan.turnID, nextSampleIndex: plan.nextSampleIndex,
-		calls: cloneReplayedToolCalls(plan.calls), toolOutputsCommitted: plan.toolOutputsCommitted,
+		calls: cloneReplayedToolCalls(plan.calls), outputs: plan.outputs,
 	}
 }
 
@@ -132,11 +153,14 @@ func (plan ToolRecoveryPlan) Validate() error {
 	if !plan.turnID.Valid() || plan.nextSampleIndex == 0 {
 		return fmt.Errorf("tool recovery identity is invalid")
 	}
-	if plan.toolOutputsCommitted {
+	if plan.outputs.Committed() {
 		if len(plan.calls) != 0 {
 			return fmt.Errorf("committed tool outputs cannot retain pending calls")
 		}
 		return nil
+	}
+	if plan.outputs != ToolOutputsPending {
+		return fmt.Errorf("invalid tool recovery output state")
 	}
 	if len(plan.calls) == 0 {
 		return fmt.Errorf("tool recovery calls are missing")
@@ -636,8 +660,7 @@ func replay(ctx context.Context, loaded LoadResult, projectHistory bool) (Replay
 			plan.runs.activations[batch[0].TurnID] = started.ActivationID
 			active = &activeReplayTurn{runs: &plan.runs, activationID: started.ActivationID,
 				turnID: batch[0].TurnID, startSequence: batch[0].Sequence, lastSequence: batch[0].Sequence,
-				providerCallIDs: make(map[tool.ProviderCallID]struct{}),
-				artifacts:       &artifacts, taskProgress: taskProgress,
+				artifacts: &artifacts, taskProgress: taskProgress,
 			}
 		case EventTurnInputsCommitted:
 			if err := acceptInputBatch(&plan, active, batch, seenInputs); err != nil {
@@ -733,14 +756,15 @@ func replay(ctx context.Context, loaded LoadResult, projectHistory bool) (Replay
 			}
 			plan.StopRecovery = &recovery
 			plan.recordStop(active.stop)
-		} else if !active.hadToolSample {
-			plan.InterruptedTail = &InterruptedTail{TurnID: active.turnID, Sequence: active.startSequence}
-		} else {
+		} else if active.pendingCalls != nil || active.outputs.Committed() {
+			// 只恢复当前工具组。异步续轮已经提交新样本时，之前的输出仅属于历史。
 			recovery, recoveryErr := active.recoveryPlan()
 			if recoveryErr != nil {
 				return ReplayPlan{}, replayCorrupt("tool recovery plan is invalid")
 			}
 			plan.ToolRecovery = &recovery
+		} else {
+			plan.InterruptedTail = &InterruptedTail{TurnID: active.turnID, Sequence: active.startSequence}
 		}
 	}
 	plan.InterruptedCompaction = compaction.active
@@ -764,30 +788,30 @@ func replay(ctx context.Context, loaded LoadResult, projectHistory bool) (Replay
 }
 
 type activeReplayTurn struct {
-	runs                 *hookRunLedger
-	activationID         string
-	artifacts            *artifactReplay
-	taskProgress         *replayedTaskProgress
-	stop                 *ReplayedStop
-	promptSubmit         *promptSubmitReplay
-	stopContinuations    uint8
-	stopFeedbackBytes    int
-	nextSampleReady      bool
-	budget               *tool.ResultBudget
-	budgetTicket         *tool.ResultBudgetTicket
-	autoCompactedSample  bool
-	sessionStartChecked  bool
-	initialInputs        bool
-	asyncContinued       bool
-	inputAtSample        bool
-	turnID               domain.TurnID
-	startSequence        uint64
-	lastSequence         uint64
-	nextSampleIndex      uint32
-	pendingCalls         []ReplayedToolCall
-	providerCallIDs      map[tool.ProviderCallID]struct{}
-	hadToolSample        bool
-	toolOutputsCommitted bool
+	runs                *hookRunLedger
+	activationID        string
+	artifacts           *artifactReplay
+	taskProgress        *replayedTaskProgress
+	stop                *ReplayedStop
+	promptSubmit        *promptSubmitReplay
+	stopContinuations   uint8
+	stopFeedbackBytes   int
+	nextSampleReady     bool
+	budget              *tool.ResultBudget
+	budgetTicket        *tool.ResultBudgetTicket
+	autoCompactedSample bool
+	sessionStartChecked bool
+	initialInputs       bool
+	asyncContinued      bool
+	inputAtSample       bool
+	turnID              domain.TurnID
+	startSequence       uint64
+	lastSequence        uint64
+	nextSampleIndex     uint32
+	pendingCalls        []ReplayedToolCall
+	providerCallIDs     tool.TurnCallIDs
+	hadToolSample       bool
+	outputs             ToolOutputState
 }
 
 func acceptSampleBatch(plan *replayAccumulator, active *activeReplayTurn, batch []Record, seenInvocations map[tool.InvocationID]struct{}) (bool, error) {
@@ -818,7 +842,7 @@ func acceptSampleBatch(plan *replayAccumulator, active *activeReplayTurn, batch 
 	active.promptSubmit = nil
 	if len(batch) == 3 && batch[2].EventKind == EventProviderNativeCommit {
 		after, err := DecodeNativeCommitPayload(batch[2])
-		if err != nil || after.Async == nil || after.Async.Placement != domain.AsyncContinuation || active.asyncContinued || len(active.providerCallIDs) >= tool.MaxBudgetCalls || after.Async.SampleIndex != active.nextSampleIndex+1 {
+		if err != nil || after.Async == nil || after.Async.Placement != domain.AsyncContinuation || active.asyncContinued || active.providerCallIDs.Count() >= tool.MaxBudgetCalls || after.Async.SampleIndex != active.nextSampleIndex+1 {
 			return false, replayCorrupt("invalid async continuation sample")
 		}
 		if err := acceptAsyncCommit(plan, active, batch[2], after); err != nil {
@@ -826,7 +850,7 @@ func acceptSampleBatch(plan *replayAccumulator, active *activeReplayTurn, batch 
 		}
 		active.asyncContinued = true
 		active.nextSampleIndex++
-		active.toolOutputsCommitted = false
+		active.outputs = ToolOutputsPending
 		active.inputAtSample = true
 		active.autoCompactedSample = false
 		return false, nil
@@ -868,7 +892,7 @@ func acceptSampleBatch(plan *replayAccumulator, active *activeReplayTurn, batch 
 		if _, exists := seenInvocations[invocation.InvocationID()]; exists {
 			return false, replayCorrupt("tool invocation ID is duplicated")
 		}
-		if _, exists := active.providerCallIDs[invocation.ProviderCallID()]; exists {
+		if !active.providerCallIDs.Register(invocation.ProviderCallID()) {
 			return false, replayCorrupt("provider call ID is duplicated")
 		}
 		if invocation.Capability().RequiresApproval() {
@@ -877,7 +901,6 @@ func acceptSampleBatch(plan *replayAccumulator, active *activeReplayTurn, batch 
 			plan.runs.tools[string(invocation.InvocationID())] = &toolHookFacts{}
 		}
 		seenInvocations[invocation.InvocationID()] = struct{}{}
-		active.providerCallIDs[invocation.ProviderCallID()] = struct{}{}
 		origin, originErr := tool.NewToolCallOrigin(record.SessionID, record.ThreadID, record.TurnID, payload.SampleIndex, payload.CallIndex)
 		if originErr != nil {
 			return false, replayCorrupt("tool call origin is invalid")
@@ -897,7 +920,7 @@ func acceptSampleBatch(plan *replayAccumulator, active *activeReplayTurn, batch 
 	active.nextSampleReady = false
 	active.pendingCalls = calls
 	active.hadToolSample = true
-	active.toolOutputsCommitted = false
+	active.outputs = ToolOutputsPending
 	active.nextSampleIndex++
 	active.inputAtSample = false
 	active.autoCompactedSample = false
@@ -906,7 +929,7 @@ func acceptSampleBatch(plan *replayAccumulator, active *activeReplayTurn, batch 
 }
 
 func acceptToolOutputs(plan *replayAccumulator, active *activeReplayTurn, record Record) error {
-	if active.pendingCalls == nil || active.toolOutputsCommitted {
+	if active.pendingCalls == nil || active.outputs.Committed() {
 		return replayCorrupt("tool output commit placement is invalid")
 	}
 	for _, call := range active.pendingCalls {
@@ -914,6 +937,7 @@ func acceptToolOutputs(plan *replayAccumulator, active *activeReplayTurn, record
 			return replayCorrupt("tool output commit appears before all results")
 		}
 	}
+	state := ToolOutputsPaired
 	var outputs []tool.ModelOutput
 	if plan.projectHistory {
 		outputs = make([]tool.ModelOutput, len(active.pendingCalls))
@@ -941,6 +965,9 @@ func acceptToolOutputs(plan *replayAccumulator, active *activeReplayTurn, record
 		if err != nil {
 			return replayCorrupt("invalid model output evidence")
 		}
+		if call.OutcomeUncertain() {
+			state = ToolOutputsPairedUncertain
+		}
 		if plan.projectHistory {
 			outputs[i] = output
 		}
@@ -953,14 +980,14 @@ func acceptToolOutputs(plan *replayAccumulator, active *activeReplayTurn, record
 		ToolOutputs: outputs, Sequence: record.Sequence, TurnID: active.turnID, Role: domain.NativeCommitToolOutputs, Commit: commit,
 	})
 	active.pendingCalls = nil
-	active.toolOutputsCommitted = true
+	active.outputs = state
 	active.nextSampleReady = true
 	active.lastSequence = record.Sequence
 	return nil
 }
 
 func (active *activeReplayTurn) acceptStarted(record Record) error {
-	if active.pendingCalls == nil || active.toolOutputsCommitted {
+	if active.pendingCalls == nil || active.outputs.Committed() {
 		return replayCorrupt("tool_execution_started has no pending call")
 	}
 	payload, err := DecodeToolExecutionStartedPayload(record)
@@ -1079,7 +1106,7 @@ func (active *activeReplayTurn) acceptApproval(batch []Record) error {
 }
 
 func (active *activeReplayTurn) acceptResult(record Record) error {
-	if active.pendingCalls == nil || active.toolOutputsCommitted {
+	if active.pendingCalls == nil || active.outputs.Committed() {
 		return replayCorrupt("tool_call_result has no pending call")
 	}
 	payload, err := DecodeToolCallResultPayload(record)
@@ -1203,7 +1230,7 @@ func (active *activeReplayTurn) acceptResult(record Record) error {
 
 func (active *activeReplayTurn) recoveryPlan() (ToolRecoveryPlan, error) {
 	return NewToolRecoveryPlan(
-		active.turnID, active.nextSampleIndex, active.pendingCalls, active.toolOutputsCommitted,
+		active.turnID, active.nextSampleIndex, active.pendingCalls, active.outputs,
 	)
 }
 

@@ -67,6 +67,26 @@ func (id ProviderCallID) Valid() bool {
 	return err == nil
 }
 
+// TurnCallIDs 由单个回合持有，按原值登记已经验证的 Provider 配对标识。
+type TurnCallIDs struct {
+	seen map[ProviderCallID]struct{}
+}
+
+// Register 首次登记返回 true，重复时调用方应放弃本次回合处理。
+func (ids *TurnCallIDs) Register(id ProviderCallID) bool {
+	if _, exists := ids.seen[id]; exists {
+		return false
+	}
+	if ids.seen == nil {
+		ids.seen = make(map[ProviderCallID]struct{})
+	}
+	ids.seen[id] = struct{}{}
+	return true
+}
+
+// Count 返回本回合已登记的不同调用数。
+func (ids *TurnCallIDs) Count() int { return len(ids.seen) }
+
 // ReadyCall 是完整sample中已经严格解码、可持久化的十工具封闭联合。
 type ReadyCall struct {
 	taskInput      TaskInput

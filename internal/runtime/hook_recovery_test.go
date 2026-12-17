@@ -53,10 +53,11 @@ func TestHookRecoveryMatrixNeverCallsExternalCapabilities(t *testing.T) {
 				call.Result = result
 			}
 			calls := []session.ReplayedToolCall{call}
+			outputs := session.ToolOutputsPending
 			if phase == "outputs" {
-				calls = nil
+				calls, outputs = nil, session.ToolOutputsPaired
 			}
-			plan, err := session.NewToolRecoveryPlan(runtimeTurnID, 1, calls, phase == "outputs")
+			plan, err := session.NewToolRecoveryPlan(runtimeTurnID, 1, calls, outputs)
 			requireNoError(t, err)
 			journal.sequence = max(call.ReadySequence, g.PlanSequence, g.StartedSequence, g.DecisionSequence, call.ResultSequence)
 			if err := r.ReconcileToolTurn(context.Background(), plan); err != nil {
