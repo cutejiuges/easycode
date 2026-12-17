@@ -35,7 +35,7 @@ func validateAsyncPrefix(active *activeReplayTurn, record Record, d domain.Async
 			return replayCorrupt("invalid async initial input prefix")
 		}
 	case domain.AsyncAfterTools:
-		if activation || !active.initialInputs || !active.toolOutputsCommitted || !active.nextSampleReady || len(active.providerCallIDs) >= tool.MaxBudgetCalls {
+		if activation || !active.initialInputs || !active.outputs.Committed() || !active.nextSampleReady || active.providerCallIDs.Count() >= tool.MaxBudgetCalls {
 			return replayCorrupt("async context precedes tool delivery")
 		}
 	default:

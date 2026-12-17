@@ -294,17 +294,22 @@ func (r *Runtime) runPostHooks(ctx context.Context, turn domain.TurnID, inv tool
 	return r.dispatchAsync(ctx, cfg, target, input, nil)
 }
 
+// skipUnselectedPost 只结算已冻结的计划和预留额度，不启动同步或后台检查。
+func (r *Runtime) skipUnselectedPost(ctx context.Context, turn domain.TurnID, result tool.InvocationResult, state *postHookCall) error {
+	code := domain.HookToolNotSuccessful
+	if state.stopCode == domain.HookTrustDenied || state.stopCode == domain.HookTrustRequired {
+		code = state.stopCode
+	}
+	return r.completePostHooks(ctx, turn, result, state, domain.PostHookSkipped, code, "execution", nil)
+}
+
 func (r *Runtime) runSynchronousPost(ctx context.Context, turn domain.TurnID, result tool.InvocationResult, call *toolExecutionCall, input domain.HookInput, inputErr error) error {
 	state := call.post
 	complete := func(disposition domain.PostHookDisposition, code domain.HookCode, prefix []session.RecordDraft) error {
 		return r.completePostHooks(ctx, turn, result, state, disposition, code, "execution", prefix)
 	}
 	if state.route == domain.PostHookRouteNone {
-		code := domain.HookToolNotSuccessful
-		if state.stopCode == domain.HookTrustDenied || state.stopCode == domain.HookTrustRequired {
-			code = state.stopCode
-		}
-		return complete(domain.PostHookSkipped, code, nil)
+		return r.skipUnselectedPost(ctx, turn, result, state)
 	}
 	if len(state.branch().Hooks) == 0 {
 		return complete(domain.PostHookSkipped, domain.HookEventUnmatched, nil)
@@ -398,7 +403,7 @@ func (r *Runtime) runSynchronousPost(ctx context.Context, turn domain.TurnID, re
 		reportCheck(frozen.Result)
 		if resultStatus == domain.HookUncertain {
 			r.poisoned.Store(true)
-			return fault.New(fault.CodeSessionWrite, "post hook cleanup is uncertain")
+			return confirmedToolUncertainty{fault.New(fault.CodeSessionWrite, "post hook cleanup is uncertain")}
 		}
 		if resultStatus == domain.HookCancel {
 			return fault.Wrap(fault.CodeUserCancelled, "post hook cancelled", context.Canceled)

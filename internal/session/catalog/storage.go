@@ -63,17 +63,20 @@ func (catalog *Catalog) Open(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(err, catalog.Close())
 	}
+	return catalog.loadSnapshot(ctx, file)
+}
+
+// loadSnapshot 持有已打开的 store。无效快照留待同一把锁下的 Reconcile 重建。
+func (catalog *Catalog) loadSnapshot(ctx context.Context, file io.Reader) error {
 	entries, err := decodeSnapshot(ctx, file)
-	if err != nil {
-		if ctx.Err() != nil {
-			return errors.Join(ctx.Err(), catalog.Close())
-		}
-		var syntaxError *json.SyntaxError
-		if errors.Is(err, errInvalidSnapshot) || errors.Is(err, io.ErrUnexpectedEOF) ||
-			errors.Is(err, io.EOF) || errors.As(err, &syntaxError) {
-			return nil
-		}
+	if err != nil && !errors.Is(err, errInvalidSnapshot) && !codec.IsInvalidArray(err) {
 		return errors.Join(fmt.Errorf("read session catalog snapshot: %w", err), catalog.Close())
+	}
+	if canceled := ctx.Err(); canceled != nil {
+		return errors.Join(canceled, catalog.Close())
+	}
+	if err != nil {
+		return nil
 	}
 	catalog.entries = entries
 	catalog.hasSnapshot = true
@@ -81,50 +84,25 @@ func (catalog *Catalog) Open(ctx context.Context) error {
 }
 
 func decodeSnapshot(ctx context.Context, reader io.Reader) ([]Entry, error) {
-	decoder := json.NewDecoder(reader)
-	open, err := decoder.Token()
-	if err != nil {
-		return nil, err
-	}
-	if open != json.Delim('[') {
-		return nil, errInvalidSnapshot
-	}
-
 	var entries []Entry
 	seen := make(map[domain.ThreadID]struct{})
-	for decoder.More() {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		var raw json.RawMessage
-		if err := decoder.Decode(&raw); err != nil {
-			return nil, err
-		}
+	err := codec.ReadArray(ctx, reader, func(raw json.RawMessage) error {
 		var entry Entry
 		if codec.UnmarshalRecord(raw, &entry) != nil || validateEntry(entry) != nil {
-			return nil, errInvalidSnapshot
+			return errInvalidSnapshot
 		}
 		if _, duplicate := seen[entry.ThreadID]; duplicate ||
 			(len(entries) != 0 && compareEntry(entries[len(entries)-1], entry) >= 0) {
-			return nil, errInvalidSnapshot
+			return errInvalidSnapshot
 		}
 		seen[entry.ThreadID] = struct{}{}
 		entries = append(entries, entry)
-	}
-	close, err := decoder.Token()
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if close != json.Delim(']') {
-		return nil, errInvalidSnapshot
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		if err != nil {
-			return nil, err
-		}
-		return nil, errInvalidSnapshot
-	}
-	return entries, ctx.Err()
+	return entries, nil
 }
 
 func (catalog *Catalog) publish(ctx context.Context, entries []Entry) error {

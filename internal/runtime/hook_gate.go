@@ -134,19 +134,16 @@ func (r *Runtime) writeHookGateResult(ctx context.Context, turn domain.TurnID, i
 	return result, nil
 }
 
-func (r *Runtime) finishHookGate(ctx context.Context, turn domain.TurnID, inv tool.Invocation, p domain.HookPlan, status domain.HookOutcome, code domain.HookCode, completed, blocking int, prefix []session.RecordDraft) (tool.InvocationResult, bool, error) {
-	result, err := r.writeHookGateResult(ctx, turn, inv, p, status, code, completed, blocking, prefix, false)
-	if err != nil {
-		return tool.InvocationResult{}, true, err
-	}
-	if status == domain.HookUncertain {
+// confirmedGateFailure 只解释已经提交且完成投影的决定，不能用来判断提交是否成功。
+func (r *Runtime) confirmedGateFailure(status domain.HookOutcome) error {
+	switch status {
+	case domain.HookUncertain:
 		r.poisoned.Store(true)
-		return result, true, fault.New(fault.CodeSessionWrite, "hook execution outcome is uncertain")
+		return confirmedToolUncertainty{fault.New(fault.CodeSessionWrite, "hook execution outcome is uncertain")}
+	case domain.HookCancel:
+		return fault.Wrap(fault.CodeUserCancelled, "hook cancelled", context.Canceled)
 	}
-	if status == domain.HookCancel {
-		return result, true, fault.Wrap(fault.CodeUserCancelled, "hook cancelled", context.Canceled)
-	}
-	return result, true, nil
+	return nil
 }
 
 func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.TurnID, inv tool.Invocation) (tool.InvocationResult, bool, error) {
@@ -248,17 +245,25 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 		}
 		return tool.InvocationResult{}, true, err
 	}
+	// 尚未启动本项检查，阻断位置等于已完成项数。
+	stopBeforeCheck := func(status domain.HookOutcome, code domain.HookCode, ordinal int) (tool.InvocationResult, bool, error) {
+		out, err := r.writeHookGateResult(ctx, turn, inv, p, status, code, ordinal, ordinal, nil, false)
+		if err != nil {
+			return tool.InvocationResult{}, true, err
+		}
+		return out, true, r.confirmedGateFailure(status)
+	}
 	if !r.interactiveApprovals {
-		return r.finishHookGate(ctx, turn, inv, p, domain.HookBlock, domain.HookTrustRequired, 0, 0, nil)
+		return stopBeforeCheck(domain.HookBlock, domain.HookTrustRequired, 0)
 	}
 	remaining := state.hookRemaining
 	for ordinal, d := range matched {
 		if ctx.Err() != nil {
-			return r.finishHookGate(ctx, turn, inv, p, domain.HookCancel, domain.HookCancelled, ordinal, ordinal, nil)
+			return stopBeforeCheck(domain.HookCancel, domain.HookCancelled, ordinal)
 		}
 		code, trustErr := r.trustHook(ctx, emit, turn, p.Target(), p.Digest, d)
 		if trustErr != nil {
-			result, blocked, persistErr := r.finishHookGate(ctx, turn, inv, p, domain.HookBlock, domain.HookTrustDenied, ordinal, ordinal, nil)
+			result, blocked, persistErr := stopBeforeCheck(domain.HookBlock, domain.HookTrustDenied, ordinal)
 			if persistErr != nil {
 				return result, blocked, persistErr
 			}
@@ -269,16 +274,16 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 			if code == domain.HookCancelled {
 				status = domain.HookCancel
 			}
-			return r.finishHookGate(ctx, turn, inv, p, status, code, ordinal, ordinal, nil)
+			return stopBeforeCheck(status, code, ordinal)
 		}
 		if remaining <= 0 {
-			return r.finishHookGate(ctx, turn, inv, p, domain.HookError, domain.HookTimedOut, ordinal, ordinal, nil)
+			return stopBeforeCheck(domain.HookError, domain.HookTimedOut, ordinal)
 		}
 		id, _ := domain.NewHookRunIdentity(p, ordinal)
 		started, _ := session.NewHookExecutionStartedDraft(turn, id)
 		if err = r.appendPreFacts(ctx, turn, state, []session.RecordDraft{started}); err != nil {
 			if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && !r.poisoned.Load() {
-				return r.finishHookGate(ctx, turn, inv, p, domain.HookCancel, domain.HookCancelled, ordinal, ordinal, nil)
+				return stopBeforeCheck(domain.HookCancel, domain.HookCancelled, ordinal)
 			}
 			return tool.InvocationResult{}, true, err
 		}
@@ -317,11 +322,12 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 			return tool.InvocationResult{}, true, err
 		}
 		if result.Status != domain.HookContinue {
-			out, blocked, err := r.finishHookGate(ctx, turn, inv, p, result.Status, result.Code, ordinal+1, ordinal, []session.RecordDraft{finished})
-			if err == nil {
-				reportCheck(result)
+			out, err := r.writeHookGateResult(ctx, turn, inv, p, result.Status, result.Code, ordinal+1, ordinal, []session.RecordDraft{finished}, false)
+			if err != nil {
+				return tool.InvocationResult{}, true, err
 			}
-			return out, blocked, err
+			reportCheck(result)
+			return out, true, r.confirmedGateFailure(result.Status)
 		}
 		batch := []session.RecordDraft{finished}
 		if ordinal == len(matched)-1 {

@@ -12,6 +12,14 @@ import (
 	"easycode/internal/tool"
 )
 
+type failedResultObserver struct{}
+
+func (failedResultObserver) NativeCommitted(uint64, []session.ToolHistoryEntry) error     { return nil }
+func (failedResultObserver) ToolStarted(tool.InvocationID, tool.ExecutionAdmission) error { return nil }
+func (failedResultObserver) ToolResult(uint64, tool.InvocationResult, tool.InputResultEvidence) error {
+	return fmt.Errorf("install failed")
+}
+
 type execOutputFaultConversation struct {
 	*fakeToolConversation
 	prepared *provider.PreparedToolOutputs
@@ -24,13 +32,22 @@ func (conversation *execOutputFaultConversation) PrepareToolOutputs(results []to
 }
 
 func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) {
-	for _, boundary := range []string{"append-1", "append-2", "append-3", "append-4", "append-5", "append-6", "append-7", "append-8", "sample-finalizer", "output-finalizer", "final-finalizer", "uncertain-result", "invalid-result"} {
+	for _, boundary := range []string{
+		"append-1", "append-2", "append-3", "append-4", "append-5", "append-6", "append-7", "append-8",
+		"sample-finalizer", "output-finalizer", "final-finalizer",
+		"uncertain-result", "invalid-result", "uncertain-with-plan", "uncertain-terminal", "uncertain-skip",
+		"pre-uncertain", "post-uncertain", "uncertain-observer",
+	} {
 		t.Run(boundary, func(t *testing.T) {
 			journal := &fakeJournal{}
 			for index := 1; index <= 8; index++ {
 				if boundary == fmt.Sprintf("append-%d", index) {
 					journal.failAt = index
 				}
+			}
+			withPlan := boundary == "uncertain-with-plan" || boundary == "uncertain-skip"
+			if boundary == "uncertain-terminal" || boundary == "uncertain-skip" {
+				journal.failAt = 8
 			}
 			_, invocation, executor := runtimeExecFixture(t, journal)
 			exec, _ := invocation.Exec()
@@ -60,7 +77,7 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 					t.Error(err)
 				}
 			}
-			if boundary == "uncertain-result" {
+			if boundary == "uncertain-result" || withPlan || boundary == "uncertain-terminal" || boundary == "uncertain-observer" {
 				executor.resultOverride = func(candidate tool.ExecCandidate) tool.InvocationResult {
 					return tool.NewExecErrorResult(candidate.Invocation(), tool.ResultOutcomeUncertain, "process_cleanup_uncertain", "Exec cleanup is uncertain")
 				}
@@ -71,17 +88,42 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 			config := testRuntimeConfig(t, journal)
 			config.ToolBinding = testRuntimeToolBinding(t, func(tools *tool.Components) { tools.PrepareExec, tools.Exec = executor, executor })
 			config.InteractiveApprovals = true
+			if boundary == "uncertain-observer" {
+				config.ToolHistory = failedResultObserver{}
+			}
 			config.GenerateTurnID = func() (domain.TurnID, error) { return runtimeTurnID, nil }
 			config.GenerateInvocationID = func() (tool.InvocationID, error) { return invocation.InvocationID(), nil }
 			runtime, err := New(conversation, config)
 			requireNoError(t, err)
 			var events []protocol.Event
-			err = runtime.runFixtureTurn(context.Background(), runtimeInputs("run command"), execApprovalEmitter(t, runtime, tool.ApprovalAllowOnce, &events))
+			runner := &fakeHookRunner{}
+			var ref domain.HookReference
+			if withPlan || boundary == "pre-uncertain" || boundary == "post-uncertain" {
+				event := domain.HookPostToolUse
+				if boundary == "pre-uncertain" {
+					event = domain.HookPreToolUse
+				}
+				d, e := domain.NewHookDeclaration(domain.HookSourceUser, event, domain.HookFeedbackModel, domain.HookDigest(nil), "check", 7, "true", 5)
+				requireNoError(t, e)
+				ref = d.Reference
+				runner.onRun = func(_ context.Context, id domain.HookRunIdentity) domain.HookRunResult {
+					return domain.HookRunResult{Identity: id, Origin: "execution", Status: domain.HookUncertain, Code: domain.HookOutcomeUncertain}
+				}
+				installRuntimeTestHooks(t, runtime, runner, "/workspace", []domain.HookDeclaration{d})
+			}
+			approve := execApprovalEmitter(t, runtime, tool.ApprovalAllowOnce, &events)
+			trust := hookTrustEmitter(t, runtime, protocol.HookTrustSession, nil)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if boundary == "uncertain-result" {
+				executor.onExecute = func(context.Context) { cancel() }
+			}
+			err = runtime.runFixtureTurn(ctx, runtimeInputs("run command"), func(event protocol.Event) { trust(event); approve(event) })
 			if err == nil || !runtime.poisoned.Load() {
 				t.Fatalf("boundary did not poison: %v", err)
 			}
 			wantExecutions := 1
-			if journal.failAt > 0 && journal.failAt <= 5 || boundary == "sample-finalizer" {
+			if journal.failAt > 0 && journal.failAt <= 5 || boundary == "sample-finalizer" || boundary == "pre-uncertain" {
 				wantExecutions = 0
 			}
 			if executor.calls != wantExecutions {
@@ -95,6 +137,52 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 			}
 			if terminals != 1 {
 				t.Fatalf("turn terminals = %d", terminals)
+			}
+			batches := journal.snapshot()
+			if boundary == "uncertain-observer" && (len(batches) != 6 || batches[5][0].EventKind() != session.EventToolCallResult || conversation.prepareCalls.Load() != 0) {
+				t.Fatal("continued after failed result installation")
+			}
+			if boundary == "uncertain-skip" || boundary == "uncertain-terminal" {
+				if journal.calls != 8 || !journal.Poisoned() || len(batches) != 7 || runner.runs != 0 {
+					t.Fatal("advanced across unknown commit", journal.calls)
+				}
+			}
+			if boundary == "uncertain-result" || boundary == "invalid-result" || boundary == "uncertain-with-plan" || boundary == "pre-uncertain" || boundary == "post-uncertain" {
+				end := len(batches) - 1
+				if batches[end][0].EventKind() != session.EventTurnFailed || batches[end-1][0].EventKind() != session.EventProviderNativeCommit || conversation.finalized.Load() != 1 {
+					t.Fatalf("missing output or terminal, last=%s", batches[end][0].EventKind())
+				}
+				want := tool.ResultOutcomeUncertain
+				switch boundary {
+				case "pre-uncertain":
+					want = tool.ResultCancelled
+				case "post-uncertain":
+					want = tool.ResultSuccess
+				}
+				if len(conversation.results) != 1 || conversation.results[0].Status() != want {
+					t.Fatal("tool outcome was overwritten by the hook")
+				}
+				if boundary == "invalid-result" && conversation.results[0].Code() != "invalid_tool_result" {
+					t.Fatal("invalid result was not normalized")
+				}
+				if boundary == "pre-uncertain" || boundary == "post-uncertain" {
+					activity := runtime.hookActivity(ref)
+					if activity.Phase != "failed" || activity.Code != domain.HookOutcomeUncertain {
+						t.Fatalf("unsettled synchronous check: %s %s", activity.Phase, activity.Code)
+					}
+				}
+				failure := decodeRuntimeFailureDraft(t, batches[end][0])
+				public, e := protocol.DecodeTurnFailed(events[len(events)-1])
+				if e != nil || failure.Code != "outcome_uncertain" || failure.Cancelled || public.Code != "session_write_failed" || public.Cancelled {
+					t.Fatal("lost uncertainty", failure, public, e)
+				}
+				if withPlan {
+					d := batches[end-2][0]
+					skip, e := session.DecodeToolPostHookCompleted(session.Record{EventKind: d.EventKind(), Payload: d.PayloadBytes()})
+					if e != nil || skip.Disposition != domain.PostHookSkipped || skip.Code != domain.HookToolNotSuccessful || skip.Origin != "execution" || runner.runs != 0 {
+						t.Fatal("post checks executed", e)
+					}
+				}
 			}
 			providerCalls, prepareCalls := base.calls.Load(), conversation.prepareCalls.Load()
 			if _, err := collectTurn(runtime, context.Background(), nil); err == nil {

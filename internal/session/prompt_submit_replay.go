@@ -31,7 +31,7 @@ func (plan *replayAccumulator) beginPromptSubmit(active *activeReplayTurn, recor
 			return replayCorrupt("prompt submit plan followed initial input preparation")
 		}
 	} else if !active.initialInputs || (active.stop != nil && !active.stop.PendingFeedback()) ||
-		(active.stop == nil && (!active.nextSampleReady || !active.toolOutputsCommitted)) {
+		(active.stop == nil && (!active.nextSampleReady || !active.outputs.Committed())) {
 		return replayCorrupt("prompt submit plan has no continuation safe point")
 	}
 	if plan.promptSubmitInputs == nil {

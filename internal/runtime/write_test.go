@@ -156,7 +156,7 @@ func TestWriteRecoveryNeverCallsPreparerOrExecutor(t *testing.T) {
 					call.ResultSequence = 5
 					call.Result = tool.NewWriteCandidateResult(c, tool.ResultSuccess, "ok")
 				}
-				plan, err := session.NewToolRecoveryPlan(runtimeTurnID, 1, []session.ReplayedToolCall{call}, false)
+				plan, err := session.NewToolRecoveryPlan(runtimeTurnID, 1, []session.ReplayedToolCall{call}, session.ToolOutputsPending)
 				requireNoError(t, err)
 				executor := &fixedWriteExecutor{}
 				runtime := writeTestRuntime(t, &fakeJournal{}, c, executor)

@@ -634,6 +634,41 @@ func TestRunTurnToolDurabilityFailuresPreventLaterSideEffects(t *testing.T) {
 		}
 	})
 
+	t.Run("duplicate call terminal sync failure", func(t *testing.T) {
+		ready := testRuntimeReadyCall(t, "repeated")
+		first := newPreparedSampleWithReady(t, ready)
+		envelope, err := first.Envelope()
+		requireNoError(t, err)
+		discards, generated := 0, 0
+		second, err := provider.NewPreparedSample(envelope, testRuntimeUsage(t), syntheticRequestReceipt(domain.RequestSample), domain.EmptySamplePresentation(2),
+			func() { t.Error("finalized duplicate") }, func() { discards++ }, testRuntimeReadyCall(t, "new"), ready)
+		requireNoError(t, err)
+		journal := &fakeJournal{failAt: 7}
+		conv := &fakeToolConversation{fakeConversation: &fakeConversation{}}
+		cfg := testRuntimeConfig(t, journal)
+		cfg.ToolBinding = testRuntimeToolBinding(t, func(c *tool.Components) { c.Read = &recordingReadExecutor{} })
+		cfg.GenerateInvocationID = func() (tool.InvocationID, error) {
+			generated++
+			return tool.ParseInvocationID("01890f3e-7bcd-7abc-8abc-0123456789ab")
+		}
+		r, err := New(conv, cfg)
+		requireNoError(t, err)
+		var observed *protocol.CacheObservationPayload
+		conv.stream = func(ctx context.Context, input provider.TurnInput) (<-chan provider.StreamEvent, error) {
+			sample := first
+			if conv.calls.Load() > 1 {
+				observed = r.cache.snapshot.LastSample
+				sample = second
+			}
+			return fixedStream(completedProviderEventWithSample(t, sample))(ctx, input)
+		}
+		_, err = collectTurn(r, context.Background(), nil)
+		if !errors.Is(err, &fault.Error{Code: fault.CodeSessionWrite}) || !r.poisoned.Load() || journal.calls != 7 || len(journal.snapshot()) != 6 ||
+			discards != 1 || generated != 1 || conv.calls.Load() != 2 || observed == nil || observed != r.cache.snapshot.LastSample || r.threadUsage.Samples.Count() != 1 {
+			t.Fatalf("duplicate rejection: %v, journal=%d, discards=%d, generated=%d", err, journal.calls, discards, generated)
+		}
+	})
+
 	t.Run("tool output append", func(t *testing.T) {
 		executor := &recordingReadExecutor{}
 		conversation := &fakeToolConversation{fakeConversation: &fakeConversation{
@@ -674,7 +709,7 @@ func TestReconcileToolTurnClosesCrashPointsWithoutExternalCalls(t *testing.T) {
 	for _, test := range []struct {
 		name             string
 		calls            []session.ReplayedToolCall
-		outputsCommitted bool
+		outputs          session.ToolOutputState
 		wantBatches      int
 		wantResultStatus tool.ResultStatus
 		wantResultCode   string
@@ -706,7 +741,7 @@ func TestReconcileToolTurnClosesCrashPointsWithoutExternalCalls(t *testing.T) {
 			wantBatches: 2, wantFailureCode: "session_interrupted", wantPrepareCalls: 1,
 		},
 		{
-			name: "outputs committed", outputsCommitted: true,
+			name: "outputs committed", outputs: session.ToolOutputsPaired,
 			wantBatches: 1, wantFailureCode: "session_interrupted",
 		},
 	} {
@@ -714,7 +749,7 @@ func TestReconcileToolTurnClosesCrashPointsWithoutExternalCalls(t *testing.T) {
 			for i := range test.calls {
 				test.calls[i].Origin = runtimeFixtureOrigin(t, test.calls[i].SampleIndex, test.calls[i].CallIndex)
 			}
-			plan, err := session.NewToolRecoveryPlan(runtimeTurnID, 1, test.calls, test.outputsCommitted)
+			plan, err := session.NewToolRecoveryPlan(runtimeTurnID, 1, test.calls, test.outputs)
 			requireNoError(t, err)
 			executor := &recordingReadExecutor{}
 			conversation := &fakeToolConversation{fakeConversation: &fakeConversation{

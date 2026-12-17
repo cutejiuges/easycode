@@ -158,13 +158,14 @@ func TestCatalogRebuildsUnusableSnapshot(t *testing.T) {
 	}
 	valid := readCatalogFixture(t, snapshotPath)
 	for _, scenario := range []struct {
-		name, title string
-		missing     bool
+		name, title       string
+		missing, trailing bool
 	}{
 		{name: "missing title field"},
 		{name: "wrong title type", title: "0"},
 		{name: "null title", title: "null"},
 		{name: "missing snapshot", missing: true},
+		{name: "trailing value", trailing: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			if err := instance.Close(); err != nil {
@@ -172,6 +173,10 @@ func TestCatalogRebuildsUnusableSnapshot(t *testing.T) {
 			}
 			if scenario.missing {
 				if err := os.Remove(snapshotPath); err != nil {
+					t.Fatal(err)
+				}
+			} else if scenario.trailing {
+				if err := os.WriteFile(snapshotPath, append(bytes.Clone(valid), '0'), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -194,6 +199,9 @@ func TestCatalogRebuildsUnusableSnapshot(t *testing.T) {
 			}
 			if err := instance.Open(ctx); err != nil {
 				t.Fatal(err)
+			}
+			if scenario.trailing {
+				assertFileContent(t, snapshotPath, string(valid)+"0")
 			}
 			query := ListQuery{Scope: ListAllDirectories, Limit: 2}
 			before, err := instance.List(ctx, query)

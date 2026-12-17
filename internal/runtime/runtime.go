@@ -20,7 +20,7 @@ import (
 
 const (
 	maxSamplesPerTurn      = 16
-	maxToolCallsPerTurn    = 64
+	maxToolCallsPerTurn    = tool.MaxBudgetCalls
 	maxParallelReadWorkers = 8
 )
 
@@ -328,7 +328,7 @@ func (runtime *Runtime) runTurn(ctx context.Context, inputs []domain.UserInput, 
 		}
 	}()
 	usages := make([]domain.SampleUsage, 0, maxSamplesPerTurn)
-	totalCalls := 0
+	var callIDs tool.TurnCallIDs
 	asyncContinued := false
 	stopBudget := stopTurnBudget{remaining: 30 * time.Second}
 	seenInvocationIDs := make(map[tool.InvocationID]struct{})
@@ -364,7 +364,7 @@ func (runtime *Runtime) runTurn(ctx context.Context, inputs []domain.UserInput, 
 				discardPreparedSample(sample)
 				return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, err)
 			}
-			if !asyncContinued && sampleIndex+1 < maxSamplesPerTurn && totalCalls < maxToolCallsPerTurn {
+			if !asyncContinued && sampleIndex+1 < maxSamplesPerTurn && callIDs.Count() < maxToolCallsPerTurn {
 				continued, err := runtime.commitAsyncContinuation(ctx, turnID, uint32(sampleIndex+1), &batch)
 				if err != nil {
 					discardPreparedSample(sample)
@@ -417,19 +417,18 @@ func (runtime *Runtime) runTurn(ctx context.Context, inputs []domain.UserInput, 
 			}
 			continue
 		}
-		if totalCalls+len(ready) > maxToolCallsPerTurn {
+		if callIDs.Count()+len(ready) > maxToolCallsPerTurn {
 			discardPreparedSample(sample)
 			failure := fault.New(fault.CodeTurnFailed, "tool_loop_limit_exceeded")
 			return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, failure)
 		}
 		invocations, commitErr := runtime.commitCallSample(
-			ctx, turnID, uint32(sampleIndex), sample, ready, usage, seenInvocationIDs,
+			ctx, turnID, uint32(sampleIndex), sample, ready, usage, &callIDs, seenInvocationIDs,
 		)
 		if commitErr != nil {
 			return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, commitErr)
 		}
 		request.complete(ctx, usage)
-		totalCalls += len(invocations)
 		results, executeErr := runtime.executeToolCalls(ctx, turnID, invocations, emit)
 		if len(results) != len(invocations) {
 			// 保留待恢复的工具组尾部，禁止在尚未配对时写入 turn_failed。
@@ -443,6 +442,17 @@ func (runtime *Runtime) runTurn(ctx context.Context, inputs []domain.UserInput, 
 			runtime.poisoned.Store(true)
 			return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, outputErr)
 		}
+		if failure, confirmed := executeErr.(confirmedToolUncertainty); confirmed {
+			// 只有整组输出安装成功后才能越过执行屏障记账。终态写入失败也只报告一次。
+			var cause error = failure.cause
+			if !runtime.journal.Poisoned() {
+				if err := runtime.appendFailedToolTurn(context.WithoutCancel(ctx), turnID, true); err != nil {
+					cause = err
+				}
+			}
+			runtime.emitFailure(emit, turnID, cause)
+			return cause
+		}
 		if runtime.toolTurn.resultBudget.BodyExhausted() {
 			return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, fault.New(fault.CodeToolResultBudgetExceeded, "tool result budget exhausted"))
 		}
@@ -454,14 +464,14 @@ func (runtime *Runtime) runTurn(ctx context.Context, inputs []domain.UserInput, 
 			return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, cancelled)
 		}
 		var pending []domain.UserInput
-		if control != nil && sampleIndex+1 < maxSamplesPerTurn && totalCalls < maxToolCallsPerTurn {
+		if control != nil && sampleIndex+1 < maxSamplesPerTurn && callIDs.Count() < maxToolCallsPerTurn {
 			claimed, err := control.claim(ctx, turnID, uint32(sampleIndex+1))
 			if err != nil {
 				return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, err)
 			}
 			pending = claimed
 		}
-		if sampleIndex+1 < maxSamplesPerTurn && totalCalls < maxToolCallsPerTurn {
+		if sampleIndex+1 < maxSamplesPerTurn && callIDs.Count() < maxToolCallsPerTurn {
 			pending, _, err = runtime.checkPromptSubmissions(ctx, emit, turnID, uint32(sampleIndex+1), pending, control, &promptBudget)
 			if err != nil {
 				return runtime.failTurn(context.WithoutCancel(ctx), emit, turnID, err)
@@ -526,6 +536,9 @@ func (runtime *Runtime) ReconcileToolTurn(ctx context.Context, plan session.Tool
 
 	reconcileContext := context.WithoutCancel(ctx)
 	runtime.clearFileState()
+	if outputs := plan.Outputs(); outputs.Committed() {
+		return runtime.appendFailedToolTurn(reconcileContext, plan.TurnID(), outputs == session.ToolOutputsPairedUncertain)
+	}
 	calls := plan.Calls()
 	for _, call := range calls {
 		if err := runtime.registerToolCall(call.Origin, call.Invocation); err != nil {
@@ -602,7 +615,7 @@ func (runtime *Runtime) ReconcileToolTurn(ctx context.Context, plan session.Tool
 			outcomeUncertain = true
 		case session.ReplayedToolCallResult:
 			result = call.Result
-			outcomeUncertain = outcomeUncertain || result.Status() == tool.ResultOutcomeUncertain || call.Hooks != nil && call.Hooks.Decision != nil && call.Hooks.Decision.Status == domain.HookUncertain
+			outcomeUncertain = outcomeUncertain || call.OutcomeUncertain()
 		default:
 			return fault.New(fault.CodeSessionCorruption, "tool recovery call state is invalid")
 		}
@@ -613,15 +626,13 @@ func (runtime *Runtime) ReconcileToolTurn(ctx context.Context, plan session.Tool
 		outcomeUncertain = outcomeUncertain || postUncertain
 		results = append(results, result)
 	}
-	if !plan.ToolOutputsCommitted() {
-		if err := runtime.commitToolOutputs(reconcileContext, plan.TurnID(), results); err != nil {
-			return err
-		}
+	if err := runtime.commitToolOutputs(reconcileContext, plan.TurnID(), results); err != nil {
+		return err
 	}
-	return runtime.closeReconciledToolTurn(reconcileContext, plan.TurnID(), outcomeUncertain)
+	return runtime.appendFailedToolTurn(reconcileContext, plan.TurnID(), outcomeUncertain)
 }
 
-func (runtime *Runtime) closeReconciledToolTurn(
+func (runtime *Runtime) appendFailedToolTurn(
 	ctx context.Context,
 	turnID domain.TurnID,
 	outcomeUncertain bool,
@@ -630,18 +641,18 @@ func (runtime *Runtime) closeReconciledToolTurn(
 	message := "session tool turn was interrupted"
 	if outcomeUncertain {
 		code = "outcome_uncertain"
-		message = "tool execution outcome is uncertain"
+		message = "tool turn outcome is uncertain"
 	}
 	draft, err := session.NewTurnFailedDraft(turnID, session.TurnFailedPayload{
 		Code: code, Message: message,
 	})
 	if err != nil {
 		runtime.poisoned.Store(true)
-		return fault.Wrap(fault.CodeSessionWrite, "build reconciled tool turn failure failed", err)
+		return fault.Wrap(fault.CodeSessionWrite, "build tool turn failure failed", err)
 	}
 	if _, err := runtime.journal.AppendBatch(ctx, []session.RecordDraft{draft}); err != nil {
 		runtime.poisoned.Store(true)
-		return fault.Wrap(fault.CodeSessionWrite, "persist reconciled tool turn failure failed", err)
+		return fault.Wrap(fault.CodeSessionWrite, "persist tool turn failure failed", err)
 	}
 	return nil
 }
@@ -891,6 +902,7 @@ func (runtime *Runtime) commitCallSample(
 	sample *provider.PreparedSample,
 	ready []tool.ReadyCall,
 	usage domain.SampleUsage,
+	callIDs *tool.TurnCallIDs,
 	seenInvocationIDs map[tool.InvocationID]struct{},
 ) ([]tool.Invocation, error) {
 	defer discardPreparedSample(sample)
@@ -899,6 +911,12 @@ func (runtime *Runtime) commitCallSample(
 			if !tool.PlanModeAllows(call.Capability()) {
 				return nil, fault.New(fault.CodeStreamProtocol, "tool call is not allowed in plan mode")
 			}
+		}
+	}
+	// 冲突会直接结束本轮。整组通过前不生成本地身份，也不构造任何提交草稿。
+	for _, call := range ready {
+		if !callIDs.Register(call.ProviderCallID()) {
+			return nil, fault.New(fault.CodeStreamProtocol, "duplicate provider call ID in turn")
 		}
 	}
 	batch, err := runtime.prepareSampleBatch(turnID, sample, usage, len(ready))

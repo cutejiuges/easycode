@@ -1,5 +1,11 @@
 # EasyCode Tool 系统架构设计
 
+## 回合内的调用身份
+
+OpenAI 的 `call_id` 和 Anthropic 的 `tool_use.id` 用于原生请求和结果配对。`tool.TurnCallIDs` 按原值在同一回合登记并计数。`runtime.runTurn` 与 `session.activeReplayTurn` 各自持有一份，跨采样、工具结果、追加输入和压缩保留，新回合可复用原生标识。`InvocationID` 是本地执行与幂等账本的独立身份，回放仍检查日志内的本地重复。
+
+在线按数量和工作模式检查后，在生成本地身份、提交样本或执行任何工具前拒绝包含冲突项的整组。候选只丢弃一次，不产生成功观测。已经写入的重复 ID 在完整和元数据回放都视作损坏，禁止修改日志或重放工具。
+
 当前可执行能力及平台范围见[能力清单](../roadmap/capability-status.md)。本文的后续目标与历史参考不表示已实现；主规格、代码与验收记录共同约束当前行为。
 
 ## 结构化用户提问
@@ -77,7 +83,11 @@ Session/native/checkpoint 均为唯一当前无版本格式。headless JSONL 保
 
 Patch/Write grant 仅满足各自 capability 的 ask，不覆盖 deny 或前置强制人审，且只在 allow_session fact 成功 Sync 后安装。Exec 保持每次单次 ask，不接收 grant。批准来源反映 policy、interactive、headless、session grant、hook 或 interruption。
 
-执行结果必须匹配 invocation ID、Provider call ID、capability、wire kind 与候选 metadata。错配或非法结果保存为原调用的 outcome_uncertain/invalid_tool_result，停止后续副作用并按模型顺序取消剩余调用；健康 journal 仍完成 native output pairing 与唯一失败 terminal，不重试执行。
+执行结果必须匹配 invocation ID、Provider call ID、capability、wire kind 与候选 metadata。错配或非法结果保存为原调用的 outcome_uncertain/invalid_tool_result，停止后续副作用并按模型顺序取消剩余调用；已接纳的执行交由原 owner 清理，不重试执行。
+
+仅工具结果或同步 Pre、Post 的不确定事实已确认提交且必要投影安装成功时，调度器才可在禁止新副作用的状态下继续收尾。目标结果和检查结论分开保留。未启动且路由为空的 Post 计划只记一次跳过，不派发脚本。全组按序结算、原生输出 Sync、Finalize 和观察均成功后，追加唯一 `turn_failed(code=outcome_uncertain)`。迟到取消和预算耗尽不能覆盖原因。宿主收到一次 `session_write_failed`，当前 Runtime 拒绝下一轮。
+
+writer 不可写、提交未确认、Finalize 或观察失败，均停止追加。重开时在新租约下按真实前缀补缺。若已配对则不再编码输出，若已存在终态则不再补写。
 
 > 状态：十项模型工具及三项 mutation 的 PreToolUse 门禁、PostToolUse 检查已实现；后台进程、通用 sandbox 和全工具 artifact 仍待后续推进
 > 更新时间：2026-11-18
@@ -131,7 +141,7 @@ Patch/Write grant 仅满足各自 capability 的 ask，不覆盖 deny 或前置�
 2. Provider-native history 是下一次 sampling、resume 和配对修复的事实依据；RuntimeEvent 只用于宿主投影。
 3. 当前模型 sample 的 Provider-native commit、usage 和全部 ready call 必须先作为一个 durable batch 成功 `Sync`，之后才允许开始工具副作用。
 4. 每次工具调用都具有 Provider call ID 和 EasyCode invocation ID；执行 ledger 由 invocation ID 唯一定位，不能依赖工具名或参数哈希猜测身份。
-5. 自动执行至多一次不等于外部世界严格 exactly-once。`execution_started` 已 durable、结果却未 durable 的调用恢复为 `outcome_uncertain`，默认禁止自动重试。
+5. 自动执行至多一次不等于外部世界严格 exactly-once。已持久化 `tool_execution_started` 但缺少 `tool_call_result` 的调用恢复为 `outcome_uncertain`，禁止自动重试。
 6. 并发只改变实际完成时间，不改变模型可见的 call/output 顺序。
 7. 每个已提交的 tool call 最终必须产生合法的 Provider-native output，包括成功、拒绝、取消、验证失败和恢复补偿；不得留下悬空配对。
 8. Approval 表示“用户同意意图”，Sandbox 表示“内核能强制的能力边界”，两者不能互相替代。
@@ -424,7 +434,7 @@ Runtime 的观察表仅由 turn owner 操作，上限 1024，按输出提交顺�
 
 `WriteExecutor` 在 fd 相对路径上重开并复验，私有 owner 写入完整暂存文件、设置权限、Sync。创建使用 Darwin `RenameatxNp(RENAME_EXCL)` / Linux `Renameat2(RENAME_NOREPLACE)`，绝不回退为普通 rename；已有目标覆盖使用最终基线复验后的同目录原子替换。缺失目录先准备私有树并从叶到根 Sync，再一次发布首个缺失组件。新文件 `0600`、目录 `0700`，覆盖只保留基本 `0777`，不承诺 owner/ACL/xattr 保留。
 
-发布前取消保留原目标。确定发布后完成父目录 Sync 和清理，迟到取消不改写确定成功。发布结果无法确认、目录 Sync 或 cleanup 失败返回 outcome_uncertain。Runtime 停止后续副作用，健康 journal 保存能够确认的结果，未完成组的 native outputs 由恢复补偿。owner 只清理身份匹配的自有暂存项。SIGKILL 可留下私有暂存项，resume 不访问它们。
+发布前取消保留原目标。确定发布后完成父目录 Sync 和清理，迟到取消不改写确定成功。发布结果无法确认、目录 Sync 或 cleanup 失败返回 outcome_uncertain。Runtime 停止后续副作用，已确认的组按上述收尾规则配对并关闭，遗留缺口由恢复补偿。owner 只清理身份匹配的自有暂存项。SIGKILL 可留下私有暂存项，resume 不访问它们。
 
 Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上核验权限，并从已打开的目录核对暂存项身份。Patch 另外复验 canonical 父目录及目标的 base evidence 后执行替换。发现暂存项身份不匹配时保留陌生目录项和正式目标，无法确认清理时报告结果不确定。
 
@@ -437,10 +447,10 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 | 信息 | Session durable fact | RuntimeEvent | 说明 |
 | --- | --- | --- | --- |
 | Provider 原生 sample | 是 | 可投影摘要 | 下一请求与恢复事实 |
-| ToolCallReady | 是 | `tool_ready` | 副作用前置事实 |
+| ToolCallReady | `tool_call_ready` | `tool_ready` | 副作用前置事实 |
 | 权限请求与决定 | 决定是；瞬时 UI 状态否 | 仅交互宿主 | 决定影响恢复，动画不影响 |
-| execution started | 是，且先于对应执行 | `tool_started` | ledger 线性化点 |
-| 结果/拒绝/取消/不确定 | 是 | `tool_terminal` | 保证 call/output 配对 |
+| 执行开始 | `tool_execution_started`，先于对应执行 | `tool_started` | ledger 线性化点 |
+| 结果/拒绝/取消/不确定 | `tool_call_result` | `tool_terminal` | 保证 call/output 配对 |
 | 高频参数 delta | 否 | 可节流发布 | 不作为恢复事实 |
 | 高频 stdout/stderr chunk | 默认否 | 可节流发布 | 完整内容按 artifact 策略处理 |
 | 模型预览字节与截断元数据 | 是 | 可投影 | 恢复必须精确复用 |

@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"easycode/internal/domain"
@@ -232,6 +234,17 @@ func TestCatalogSnapshotValidatesBranchParentAndSeparatesThreadIdentity(t *testi
 	if err != nil || len(entries) != 2 || entries[0] != child || entries[1] != root {
 		t.Fatalf("root and branch snapshot did not round trip: %+v, %v", entries, err)
 	}
+	duplicate := root
+	duplicate.UpdatedAt = child.UpdatedAt
+	for _, invalid := range [][]Entry{{root, child}, {duplicate, root}} {
+		var unordered bytes.Buffer
+		if err := writeSnapshot(ctx, &unordered, invalid); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := decodeSnapshot(ctx, &unordered); !errors.Is(err, errInvalidSnapshot) || got != nil {
+			t.Fatalf("out-of-order or duplicate thread accepted: %v", err)
+		}
+	}
 	needle := []byte(fmt.Sprintf(`"parent_thread_id":%q`, root.ThreadID))
 	for _, invalid := range []string{`"parent_thread_id":""`, `"parent_thread_id":null`, fmt.Sprintf(`"parent_thread_id":%q`, child.ThreadID)} {
 		data := bytes.Replace(file.Bytes(), needle, []byte(invalid), 1)
@@ -248,4 +261,31 @@ func readCatalogFixture(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return content
+}
+
+func TestCatalogSnapshotReadFailureReleasesStore(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(privateTempDir(t), "catalog.json")
+	catalog := openTestCatalog(t, path)
+	entry := catalogTestEntry(t, t.TempDir(), domain.ProviderOpenAI, "responses", "gpt-test", time.Unix(500, 0).UTC())
+	var data bytes.Buffer
+	if err := writeSnapshot(ctx, &data, []Entry{entry}); err != nil {
+		t.Fatal(err)
+	}
+	prefix := data.Bytes()[:data.Len()-2]
+	if err := catalog.loadSnapshot(ctx, bytes.NewReader(prefix)); err != nil || catalog.hasSnapshot || catalog.entries != nil || catalog.store == nil {
+		t.Fatal("truncated snapshot was published or lock lost", err)
+	}
+	reader := io.MultiReader(bytes.NewReader(prefix), iotest.ErrReader(io.ErrUnexpectedEOF))
+	if err := catalog.loadSnapshot(ctx, reader); !errors.Is(err, io.ErrUnexpectedEOF) || catalog.store != nil || catalog.hasSnapshot || catalog.entries != nil {
+		t.Fatal("snapshot read error was lost", err)
+	}
+	if err := catalog.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := catalog.loadSnapshot(canceled, &data); !errors.Is(err, context.Canceled) || catalog.store != nil || catalog.hasSnapshot {
+		t.Fatal("canceled snapshot retained store", err)
+	}
 }

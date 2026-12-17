@@ -107,7 +107,7 @@ func (runtime *Runtime) executeExclusive(ctx context.Context, turnID domain.Turn
 			return tool.InvocationResult{}, err
 		}
 		if result.Status() == tool.ResultOutcomeUncertain {
-			return result, fault.New(fault.CodeSessionWrite, "tool execution outcome is uncertain")
+			return result, confirmedToolUncertainty{fault.New(fault.CodeSessionWrite, "tool execution outcome is uncertain")}
 		}
 		return result, nil
 	}
@@ -248,7 +248,21 @@ func (runtime *Runtime) executeApproved(ctx context.Context, emit Emitter, turnI
 	default:
 		return tool.InvocationResult{}, false, fault.New(fault.CodeTurnFailed, "exclusive capability is unsupported")
 	}
-	if result.Validate() != nil || runtime.poisoned.Load() || runtime.journal.Poisoned() {
+	if result.Validate() != nil || runtime.journal.Poisoned() {
+		return result, aborted, err
+	}
+	if runtime.poisoned.Load() {
+		// 仅处理已确认的本次执行结果。普通 Post 路径还会准备输入并派发后台任务。
+		if _, confirmed := err.(confirmedToolUncertainty); confirmed && state != nil && state.terminal == nil {
+			route, routeErr := tool.SelectPostHookRoute(result, call.admission)
+			if routeErr != nil || route != domain.PostHookRouteNone || state.history.Started != nil || len(state.finished) != 0 {
+				return result, aborted, fault.New(fault.CodeStreamProtocol, "invalid uncertain post hook state")
+			}
+			state.route = route
+			if skipErr := runtime.skipUnselectedPost(ctx, turnID, result, state); skipErr != nil {
+				return result, aborted, skipErr
+			}
+		}
 		return result, aborted, err
 	}
 	if postErr := runtime.runPostHooks(ctx, turnID, invocation, result); postErr != nil {
