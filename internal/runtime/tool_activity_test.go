@@ -9,11 +9,10 @@ import (
 )
 
 // executeExecActivityTest 为独占骨架单测显式安装调用组 owner，独立验证开始和持久终态。
-func executeExecActivityTest(runtime *Runtime, ctx context.Context, emit Emitter, turn domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
-	runtime.toolTurn.activityEmitter = emit
-	runtime.toolTurn.activityInvocations = map[tool.InvocationID]tool.Invocation{invocation.InvocationID(): invocation}
-	defer func() { runtime.toolTurn.activityEmitter = nil; runtime.toolTurn.activityInvocations = nil }()
-	return runtime.executeExecCall(ctx, emit, turn, invocation)
+func executeExecActivityTest(t *testing.T, runtime *Runtime, ctx context.Context, emit Emitter, turn domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
+	tg := toolTurnState{session: runtime, emit: emit}
+	seedRuntimeToolCall(t, &tg, turn, invocation, 0, 0)
+	return tg.executeExecCall(ctx, emit, turn, invocation)
 }
 
 func eventKindsForTest(events []protocol.Event) []protocol.EventKind {

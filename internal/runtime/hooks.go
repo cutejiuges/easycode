@@ -121,12 +121,19 @@ func (r *Runtime) InstallHooks(snapshot domain.HookSnapshot, runner HookRunner, 
 
 // InstallHookCatalog 从宿主当前快照初始化全新的实例授权边界。
 func (r *Runtime) InstallHookCatalog(catalog *HookCatalog, runner HookRunner, workspace string, availability domain.HookCode) error {
+	if r == nil || !r.beginPreparation() {
+		return fault.New(fault.CodeInvalidConfiguration, "session preparation is closed")
+	}
+	defer r.endPreparation()
 	if catalog == nil || r.active.Load() || runner == nil || !filepath.IsAbs(workspace) || !availability.Valid() {
 		return fault.New(fault.CodeInvalidConfiguration, "invalid hook installation")
 	}
 	snapshot := catalog.snapshot.Load()
 	s, err := domain.NewHookSnapshot(snapshot.Declarations(), snapshot.Diagnostics())
 	if err != nil {
+		return err
+	}
+	if err := r.checkHookBindings(s, availability, r.sessionStartSource); err != nil {
 		return err
 	}
 	activation := domain.HookDigest([]byte(rand.Text()))

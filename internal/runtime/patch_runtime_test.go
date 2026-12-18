@@ -97,7 +97,7 @@ func TestPatchApprovalDurabilityPrecedesExecution(t *testing.T) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		results, err := executeReadyFixtureCalls(t, runtime, context.Background(), runtimeTurnID, []tool.Invocation{invocation}, func(event protocol.Event) {
+		results, err := executeReadyFixtureCalls(t, &toolTurnState{session: runtime}, context.Background(), runtimeTurnID, []tool.Invocation{invocation}, func(event protocol.Event) {
 			if event.Kind == protocol.EventToolApprovalRequested || event.Kind == protocol.EventToolApprovalResolved {
 				events <- event
 			}
@@ -156,7 +156,7 @@ func TestPatchCreatesExclusiveBarrierBetweenReadBatches(t *testing.T) {
 		},
 		newApprovalRequestID: tool.GenerateApprovalRequestID,
 	}
-	results, err := executeReadyFixtureCalls(t, runtime, context.Background(), runtimeTurnID, invocations)
+	results, err := executeReadyFixtureCalls(t, &toolTurnState{session: runtime}, context.Background(), runtimeTurnID, invocations)
 	if err != nil || len(results) != 3 {
 		t.Fatalf("results=%#v error=%v", results, err)
 	}

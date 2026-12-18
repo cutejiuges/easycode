@@ -14,7 +14,6 @@ type cacheDiagnostics struct {
 	previous    contextplan.CacheSources
 	priorNative string
 	priorPolicy string
-	frozen      contextplan.CacheSources
 }
 
 func (runtime *Runtime) cacheSnapshotForPlan(plan contextplan.ContextPlan) (protocol.CacheSnapshotPayload, error) {
@@ -42,33 +41,31 @@ func copyCacheSources(snapshot *protocol.CacheSnapshotPayload, sources contextpl
 		snapshot.Sources[i] = protocol.CacheSourcePayload{Kind: string(s.Kind), Present: s.Present, Revision: s.Revision, Fingerprint: s.Fingerprint}
 	}
 }
-func (runtime *Runtime) freezeCacheSources(plan contextplan.ContextPlan) error {
+func (runtime *Runtime) freezeCacheSources(plan contextplan.ContextPlan) (contextplan.CacheSources, error) {
 	if runtime.cache.snapshot.Scope == "" {
 		snapshot, err := runtime.cacheSnapshotForPlan(plan)
 		if err != nil {
-			return err
+			return contextplan.CacheSources{}, err
 		}
 		runtime.cache.snapshot = snapshot
 	}
-	sources, err := contextplan.NewCacheSources(plan)
-	runtime.cache.frozen = sources
-	return err
+	return contextplan.NewCacheSources(plan)
 }
-func (runtime *Runtime) sampleObservation(sample *provider.PreparedSample, usage domain.SampleUsage) (protocol.CacheObservationPayload, error) {
+func (runtime *Runtime) sampleObservation(sources contextplan.CacheSources, sample *provider.PreparedSample, usage domain.SampleUsage) (protocol.CacheObservationPayload, error) {
 	receipt, err := sample.Receipt()
 	if err != nil {
 		return protocol.CacheObservationPayload{}, err
 	}
-	return runtime.cacheObservation(receipt, usage, domain.RequestSample, "")
+	return runtime.cacheObservation(sources, receipt, usage, domain.RequestSample, "")
 }
-func (runtime *Runtime) cacheObservation(receipt domain.RequestReceipt, usage domain.SampleUsage, purpose domain.RequestPurpose, id domain.CompactionID) (protocol.CacheObservationPayload, error) {
+func (runtime *Runtime) cacheObservation(sources contextplan.CacheSources, receipt domain.RequestReceipt, usage domain.SampleUsage, purpose domain.RequestPurpose, id domain.CompactionID) (protocol.CacheObservationPayload, error) {
 	if err := receipt.Validate(); err != nil {
 		return protocol.CacheObservationPayload{}, err
 	}
 	if receipt.Family != runtime.conversation.Family() || receipt.Purpose != purpose || receipt.Policy != runtime.cachePolicy {
 		return protocol.CacheObservationPayload{}, fmt.Errorf("request receipt does not match frozen operation")
 	}
-	if err := runtime.cache.frozen.Validate(); err != nil {
+	if err := sources.Validate(); err != nil {
 		return protocol.CacheObservationPayload{}, err
 	}
 	payload, err := protocol.NewUsagePayload(usage)
@@ -83,10 +80,10 @@ func (runtime *Runtime) cacheObservation(receipt domain.RequestReceipt, usage do
 	return o, nil
 }
 
-func (runtime *Runtime) commitSampleObservation(observation protocol.CacheObservationPayload) {
+func (runtime *Runtime) commitSampleObservation(sources contextplan.CacheSources, observation protocol.CacheObservationPayload) {
 	// 收据必须在 finalize 前读取；此处只接收已验证的值，不接触已解析对象。
 	receipt := domain.RequestReceipt{Reason: observation.Reason, Relation: observation.Relation, NativeFingerprint: observation.NativeFingerprint}
-	change := contextplan.CompareCacheSources(runtime.cache.previous, runtime.cache.frozen, runtime.cache.priorNative, receipt, runtime.restoredCacheBaseline && runtime.cache.previous.ContentFingerprint == "")
+	change := contextplan.CompareCacheSources(runtime.cache.previous, sources, runtime.cache.priorNative, receipt, runtime.restoredCacheBaseline && runtime.cache.previous.ContentFingerprint == "")
 	snapshot := runtime.cache.snapshot
 	snapshot.ChangeReason = change.Reason
 	snapshot.ChangedSource = string(change.Source)
@@ -99,9 +96,9 @@ func (runtime *Runtime) commitSampleObservation(observation protocol.CacheObserv
 	}
 	snapshot.LastSample = &observation
 	snapshot.LastFailure = ""
-	copyCacheSources(&snapshot, runtime.cache.frozen)
+	copyCacheSources(&snapshot, sources)
 	runtime.cache.snapshot = snapshot
-	runtime.cache.previous = runtime.cache.frozen
+	runtime.cache.previous = sources
 	runtime.cache.priorNative = observation.NativeFingerprint
 	runtime.cache.priorPolicy = snapshot.Policy.Fingerprint
 }
@@ -117,14 +114,16 @@ func (state *agentLoopRunState) queryCache(request loopCommandRequest) {
 }
 
 // publishTurnUsage 在普通终态和 Stop 放行后共用已经验证的回合合计。
-func (runtime *Runtime) publishTurnUsage(usage domain.SampleUsage) {
+func (op *operation) publishTurnUsage(usage domain.SampleUsage) {
+	runtime := op.session
 	payload, _ := protocol.NewUsagePayload(usage)
 	runtime.cache.snapshot.LastTurn = &payload
-	runtime.publishCacheSnapshot()
+	op.publishCacheSnapshot()
 }
 
-func (runtime *Runtime) publishCacheSnapshot() {
-	if runtime.snapshotPublisher != nil {
-		runtime.snapshotPublisher(runtimePublication{cacheOnly: true, cacheSnapshot: runtime.cache.snapshot})
+func (op *operation) publishCacheSnapshot() {
+	runtime := op.session
+	if op.publish != nil {
+		op.publish(runtimePublication{cacheOnly: true, cacheSnapshot: runtime.cache.snapshot})
 	}
 }

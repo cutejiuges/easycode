@@ -26,9 +26,11 @@ func (f *postTestRunner) Run(ctx context.Context, id domain.HookRunIdentity, d d
 	}
 	return domain.HookExecution{Result: domain.HookRunResult{Identity: id, Status: domain.HookContinue, Code: domain.HookOK, ExitKnown: true, CleanupConfirmed: true, Origin: "execution"}}
 }
-func postRuntimeFixture(t *testing.T, journal Journal, policies ...domain.HookFeedbackPolicy) (*Runtime, tool.Invocation, *postTestRunner, *fixedPatchPreparer, *fixedPatchExecutor) {
+func postRuntimeFixture(t *testing.T, journal Journal, policies ...domain.HookFeedbackPolicy) (*Runtime, *toolTurnState, tool.Invocation, *postTestRunner, *fixedPatchPreparer, *fixedPatchExecutor) {
 	t.Helper()
 	r, inv, _, _ := hookRuntimeFixture(t, journal, 0)
+	tg := &toolTurnState{session: r}
+	seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 0, 0)
 	ds := make([]domain.HookDeclaration, len(policies))
 	for i, policy := range policies {
 		d, err := domain.NewHookDeclaration(domain.HookSourceProject, domain.HookPostToolUse, policy, strings.Repeat("a", 64), "post-"+string(rune('a'+i)), 7, "true", 5)
@@ -41,11 +43,11 @@ func postRuntimeFixture(t *testing.T, journal Journal, policies ...domain.HookFe
 	preparer := &fixedPatchPreparer{candidate: candidate}
 	executor := &fixedPatchExecutor{}
 	r.tools.PreparePatch, r.tools.Patch = preparer, executor
-	r.toolTurn.resultBudget = tool.NewResultBudget()
-	if err := r.toolTurn.resultBudget.BeginSample(1); err != nil {
+	tg.resultBudget = tool.NewResultBudget()
+	if err := tg.resultBudget.BeginSample(1); err != nil {
 		t.Fatal(err)
 	}
-	return r, inv, runner, preparer, executor
+	return r, tg, inv, runner, preparer, executor
 }
 func postApprovalEmitter(t *testing.T, r *Runtime, inv tool.Invocation, trust protocol.HookTrustDecision, approval tool.ApprovalDecision) Emitter {
 	t.Helper()
@@ -70,8 +72,8 @@ func TestPostEverySyncFailurePreservesRealResultAndStops(t *testing.T) {
 		for _, after := range []bool{false, true} {
 			t.Run(string(kind)+map[bool]string{false: "/before", true: "/after"}[after], func(t *testing.T) {
 				j := &hookFaultJournal{kind: kind, after: after, failure: errors.New("unconfirmed Sync")}
-				r, inv, runner, _, executor := postRuntimeFixture(t, j, domain.HookFeedbackModel)
-				_, _, err := r.executeApproved(context.Background(), postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalAllowOnce), runtimeTurnID, inv)
+				r, tg, inv, runner, _, executor := postRuntimeFixture(t, j, domain.HookFeedbackModel)
+				_, _, err := tg.executeApproved(context.Background(), postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalAllowOnce), runtimeTurnID, inv)
 				if err == nil || !r.poisoned.Load() {
 					t.Fatal("failed Sync did not poison", err)
 				}
@@ -104,23 +106,23 @@ func TestPostEverySyncFailurePreservesRealResultAndStops(t *testing.T) {
 
 func TestPostCachedFactsRejectChangedInputAndForgedResult(t *testing.T) {
 	j := &fakeJournal{}
-	r, inv, runner, _, executor := postRuntimeFixture(t, j, domain.HookFeedbackNone)
+	r, tg, inv, runner, _, executor := postRuntimeFixture(t, j, domain.HookFeedbackNone)
 	emit := postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalAllowOnce)
-	result, _, err := r.executeApproved(context.Background(), emit, runtimeTurnID, inv)
+	result, _, err := tg.executeApproved(context.Background(), emit, runtimeTurnID, inv)
 	requireNoError(t, err)
 	before := len(j.snapshot())
 	replacement, _ := tool.NewPatchReplacement("old", "forged", false)
 	input, _ := tool.NewPatchInput("main.go", []tool.PatchReplacement{replacement})
 	ready, _ := tool.NewPatchReadyCall(inv.ProviderCallID(), inv.WireKind(), input)
 	changed, _ := tool.NewInvocation(inv.InvocationID(), ready)
-	if _, _, err := r.executeApproved(context.Background(), emit, runtimeTurnID, changed); err == nil {
+	if _, _, err := tg.executeApproved(context.Background(), emit, runtimeTurnID, changed); err == nil {
 		t.Fatal("same identity with changed input reused result")
 	}
-	r.toolTurn.toolCalls[inv.InvocationID()].result = tool.NewInvocationErrorResult(inv, tool.ResultError, "forged", "forged cached result")
-	if _, _, err := r.executeApproved(context.Background(), emit, runtimeTurnID, inv); err == nil {
+	tg.toolCalls[inv.InvocationID()].result = tool.NewInvocationErrorResult(inv, tool.ResultError, "forged", "forged cached result")
+	if _, _, err := tg.executeApproved(context.Background(), emit, runtimeTurnID, inv); err == nil {
 		t.Fatal("forged cached result accepted")
 	}
-	r.toolTurn.toolCalls[inv.InvocationID()].result = result
+	tg.toolCalls[inv.InvocationID()].result = result
 	if runner.calls != 1 || executor.calls != 1 || len(j.snapshot()) != before {
 		t.Fatal("cache mismatch produced new side effects/facts")
 	}
@@ -129,7 +131,7 @@ func TestPostCachedFactsRejectChangedInputAndForgedResult(t *testing.T) {
 func TestPreAndPostShareOneReservationAcrossActualRoute(t *testing.T) {
 	for _, event := range []domain.HookEvent{domain.HookPostToolUse, domain.HookPostToolUseFailure} {
 		t.Run(string(event), func(t *testing.T) {
-			r, inv, runner, _, _ := postRuntimeFixture(t, &fakeJournal{})
+			r, tg, inv, runner, _, _ := postRuntimeFixture(t, &fakeJournal{})
 			var checks []domain.HookDeclaration
 			for _, e := range []domain.HookEvent{domain.HookPreToolUse, event} {
 				d, err := domain.NewHookDeclaration(domain.HookSourceUser, e, domain.HookFeedbackModel, domain.HookDigest(nil), map[bool]string{true: "before", false: "after"}[e == domain.HookPreToolUse], 7, "true", 5)
@@ -146,7 +148,7 @@ func TestPreAndPostShareOneReservationAcrossActualRoute(t *testing.T) {
 				requireNoError(t, err)
 				requireNoError(t, budget.Commit(inv.Capability(), meta))
 			}
-			r.toolTurn.resultBudget = budget
+			tg.resultBudget = budget
 			before := budget.TurnUsed()
 			runner.run = func(_ context.Context, id domain.HookRunIdentity, _ domain.HookDeclaration, in domain.HookInput, _ time.Duration) domain.HookExecution {
 				b, _ := in.Bytes()
@@ -156,10 +158,10 @@ func TestPreAndPostShareOneReservationAcrossActualRoute(t *testing.T) {
 				candidate, _ := domain.NewHookFeedbackCandidate(strings.Repeat("pre-check", 300))
 				return domain.HookExecution{Result: domain.HookRunResult{Identity: id, Status: domain.HookContinue, Code: domain.HookOK, Origin: "execution", ExitKnown: true, CleanupConfirmed: true}, Feedback: candidate}
 			}
-			result, _, err := r.executeApproved(context.Background(), postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalAllowOnce), runtimeTurnID, inv)
+			result, _, err := tg.executeApproved(context.Background(), postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalAllowOnce), runtimeTurnID, inv)
 			requireNoError(t, err)
 			section := result.PreFeedback()
-			state := r.toolTurn.toolCalls[inv.InvocationID()].post
+			state := tg.toolCalls[inv.InvocationID()].post
 			if section == nil || state.terminal == nil || state.terminal.Budget.PreActual != section.Bytes || budget.TurnUsed()-before != result.Budget().ActualBytes()+section.Bytes || budget.BeginSample(1) != nil {
 				t.Fatal("inconsistent shared budget")
 			}

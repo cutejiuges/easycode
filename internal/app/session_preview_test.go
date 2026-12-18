@@ -257,7 +257,7 @@ func TestPreviewCancellationStopsReplayBeforeCorruptSuffix(t *testing.T) {
 	root, path, thread := installPreviewFixture(t, data)
 	service := mustOpenSessionService(t, root)
 	defer service.close()
-	source, err := service.create(t.Context(), testSessionProvider(&fakeProviderFactory{family: domain.ProviderOpenAI}, "responses"), "gpt-test", t.TempDir())
+	source, err := service.create(t.Context(), testSessionProvider(&fakeProviderFactory{Provider: fixtureProvider(t)}, "responses"), "gpt-test", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

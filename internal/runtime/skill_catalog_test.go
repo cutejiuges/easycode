@@ -6,8 +6,15 @@ import (
 	"easycode/internal/tool"
 )
 
-type catalogSkillExecutor struct{}
+type catalogSkillExecutor struct {
+	observe func([]domain.SkillAttachment)
+}
 
-func (catalogSkillExecutor) Execute(context.Context, tool.SkillInvocation, []domain.SkillAttachment) tool.InvocationResult {
-	return tool.InvocationResult{}
+func (e catalogSkillExecutor) Execute(_ context.Context, v tool.SkillInvocation, skills []domain.SkillAttachment) tool.InvocationResult {
+	if e.observe != nil {
+		e.observe(skills)
+	}
+	p, _ := tool.NewModelPreview("Skill failed: not_found")
+	result, _ := tool.NewSkillInvocationResult(v, tool.ResultError, "not_found", p, domain.SkillAttachment{})
+	return result
 }

@@ -1,9 +1,10 @@
 package runtime
 
 import (
-	"context"
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
+	"easycode/internal/tool"
+	"slices"
 	"testing"
 )
 
@@ -20,34 +21,36 @@ func TestPluginExplicitSkillPermissionRequiresDurableInput(t *testing.T) {
 func testExplicitSkillPermissionRequiresDurableInput(t *testing.T, source domain.SkillSource, name string) {
 	t.Helper()
 	attachment, _ := domain.NewSkillAttachment(source, name, domain.SkillDigest("body"), "", "frozen body")
-	for _, fail := range []bool{false, true} {
-		t.Run(map[bool]string{false: "committed", true: "sync failure"}[fail], func(t *testing.T) {
-			journal := &fakeJournal{}
-			if fail {
-				journal.failAt = 1
-			}
-			runtime := newTestRuntime(t, &fakeConversation{stream: fixedStream()}, journal)
-			inputs := runtimeInputs("/" + name)
-			inputs[0], _ = inputs[0].WithSkillAttachment(attachment)
-			if len(runtime.explicitSkills) != 0 {
-				t.Fatal("queued input granted permission")
-			}
-			result := runtime.commitInputs(context.Background(), runtimeTurnID, 0, inputs, nil, func(protocol.Event) {})
-			if fail {
-				if result.committed || len(runtime.explicitSkills) != 0 {
-					t.Fatal("failed Sync granted permission")
-				}
-			} else if !result.committed || len(runtime.explicitSkills) != 1 || runtime.explicitSkills[0] != attachment {
-				t.Fatalf("committed selection missing: %v", result.err)
-			}
-		})
+	queued := runtimeInputs("/" + name)
+	queued[0], _ = queued[0].WithSkillAttachment(attachment)
+	rejected := newTestRuntime(t, &fakeConversation{}, &fakeJournal{failAt: 1})
+	tr := fixtureTurn(rejected, nil, func(protocol.Event) {})
+	if len(tr.tools.skills) != 0 {
+		t.Fatal("queued input granted permission")
 	}
-	runtime := newTestRuntime(t, &fakeConversation{stream: fixedStream()}, &fakeJournal{})
-	runtime.explicitSkills = []domain.SkillAttachment{attachment}
-	if err := runtime.runFixtureTurn(context.Background(), runtimeInputs("ordinary next turn"), func(protocol.Event) {}); err == nil {
-		t.Fatal("missing terminal failure was not reported")
+	if result := tr.commitInputs(t.Context(), queued); result.err == nil || result.committed || len(tr.tools.skills) != 0 {
+		t.Fatal("failed Sync granted permission")
 	}
-	if len(runtime.explicitSkills) != 0 {
-		t.Fatal("selection survived turn boundary")
+
+	input, err := tool.NewSkillLoadInput(name, "")
+	requireNoError(t, err)
+	call, err := tool.NewSkillReadyCall("same-id", input)
+	requireNoError(t, err)
+	c := &fakeConversation{}
+	r, err := newFixtureRuntime(c, testRuntimeConfig(t, &fakeJournal{}))
+	requireNoError(t, err)
+	var observed [][]domain.SkillAttachment
+	r.tools.Skill = catalogSkillExecutor{observe: func(grants []domain.SkillAttachment) {
+		observed = append(observed, slices.Clone(grants))
+	}}
+	for _, inputs := range [][]domain.UserInput{queued, runtimeInputs("ordinary")} {
+		c.stream = fixedStream(completedProviderEventWithSample(t, newPreparedSampleWithReady(t, call)))
+		c.onFinalize = func() { c.stream = fixedStream() }
+		if err := r.runFixtureTurn(t.Context(), inputs, func(protocol.Event) {}); err == nil || r.poisoned.Load() {
+			t.Fatal("expected recoverable follow-up failure", err)
+		}
+	}
+	if len(observed) != 2 || len(observed[0]) != 1 || observed[0][0] != attachment || len(observed[1]) != 0 || r.threadUsage.Samples.Count() != 2 {
+		t.Fatal("turn-scoped skill grants or usage")
 	}
 }

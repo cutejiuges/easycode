@@ -197,12 +197,12 @@ func TestPlanReviewRetiresCancelledOrSupersededSample(t *testing.T) {
 		t.Run(reason, func(t *testing.T) {
 			loop := newControlledAgentLoop(t, &planReviewConversation{controlledConversation: newControlledConversation()}, &fakeJournal{})
 			loop.interactiveStopped = make(chan struct{})
-			state := newAgentLoopRunState(loop, context.Background())
+			state := newAgentLoopRunState(context.Background(), loop)
 			plan, err := state.selectedProfile.WithWorkMode(domain.WorkModePlan)
 			requireNoError(t, err)
 			state.selectedProfile = plan
 			state.active = &activeLoopTurn{
-				profile: plan, input: queuedInput{requestID: "planning"}, turnID: runtimeTurnID,
+				profile: plan, requestID: "planning", turnID: runtimeTurnID,
 				worker: loopWorker{cancel: func() {}},
 			}
 			commit, _ := protocol.NewSampleTranscriptCommitted(3, 0, domain.EmptySamplePresentation(1))
@@ -214,7 +214,7 @@ func TestPlanReviewRetiresCancelledOrSupersededSample(t *testing.T) {
 			if reason == "interrupt" {
 				command, _ := protocol.NewInterruptCommand("interrupt", runtimeTurnID)
 				request := loopCommandRequest{command: command, result: make(chan loopCommandResponse, 1)}
-				state.handleCommand(request)
+				state.handleCommand(t.Context(), request)
 				if reply := <-request.result; reply.result.Status() != protocol.CommandStatusAccepted {
 					t.Fatalf("owner did not accept the late interrupt: %+v", reply)
 				}

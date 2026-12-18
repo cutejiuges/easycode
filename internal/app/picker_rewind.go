@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"easycode/internal/config"
 	"errors"
 	"sort"
 	"strings"
@@ -49,7 +50,7 @@ func newRewindPickerExecutor(binding providerBinding, model, cwd string) pickerR
 
 		service := *source.service
 		service.expectedResumeCWD = cwd
-		restored, replay, err := service.restore(ctx, binding.bindSession(source.provider), model, request.Source, loaded)
+		restored, replay, err := service.restore(ctx, binding.bindSession(source.provider, config.ProviderSettings{}), model, request.Source, loaded)
 		if err != nil {
 			if fault.Project(err).Code == fault.CodeSessionCorruption {
 				err = fault.Wrap(fault.CodeSessionCorruption, "source session committed history is invalid", writer.MarkBranchSourceUnsafe(err))

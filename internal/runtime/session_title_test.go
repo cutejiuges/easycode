@@ -17,7 +17,7 @@ func TestRenameSessionAdmissionAndPoisoning(t *testing.T) {
 			loop := newControlledAgentLoop(t, newControlledConversation(), journal)
 			runCtx, cancelRun := context.WithCancel(context.Background())
 			defer cancelRun()
-			state := newAgentLoopRunState(loop, runCtx)
+			state := newAgentLoopRunState(runCtx, loop)
 			state.title = "Previous title"
 			caller, cancelCaller := context.WithCancel(context.Background())
 			defer cancelCaller()
@@ -47,7 +47,7 @@ func TestRenameSessionAdmissionAndPoisoning(t *testing.T) {
 			}
 
 			// 请求已从宿主送到 owner；这里刻意在调用者或 host 停止后处理。
-			state.handleCommand(request)
+			state.handleCommand(runCtx, request)
 			response := <-request.result
 			if stop == "caller" {
 				if fault.Project(response.err).Code != fault.CodeUserCancelled || len(loop.outputs) != 0 {
@@ -65,7 +65,7 @@ func TestRenameSessionAdmissionAndPoisoning(t *testing.T) {
 				}
 				input, err := protocol.NewSubmitInputCommand("after-failure", "next")
 				requireNoError(t, err)
-				state.handleCommand(loopCommandRequest{command: input, result: request.result})
+				state.handleCommand(runCtx, loopCommandRequest{command: input, result: request.result})
 				assertRejectedCode(t, (<-request.result).result, protocol.ControlErrorSessionClosing)
 				if journal.calls != 1 {
 					t.Fatalf("append calls after poison = %d", journal.calls)

@@ -1,6 +1,6 @@
 # 当前能力与实现边界
 
-> 2026-12-16 依据当前仓库实现核对，包含交互式 Plan Mode 与方案审阅、本地 Plugin 技能包、启动推理控制、会话内 effort 选择及本轮回归修复、结构化用户提问、PreToolUse 参数改写、15 种本地命令 Hook、命令/Skill 首词补全、交互帮助与快捷键速查、工作区文件引用、任务清单、会话命名、聊天内会话恢复、同 Provider 最新及历史回合分支、双 Provider 被动推理阅读与当前线程状态和用量。
+> 2026-12-18 复核第二阶段会话装配和回合控制。2026-12-16 核对的能力包括交互式 Plan Mode 与方案审阅、本地 Plugin 技能包、启动推理控制、会话内 effort 选择及本轮回归修复、结构化用户提问、PreToolUse 参数改写、15 种本地命令 Hook、命令/Skill 首词补全、交互帮助与快捷键速查、工作区文件引用、任务清单、会话命名、聊天内会话恢复、同 Provider 最新及历史回合分支、双 Provider 被动推理阅读与当前线程状态和用量。
 > 本文记录当前代码可执行的能力；[产品 Roadmap](product-roadmap.md)保留阶段目标与剩余工作。已接受的 ADR 和归档 change 记录各自当时的决策，不能单独作为现有功能清单。
 
 ## 用户入口
@@ -145,7 +145,7 @@ P6 已提供本地 Skills、15 种命令 Hook、显式插件目录和手动 Hook
 
 ## 工作区文件引用的当前边界
 
-`domain.InputDraft` 区分交互引用与普通字面输入；`ChatSession.Append` 接收 typed 草稿，经 `Runtime.InstallInputSources` 装配的实际来源组合 Skill/文件准备后进入 admission。只有完整冻结附件进入队列与 native facts；原文仍用于 recall/取回，文件内容不递归解析。准备不捕获 operationProfile，不产生 Read/Write/Hook/Skill 权限事实。内容准备和搜索的退出先于 Workspace、writer 与 lease 释放。
+`domain.InputDraft` 区分交互引用与普通字面输入；`ChatSession.Append` 仅在交互宿主取得控制权且仍运行时接收 typed 草稿，经 `Runtime.InstallInputSources` 装配的实际来源组合 Skill/文件准备后进入 admission。只有完整冻结附件进入队列与 native facts；原文仍用于 recall/取回，文件内容不递归解析。准备不捕获操作的模型设置，不产生 Read/Write/Hook/Skill 权限事实。内容准备和搜索的退出先于 Workspace、writer 与 lease 释放。
 
 两家 `InputMetadata.files` 为必需非 null 数组，项为 input_id/attachments；缺失字段的旧开发 shape 在 repair 前拒绝。文件选择、源行数、实际范围、ends_mid_line、truncated、content、digest 同时校验；真实 digest 不能掩盖非法范围。冻结 JSON 数据包装只作为用户文本块，身份、digest、绝对根与搜索状态不进入 prompt 稳定前缀。压缩窗口不自动重新附带旧文件，完整历史仍可读取；恢复等价需两侧实际推理设置相同，override/选择序号不持久化。
 

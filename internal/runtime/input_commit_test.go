@@ -40,17 +40,17 @@ func TestInputCommitCancellationLinearization(t *testing.T) {
 				journal.definiteFailure = !tc.poison
 			}
 			conversation := &fakeConversation{stream: fixedStream()}
-			var target Journal = journal
 			if !tc.fail {
-				target = &fakeJournal{hook: func([]session.RecordDraft) { cancel() }}
+				journal.hook = func([]session.RecordDraft) { cancel() }
 			}
-			runtime := newTestRuntime(t, conversation, target)
+			runtime := newTestRuntime(t, conversation, journal)
 			if tc.before {
 				cancel()
 			}
 			recorder := &inputResolutionRecorder{}
 			var events []protocol.Event
-			got := runtime.commitInputs(ctx, runtimeTurnID, 0, runtimeFileInputs(t, "  durable input @file\n"), recorder, func(e protocol.Event) { events = append(events, e) })
+			tr := fixtureTurn(runtime, recorder, func(e protocol.Event) { events = append(events, e) })
+			got := tr.commitInputs(ctx, runtimeFileInputs(t, "  durable input @file\n"))
 			want := protocol.InputCommitted
 			if tc.before || (tc.fail && !tc.poison) {
 				want = protocol.InputReturned
@@ -65,8 +65,12 @@ func TestInputCommitCancellationLinearization(t *testing.T) {
 				t.Fatalf("commit=%t error=%v", got.committed, got.err)
 			}
 			if want == protocol.InputCommitted {
-				if len(events) != 1 || events[0].Kind != protocol.EventUserInputCommitted || len(conversation.ProjectHistory().Turns) != 1 {
+				if len(events) != 2 || events[0].Kind != protocol.EventUserInputCommitted || len(conversation.ProjectHistory().Turns) != 1 {
 					t.Fatal("durable cancelled input was lost")
+				}
+				commit, err := protocol.DecodeTranscriptCommitted(events[1])
+				if err != nil || commit.Origin != protocol.TranscriptCommitInput || commit.Sequence != journal.sequence {
+					t.Fatal("input cursor did not follow accepted write", err)
 				}
 			} else if len(events) != 0 || len(conversation.ProjectHistory().Turns) != 0 {
 				t.Fatal("uncommitted input became visible")

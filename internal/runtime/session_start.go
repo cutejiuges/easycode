@@ -21,8 +21,16 @@ type NativeBatchHistoryObserver interface {
 
 // InstallSessionStartSource 在宿主接管前登记待处理来源，执行仍由实际首轮接纳。
 func (r *Runtime) InstallSessionStartSource(source domain.SessionStartSource) error {
+	if r == nil || !r.beginPreparation() {
+		return fault.New(fault.CodeInvalidConfiguration, "session preparation is closed")
+	}
+	defer r.endPreparation()
 	if r.active.Load() || r.sessionStartSource != "" || (source != domain.SessionStartStartup && source != domain.SessionStartResume) {
 		return fault.New(fault.CodeInvalidConfiguration, "invalid session start activation")
+	}
+	cfg := r.captureHookExecution()
+	if err := r.checkHookBindings(cfg.snapshot, cfg.availability, source); err != nil {
+		return err
 	}
 	r.sessionStartSource = source
 	return nil

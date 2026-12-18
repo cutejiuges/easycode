@@ -1,12 +1,15 @@
 package app
 
 import (
+	"context"
 	"easycode/internal/config"
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/provider"
 	"easycode/internal/provider/anthropic"
 	"easycode/internal/provider/openai"
+	chatRuntime "easycode/internal/runtime"
+	"easycode/internal/session"
 )
 
 type providerResource interface {
@@ -60,16 +63,49 @@ func openOpenAI(target config.Provider, settings config.ProviderSettings) (provi
 
 // sessionProvider 仅持有创建与恢复会话需要的工厂和原生证据接口。
 type sessionProvider struct {
-	factory provider.Factory
-	wire    string
-	history provider.StoredHistoryReader
+	factory  provider.Factory
+	settings config.ProviderSettings
+	wire     string
+	history  provider.StoredHistoryReader
 }
 
-func (binding providerBinding) bindSession(factory provider.Factory) sessionProvider {
-	return sessionProvider{factory: factory, wire: binding.wire, history: binding.history}
+func (binding providerBinding) bindSession(factory provider.Factory, settings config.ProviderSettings) sessionProvider {
+	return sessionProvider{factory: factory, settings: settings, wire: binding.wire, history: binding.history}
 }
 
 func bindTranscriptProjector(conversation provider.Conversation) provider.TranscriptProjector {
 	projector, _ := conversation.(provider.TranscriptProjector)
 	return projector
+}
+
+func (binding sessionProvider) validateConversation(c provider.Conversation) error {
+	if c == nil {
+		return fault.New(fault.CodeProviderUnavailable, "provider conversation is not configured")
+	}
+	if c.Family() != binding.factory.Family() || c.Family().Wire() != binding.wire {
+		return fault.New(fault.CodeInvalidConfiguration, "provider conversation identity mismatch")
+	}
+	return nil
+}
+
+// bindOnline 在只读还原完成后、首次日志变更前绑定实际会话。只读回退点无需接管。
+func (binding sessionProvider) bindOnline(ctx context.Context, target *assembledSession) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	bound, err := chatRuntime.BindConversation(target.conversation, binding.settings.Cache, binding.settings.AutoCompaction)
+	if err != nil {
+		return err
+	}
+	projector := bindTranscriptProjector(target.conversation)
+	if projector == nil {
+		return fault.New(fault.CodeInvalidConfiguration, "transcript projection is required")
+	}
+	if plan, ok := target.pendingTurn.(session.StopRecoveryPlan); ok {
+		if err := bound.CheckStopRecovery(plan); err != nil {
+			return err
+		}
+	}
+	target.bound, target.projector = bound, projector
+	return nil
 }

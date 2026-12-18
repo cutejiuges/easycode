@@ -84,7 +84,7 @@ func (facade Facade) validate() error {
 		return errors.New("function server schema mode is required")
 	}
 	wantName, wantID := facadeIdentity(facade.family, facade.capability)
-	if facade.name != wantName || facade.id != wantID {
+	if facade.name != wantName || facade.id != wantID || facade.wireKind != facadeWireKind(facade.family, facade.capability) {
 		return errors.New("tool facade identity does not match capability")
 	}
 	switch facade.wireKind {
@@ -277,15 +277,41 @@ type catalogCanonical struct {
 	Facades []facadeCanonical `json:"facades"`
 }
 
+func catalogCapabilities() [defaultFacadeCount]CapabilityID {
+	return [defaultFacadeCount]CapabilityID{
+		CapabilityRead, CapabilityGlob, CapabilityGrep, CapabilityPatch, CapabilityWrite,
+		CapabilityExec, CapabilityReadArtifact, CapabilitySkill, CapabilityQuestion, CapabilityTaskProgress,
+	}
+}
+
+// WireRequirements 描述当前协议的完整工具目录使用的传输形式。
+type WireRequirements struct {
+	Structured, CustomFreeform, FilePatch bool
+}
+
+// CatalogWireRequirements 沿用只读证据的映射，启动前不构造执行器或工具定义。
+func CatalogWireRequirements(family domain.ProviderFamily) WireRequirements {
+	var required WireRequirements
+	for _, capability := range catalogCapabilities() {
+		switch facadeWireKind(family, capability) {
+		case WireStructured:
+			required.Structured = true
+		case WireCustomFreeform:
+			required.CustomFreeform = true
+		}
+		if capability == CapabilityPatch {
+			required.FilePatch = true
+		}
+	}
+	return required
+}
+
 // FacadeCapability 用同一套声明识别持久化的原生调用，无需装配工具执行器。
 func FacadeCapability(family domain.ProviderFamily, name string) (CapabilityID, bool) {
 	if !family.Valid() || name == "" {
 		return "", false
 	}
-	for _, capability := range [...]CapabilityID{
-		CapabilityRead, CapabilityGlob, CapabilityGrep, CapabilityPatch, CapabilityWrite,
-		CapabilityExec, CapabilityReadArtifact, CapabilitySkill, CapabilityQuestion, CapabilityTaskProgress,
-	} {
+	for _, capability := range catalogCapabilities() {
 		expected, _ := facadeIdentity(family, capability)
 		if name == expected {
 			return capability, true

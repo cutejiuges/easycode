@@ -330,12 +330,12 @@ func TestManualSummaryRunsTimedChecksOnlyAtCommitBoundaries(t *testing.T) {
 		checks <- id.Event
 		return probeSuccess(id)
 	}, ds...)
-	admission, code := r.preflightCompaction("")
+	admission, code := r.preflightCompactionFor(r.profile, "")
 	if code != "" {
 		t.Fatal(code)
 	}
 	id, _ := domain.GenerateCompactionID()
-	requireNoError(t, r.runCompaction(ctx, id, admission, func(protocol.Event) {}))
+	requireNoError(t, r.runTestCompaction(ctx, id, admission, func(protocol.Event) {}))
 	requireNoError(t, r.quiesceHookWork())
 	close(checks)
 	seen := map[domain.HookEvent]bool{}

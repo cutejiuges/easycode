@@ -4,7 +4,7 @@
 
 ## 当前决策
 
-- G01–G04 已合入，提供正确性基线。第一阶段 G08、G05 已依次完成实施、复查、主规格同步与归档。十九项治理任务中已有六项归档，其余十三项按阶段复核并在提案中界定契约。第二阶段 G06、G10 尚未启动。方案通过评审且收到明确实施指令后才进入 Apply。
+- 第一阶段 G08、G05 已通过 [PR #63](https://github.com/cutejiuges/easycode/pull/63) 合入 `main`。第二阶段基于 `1cd420e`，G10、G06 已通过独立验收、实现复核与联合回归，两个变更均已归档。含 G01–G04 在内，十九项治理事项已归档八项，剩余十一项从第三阶段工具组治理开始。
 - 一次集中解决一个所有权问题。保留单 writer、单回合提交者、双 Provider 原生历史和单向投影。每次拆分都要能说明谁接纳、谁写状态、谁处理失败、谁完成清理。仅移动文件、增加接口或改变包名不能作为完成依据。
 - 暂停期间只安排治理及其所需的正确性修复、验证和文档工作。新能力需求留在[产品路线图](product-roadmap.md)。第八阶段根据复审结论决定何时恢复功能迭代。遇到新问题，记录证据、责任边界与依赖，先修订计划和对应变更。
 
@@ -23,7 +23,7 @@
 | 阶段 | 事项与实施顺序 | 交付边界 | 退出证据 |
 |---|---|---|---|
 | 一　Session 回放（已归档） | G08、G05 | 先贯通回放取消，再分离批次验证、回合迁移、投影与恢复决策 | 取消可释放租约且不发布半成品。完整和元数据回放对合法性结论一致，重开只补缺失事实 |
-| 二　Runtime 与 Provider | G06、G10 | 会话依赖与临时回合状态分离，按启用能力核实 Provider 操作绑定 | 连续回合不串状态，样本只有一次终结，缺少必要能力时在相关副作用发生前失败 |
+| 二　Runtime 与 Provider（已归档） | G10、G06 | 先核对已启用路径的 Provider 操作，再分离会话依赖与临时回合状态 | 连续回合不串状态，样本只有一次终结，缺少必要能力时在相关副作用发生前失败 |
 | 三　工具组 | G07、G15、G16 | 一处决定有序提交，分开结果本身与调用关联验证，收敛静态限额 | 乱序完成仍按原序配对，预算只扣一次，无虚构调用，故障后不重复执行 |
 | 四　资源生命周期 | G09、G11 | 区分建立流、使用和关闭，明确会话资源的取得、移交、回滚及超时后清理 | 无响应、取消和切换失败均可确认最终关闭，交接前保留源会话及单 writer |
 | 五　TUI 状态 | G13、G14 | 宿主掌握操作生命周期，子模型拥有局部状态，根模型保留焦点和事件仲裁 | 切换后迟到结果被丢弃，审批抢占、草稿恢复、取消和原生终端恢复通过 |
@@ -89,7 +89,21 @@ flowchart LR
 
 第一阶段于 2026-12-18 完成全部 28 项任务，按 G08、G05 顺序同步[回放](../../openspec/specs/session/jsonl-store/spec.md)、[目录](../../openspec/specs/session/catalog/spec.md)、[预览](../../openspec/specs/session/preview/spec.md)和[恢复](../../openspec/specs/session/resume/spec.md)主规格并归档。归档前 OpenSpec 严格校验通过 82 份规格和 2 个变更，归档后 82 份规格全部通过，活动变更为 0。
 
-下文按编号列出各自的方案与验收证据。其他事项按上表排期，尚未创建变更。前置条件表达业务依赖，规格范围以各自提案为准。
+第二阶段于 2026-12-18 完成全部 34 项任务，按 G10、G06 顺序同步主规格并归档。G10 向[单一当前契约](../../openspec/specs/architecture/single-current-contract/spec.md)新增 1 条要求和 10 个场景。G06 向[回合生命周期](../../openspec/specs/runtime/chat-turn/spec.md)新增 2 条要求和 11 个场景。OpenSpec 严格校验归档前通过 82 份规格和 2 个变更，归档后通过 82 份规格，活动变更为 0。
+
+| 交界 | G10 负责 | G06 负责 |
+|---|---|---|
+| `runtime.New` 与 Provider | 在当前会话证明实际能力，交接唯一绑定，校验真实工具目录 | 使用绑定，隔离操作快照、采样尝试和清理 |
+| 工具与 Stop | 确认具备所需预检、配对及交付操作，拒绝不能执行的配置 | 按顺序推进调用、候选、计量、展示及终态，保持原来的提交边界 |
+| 恢复与压缩 | 按 G05 决策检查必需操作，区分有效阈值和可选手动入口 | 隔离恢复证据与在线状态，保持一次结算和捕获的压缩策略 |
+
+G10 和 G06 分别通过全仓质量门和 61 项原生冒烟。复核修正了配置错误归类、竞争宿主越权、取消后领取、恢复接管及 Stop 交付投影。macOS arm64 [复核后的联合回归](../../openspec/changes/archive/2026-12-18-isolate-runtime-turn-state/verification.md#复核后的全局自检与联合回归)通过 24 项定向 race 与 764 项全量 race。双协议本地服务核对了重开后的请求字节、原生顺序和缓存指纹。使用 DeepSeek 两个[真实兼容端点](../../openspec/changes/archive/2026-12-18-isolate-runtime-turn-state/verification.md#真实服务端到端验收)验证了工具读取、跨轮中断、Stop 续轮和两类中断前缀恢复。
+
+**第二阶段验证成本**　相对 `1cd420e`，业务 Go 净增 482 行，测试 Go 净增 322 行，最终为 96342/64225，`2P - 3T = 9`。脚本仍为 4933 行，固定样本与默认 race 清单均未增加。
+
+G07 接续工具组内调度、提交与账本职责，不再从会话对象查找当前回合。
+
+**结构复核**　相对 G10 完成时，Runtime 接收者从 207 个方法、50 个生产文件降到 122 个方法、34 个文件。回合接纳入口从 248 行缩到 29 行。采样、工具、控制及恢复各自持有明确的操作状态。后续治理继续看调用方需要哪些事实、谁负责提交与清理。
 
 ### G05　`refactor-session-replay-obligations`
 
@@ -107,9 +121,11 @@ flowchart LR
 
 **第一阶段复查验收**　2026-12-18，17 项定向 race 和 OpenSpec 严格校验（84/84）通过。全局检查通过，包括 `make branch-check`、`git diff --check`、`make verify`（64.284 秒，普通 758、重点 race 70，架构包 4.331 秒）和原生 macOS `make smoke`（35.739 秒，61/61，56 个终端场景均恢复）。Linux 和 Windows amd64 仅交叉编译相关测试二进制。未执行其他平台原生验收、全量 race 或真实外部模型验证。
 
-**验证成本**　本次复查相对首轮结果业务 Go 净增 21 行，测试 Go 净增 16 行。第一阶段相对 `1025697` 合计净增 239 和 479 行，当前 95860/63903，比例 1.5001∶1。在业务代码行数不变时还可增加 3 行测试。脚本 4933/4933，固定样本仍为 324 个、5177412 字节。未扩大默认 race 清单和冒烟场景。第二阶段先核查可合并的重复覆盖，给必要的并发回归留出空间。
+**验证成本**　本次复查相对首轮结果业务 Go 净增 21 行，测试 Go 净增 16 行。第一阶段相对 `1025697` 合计净增 239 和 479 行，第一阶段末为 95860/63903，比例 1.5001∶1。在业务代码行数不变时还可增加 3 行测试。脚本 4933/4933，固定样本仍为 324 个、5177412 字节。未扩大默认 race 清单和冒烟场景。
 
 ### G06　`isolate-runtime-turn-state`
+
+**已归档，实施 17/17**　[验收](../../openspec/changes/archive/2026-12-18-isolate-runtime-turn-state/verification.md) · [提案](../../openspec/changes/archive/2026-12-18-isolate-runtime-turn-state/proposal.md) · [设计](../../openspec/changes/archive/2026-12-18-isolate-runtime-turn-state/design.md) · [增量规格](../../openspec/changes/archive/2026-12-18-isolate-runtime-turn-state/specs/runtime/chat-turn/spec.md) · [任务](../../openspec/changes/archive/2026-12-18-isolate-runtime-turn-state/tasks.md)
 
 **前置**　G01、G03。核对 `runtime/chat-turn`、`runtime/input-control`、`runtime/conversational-input`。
 
@@ -149,7 +165,9 @@ flowchart LR
 
 ### G10　`validate-provider-operation-bindings`
 
-**前置**　可独立推进。核对 `architecture/single-current-contract`、`provider/stream-lifecycle` 与工具声明能力。
+**已归档，实施 17/17**　[验收](../../openspec/changes/archive/2026-12-18-validate-provider-operation-bindings/verification.md) · [提案](../../openspec/changes/archive/2026-12-18-validate-provider-operation-bindings/proposal.md) · [设计](../../openspec/changes/archive/2026-12-18-validate-provider-operation-bindings/design.md) · [增量规格](../../openspec/changes/archive/2026-12-18-validate-provider-operation-bindings/specs/architecture/single-current-contract/spec.md) · [任务](../../openspec/changes/archive/2026-12-18-validate-provider-operation-bindings/tasks.md)
+
+**前置**　可独立于 G06 推进，恢复沿用已合入的 G05 结论。核对 `architecture/single-current-contract`、`provider/stream-lifecycle` 和 `tool/invocation-loop`。
 
 - 对照 `runtime/provider_operations.go` 的十处绑定，按已声明能力和实际启用路径列出必须满足的编码、准备、预检、提交与恢复操作。保留真正可选的策略，避免把所有能力并成一个大接口。
 - 在 App 形成可执行配置和 Runtime 接纳相应能力前验证完整性。无法形成配对输出的工具能力必须在执行前被阻止。保留协议无关的测试替身，不强迫其提供未启用能力。
@@ -206,7 +224,7 @@ flowchart LR
 
 **前置**　G04、G06、G14。核对 `runtime/chat-turn`、`provider/stream-lifecycle`、`headless/stream-control` 与 `tui/basic-chat`。
 
-- 沿 `protocol/payload.go`、`provider/provider.go`、`runtime/runtime.go`、`protocol/control.go` 和 TUI 消费点统计同一文本增量的编解码与分配。以同一分包的短增量、长回复和取消作为对照。
+- 沿 `protocol/payload.go`、`provider/provider.go`、`runtime/sample_stream.go`、`protocol/control.go` 和 TUI 消费点统计同一文本增量的编解码与分配。以同一分包的短增量、长回复和取消作为对照。
 - 只针对测得的热点评估不可变强类型载荷和一次边界解码，保留每层新增的身份、时序、归属和终态校验。禁止在仍可修改的原始字节旁缓存未经绑定的已验证标记。
 - **验收**　相同输入下解码次数与分配下降，既有非法事件仍被拒绝，headless 外部 JSONL、TUI 展示、推理隐藏和取消顺序保持。若收益不足以抵消所有权复杂度，保留现状并记录测量结论。
 

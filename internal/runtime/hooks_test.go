@@ -55,7 +55,7 @@ func installRuntimeTestHooks(t *testing.T, runtime *Runtime, runner HookRunner, 
 
 func hookRuntimeFixture(t *testing.T, journal Journal, count int) (*Runtime, tool.Invocation, *fakeHookRunner, []domain.HookDeclaration) {
 	t.Helper()
-	r := newTestRuntime(t, &fakeToolConversation{fakeConversation: &fakeConversation{}}, journal)
+	r := newTestRuntime(t, &fakeConversation{}, journal)
 	r.interactiveApprovals = true
 	inv, _ := runtimePatchInvocation(t)
 	var declarations []domain.HookDeclaration
@@ -66,7 +66,6 @@ func hookRuntimeFixture(t *testing.T, journal Journal, count int) (*Runtime, too
 	}
 	runner := &fakeHookRunner{}
 	installRuntimeTestHooks(t, r, runner, "/workspace", declarations)
-	seedRuntimeToolCall(t, r, runtimeTurnID, inv, 0, 0)
 	return r, inv, runner, declarations
 }
 func hookTrustEmitter(t *testing.T, r *Runtime, decision protocol.HookTrustDecision, count *int) Emitter {
@@ -93,9 +92,11 @@ func hookTrustEmitter(t *testing.T, r *Runtime, decision protocol.HookTrustDecis
 func TestHookGateKeepsTrustSeparateAndCachesDurableDenial(t *testing.T) {
 	journal := &fakeJournal{}
 	r, inv, runner, ds := hookRuntimeFixture(t, journal, 2)
+	tg := &toolTurnState{session: r}
+	seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 0, 0)
 	requests := 0
 	runner.status, runner.code = domain.HookBlock, domain.HookDenied
-	result, blocked, err := r.checkToolHooks(context.Background(), hookTrustEmitter(t, r, protocol.HookTrustSession, &requests), runtimeTurnID, inv)
+	result, blocked, err := tg.checkToolHooks(context.Background(), hookTrustEmitter(t, r, protocol.HookTrustSession, &requests), runtimeTurnID, inv)
 	if err != nil || !blocked || result.Code() != string(domain.HookDenied) || result.Status() != tool.ResultDenied || runner.runs != 1 || requests != 1 {
 		t.Fatalf("gate failed: %v %v %s", err, blocked, result.Code())
 	}
@@ -105,7 +106,7 @@ func TestHookGateKeepsTrustSeparateAndCachesDurableDenial(t *testing.T) {
 		t.Fatal("non-atomic denial")
 	}
 	before := len(batches)
-	again, _, err := r.checkToolHooks(context.Background(), hookTrustEmitter(t, r, protocol.HookTrustSession, &requests), runtimeTurnID, inv)
+	again, _, err := tg.checkToolHooks(context.Background(), hookTrustEmitter(t, r, protocol.HookTrustSession, &requests), runtimeTurnID, inv)
 	if err != nil || again.Preview().Text() != result.Preview().Text() || runner.runs != 1 || len(journal.snapshot()) != before {
 		t.Fatal("durable denial reran")
 	}
@@ -132,6 +133,8 @@ func TestHookGateContinueStillRequiresOrdinaryApproval(t *testing.T) {
 		t.Run(map[bool]string{true: "allow", false: "deny"}[allow], func(t *testing.T) {
 			journal := &fakeJournal{}
 			r, inv, runner, _ := hookRuntimeFixture(t, journal, 2)
+			tg := &toolTurnState{session: r}
+			seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 0, 0)
 			_, candidate := runtimePatchInvocation(t)
 			preparer := &fixedPatchPreparer{candidate: candidate}
 			executor := &fixedPatchExecutor{}
@@ -154,7 +157,7 @@ func TestHookGateContinueStillRequiresOrdinaryApproval(t *testing.T) {
 				}
 				events = append(events, e)
 			}
-			result, _, err := r.executeApproved(context.Background(), emit, runtimeTurnID, inv)
+			result, _, err := tg.executeApproved(context.Background(), emit, runtimeTurnID, inv)
 			if err != nil || runner.runs != 2 || preparer.calls != 1 {
 				t.Fatal("gate did not continue through ordinary approval", err)
 			}

@@ -59,7 +59,8 @@ func (check *postCompactCheck) completionDraft(checkpoint provider.CheckpointEnv
 	return draft, err
 }
 
-func (runtime *Runtime) runPostCompact(ctx context.Context, target domain.HookTarget, summary domain.ContextSummary, checkpointSequence uint64, snapshot protocol.ContextMetricsPayload, check postCompactCheck, emit Emitter) error {
+func (op *operation) runPostCompact(ctx context.Context, target domain.HookTarget, summary domain.ContextSummary, checkpointSequence uint64, snapshot protocol.ContextMetricsPayload, check postCompactCheck, emit Emitter) error {
+	runtime := op.session
 	id, scope, _ := target.Compaction()
 	installed, err := protocol.NewPostCompactInstalled(runtime.sessionID, runtime.threadID, id, protocol.PostCompactInstalledPayload{
 		Scope: scope, CheckpointSequence: checkpointSequence, Revision: snapshot.Revision,
@@ -69,8 +70,8 @@ func (runtime *Runtime) runPostCompact(ctx context.Context, target domain.HookTa
 		return runtime.failPostCompact()
 	}
 	// 交接同一份已验证快照，避免宿主通知重算失败后仍进入审查。
-	if runtime.snapshotPublisher != nil {
-		runtime.snapshotPublisher(runtimePublication{
+	if op.publish != nil {
+		op.publish(runtimePublication{
 			event: installed, snapshot: snapshot, cacheSnapshot: runtime.cache.snapshot, threadUsage: runtime.threadUsage,
 		})
 	} else {

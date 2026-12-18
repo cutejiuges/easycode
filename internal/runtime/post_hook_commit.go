@@ -10,7 +10,8 @@ import (
 )
 
 // appendPostFacts 在 Sync 后安装宿主快照，再对该批次发布唯一刷新事件。
-func (r *Runtime) appendPostFacts(ctx context.Context, turn domain.TurnID, state *postHookCall, phase protocol.PostHookPhase, drafts []session.RecordDraft) error {
+func (tg *toolTurnState) appendPostFacts(ctx context.Context, turn domain.TurnID, state *postHookCall, phase protocol.PostHookPhase, drafts []session.RecordDraft) error {
+	r := tg.session
 	records, err := r.commitHookFacts(ctx, drafts)
 	if err != nil {
 		return err
@@ -53,13 +54,13 @@ func (r *Runtime) appendPostFacts(ctx context.Context, turn domain.TurnID, state
 			return err
 		}
 	}
-	if r.toolTurn.activityEmitter != nil {
+	if tg.emit != nil {
 		event, err := protocol.NewPostHookCommitted(protocol.PostHookCommittedPayload{InvocationID: state.plan.InvocationID, PlanDigest: state.plan.Digest, DetailSequence: sequence, Phase: phase})
 		if err != nil {
 			r.poisoned.Store(true)
 			return err
 		}
-		r.toolTurn.activityEmitter(r.decorate(event, turn))
+		tg.emit(r.decorate(event, turn))
 	}
 	return nil
 }

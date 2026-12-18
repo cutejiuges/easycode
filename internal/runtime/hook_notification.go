@@ -31,7 +31,7 @@ func (s *ChatSession) NotifyHook(turn domain.TurnID, kind, id string, elapsed ti
 	}
 }
 
-func (state *agentLoopRunState) acceptNotice(o domain.HookObservation) {
+func (state *agentLoopRunState) acceptNotice(ctx context.Context, o domain.HookObservation) {
 	r := state.loop.runtime
 	if state.resumePermit != nil || state.mode != loopModeAccepting || state.noticeDone != nil || !r.observationEnabled(domain.HookNotification) {
 		return
@@ -48,7 +48,7 @@ func (state *agentLoopRunState) acceptNotice(o domain.HookObservation) {
 		return
 	}
 	state.noticeDone = make(chan struct{})
-	ctx, cancel := context.WithCancel(state.ctx)
+	ctx, cancel := context.WithCancel(ctx)
 	state.cancelNotice = cancel
 	go func(done chan struct{}) {
 		defer close(done)

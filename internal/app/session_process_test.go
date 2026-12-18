@@ -22,7 +22,7 @@ func TestSessionServiceResumeAcrossProcesses(t *testing.T) {
 	owner := newTestSessionService(t)
 	defer owner.close()
 	created, err := owner.create(
-		context.Background(), testSessionProvider(&fakeProviderFactory{family: domain.ProviderOpenAI}, "responses"), "gpt-test", t.TempDir(),
+		context.Background(), testSessionProvider(&fakeProviderFactory{Provider: fixtureProvider(t)}, "responses"), "gpt-test", t.TempDir(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +86,7 @@ func TestSessionServiceResumeAcrossProcesses(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer competitor.close()
-	factory := &fakeProviderFactory{family: domain.ProviderOpenAI}
+	factory := &fakeProviderFactory{Provider: fixtureProvider(t)}
 	if _, err := competitor.resume(
 		context.Background(), testSessionProvider(factory, "responses"), "gpt-test", created.identity.ThreadID,
 	); !errors.Is(err, &fault.Error{Code: fault.CodeSessionBusy}) {
@@ -147,7 +147,7 @@ func TestAppSessionHelperProcess(t *testing.T) {
 		os.Exit(2)
 	}
 	resumed, err := service.resume(
-		context.Background(), testSessionProvider(&fakeProviderFactory{family: domain.ProviderOpenAI}, "responses"), "gpt-test", threadID,
+		context.Background(), testSessionProvider(&fakeProviderFactory{Provider: fixtureProvider(t)}, "responses"), "gpt-test", threadID,
 	)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

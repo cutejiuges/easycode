@@ -49,7 +49,7 @@ func TestPreCompactReviewsAllAndStartsOnlyContinuingPrefix(t *testing.T) {
 			declarations = append(declarations, declaration)
 		}
 		installRuntimeTestHooks(t, runtime, runner, t.TempDir(), declarations)
-		admission, code := runtime.preflightCompaction("")
+		admission, code := runtime.preflightCompactionFor(runtime.profile, "")
 		if code != "" {
 			t.Fatal(code)
 		}
@@ -57,7 +57,7 @@ func TestPreCompactReviewsAllAndStartsOnlyContinuingPrefix(t *testing.T) {
 		var reviews int
 		var terminal protocol.Event
 		id, _ := domain.GenerateCompactionID()
-		err := runtime.runCompaction(ctx, id, admission, func(event protocol.Event) {
+		err := runtime.runTestCompaction(ctx, id, admission, func(event protocol.Event) {
 			terminal = event
 			if event.Kind != protocol.EventHookTrustRequested {
 				return
@@ -133,13 +133,13 @@ func TestPreCompactSyncSeparatesPermissionFromNetworkAndCheckpoint(t *testing.T)
 			runtime := newTestRuntime(t, conversation, journal)
 			declaration := installPreCompactFixture(t, runtime, runner, true)
 			runtime.hooks.trust[declaration.Reference.Key()] = protocol.HookTrustSession
-			admission, code := runtime.preflightCompaction("user focus")
+			admission, code := runtime.preflightCompactionFor(runtime.profile, "user focus")
 			if code != "" {
 				t.Fatal(code)
 			}
 			var terminal protocol.Event
 			id, _ := domain.GenerateCompactionID()
-			err := runtime.runCompaction(ctx, id, admission, func(event protocol.Event) { terminal = event })
+			err := runtime.runTestCompaction(ctx, id, admission, func(event protocol.Event) { terminal = event })
 			if test.want == "" {
 				if err != nil || !conversation.installed.Load() || terminal.Kind != protocol.EventCompactionCompleted || conversation.generated.Load() != 1 {
 					t.Fatalf("durable checkpoint lost after cancellation: %v", err)
@@ -165,13 +165,13 @@ func TestPreCompactRejectsBeforeNetwork(t *testing.T) {
 		runtime := newTestRuntime(t, conversation, journal)
 		declaration := installPreCompactFixture(t, runtime, runner, interactive)
 		runtime.hooks.trust[declaration.Reference.Key()] = protocol.HookTrustSession
-		admission, code := runtime.preflightCompaction(strings.Repeat("u", domain.MaxCompactionInstructionsBytes))
+		admission, code := runtime.preflightCompactionFor(runtime.profile, strings.Repeat("u", domain.MaxCompactionInstructionsBytes))
 		if code != "" {
 			t.Fatal(code)
 		}
 		var terminal protocol.Event
 		id, _ := domain.GenerateCompactionID()
-		err := runtime.runCompaction(context.Background(), id, admission, func(event protocol.Event) { terminal = event })
+		err := runtime.runTestCompaction(context.Background(), id, admission, func(event protocol.Event) { terminal = event })
 		failure, decodeErr := protocol.DecodeCompactionFailed(terminal)
 		wantCode, wantRuns := protocol.CompactionFailureHookTrustRequired, 0
 		if interactive {

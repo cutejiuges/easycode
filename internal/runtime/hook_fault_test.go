@@ -16,8 +16,10 @@ func TestHookEveryDurableBoundaryStopsAfterUnconfirmedSync(t *testing.T) {
 			t.Run(string(kind)+map[bool]string{false: "/before", true: "/after"}[after], func(t *testing.T) {
 				j := &hookFaultJournal{kind: kind, after: after, failure: errors.New("unconfirmed Sync")}
 				r, inv, runner, _ := hookRuntimeFixture(t, j, 1)
+				tg := &toolTurnState{session: r}
+				seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 0, 0)
 				runner.status, runner.code = domain.HookBlock, domain.HookDenied
-				_, _, err := r.checkToolHooks(context.Background(), hookTrustEmitter(t, r, "trust_session", nil), runtimeTurnID, inv)
+				_, _, err := tg.checkToolHooks(context.Background(), hookTrustEmitter(t, r, "trust_session", nil), runtimeTurnID, inv)
 				wantRuns := 1
 				if kind == session.EventToolHookGatePlanned || kind == session.EventHookExecutionStarted {
 					wantRuns = 0

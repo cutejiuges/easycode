@@ -74,7 +74,11 @@ func (state *agentLoopRunState) publishContextQuery(request loopCommandRequest, 
 	state.finishQuery(request, item, err)
 }
 
-func (state *agentLoopRunState) compactContext(request loopCommandRequest) {
+func (state *agentLoopRunState) compactContext(ctx context.Context, request loopCommandRequest) {
+	if ctx.Err() != nil || state.hostClosed(state.loop.interactiveStopped) {
+		state.reject(request, protocol.ControlErrorSessionClosing, true)
+		return
+	}
 	if state.active != nil || state.compaction != nil || len(state.queue) != 0 {
 		state.reject(request, protocol.ControlErrorSessionBusy, true)
 		return
@@ -94,11 +98,16 @@ func (state *agentLoopRunState) compactContext(request loopCommandRequest) {
 		state.reject(request, protocol.ControlErrorInvalidCommand, true)
 		return
 	}
+	// 预检包含窗口投影，接纳前复核运行期取消，避免为已关闭的宿主创建摘要义务。
+	if ctx.Err() != nil || state.hostClosed(state.loop.interactiveStopped) {
+		state.reject(request, protocol.ControlErrorSessionClosing, true)
+		return
+	}
 	state.planReview = protocol.PlanReviewOffer{}
 	state.emitResult(request, result)
 	runtime := state.loop.runtime
-	worker := startLoopWorker(state.ctx, runtime, func(ctx context.Context, emit Emitter) error {
-		return runtime.runCompaction(ctx, id, admission, emit)
+	worker := startLoopWorker(ctx, runtime, admission.profile, func(ctx context.Context, op *operation) error {
+		return op.runCompaction(ctx, id, admission)
 	})
 	state.revokeNotice()
 	state.lastIdle = ""
@@ -360,7 +369,7 @@ func (state *agentLoopRunState) installPublication(publication runtimePublicatio
 	state.cacheSnapshot = publication.cacheSnapshot
 }
 
-func (runtime *Runtime) publishContext(event protocol.Event) runtimePublication {
+func (runtime *Runtime) publishContext(profile contextplan.ProviderProfile, event protocol.Event) runtimePublication {
 	if event.Kind == protocol.EventTurnFailed {
 		runtime.cache.snapshot.LastFailure = "turn_failed"
 	}
@@ -370,7 +379,7 @@ func (runtime *Runtime) publishContext(event protocol.Event) runtimePublication 
 	publication := runtimePublication{event: event, cacheSnapshot: runtime.cache.snapshot}
 	if !protocol.IsTransientPresentation(event.Kind) {
 		publication.threadUsage = runtime.threadUsage
-		publication.snapshot, publication.snapshotErr = runtime.contextSnapshot()
+		publication.snapshot, publication.snapshotErr = runtime.contextSnapshotFor(profile)
 	}
 	return publication
 }

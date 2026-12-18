@@ -14,7 +14,7 @@ import (
 	"easycode/internal/config"
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
-	"easycode/internal/provider"
+
 	"easycode/internal/provider/openai"
 	chatRuntime "easycode/internal/runtime"
 	"easycode/internal/secret"
@@ -102,7 +102,7 @@ func TestPromptSubmitRecoveryClosesJournalBeforeLoadingHooks(t *testing.T) {
 		service := mustOpenSessionService(t, root)
 		defer service.close()
 		// 模拟已写入普通中断终态、尚未向 Runtime 交接异步草稿时退出。
-		first, err := service.resume(t.Context(), testSessionProvider(&fakeProviderFactory{family: domain.ProviderOpenAI}, "responses"), cfg.Provider.Model, thread)
+		first, err := service.resume(t.Context(), testSessionProvider(&fakeProviderFactory{Provider: fixtureProvider(t)}, "responses"), cfg.Provider.Model, thread)
 		if err != nil || first.writer.Close(t.Context()) != nil || len(first.hookRecovery) != 1 {
 			t.Fatal("missing deferred async closure", err)
 		}
@@ -149,7 +149,7 @@ func TestAsyncContextRestoreKeepsNativeCursorsOutsideUserRecall(t *testing.T) {
 	}
 	q := newTranscriptQueries(thread, nil)
 	defer q.Close()
-	if err := q.bindTranscript(assembled.conversation.(provider.TranscriptProjector), mustAppToolCatalog(t), assembled.nativeCommits, nil, nil); err != nil {
+	if err := q.bindTranscript(assembled.projector, mustAppToolCatalog(t), assembled.nativeCommits, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	query := protocol.TranscriptListQuery{ThreadID: thread, Mode: protocol.TranscriptMain, Limit: 5}

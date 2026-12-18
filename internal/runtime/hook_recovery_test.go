@@ -14,10 +14,12 @@ func TestHookRecoveryMatrixNeverCallsExternalCapabilities(t *testing.T) {
 		t.Run(phase, func(t *testing.T) {
 			journal := &fakeJournal{}
 			r, inv, runner, ds := hookRuntimeFixture(t, journal, 2)
+			tg := &toolTurnState{session: r}
+			seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 0, 0)
 			refs := []domain.HookReference{ds[0].Reference, ds[1].Reference}
 			p, _ := domain.NewHookPlan(string(inv.InvocationID()), domain.HookPatch, refs)
 			g := &session.ReplayedHookGate{Plan: p, PlanSequence: 5}
-			call := session.ReplayedToolCall{Origin: r.toolTurn.toolCalls[inv.InvocationID()].origin, ReadySequence: 4, Invocation: inv, State: session.ReplayedToolCallReady, Hooks: g}
+			call := session.ReplayedToolCall{Origin: tg.toolCalls[inv.InvocationID()].origin, ReadySequence: 4, Invocation: inv, State: session.ReplayedToolCallReady, Hooks: g}
 			if phase == "prefix" || phase == "continued" || phase == "result" {
 				id, _ := domain.NewHookRunIdentity(p, 0)
 				input, _ := tool.HookInputForInvocation(inv)
@@ -66,7 +68,7 @@ func TestHookRecoveryMatrixNeverCallsExternalCapabilities(t *testing.T) {
 			if runner.runs != 0 || runner.preflights != 0 {
 				t.Fatal("recovery invoked hook")
 			}
-			conversation := r.conversation.(*fakeToolConversation)
+			conversation := r.conversation.(*fakeConversation)
 			if conversation.calls.Load() != 0 {
 				t.Fatal("recovery contacted provider")
 			}

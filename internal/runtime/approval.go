@@ -109,11 +109,12 @@ func (runtime *Runtime) ResolveToolApproval(response tool.ApprovalResponse) erro
 	return nil
 }
 
-func (runtime *Runtime) waitForApproval(ctx context.Context, emit Emitter, request tool.ApprovalRequest) (approvalResolution, error) {
+func (tg *toolTurnState) waitForApproval(ctx context.Context, emit Emitter, request tool.ApprovalRequest) (approvalResolution, error) {
+	runtime := tg.session
 	turnID := request.TurnID()
 	reason := request.Reason()
 	var rewrite protocol.PreInputProjection
-	if state := runtime.toolTurn.toolCalls[request.InvocationID()]; state != nil && state.pre != nil {
+	if state := tg.toolCalls[request.InvocationID()]; state != nil && state.pre != nil {
 		selection, err := state.selection()
 		if err != nil {
 			return approvalResolution{}, err
@@ -176,8 +177,9 @@ func (runtime *Runtime) waitForApproval(ctx context.Context, emit Emitter, reque
 	return decision, nil
 }
 
-func (runtime *Runtime) decideApproval(ctx context.Context, emit Emitter, request tool.ApprovalRequest, invocation tool.Invocation, policy tool.PolicyDecision) (approvalResolution, error) {
-	state := runtime.toolTurn.toolCalls[request.InvocationID()]
+func (tg *toolTurnState) decideApproval(ctx context.Context, emit Emitter, request tool.ApprovalRequest, invocation tool.Invocation, policy tool.PolicyDecision) (approvalResolution, error) {
+	runtime := tg.session
+	state := tg.toolCalls[request.InvocationID()]
 	forced := state != nil && state.pre != nil && domain.HookRequiresReview(state.pre.Finished)
 	if forced && policy == tool.PolicyAllow {
 		policy = tool.PolicyAsk
@@ -196,7 +198,7 @@ func (runtime *Runtime) decideApproval(ctx context.Context, emit Emitter, reques
 					return resolved, err
 				}
 			}
-			return runtime.waitForApproval(ctx, emit, request)
+			return tg.waitForApproval(ctx, emit, request)
 		}
 		if request.Capability() == tool.CapabilityExec && ctx.Err() != nil {
 			return interruptedApproval(false), nil

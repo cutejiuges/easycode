@@ -3,70 +3,208 @@ package runtime
 import (
 	"context"
 
+	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/protocol"
 	"easycode/internal/provider"
 	"easycode/internal/session"
+	"easycode/internal/tool"
 )
 
 // sampleBatch 将同一次采样的原生记录、用量和缓存观测绑定在一起。
 // 调用方只追加各自的回合终态、工具调用、异步上下文或 Stop 计划。
 type sampleBatch struct {
-	sample      *provider.PreparedSample
-	usage       domain.SampleUsage
-	observation protocol.CacheObservationPayload
-	drafts      []session.RecordDraft
+	op           *operation
+	presentation *samplePresentationState
+	sources      contextplan.CacheSources
+	sample       *provider.PreparedSample
+	usage        domain.SampleUsage
+	observation  protocol.CacheObservationPayload
+	drafts       []session.RecordDraft
 }
 
-func (r *Runtime) prepareSampleBatch(turn domain.TurnID, sample *provider.PreparedSample, usage domain.SampleUsage, extra int) (sampleBatch, error) {
-	observation, err := r.sampleObservation(sample, usage)
+func (batch *sampleBatch) prepare(turn domain.TurnID, extra int) error {
+	sample, usage := batch.sample, batch.usage
+	r := batch.op.session
+	observation, err := r.sampleObservation(batch.sources, sample, usage)
 	if err != nil {
-		return sampleBatch{}, err
+		return err
 	}
 	envelope, err := sample.Envelope()
 	if err != nil {
-		return sampleBatch{}, fault.Wrap(fault.CodeStreamProtocol, "provider prepared sample is invalid", err)
+		return fault.Wrap(fault.CodeStreamProtocol, "provider prepared sample is invalid", err)
 	}
 	native, err := session.NewProviderNativeCommitDraft(turn, session.NativeCommitPayload{
 		Provider: envelope.Family(), Wire: envelope.Wire(), Payload: envelope.Payload(),
 	})
 	if err != nil {
-		return sampleBatch{}, fault.Wrap(fault.CodeStreamProtocol, "provider native commit is invalid", err)
+		return fault.Wrap(fault.CodeStreamProtocol, "provider native commit is invalid", err)
 	}
 	used, err := session.NewSampleUsageDraft(turn, usage)
 	if err != nil {
-		return sampleBatch{}, fault.Wrap(fault.CodeStreamProtocol, "sample usage is invalid", err)
+		return fault.Wrap(fault.CodeStreamProtocol, "sample usage is invalid", err)
 	}
 	drafts := make([]session.RecordDraft, 0, 2+extra)
-	return sampleBatch{sample: sample, usage: usage, observation: observation, drafts: append(drafts, native, used)}, nil
+	batch.observation = observation
+	batch.drafts = append(drafts, native, used)
+	return nil
 }
 
 // commitSampleBatch 在同一个提交点安装原生历史并累计观测。写入或安装失败都不能继续采样。
-func (r *Runtime) commitSampleBatch(ctx context.Context, batch *sampleBatch, writeFailure string) ([]session.Record, error) {
+func (batch *sampleBatch) commitSampleBatch(ctx context.Context, writeFailure string) ([]session.Record, error) {
+	r := batch.op.session
 	records, err := r.journal.AppendBatch(context.WithoutCancel(ctx), batch.drafts)
 	if err != nil {
-		r.sampleWriteFailed()
+		batch.sampleWriteFailed()
 		r.poisoned.Store(true)
 		return nil, fault.Wrap(fault.CodeSessionWrite, writeFailure, err)
 	}
-	if err := r.sampleDurable(records[0].Sequence); err != nil {
-		r.poisoned.Store(true)
-		return nil, fault.Wrap(fault.CodeStreamProtocol, "durable sample identity is invalid", err)
+	if err := batch.install(records, len(batch.drafts), batch.sample.Finalize); err != nil {
+		return nil, err
 	}
-	if err := batch.sample.Finalize(); err != nil {
-		r.poisoned.Store(true)
-		return nil, fault.Wrap(fault.CodeStreamProtocol, "finalize prepared sample failed", err)
-	}
-	r.recordCommittedSample(batch)
 	return records, nil
 }
 
+// install 只在写入确认后接管。联合候选与基础样本共享解决权，只调用本次选中的安装函数。
+func (batch *sampleBatch) install(records []session.Record, expected int, finalize func() error) error {
+	r := batch.op.session
+	var seq uint64
+	if len(records) > 0 {
+		seq = records[0].Sequence
+	}
+	if err := batch.sampleDurable(seq); err != nil {
+		r.poisoned.Store(true)
+		return fault.Wrap(fault.CodeStreamProtocol, "durable sample identity is invalid", err)
+	}
+	if len(records) != expected {
+		r.poisoned.Store(true)
+		return fault.New(fault.CodeStreamProtocol, "incomplete committed sample batch")
+	}
+	if err := finalize(); err != nil {
+		r.poisoned.Store(true)
+		return fault.Wrap(fault.CodeStreamProtocol, "finalize prepared sample failed", err)
+	}
+	batch.recordCommittedSample()
+	return nil
+}
+
 // recordCommittedSample 只在普通采样或异步续轮的联合候选完成安装后调用一次。
-func (r *Runtime) recordCommittedSample(batch *sampleBatch) {
+func (batch *sampleBatch) recordCommittedSample() {
+	r := batch.op.session
 	// 控制循环可能仍持有上一份窗口及统计，不能原地覆盖。
 	next := *r.threadUsage
 	next.Samples.Add(batch.usage)
 	r.threadUsage = &next
-	r.commitSampleObservation(batch.observation)
+	r.commitSampleObservation(batch.sources, batch.observation)
+}
+
+func (batch *sampleBatch) commitFinalSample(
+	ctx context.Context,
+	turnID domain.TurnID,
+	usages []domain.SampleUsage,
+) error {
+	runtime := batch.op.session
+	turnUsage, err := domain.AggregateSampleUsage(usages)
+	if err != nil {
+		return fault.Wrap(fault.CodeStreamProtocol, "turn usage is invalid", err)
+	}
+	completedDraft, err := session.NewTurnCompletedDraft(turnID)
+	if err != nil {
+		return fault.Wrap(fault.CodeStreamProtocol, "turn completion is invalid", err)
+	}
+	completedEvent, err := protocol.NewTurnCompleted(turnUsage)
+	if err != nil {
+		return fault.Wrap(fault.CodeStreamProtocol, "turn completion is invalid", err)
+	}
+	batch.drafts = append(batch.drafts, completedDraft)
+	records, err := batch.commitSampleBatch(ctx, "persist completed turn failed")
+	if err != nil {
+		return err
+	}
+	if runtime.toolHistory != nil {
+		if err := runtime.toolHistory.NativeCommitted(records[0].Sequence, nil); err != nil {
+			runtime.poisoned.Store(true)
+			return fault.Wrap(fault.CodeStreamProtocol, "transcript projection failed", err)
+		}
+	}
+	batch.op.publishTurnUsage(turnUsage)
+	batch.emitSampleCommit(turnID, records[0].Sequence)
+	batch.op.emit(runtime.decorate(completedEvent, turnID))
+	return nil
+}
+
+// commitCallSample 在分配身份前核对整组请求，只有确认安装的调用才进入执行表。
+func (tr *turnRun) commitCallSample(ctx context.Context, batch *sampleBatch, ready []tool.ReadyCall) ([]tool.Invocation, error) {
+	turnID, sampleIndex := tr.id, tr.index
+	runtime := batch.op.session
+	if batch.op.profile.WorkMode() == domain.WorkModePlan {
+		for _, call := range ready {
+			if !tool.PlanModeAllows(call.Capability()) {
+				return nil, fault.New(fault.CodeStreamProtocol, "tool call is not allowed in plan mode")
+			}
+		}
+	}
+	// 冲突会直接结束本轮。整组通过前不生成本地身份，也不构造任何提交草稿。
+	for _, call := range ready {
+		if !tr.identities.Register(call.ProviderCallID()) {
+			return nil, fault.New(fault.CodeStreamProtocol, "duplicate provider call ID in turn")
+		}
+	}
+	err := batch.prepare(turnID, len(ready))
+	if err != nil {
+		return nil, err
+	}
+	invocations := make([]tool.Invocation, len(ready))
+	for index, call := range ready {
+		if runtime.tools.Policy.Decide(call) == tool.PolicyDeny {
+			return nil, fault.New(fault.CodeTurnFailed, "tool call is denied")
+		}
+		invocationID, generateErr := runtime.newInvocationID()
+		if generateErr != nil || !invocationID.Valid() {
+			return nil, fault.New(fault.CodeTurnFailed, "tool invocation identity generation failed")
+		}
+		if _, duplicate := tr.invocations[invocationID]; duplicate {
+			return nil, fault.New(fault.CodeTurnFailed, "tool invocation identity is duplicated")
+		}
+		tr.invocations[invocationID] = struct{}{}
+		invocation, invocationErr := tool.NewInvocation(invocationID, call)
+		if invocationErr != nil {
+			return nil, fault.New(fault.CodeStreamProtocol, "provider ready call is invalid")
+		}
+		readyDraft, draftErr := session.NewToolCallReadyDraft(turnID, invocation, sampleIndex, uint32(index))
+		if draftErr != nil {
+			return nil, fault.Wrap(fault.CodeStreamProtocol, "tool ready fact is invalid", draftErr)
+		}
+		invocations[index] = invocation
+		batch.drafts = append(batch.drafts, readyDraft)
+	}
+	records, err := batch.commitSampleBatch(ctx, "persist tool call sample failed")
+	if err != nil {
+		return nil, err
+	}
+	batch.op.publishCacheSnapshot()
+	for index, invocation := range invocations {
+		origin, err := tool.NewToolCallOrigin(runtime.sessionID, runtime.threadID, turnID, sampleIndex, uint32(index))
+		if err != nil {
+			runtime.poisoned.Store(true)
+			return nil, err
+		}
+		if err := tr.tools.registerToolCall(origin, invocation); err != nil {
+			runtime.poisoned.Store(true)
+			return nil, err
+		}
+	}
+	if runtime.toolHistory != nil {
+		entries := make([]session.ToolHistoryEntry, len(invocations))
+		for index, invocation := range invocations {
+			entries[index] = session.ToolHistoryEntry{Origin: tr.tools.toolCalls[invocation.InvocationID()].origin, Sequence: records[index+2].Sequence, NativeSequence: records[0].Sequence, TurnID: turnID, SampleIndex: sampleIndex, CallIndex: uint32(index), Invocation: invocation}
+		}
+		if err := runtime.toolHistory.NativeCommitted(records[0].Sequence, entries); err != nil {
+			runtime.poisoned.Store(true)
+			return nil, err
+		}
+	}
+	batch.emitSampleCommit(turnID, records[0].Sequence)
+	return invocations, nil
 }

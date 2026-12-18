@@ -151,9 +151,7 @@ func TestRuntimeEffortDualProviderToolsRecoveryAndRestart(t *testing.T) {
 			cfg := reasoningFixtureConfig(t, config.Config{Provider: config.Provider{Family: family, BaseURL: server.URL, Model: "fixture-model", APIKey: secret.New("effort-fixture")}})
 			root := filepath.Join(t.TempDir(), "sessions")
 			r := mustOpenChatResources(t, context.Background(), cfg, root, "", cwd)
-			if err := r.session.StartInteractive(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			mustStartTUIControlSession(t, context.Background(), r)
 			if p := appEffortSnapshot(t, r, "initial"); p.SelectionRevision != 0 || p.Selected.Value != "high" || p.Source != "startup" {
 				t.Fatal("startup selection wrong")
 			}
@@ -209,9 +207,7 @@ func TestRuntimeEffortDualProviderToolsRecoveryAndRestart(t *testing.T) {
 			if count.Load() != 7 {
 				t.Fatal("restore performed network")
 			}
-			if err := r.session.StartInteractive(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			mustStartTUIControlSession(t, context.Background(), r)
 			p = appEffortSnapshot(t, r, "restarted")
 			if p.SelectionRevision != 0 || p.Source != "startup" || p.Selected.Value != "high" {
 				t.Fatal("process override persisted")
@@ -262,9 +258,7 @@ func TestRuntimeEffortQuestionAndApprovalKeepCapturedPolicy(t *testing.T) {
 			cwd := t.TempDir()
 			r := mustOpenChatResourcesWithHooks(t, context.Background(), cfg, dataPaths{sessionRoot: filepath.Join(t.TempDir(), "sessions")}, "", false, cwd, chatResourceHooks{interactiveApprovals: true})
 			defer r.close(context.Background())
-			if err := r.session.StartInteractive(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			mustStartTUIControlSession(t, context.Background(), r)
 			if _, err := appendInteractiveText(context.Background(), r.session, "ask then write"); err != nil {
 				t.Fatal(err)
 			}
@@ -368,9 +362,7 @@ func TestRuntimeEffortDisconnectAndCancelKeepFutureSelection(t *testing.T) {
 				cfg := reasoningFixtureConfig(t, config.Config{Provider: config.Provider{Family: family, BaseURL: server.URL, Model: "fixture-model", APIKey: secret.New("effort-fixture")}})
 				r := mustOpenChatResources(t, context.Background(), cfg, filepath.Join(t.TempDir(), "sessions"), "", t.TempDir())
 				defer r.close(context.Background())
-				if err := r.session.StartInteractive(context.Background()); err != nil {
-					t.Fatal(err)
-				}
+				mustStartTUIControlSession(t, context.Background(), r)
 				if _, err := appendInteractiveText(context.Background(), r.session, "work"); err != nil {
 					t.Fatal(err)
 				}

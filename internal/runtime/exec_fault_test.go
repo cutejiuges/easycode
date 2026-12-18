@@ -12,21 +12,26 @@ import (
 	"easycode/internal/tool"
 )
 
-type failedResultObserver struct{}
+type failedResultObserver struct{ rejectNative bool }
 
-func (failedResultObserver) NativeCommitted(uint64, []session.ToolHistoryEntry) error     { return nil }
+func (o failedResultObserver) NativeCommitted(uint64, []session.ToolHistoryEntry) error {
+	if o.rejectNative {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
 func (failedResultObserver) ToolStarted(tool.InvocationID, tool.ExecutionAdmission) error { return nil }
 func (failedResultObserver) ToolResult(uint64, tool.InvocationResult, tool.InputResultEvidence) error {
 	return fmt.Errorf("install failed")
 }
 
 type execOutputFaultConversation struct {
-	*fakeToolConversation
+	*fakeConversation
 	prepared *provider.PreparedToolOutputs
 }
 
 func (conversation *execOutputFaultConversation) PrepareToolOutputs(results []tool.ModelOutput) (*provider.PreparedToolOutputs, error) {
-	prepared, err := conversation.fakeToolConversation.PrepareToolOutputs(results)
+	prepared, err := conversation.fakeConversation.PrepareToolOutputs(results)
 	conversation.prepared = prepared
 	return prepared, err
 }
@@ -54,7 +59,7 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 			ready, _ := tool.NewExecReadyCall(exec.ProviderCallID(), exec.Input())
 			first, final := newPreparedSampleWithReady(t, ready), newPreparedSample(t, func() {})
 			base := &fakeConversation{}
-			conversation := &execOutputFaultConversation{fakeToolConversation: &fakeToolConversation{fakeConversation: base}}
+			conversation := &execOutputFaultConversation{fakeConversation: base}
 			base.stream = func(ctx context.Context, input provider.TurnInput) (<-chan provider.StreamEvent, error) {
 				sample := first
 				if base.calls.Load() == 2 {
@@ -93,7 +98,7 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 			}
 			config.GenerateTurnID = func() (domain.TurnID, error) { return runtimeTurnID, nil }
 			config.GenerateInvocationID = func() (tool.InvocationID, error) { return invocation.InvocationID(), nil }
-			runtime, err := New(conversation, config)
+			runtime, err := newFixtureRuntime(conversation, config)
 			requireNoError(t, err)
 			var events []protocol.Event
 			runner := &fakeHookRunner{}

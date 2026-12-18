@@ -20,7 +20,11 @@ type skillInstallation struct {
 
 // InstallInputSources 在旧事实 reconciliation 后、任何未来工作开始前恰好安装目录和准备策略。
 func (runtime *Runtime) InstallInputSources(catalog domain.SkillCatalog, preparer InputPreparer) error {
-	if runtime == nil || catalog.Validate() != nil || preparer == nil {
+	if runtime == nil || !runtime.beginPreparation() {
+		return fault.New(fault.CodeInvalidConfiguration, "session preparation is closed")
+	}
+	defer runtime.endPreparation()
+	if catalog.Validate() != nil || preparer == nil {
 		return fault.New(fault.CodeInvalidConfiguration, "invalid skill installation")
 	}
 	copy := catalog.Clone()

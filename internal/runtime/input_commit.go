@@ -61,9 +61,6 @@ func (runtime *Runtime) inputEncodingFits(a domain.InputAssociation, inputs []do
 		return false
 	}
 	encoder := runtime.providerOperations.inputEncoding
-	if encoder == nil {
-		return false
-	}
 	envelope, err := encoder.EncodeUserInputs(a, inputs)
 	if err != nil {
 		return false
@@ -93,15 +90,13 @@ func (commit preparedInputCommit) discard() error {
 	return nil
 }
 
-func (runtime *Runtime) prepareInputCommit(turnID domain.TurnID, index uint32, inputs []domain.UserInput) (commit preparedInputCommit, resultErr error) {
+func (op *operation) prepareInputCommit(turnID domain.TurnID, index uint32, inputs []domain.UserInput) (commit preparedInputCommit, resultErr error) {
+	runtime := op.session
 	a, err := inputAssociation(turnID, index, inputs)
 	if err != nil {
 		return commit, err
 	}
 	preparer := runtime.providerOperations.userInputs
-	if preparer == nil {
-		return commit, fmt.Errorf("provider user input preparation is unavailable")
-	}
 	prepared, err := preparer.PrepareUserInputs(a, inputs)
 	if err != nil {
 		return commit, fault.New(fault.CodeTurnFailed, "user input preparation failed")
@@ -126,7 +121,7 @@ func (runtime *Runtime) prepareInputCommit(turnID domain.TurnID, index uint32, i
 	if err != nil {
 		return commit, err
 	}
-	sampling, _, err := runtime.planHistory(history, footprint)
+	sampling, _, err := op.planHistory(history, footprint)
 	if err != nil {
 		return commit, err
 	}
@@ -140,18 +135,18 @@ func (runtime *Runtime) prepareInputCommit(turnID domain.TurnID, index uint32, i
 	return commit, nil
 }
 
-func (runtime *Runtime) commitInputs(ctx context.Context, turnID domain.TurnID, index uint32, inputs []domain.UserInput, control turnInputControl, emit Emitter) inputCommitResult {
-	resolve := resolveInputCommit(control, turnID, inputs)
+func (tr *turnRun) commitInputs(ctx context.Context, inputs []domain.UserInput) inputCommitResult {
+	resolve := resolveInputCommit(tr.control, tr.id, inputs)
 	if ctx.Err() != nil {
 		resolve(protocol.InputReturned, protocol.InputReasonCancelled)
 		return inputCommitResult{err: ctx.Err()}
 	}
-	commit, err := runtime.prepareInputCommit(turnID, index, inputs)
+	commit, err := tr.op.prepareInputCommit(tr.id, tr.index, inputs)
 	if err != nil {
 		resolve(protocol.InputReturned, protocol.InputReasonPreflight)
 		return inputCommitResult{preflightRejected: true, err: err}
 	}
-	return runtime.commitPreparedInputs(ctx, turnID, inputs, resolve, emit, commit, nil)
+	return tr.commitPreparedInputs(ctx, inputs, resolve, commit, nil)
 }
 
 func resolveInputCommit(control turnInputControl, turnID domain.TurnID, inputs []domain.UserInput) func(protocol.InputState, protocol.InputReason) {
@@ -162,7 +157,9 @@ func resolveInputCommit(control turnInputControl, turnID domain.TurnID, inputs [
 	}
 }
 
-func (runtime *Runtime) commitPreparedInputs(ctx context.Context, turnID domain.TurnID, inputs []domain.UserInput, resolve func(protocol.InputState, protocol.InputReason), emit Emitter, commit preparedInputCommit, attempt *sessionStartAttempt) inputCommitResult {
+func (tr *turnRun) commitPreparedInputs(ctx context.Context, inputs []domain.UserInput, resolve func(protocol.InputState, protocol.InputReason), commit preparedInputCommit, attempt *sessionStartAttempt) inputCommitResult {
+	turnID, emit := tr.id, tr.op.emit
+	runtime := tr.op.session
 	defer func() { _ = commit.discard() }()
 	var records []session.Record
 	var err error
@@ -175,7 +172,7 @@ func (runtime *Runtime) commitPreparedInputs(ctx context.Context, turnID domain.
 		if commit.index > 0 {
 			placement = domain.AsyncAfterTools
 		}
-		selection, err = runtime.selectAsync(ctx, turnID, commit.index, placement, commit.drafts, commit.previewAsync)
+		selection, err = tr.op.selectAsync(ctx, turnID, commit.index, placement, commit.drafts, commit.previewAsync)
 		if selection.change != nil {
 			commit.change, commit.drafts, commit.revision = selection.change, selection.drafts, selection.revision
 		}
@@ -224,11 +221,11 @@ func (runtime *Runtime) commitPreparedInputs(ctx context.Context, turnID domain.
 	}
 	for i, input := range inputs {
 		if a, ok := input.SkillAttachment(); ok {
-			runtime.explicitSkills = append(runtime.explicitSkills, a)
+			tr.tools.skills = append(tr.tools.skills, a)
 		}
 		emit(commit.events[i])
 	}
-	runtime.emitTranscriptCommit(turnID, last)
+	runtime.emitTranscriptCommit(emit, turnID, last)
 	resolve(protocol.InputCommitted, "")
 	return inputCommitResult{committed: true}
 }
@@ -272,8 +269,9 @@ func (runtime *Runtime) prepareInputEvents(turnID domain.TurnID, inputs []domain
 	return events, nil
 }
 
-func (runtime *Runtime) planHistory(view domain.ActiveContextView, footprint domain.NativeHistoryFootprint) (provider.TurnInput, contextplan.ContextPlan, error) {
-	plan, err := runtime.planWindow(view, footprint)
+func (op *operation) planHistory(view domain.ActiveContextView, footprint domain.NativeHistoryFootprint) (provider.TurnInput, contextplan.ContextPlan, error) {
+	runtime := op.session
+	plan, err := runtime.planWindowFor(op.profile, view, footprint)
 	if err != nil {
 		return provider.TurnInput{}, contextplan.ContextPlan{}, fault.New(fault.CodeTurnFailed, "context planning failed")
 	}
@@ -282,14 +280,11 @@ func (runtime *Runtime) planHistory(view domain.ActiveContextView, footprint dom
 		limit, _ := plan.Decision().EffectiveLimit()
 		return provider.TurnInput{}, contextplan.ContextPlan{}, fault.New(fault.CodeContextLimitExceeded, fmt.Sprintf("estimated context tokens %d exceed effective input limit %d", total, limit))
 	}
-	sampling, err := runtime.samplingInput()
+	sampling, err := runtime.samplingInputFor(op.profile)
 	return sampling, plan, err
 }
 
 // samplingInput 读取当前操作冻结的普通采样来源。
-func (runtime *Runtime) samplingInput() (provider.TurnInput, error) {
-	return runtime.samplingInputFor(runtime.operationProfile)
-}
 
 func (runtime *Runtime) toolCatalogFor(mode domain.WorkMode) tool.CatalogSnapshot {
 	if mode == domain.WorkModePlan {

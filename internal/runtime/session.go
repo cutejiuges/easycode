@@ -90,9 +90,15 @@ func (session *ChatSession) RenameSession(ctx context.Context, requestID protoco
 	return session.submitInteractive(ctx, command)
 }
 
+// runningLocked 区分已经发起启动和真正取得会话控制权。调用方持有 session.mu。
+func (session *ChatSession) runningLocked() bool {
+	return session.started && !session.closed && session.loop.state.Load() == agentLoopRunning &&
+		signalClosed(session.loop.ready) && !signalClosed(session.runCancelled) && !signalClosed(session.loop.hostLifetimeDone)
+}
+
 func (session *ChatSession) submitInteractive(ctx context.Context, command protocol.Command) (protocol.CommandResult, error) {
 	session.mu.Lock()
-	live, loop := session.started && !session.closed && session.interactive, session.loop
+	live, loop := session.runningLocked() && session.interactive, session.loop
 	session.mu.Unlock()
 	if !live {
 		return protocol.CommandResult{}, fmt.Errorf("interactive session is not running")
@@ -114,18 +120,9 @@ func (session *ChatSession) Start(ctx context.Context) error {
 		return fault.New(fault.CodeTurnFailed, "session already started or closed")
 	}
 	if session.started {
-		loop := session.loop
 		session.mu.Unlock()
-		select {
-		case <-loop.Ready():
-			return nil
-		case <-session.done:
-			return errorsOrTurnFailure(session.runErr, "session is closed")
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+		return session.waitStarted(ctx)
 	}
-	session.runtime.markSkillsStarted()
 	loop, err := NewAgentLoop(session.runtime, DefaultAgentLoopConfig())
 	if err != nil {
 		session.mu.Unlock()
@@ -154,21 +151,39 @@ func (session *ChatSession) Start(ctx context.Context) error {
 		if session.runErr == context.Canceled {
 			session.runErr = nil
 		}
-		cancel()
 		close(session.done)
 	}()
+	if err := session.waitStarted(ctx); err != nil {
+		cancel()
+		<-session.done
+		return err
+	}
+	return nil
+}
+
+// waitStarted 只观察这次启动。重复调用者取消等待不会取消原 owner。
+// Ready 在退出后仍是关闭的，不能单凭它向后来的调用者报告启动成功。
+func (session *ChatSession) waitStarted(ctx context.Context) error {
 	select {
-	case <-loop.Ready():
-		if ctx.Err() == nil {
-			return nil
+	case <-session.loop.Ready():
+		session.mu.Lock()
+		live := session.runningLocked()
+		session.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
+		if !live {
+			return fault.New(fault.CodeTurnFailed, "session is closed")
+		}
+		return nil
 	case <-session.done:
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return errorsOrTurnFailure(session.runErr, "session loop did not start")
 	case <-ctx.Done():
+		return ctx.Err()
 	}
-	cancel()
-	<-session.done
-	return ctx.Err()
 }
 
 func errorsOrTurnFailure(err error, message string) error {
@@ -191,7 +206,7 @@ func (session *ChatSession) Submit(ctx context.Context, text string) (<-chan pro
 		return nil, fault.Wrap(fault.CodeUserCancelled, "turn was cancelled", err)
 	}
 	session.mu.Lock()
-	live, interactive := session.started && !session.closed, session.interactive
+	live, interactive := session.runningLocked(), session.interactive
 	session.mu.Unlock()
 	if !live {
 		return nil, fault.New(fault.CodeTurnFailed, "session is not running")
@@ -212,7 +227,7 @@ func (session *ChatSession) Submit(ctx context.Context, text string) (<-chan pro
 	// 宿主适配层直接背压，避免在 Provider 和 AgentLoop 之外重复排队正文。
 	events := make(chan protocol.Event)
 	session.mu.Lock()
-	if len(session.streams) != 0 || session.closed {
+	if len(session.streams) != 0 || !session.runningLocked() {
 		session.mu.Unlock()
 		return nil, fault.New(fault.CodeTurnFailed, "host already has an active input")
 	}

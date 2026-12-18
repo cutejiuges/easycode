@@ -31,6 +31,7 @@ type pendingQuestion struct {
 
 type questionResponder struct {
 	runtime   *Runtime
+	call      *toolExecutionCall
 	turnID    domain.TurnID
 	emit      Emitter
 	allowance int
@@ -51,8 +52,8 @@ func (r *questionResponder) Answer(ctx context.Context, v tool.QuestionInvocatio
 	if err != nil {
 		return tool.QuestionAnswerSet{}, err
 	}
-	state := r.runtime.toolTurn.toolCalls[v.InvocationID()]
-	if state == nil {
+	state := r.call
+	if state == nil || state.original.InvocationID() != v.InvocationID() {
 		return tool.QuestionAnswerSet{}, fmt.Errorf("question has no ready source")
 	}
 	evidence, err := state.evidence()
@@ -145,19 +146,20 @@ func (r *Runtime) closeQuestion(p *pendingQuestion) {
 	r.questions.mu.Unlock()
 }
 
-func (r *Runtime) executeExclusiveCall(ctx context.Context, emit Emitter, turnID domain.TurnID, inv tool.Invocation) (tool.InvocationResult, bool, error) {
+func (tg *toolTurnState) executeExclusiveCall(ctx context.Context, emit Emitter, turnID domain.TurnID, inv tool.Invocation) (tool.InvocationResult, bool, error) {
+	r := tg.session
 	if inv.Capability() == tool.CapabilityTaskProgress {
-		return r.executeTaskCall(ctx, turnID, inv)
+		return tg.executeTaskCall(ctx, turnID, inv)
 	}
 	if inv.Capability() != tool.CapabilityQuestion {
-		return r.executeApproved(ctx, emit, turnID, inv)
+		return tg.executeApproved(ctx, emit, turnID, inv)
 	}
 	finishError := func(status tool.ResultStatus, code, message string) (tool.InvocationResult, bool, error) {
 		result := tool.NewInvocationErrorResult(inv, status, code, message)
-		err := r.persistToolResult(context.WithoutCancel(ctx), turnID, &result)
+		err := tg.persistToolResult(context.WithoutCancel(ctx), turnID, &result)
 		return result, false, err
 	}
-	if r.toolTurn.resultBudget.BodyExhausted() {
+	if tg.resultBudget.BodyExhausted() {
 		return finishError(tool.ResultError, "result_budget_exceeded", "Question not asked: result budget exhausted")
 	}
 	if !r.interactiveQuestions {
@@ -168,7 +170,7 @@ func (r *Runtime) executeExclusiveCall(ctx context.Context, emit Emitter, turnID
 	if r.tools.Policy.Decide(call) != tool.PolicyAllow {
 		return finishError(tool.ResultDenied, "permission_denied", "User questions are not allowed")
 	}
-	allowance, err := r.resultAllowance(tool.CapabilityQuestion)
+	allowance, err := tg.resultAllowance(tool.CapabilityQuestion)
 	if err != nil {
 		return tool.InvocationResult{}, false, err
 	}
@@ -188,16 +190,13 @@ func (r *Runtime) executeExclusiveCall(ctx context.Context, emit Emitter, turnID
 		return finishError(tool.ResultError, "result_budget_exceeded", "Question not asked: result budget exhausted")
 	}
 	preparer := r.providerOperations.toolOutputs
-	if preparer == nil {
-		return tool.InvocationResult{}, false, fmt.Errorf("question output preparation is unavailable")
-	}
 	preflight, err := preparer.PrepareToolOutputPreflight(inv)
 	if err != nil || preflight == nil {
 		return tool.InvocationResult{}, false, fmt.Errorf("question output preflight is unavailable")
 	}
-	responder := &questionResponder{runtime: r, turnID: turnID, emit: emit, allowance: allowance, preflight: preflight}
+	responder := &questionResponder{runtime: r, call: tg.toolCalls[inv.InvocationID()], turnID: turnID, emit: emit, allowance: allowance, preflight: preflight}
 	defer func() { r.closeQuestion(responder.pending) }()
-	result, err := r.executeExclusive(ctx, turnID, inv, exclusiveAction{
+	result, err := tg.executeExclusive(ctx, turnID, inv, exclusiveAction{
 		execute: func(ctx context.Context) tool.InvocationResult { return r.tools.Question.Execute(ctx, v, responder) },
 		matches: func(result tool.InvocationResult) bool {
 			return result.QuestionMetadata().Fingerprint == v.Input().Fingerprint()

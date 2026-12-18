@@ -16,41 +16,42 @@ import (
 func TestTaskTurnBudgetExhaustionPairsFailureWithoutApplyingOrExecuting(t *testing.T) {
 	j := &fakeJournal{}
 	r := taskRuntimeFixture(t, j)
+	tg := &toolTurnState{session: r, resultBudget: tool.NewResultBudget()}
 	executor := &taskCountingExecutor{}
 	r.tools.Task = executor
 	prior := taskRuntimeInvocation(t, "此前成功清单", domain.TaskCompleted, "prior")
-	if err := r.installTaskProgress(runtimeTurnID, sessionTaskCandidateForBoundary(t, prior), 10); err != nil {
+	if err := tg.installTaskProgress(runtimeTurnID, sessionTaskCandidateForBoundary(t, prior), 10); err != nil {
 		t.Fatal(err)
 	}
 	saved := r.TaskProgress()
 	// 使用真实 turn 账本扣满正文额度，不伪造 exhausted 标志。
-	for !r.toolTurn.resultBudget.BodyExhausted() {
-		if err := r.toolTurn.resultBudget.BeginSample(1); err != nil {
+	for !tg.resultBudget.BodyExhausted() {
+		if err := tg.resultBudget.BeginSample(1); err != nil {
 			t.Fatal(err)
 		}
-		allowance, err := r.toolTurn.resultBudget.Allowance(tool.CapabilityRead)
+		allowance, err := tg.resultBudget.Allowance(tool.CapabilityRead)
 		requireNoError(t, err)
 		metadata, _ := tool.NewResultBudgetMetadata(allowance, allowance, tool.BudgetPreserved)
-		if err := r.toolTurn.resultBudget.Commit(tool.CapabilityRead, metadata); err != nil {
+		if err := tg.resultBudget.Commit(tool.CapabilityRead, metadata); err != nil {
 			t.Fatal(err)
 		}
 	}
-	used := r.toolTurn.resultBudget.TurnUsed()
+	used := tg.resultBudget.TurnUsed()
 	inv := taskRuntimeInvocation(t, "不得应用的候选", domain.TaskPending, "exhausted-task")
-	results, err := executeReadyFixtureCalls(t, r, context.Background(), runtimeTurnID, []tool.Invocation{inv})
+	results, err := executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{inv})
 	if err != nil || len(results) != 1 || results[0].Status() != tool.ResultError || results[0].Code() != "result_budget_exceeded" {
 		t.Fatal("exhausted task did not produce a paired budget failure", err)
 	}
 	if _, applied := results[0].TaskUpdate(); applied || !r.TaskProgress().Equal(saved) || executor.calls.Load() != 0 || r.poisoned.Load() {
 		t.Fatal("exhausted task executed or applied its candidate")
 	}
-	if r.toolTurn.resultTicket != nil || r.toolTurn.resultBudget.TurnUsed() != used+results[0].Budget().ActualBytes() || !r.toolTurn.resultBudget.BodyExhausted() {
+	if tg.resultTicket != nil || tg.resultBudget.TurnUsed() != used+results[0].Budget().ActualBytes() || !tg.resultBudget.BodyExhausted() {
 		t.Fatal("exhausted task was rebudgeted or charged more than once")
 	}
-	if err := r.commitToolOutputs(context.Background(), runtimeTurnID, results); err != nil {
+	if err := tg.commitToolOutputs(context.Background(), runtimeTurnID, results); err != nil {
 		t.Fatal("exhausted task output lost its pairing", err)
 	}
-	conversation := r.conversation.(*fakeToolConversation)
+	conversation := r.conversation.(*fakeConversation)
 	if len(conversation.results) != 1 || conversation.results[0].ProviderCallID() != inv.ProviderCallID() || conversation.results[0].Preview() != results[0].Preview() {
 		t.Fatal("budget failure native output changed identity or frozen text")
 	}
@@ -73,7 +74,7 @@ func sessionTaskCandidateForBoundary(t *testing.T, inv tool.Invocation) tool.Inv
 }
 
 type taskRejectingOutputConversation struct {
-	*fakeToolConversation
+	*fakeConversation
 	checks int
 }
 
@@ -98,29 +99,30 @@ func (c *taskRejectingOutputConversation) PrepareToolOutputPreflight(inv tool.In
 
 func TestTaskOutputPreflightRejectionPairsBudgetFailureAndKeepsPriorState(t *testing.T) {
 	j := &fakeJournal{}
-	conversation := &taskRejectingOutputConversation{fakeToolConversation: &fakeToolConversation{fakeConversation: &fakeConversation{}}}
+	conversation := &taskRejectingOutputConversation{fakeConversation: &fakeConversation{}}
 	executor := &taskCountingExecutor{}
 	config := testRuntimeConfig(t, j)
 	config.ToolBinding = testRuntimeToolBinding(t, func(tools *tool.Components) { tools.Task = executor })
-	r, err := New(conversation, config)
+	r, err := newFixtureRuntime(conversation, config)
+	tg := &toolTurnState{session: r}
 	requireNoError(t, err)
 	prior := taskRuntimeInvocation(t, "先前成功清单", domain.TaskCompleted, "prior")
-	if err := r.installTaskProgress(runtimeTurnID, sessionTaskCandidateForBoundary(t, prior), 10); err != nil {
+	if err := tg.installTaskProgress(runtimeTurnID, sessionTaskCandidateForBoundary(t, prior), 10); err != nil {
 		t.Fatal(err)
 	}
 	saved := r.TaskProgress()
 	inv := taskRuntimeInvocation(t, "候选不能部分成功", domain.TaskInProgress, "rejected-output")
-	results, err := executeReadyFixtureCalls(t, r, context.Background(), runtimeTurnID, []tool.Invocation{inv})
+	results, err := executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{inv})
 	if err != nil || len(results) != 1 || results[0].Status() != tool.ResultError || results[0].Code() != "result_budget_exceeded" || !r.TaskProgress().Equal(saved) {
 		t.Fatal("output encoding failure applied a partial success", err)
 	}
-	if conversation.checks != 1 || executor.calls.Load() != 1 || r.poisoned.Load() || r.toolTurn.resultTicket != nil || r.toolTurn.resultBudget.TurnUsed() != results[0].Budget().ActualBytes() {
+	if conversation.checks != 1 || executor.calls.Load() != 1 || r.poisoned.Load() || tg.resultTicket != nil || tg.resultBudget.TurnUsed() != results[0].Budget().ActualBytes() {
 		t.Fatal("preflight failure repeated execution or budget commitment")
 	}
 	if _, applied := results[0].TaskUpdate(); applied || results[0].TaskInput().IsZero() {
 		t.Fatal("preflight failure lost input or retained success metadata")
 	}
-	if err := r.commitToolOutputs(context.Background(), runtimeTurnID, results); err != nil {
+	if err := tg.commitToolOutputs(context.Background(), runtimeTurnID, results); err != nil {
 		t.Fatal("preflight failure could not be paired", err)
 	}
 	if len(conversation.results) != 1 || conversation.results[0].Code() != "result_budget_exceeded" || conversation.results[0].ProviderCallID() != inv.ProviderCallID() {

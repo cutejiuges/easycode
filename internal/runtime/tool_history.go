@@ -14,13 +14,13 @@ type ToolHistoryObserver interface {
 	ToolResult(uint64, tool.InvocationResult, tool.InputResultEvidence) error
 }
 
-func (runtime *Runtime) emitTranscriptCommit(turnID domain.TurnID, sequence uint64) {
-	if runtime.turnEmitter == nil {
+func (runtime *Runtime) emitTranscriptCommit(emit Emitter, turnID domain.TurnID, sequence uint64) {
+	if emit == nil {
 		return
 	}
 	event, err := protocol.NewInputTranscriptCommitted(sequence)
 	if err == nil {
-		runtime.turnEmitter(runtime.decorate(event, turnID))
+		emit(runtime.decorate(event, turnID))
 	}
 }
 

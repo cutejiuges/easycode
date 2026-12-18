@@ -7,6 +7,7 @@ import (
 
 	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
+	"easycode/internal/fault"
 	"easycode/internal/protocol"
 	"easycode/internal/session"
 )
@@ -36,7 +37,7 @@ func TestPostCompactPoisonStopsPendingStopDelivery(t *testing.T) {
 	input, _ := domain.NewUserInput("01900000-0000-7000-8000-000000000001", strings.Repeat("historical work ", 3500))
 	trust := hookTrustEmitter(t, r, protocol.HookTrustSession, nil)
 	completed := 0
-	err = r.runTurn(context.Background(), []domain.UserInput{input}, r.profile, nil, func(event protocol.Event) {
+	err = r.runTestTurn(context.Background(), []domain.UserInput{input}, r.profile, nil, func(event protocol.Event) {
 		trust(event)
 		if event.Kind == protocol.EventCompactionCompleted {
 			completed++
@@ -137,13 +138,13 @@ func TestStopCancellationAndSyncLinearization(t *testing.T) {
 			}
 			var terminals int
 			trust := hookTrustEmitter(t, r, protocol.HookTrustSession, nil)
-			err := r.runTurn(ctx, []domain.UserInput{input}, r.profile, control, func(e protocol.Event) {
+			err := r.runTestTurn(ctx, []domain.UserInput{input}, r.profile, control, func(e protocol.Event) {
 				trust(e)
 				if e.Kind == protocol.EventTurnCompleted || e.Kind == protocol.EventTurnFailed {
 					terminals++
 				}
 			})
-			if err == nil || !j.fired || requests.Load() != 1 || terminals > 1 {
+			if err == nil || !j.fired || requests.Load() != 1 || terminals != 1 {
 				t.Fatalf("bad fault boundary: %v fired=%t network=%d terminals=%d", err, j.fired, requests.Load(), terminals)
 			}
 			var continued, nativeFeedback, steering, actualDenied int
@@ -203,5 +204,96 @@ func TestStopCancellationAndSyncLinearization(t *testing.T) {
 				t.Fatal("ran before sample Sync")
 			}
 		})
+	}
+}
+
+type rejectedStopProjection struct {
+	planned, decided session.ReplayedStop
+	feedback         []uint64
+}
+
+func (s *rejectedStopProjection) StopFeedbackCommitted(sequences []uint64) error {
+	s.feedback = sequences
+	return nil
+}
+func (s *rejectedStopProjection) StopHooksCommitted(state session.ReplayedStop) error {
+	if state.Decision != nil {
+		s.decided = state
+		return context.DeadlineExceeded
+	}
+	if state.Started == nil {
+		s.planned = state
+	}
+	return nil
+}
+
+func TestStopDecisionProjectionFailure(t *testing.T) {
+	for _, continued := range []bool{false, true} {
+		j := &fakeJournal{}
+		r, runner, requests := newStopRuntimeFixture(t, j)
+		if !continued {
+			runner.run = func(_ context.Context, id domain.HookRunIdentity, _ domain.HookDeclaration) domain.HookExecution {
+				return domain.HookExecution{Result: domain.HookRunResult{Identity: id, Status: domain.HookContinue, Code: domain.HookOK, ExitKnown: true, CleanupConfirmed: true, Origin: "execution"}}
+			}
+		}
+		projection := &rejectedStopProjection{}
+		r.stopHistory = projection
+		input, _ := domain.NewUserInput("01900000-0000-7000-8000-000000000001", "task")
+		trust := hookTrustEmitter(t, r, protocol.HookTrustSession, nil)
+		var failures int
+		err := r.runTestTurn(t.Context(), []domain.UserInput{input}, r.profile, nil, func(e protocol.Event) {
+			trust(e)
+			switch e.Kind {
+			case protocol.EventTurnCompleted:
+				t.Error("completion after rejected projection")
+			case protocol.EventTurnFailed:
+				p, err := protocol.DecodeTurnFailed(e)
+				if err != nil || p.Resolution != nil {
+					t.Error("sample resolved again", err)
+				}
+				failures++
+			}
+		})
+		if err != context.DeadlineExceeded || failures != 1 || !r.poisoned.Load() || requests.Load() != 1 || len(runner.inputs) != 1 || projection.decided.PendingFeedback() != continued || j.sequence != projection.decided.DetailSequence || r.cache.snapshot.LastSample == nil || r.cache.snapshot.LastTurn != nil {
+			t.Errorf("continued=%v failures=%d requests=%d seq=%d decision=%d err=%v", continued, failures, requests.Load(), j.sequence, projection.decided.DecisionSequence, err)
+		}
+		replay := projection.planned
+		if continued {
+			replay = projection.decided
+		}
+		plan, err := session.NewStopRecoveryPlan(replay)
+		requireNoError(t, err)
+		j = &fakeJournal{sequence: replay.DetailSequence}
+		if continued {
+			missing := newTestRuntime(t, &fakeConversation{}, j)
+			if err := missing.ReconcileStopTurn(t.Context(), plan); err == nil || fault.Project(err).Code != fault.CodeInvalidConfiguration || j.calls != 0 {
+				t.Fatal("missing operation wrote recovery facts", err)
+			}
+			empty, _ := newHookProviderFixture(t, j, domain.ProviderOpenAI, nil, nil)
+			if err := empty.ReconcileStopTurn(t.Context(), plan); err == nil || fault.Project(err).Code != fault.CodeSessionCorruption || j.calls != 0 {
+				t.Fatal("invalid native history mistaken for missing operation", err)
+			}
+		}
+		recovered := newTestRuntime(t, r.conversation, j)
+		recovered.stopHistory = projection
+		if err := recovered.ReconcileStopTurn(t.Context(), plan); err != context.DeadlineExceeded || !recovered.poisoned.Load() || requests.Load() != 1 || j.calls != 1 {
+			t.Errorf("recovery continued=%v writes=%d err=%v", continued, j.calls, err)
+		}
+		host := NewChatSession(recovered)
+		if err := host.Start(t.Context()); err == nil || signalClosed(host.loop.Ready()) {
+			_ = host.Shutdown(context.Background())
+			t.Fatal("failed recovery handed control to a host")
+		}
+		if continued {
+			if len(projection.feedback) != 1 || projection.feedback[0] != projection.decided.DeliverySequence {
+				t.Fatal("missing native stop feedback projection", projection.feedback)
+			}
+			delivered, err := session.NewStopRecoveryPlan(projection.decided)
+			requireNoError(t, err)
+			requireNoError(t, newTestRuntime(t, r.conversation, j).ReconcileStopTurn(t.Context(), delivered))
+			if j.calls != 2 || j.snapshot()[1][0].EventKind() != session.EventTurnFailed || requests.Load() != 1 {
+				t.Fatal("repeated delivery after projection failure")
+			}
+		}
 	}
 }

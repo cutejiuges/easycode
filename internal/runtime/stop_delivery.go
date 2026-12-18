@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"errors"
-	"time"
 
 	"easycode/internal/domain"
 	"easycode/internal/fault"
@@ -46,8 +45,25 @@ func discardStopCandidate(prepared *provider.PreparedStopContinuation) {
 	}
 }
 
+// installStopDelivery 在反馈批次同步后安装原生历史。恢复与在线都必须先确认同一份游标投影。
+func (r *Runtime) installStopDelivery(prepared *provider.PreparedStopContinuation, records []session.Record) error {
+	if err := prepared.Finalize(); err != nil {
+		r.poisoned.Store(true)
+		return fault.Wrap(fault.CodeSessionWrite, "finalize stop delivery failed", err)
+	}
+	if r.stopHistory != nil {
+		if err := r.stopHistory.StopFeedbackCommitted(nativeSequences(records)); err != nil {
+			r.poisoned.Store(true)
+			return err
+		}
+	}
+	return nil
+}
+
 // deliverStopContinuation 在已接受的意图之后只领取一次输入；取消只能去掉未接纳的真实输入。
-func (r *Runtime) deliverStopContinuation(ctx context.Context, emit Emitter, check *stopCheck, control turnInputControl, promptBudget *time.Duration) error {
+func (tr *turnRun) deliverStopContinuation(ctx context.Context, check *stopCheck) error {
+	emit, control := tr.op.emit, tr.control
+	r := tr.op.session
 	feedback, ok := check.state.Decision.Feedback()
 	if !ok {
 		return domain.HookConfigInvalid
@@ -55,17 +71,13 @@ func (r *Runtime) deliverStopContinuation(ctx context.Context, emit Emitter, che
 	turn := check.state.Plan.Sample().TurnID
 	index := check.state.Plan.Sample().SampleIndex + 1
 	preparer := r.providerOperations.stop
-	if preparer == nil {
-		r.poisoned.Store(true)
-		return fault.New(fault.CodeStreamProtocol, "stop continuation preparation is unavailable")
-	}
 	var pending []domain.UserInput
 	var priorErr error
 	if ctx.Err() == nil && control != nil {
 		pending, priorErr = control.claim(ctx, turn, index)
 	}
 	if priorErr == nil {
-		pending, _, priorErr = r.checkPromptSubmissions(ctx, emit, turn, index, pending, control, promptBudget)
+		pending, _, priorErr = r.checkPromptSubmissions(ctx, emit, turn, index, pending, control, &tr.promptBudget)
 		if r.poisoned.Load() || r.journal.Poisoned() {
 			return priorErr
 		}
@@ -116,7 +128,7 @@ func (r *Runtime) deliverStopContinuation(ctx context.Context, emit Emitter, che
 				if err != nil {
 					priorErr = err
 				} else {
-					priorErr = r.prepareAutomaticWindow(ctx, turn, index, view, footprint, base.Revision(), next, emit)
+					priorErr = tr.op.prepareAutomaticWindow(ctx, turn, index, view, footprint, base.Revision(), next, emit)
 				}
 			}
 		}
@@ -155,7 +167,7 @@ func (r *Runtime) deliverStopContinuation(ctx context.Context, emit Emitter, che
 		if err != nil {
 			return err
 		}
-		sampling, _, err := r.planHistory(view, footprint)
+		sampling, _, err := tr.op.planHistory(view, footprint)
 		if err != nil {
 			return err
 		}
@@ -220,30 +232,22 @@ func (r *Runtime) deliverStopContinuation(ctx context.Context, emit Emitter, che
 			return fault.New(fault.CodeSessionWrite, "persist stop delivery failed")
 		}
 	}
-	if err := prepared.Finalize(); err != nil {
-		r.poisoned.Store(true)
+	if err := r.installStopDelivery(prepared, records); err != nil {
 		resolve(protocol.InputUncertain, protocol.InputReasonUncertain)
-		return fault.New(fault.CodeSessionWrite, "finalize stop delivery failed")
-	}
-	if r.stopHistory != nil {
-		if err := r.stopHistory.StopFeedbackCommitted(nativeSequences(records)); err != nil {
-			r.poisoned.Store(true)
-			resolve(protocol.InputUncertain, protocol.InputReasonUncertain)
-			return err
-		}
+		return err
 	}
 	for i, input := range pending {
 		if attachment, ok := input.SkillAttachment(); ok {
-			r.explicitSkills = append(r.explicitSkills, attachment)
+			tr.tools.skills = append(tr.tools.skills, attachment)
 		}
 		emit(inputEvents[i])
 	}
-	r.emitTranscriptCommit(turn, records[len(records)-1].Sequence)
+	r.emitTranscriptCommit(tr.op.emit, turn, records[len(records)-1].Sequence)
 	submitted := pending
 	resolve(protocol.InputCommitted, "")
 	check.state.DeliverySequence = records[0].Sequence
 	check.state.DetailSequence = records[len(records)-1].Sequence
-	if err := r.publishStop(turn, check.state, protocol.StopHookDelivered); err != nil {
+	if err := tr.op.publishStop(turn, check.state, protocol.StopHookDelivered); err != nil {
 		return err
 	}
 	if ctx.Err() != nil {

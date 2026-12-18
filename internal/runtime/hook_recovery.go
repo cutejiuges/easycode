@@ -9,7 +9,7 @@ import (
 )
 
 // reconcileHookGate 只追加冻结计划的本地补偿，不读取配置、探测 PID 或运行脚本。
-func (r *Runtime) reconcileHookGate(ctx context.Context, turn domain.TurnID, call session.ReplayedToolCall) (tool.InvocationResult, error) {
+func (tg *toolTurnState) reconcileHookGate(ctx context.Context, turn domain.TurnID, call session.ReplayedToolCall) (tool.InvocationResult, error) {
 	g := call.Hooks
 	status, code := domain.HookCancel, domain.HookInterrupted
 	completed := len(g.Finished)
@@ -38,5 +38,5 @@ func (r *Runtime) reconcileHookGate(ctx context.Context, turn domain.TurnID, cal
 		}
 		prefix = append(prefix, draft)
 	}
-	return r.writeHookGateResult(ctx, turn, call.Invocation, g.Plan, status, code, completed, blocking, prefix, true)
+	return tg.writeHookGateResult(ctx, turn, call.Invocation, g.Plan, status, code, completed, blocking, prefix, true)
 }

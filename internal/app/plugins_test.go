@@ -186,15 +186,23 @@ func TestSourceCloseWaitsForPreadmissionPluginPreparation(t *testing.T) {
 			<-resume
 		}
 	}}})
+	defer closeAppTestResources(t, resources)
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	host := mustStartTUIControlSession(t, context.Background(), resources)
 	path, _ := resources.service.repository.JournalPath(resources.identity.ThreadID)
-	before, _ := os.ReadFile(path)
+	before := readAppTestFile(t, path)
 	blocked.Store(true)
 	prepared := make(chan error, 1)
 	go func() {
-		_, err := appendInteractiveText(context.Background(), resources.session, "$claudeqa:review diff")
+		_, err := appendInteractiveText(context.Background(), host, "$claudeqa:review diff")
 		prepared <- err
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-prepared:
+		t.Fatal("input returned before plugin preparation", err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := resources.pluginSources.Close(ctx); err != context.Canceled {
@@ -208,7 +216,7 @@ func TestSourceCloseWaitsForPreadmissionPluginPreparation(t *testing.T) {
 	if err := resources.artifactLayout.CheckSource(context.Background(), nil); err == nil {
 		t.Fatal("invalid source accepted")
 	}
-	close(resume)
+	release()
 	if err := <-prepared; err == nil {
 		t.Fatal("cancelled preparation admitted")
 	}
@@ -218,9 +226,7 @@ func TestSourceCloseWaitsForPreadmissionPluginPreparation(t *testing.T) {
 	if err := resources.artifactLayout.Check(context.Background()); err != nil {
 		t.Fatal("storage boundary released before sources", err)
 	}
-	after, _ := os.ReadFile(path)
-	if !bytes.Equal(before, after) {
+	if !bytes.Equal(before, readAppTestFile(t, path)) {
 		t.Fatal("preadmission cancellation wrote input")
 	}
-	closeAppTestResources(t, resources)
 }

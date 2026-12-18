@@ -366,7 +366,7 @@ func openChatResourcesWithSnapshot(
 		return nil, err
 	}
 	cleanup.add(providerInstance.Close)
-	boundSession := binding.bindSession(providerInstance)
+	boundSession := binding.bindSession(providerInstance, settings)
 	var assembled assembledSession
 	if hooks.creation != nil {
 		assembled, err = service.createStaged(ctx, boundSession, applicationConfig.Provider.Model, creationCWD, hooks.creation, artifactLayout.Check)
@@ -458,17 +458,13 @@ func openChatResourcesWithSnapshot(
 			return nil, err
 		}
 	}
-	projector := bindTranscriptProjector(assembled.conversation)
-	if projector == nil {
-		return nil, fault.New(fault.CodeStreamProtocol, "transcript projection is unavailable")
-	}
-	if err = queries.bindTranscript(projector, toolBinding.Catalog(), assembled.nativeCommits, assembled.tools, assembled.compactions); err != nil {
+	if err = queries.bindTranscript(assembled.projector, toolBinding.Catalog(), assembled.nativeCommits, assembled.tools, assembled.compactions); err != nil {
 		return nil, err
 	}
 	cleanup.add(queries.Close)
 	restored := resumeThreadID != "" || hooks.creation != nil && hooks.creation.branchSource != nil
 	journal := hooks.recovery.journalForRecovery(assembled.writer)
-	runtimeInstance, err := chatRuntime.New(assembled.conversation, chatRuntime.Config{
+	runtimeInstance, err := chatRuntime.New(assembled.bound, chatRuntime.Config{
 		InitialSessionTitle: assembled.title,
 		InitialTaskProgress: assembled.tasks,
 		ParentThreadID:      assembled.parentThreadID,
@@ -480,13 +476,12 @@ func openChatResourcesWithSnapshot(
 		NativeBatchHistory:  queries,
 		StopHistory:         queries,
 		SessionID:           assembled.identity.SessionID, ThreadID: assembled.identity.ThreadID,
-		Journal: journal, ContextProfile: contextProfile, CachePolicy: settings.Cache, RestoredCacheBaseline: restored,
+		Journal: journal, ContextProfile: contextProfile, RestoredCacheBaseline: restored,
 		ProviderWire:         binding.wire,
 		ToolBinding:          toolBinding,
 		InteractiveQuestions: hooks.interactiveApprovals,
 		InteractiveApprovals: hooks.interactiveApprovals,
 		ProjectInstructions:  projectInstructions,
-		AutoCompactionPolicy: settings.AutoCompaction,
 		CompactionHistory:    queries, CompactionOutputTokens: applicationConfig.CompactionOutputTokens(),
 		ContextBudget: applicationConfig.ContextBudget, ContextPlanner: contextplan.NewPlanner(),
 	})

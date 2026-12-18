@@ -26,6 +26,7 @@ const (
 )
 
 type fakeConversation struct {
+	fixtureToolOutputs
 	stream    func(context.Context, provider.TurnInput) (<-chan provider.StreamEvent, error)
 	footprint func() (domain.NativeHistoryFootprint, error)
 	history   domain.SemanticHistoryView
@@ -129,8 +130,7 @@ func (executor *recordingReadExecutor) invocationSnapshot() []tool.ProviderCallI
 	return append([]tool.ProviderCallID(nil), executor.invocations...)
 }
 
-type fakeToolConversation struct {
-	*fakeConversation
+type fixtureToolOutputs struct {
 	prepareCalls atomic.Int32
 	finalized    atomic.Int32
 	discarded    atomic.Int32
@@ -138,7 +138,7 @@ type fakeToolConversation struct {
 	onFinalize   func()
 }
 
-func (conversation *fakeToolConversation) PrepareToolOutputs(results []tool.ModelOutput) (*provider.PreparedToolOutputs, error) {
+func (conversation *fixtureToolOutputs) PrepareToolOutputs(results []tool.ModelOutput) (*provider.PreparedToolOutputs, error) {
 	conversation.prepareCalls.Add(1)
 	conversation.results = make([]tool.InvocationResult, len(results))
 	for i, v := range results {
@@ -161,7 +161,7 @@ func (conversation *fakeToolConversation) PrepareToolOutputs(results []tool.Mode
 func (*fakeConversation) Family() domain.ProviderFamily { return domain.ProviderOpenAI }
 
 func (*fakeConversation) Capabilities() provider.Capabilities {
-	return provider.Capabilities{Streaming: true}
+	return provider.Capabilities{Streaming: true, FunctionTools: true, CustomTools: true, FilePatch: true}
 }
 
 func (conversation *fakeConversation) ProjectHistory() domain.SemanticHistoryView {
@@ -344,9 +344,9 @@ func TestRunTurnCancellationUsesStartedAcceptanceAsExecutorBoundary(t *testing.T
 			executor := &recordingReadExecutor{}
 			ready := testRuntimeReadyCall(t, "call-cancel")
 			callSample := newPreparedSampleWithReady(t, ready)
-			conversation := &fakeToolConversation{fakeConversation: &fakeConversation{
+			conversation := &fakeConversation{
 				stream: fixedStream(completedProviderEventWithSample(t, callSample)),
-			}}
+			}
 			journal := &fakeJournal{hook: func(drafts []session.RecordDraft) {
 				if test.cancelOnStarted {
 					if len(drafts) == 1 && drafts[0].EventKind() == session.EventToolExecutionStarted {
@@ -364,7 +364,7 @@ func TestRunTurnCancellationUsesStartedAcceptanceAsExecutorBoundary(t *testing.T
 			config.GenerateInvocationID = func() (tool.InvocationID, error) {
 				return tool.ParseInvocationID("01890f3e-7bcd-7abc-8abc-0123456789ab")
 			}
-			runtime, err := New(conversation, config)
+			runtime, err := newFixtureRuntime(conversation, config)
 			requireNoError(t, err)
 			events, runErr := collectTurn(runtime, ctx, nil)
 			if !errors.Is(runErr, context.Canceled) {
@@ -411,7 +411,7 @@ func TestParallelToolSchedulerBoundsConcurrency(t *testing.T) {
 			}
 			done := make(chan outcome, 1)
 			go func() {
-				results, err := executeReadyFixtureCalls(t, runtime, context.Background(), runtimeTurnID, invocations)
+				results, err := executeReadyFixtureCalls(t, &toolTurnState{session: runtime}, context.Background(), runtimeTurnID, invocations)
 				done <- outcome{results: results, err: err}
 			}()
 			initial := callCount
@@ -461,7 +461,7 @@ func TestParallelToolSchedulerPersistsCallOrderAfterOutOfOrderCompletion(t *test
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		results, err := executeReadyFixtureCalls(t, runtime, context.Background(), runtimeTurnID, invocations)
+		results, err := executeReadyFixtureCalls(t, &toolTurnState{session: runtime}, context.Background(), runtimeTurnID, invocations)
 		done <- outcome{results: results, err: err}
 	}()
 	for range 3 {
@@ -513,9 +513,9 @@ func TestStartedAppendFailureWaitsAcceptedCallsAndStopsLaterCalls(t *testing.T) 
 			}
 			sample := newPreparedSampleWithReady(t, calls...)
 			executor := &recordingReadExecutor{}
-			conversation := &fakeToolConversation{fakeConversation: &fakeConversation{
+			conversation := &fakeConversation{
 				stream: fixedStream(completedProviderEventWithSample(t, sample)),
-			}}
+			}
 			journal := &fakeJournal{failAt: 5, definiteFailure: !test.poisoned}
 			config := testRuntimeConfig(t, journal)
 			config.ToolBinding = testRuntimeToolBinding(t, func(tools *tool.Components) { tools.Read = executor })
@@ -527,7 +527,7 @@ func TestStartedAppendFailureWaitsAcceptedCallsAndStopsLaterCalls(t *testing.T) 
 				invocationIndex++
 				return value, nil
 			}
-			runtime, err := New(conversation, config)
+			runtime, err := newFixtureRuntime(conversation, config)
 			requireNoError(t, err)
 			events, runErr := collectTurn(runtime, context.Background(), nil)
 			if !errors.Is(runErr, &fault.Error{Code: fault.CodeSessionWrite}) {
@@ -577,14 +577,14 @@ func TestRunTurnToolDurabilityFailuresPreventLaterSideEffects(t *testing.T) {
 		)
 		requireNoError(t, err)
 		executor := &recordingReadExecutor{}
-		conversation := &fakeToolConversation{fakeConversation: &fakeConversation{
+		conversation := &fakeConversation{
 			stream: fixedStream(completedProviderEventWithSample(t, sample)),
-		}}
+		}
 		journal := &fakeJournal{failAt: 3}
 		config := testRuntimeConfig(t, journal)
 		config.ToolBinding = testRuntimeToolBinding(t, func(tools *tool.Components) { tools.Read = executor })
 		config.GenerateTurnID = func() (domain.TurnID, error) { return runtimeTurnID, nil }
-		runtime, err := New(conversation, config)
+		runtime, err := newFixtureRuntime(conversation, config)
 		requireNoError(t, err)
 		events, runErr := collectTurn(runtime, context.Background(), nil)
 		if !errors.Is(runErr, &fault.Error{Code: fault.CodeSessionWrite}) {
@@ -603,9 +603,9 @@ func TestRunTurnToolDurabilityFailuresPreventLaterSideEffects(t *testing.T) {
 	t.Run("call sample finalizer", func(t *testing.T) {
 		sample := newPreparedSampleWithReady(t, testRuntimeReadyCall(t, "call-failed-finalizer"))
 		executor := &recordingReadExecutor{}
-		conversation := &fakeToolConversation{fakeConversation: &fakeConversation{
+		conversation := &fakeConversation{
 			stream: fixedStream(completedProviderEventWithSample(t, sample)),
-		}}
+		}
 		journal := &fakeJournal{hook: func(drafts []session.RecordDraft) {
 			if len(drafts) == 3 && drafts[2].EventKind() == session.EventToolCallReady {
 				if err := sample.Finalize(); err != nil {
@@ -616,7 +616,7 @@ func TestRunTurnToolDurabilityFailuresPreventLaterSideEffects(t *testing.T) {
 		config := testRuntimeConfig(t, journal)
 		config.ToolBinding = testRuntimeToolBinding(t, func(tools *tool.Components) { tools.Read = executor })
 		config.GenerateTurnID = func() (domain.TurnID, error) { return runtimeTurnID, nil }
-		runtime, err := New(conversation, config)
+		runtime, err := newFixtureRuntime(conversation, config)
 		requireNoError(t, err)
 		events, runErr := collectTurn(runtime, context.Background(), nil)
 		if !errors.Is(runErr, &fault.Error{Code: fault.CodeStreamProtocol}) {
@@ -644,14 +644,14 @@ func TestRunTurnToolDurabilityFailuresPreventLaterSideEffects(t *testing.T) {
 			func() { t.Error("finalized duplicate") }, func() { discards++ }, testRuntimeReadyCall(t, "new"), ready)
 		requireNoError(t, err)
 		journal := &fakeJournal{failAt: 7}
-		conv := &fakeToolConversation{fakeConversation: &fakeConversation{}}
+		conv := &fakeConversation{}
 		cfg := testRuntimeConfig(t, journal)
 		cfg.ToolBinding = testRuntimeToolBinding(t, func(c *tool.Components) { c.Read = &recordingReadExecutor{} })
 		cfg.GenerateInvocationID = func() (tool.InvocationID, error) {
 			generated++
 			return tool.ParseInvocationID("01890f3e-7bcd-7abc-8abc-0123456789ab")
 		}
-		r, err := New(conv, cfg)
+		r, err := newFixtureRuntime(conv, cfg)
 		requireNoError(t, err)
 		var observed *protocol.CacheObservationPayload
 		conv.stream = func(ctx context.Context, input provider.TurnInput) (<-chan provider.StreamEvent, error) {
@@ -671,16 +671,16 @@ func TestRunTurnToolDurabilityFailuresPreventLaterSideEffects(t *testing.T) {
 
 	t.Run("tool output append", func(t *testing.T) {
 		executor := &recordingReadExecutor{}
-		conversation := &fakeToolConversation{fakeConversation: &fakeConversation{
+		conversation := &fakeConversation{
 			stream: fixedStream(completedProviderEventWithSample(
 				t, newPreparedSampleWithReady(t, testRuntimeReadyCall(t, "call-failed-output")),
 			)),
-		}}
+		}
 		journal := &fakeJournal{failAt: 6}
 		config := testRuntimeConfig(t, journal)
 		config.ToolBinding = testRuntimeToolBinding(t, func(tools *tool.Components) { tools.Read = executor })
 		config.GenerateTurnID = func() (domain.TurnID, error) { return runtimeTurnID, nil }
-		runtime, err := New(conversation, config)
+		runtime, err := newFixtureRuntime(conversation, config)
 		requireNoError(t, err)
 		events, runErr := collectTurn(runtime, context.Background(), nil)
 		if !errors.Is(runErr, &fault.Error{Code: fault.CodeSessionWrite}) {
@@ -752,15 +752,15 @@ func TestReconcileToolTurnClosesCrashPointsWithoutExternalCalls(t *testing.T) {
 			plan, err := session.NewToolRecoveryPlan(runtimeTurnID, 1, test.calls, test.outputs)
 			requireNoError(t, err)
 			executor := &recordingReadExecutor{}
-			conversation := &fakeToolConversation{fakeConversation: &fakeConversation{
+			conversation := &fakeConversation{
 				stream: func(context.Context, provider.TurnInput) (<-chan provider.StreamEvent, error) {
 					return nil, errors.New("unexpected Provider stream")
 				},
-			}}
+			}
 			journal := &fakeJournal{}
 			config := testRuntimeConfig(t, journal)
 			config.ToolBinding = testRuntimeToolBinding(t, func(tools *tool.Components) { tools.Read = executor })
-			runtime, err := New(conversation, config)
+			runtime, err := newFixtureRuntime(conversation, config)
 			requireNoError(t, err)
 			if err := runtime.ReconcileToolTurn(context.Background(), plan); err != nil {
 				t.Fatal(err)
@@ -885,11 +885,19 @@ func TestRunTurnCancelCompletionRacePublishesOneTerminal(t *testing.T) {
 	}
 }
 
+func newFixtureRuntime(c provider.Conversation, cfg Config) (*Runtime, error) {
+	bound, err := BindConversation(c, domain.DefaultCachePolicy(), contextplan.AutoCompactionPolicy{})
+	if err != nil {
+		return nil, err
+	}
+	return New(bound, cfg)
+}
+
 func newTestRuntime(t *testing.T, conversation provider.Conversation, journal Journal) *Runtime {
 	t.Helper()
 	config := testRuntimeConfig(t, journal)
 	config.GenerateTurnID = func() (domain.TurnID, error) { return runtimeTurnID, nil }
-	runtime, err := New(conversation, config)
+	runtime, err := newFixtureRuntime(conversation, config)
 	requireNoError(t, err)
 	return runtime
 }
@@ -937,7 +945,7 @@ func newRuntimeWithReadExecutor(t *testing.T, journal Journal, executor tool.Rea
 	}
 	config := testRuntimeConfig(t, journal)
 	config.ToolBinding = testRuntimeToolBinding(t, func(tools *tool.Components) { tools.Read = executor })
-	runtime, err := New(conversation, config)
+	runtime, err := newFixtureRuntime(conversation, config)
 	requireNoError(t, err)
 	return runtime
 }
@@ -1184,7 +1192,7 @@ func (p fakeToolOutputPreflight) Validate(output tool.ModelOutput) error {
 	}
 	return nil
 }
-func (c *fakeToolConversation) PrepareToolOutputPreflight(inv tool.Invocation) (provider.ToolOutputPreflight, error) {
+func (c *fixtureToolOutputs) PrepareToolOutputPreflight(inv tool.Invocation) (provider.ToolOutputPreflight, error) {
 	return fakeToolOutputPreflight{inv}, inv.Validate()
 }
 

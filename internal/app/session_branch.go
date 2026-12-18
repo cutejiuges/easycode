@@ -75,6 +75,9 @@ func (service *sessionService) createStaged(
 	if err != nil {
 		return assembledSession{}, err
 	}
+	if err := binding.bindOnline(ctx, &validated); err != nil {
+		return assembledSession{}, err
+	}
 	if err := stage.Sync(ctx); err != nil {
 		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "sync staged session journal failed", err)
 	}

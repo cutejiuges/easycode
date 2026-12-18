@@ -11,33 +11,31 @@ func activityForInvocation(invocation tool.Invocation) protocol.ToolActivityPayl
 	return tool.ProjectActivity(invocation)
 }
 
-func (runtime *Runtime) emitToolStarted(turn domain.TurnID, invocation tool.Invocation) {
-	if runtime.toolTurn.activityEmitter == nil {
+func (tg *toolTurnState) emitToolStarted(turn domain.TurnID, invocation tool.Invocation) {
+	runtime := tg.session
+	if tg.emit == nil {
 		return
 	}
 	p := activityForInvocation(invocation)
 	p.Status = "running"
 	if event, err := protocol.NewToolStarted(p); err == nil {
-		runtime.toolTurn.activityEmitter(runtime.decorate(event, turn))
+		tg.emit(runtime.decorate(event, turn))
 	}
 }
 
 // notifyToolResult 只在 result Sync 成功后发布；进度永远不能替代此终态。
-func (runtime *Runtime) notifyToolResult(turn domain.TurnID, result tool.InvocationResult, sequence uint64) error {
+func (tg *toolTurnState) notifyToolResult(turn domain.TurnID, result tool.InvocationResult, sequence uint64) error {
+	runtime := tg.session
 	if sequence == 0 {
 		runtime.poisoned.Store(true)
 		return fault.New(fault.CodeSessionWrite, "tool result has no durable sequence")
 	}
-	if err := runtime.rememberToolResult(turn, result); err != nil {
-		runtime.poisoned.Store(true)
-		return err
-	}
-	evidence, err := runtime.resultEvidence(result)
+	evidence, err := tg.rememberToolResult(turn, result)
 	if err != nil {
 		runtime.poisoned.Store(true)
 		return err
 	}
-	if err := runtime.installTaskProgress(turn, result, sequence); err != nil {
+	if err := tg.installTaskProgress(turn, result, sequence); err != nil {
 		return err
 	}
 	if runtime.toolHistory != nil {
@@ -46,12 +44,14 @@ func (runtime *Runtime) notifyToolResult(turn domain.TurnID, result tool.Invocat
 			return err
 		}
 	}
-	if runtime.toolTurn.activityEmitter == nil {
+	if tg.emit == nil {
 		return nil
 	}
-	invocation, ok := runtime.toolTurn.activityInvocations[result.InvocationID()]
-	if !ok {
-		return nil
+	// 与历史投影共用已核对的输入选择，拒绝时展示原始调用，放行时展示生效输入。
+	invocation, err := evidence.Selection().ResultInvocation()
+	if err != nil {
+		runtime.poisoned.Store(true)
+		return err
 	}
 	p := activityForInvocation(invocation)
 	p.Status, p.Code = string(result.Status()), result.Code()
@@ -85,7 +85,7 @@ func (runtime *Runtime) notifyToolResult(turn domain.TurnID, result tool.Invocat
 		terminal.Search = tool.ProjectOutputSaving(result.SearchSaving(), 0)
 	}
 	if event, err := protocol.NewToolTerminal(terminal); err == nil {
-		runtime.toolTurn.activityEmitter(runtime.decorate(event, turn))
+		tg.emit(runtime.decorate(event, turn))
 	}
 	return nil
 }

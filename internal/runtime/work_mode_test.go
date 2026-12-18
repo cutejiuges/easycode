@@ -19,7 +19,7 @@ func TestWorkModeRejectsBusyAndClosedOwner(t *testing.T) {
 	close(closed)
 	for _, condition := range []string{"finishing", "compacting", "queued", "handoff", "caller", "host", "runtime", "poisoned"} {
 		t.Run(condition, func(t *testing.T) {
-			state := newAgentLoopRunState(loop, context.Background())
+			state := newAgentLoopRunState(context.Background(), loop)
 			command, _ := protocol.NewSetWorkModeCommand("switch", domain.WorkModePlan)
 			request := loopCommandRequest{command: command, result: make(chan loopCommandResponse, 1)}
 			want := protocol.ControlErrorSessionBusy
@@ -44,7 +44,7 @@ func TestWorkModeRejectsBusyAndClosedOwner(t *testing.T) {
 				journal.poisoned = true
 				want = protocol.ControlErrorSessionFailed
 			}
-			state.handleCommand(request)
+			state.handleCommand(t.Context(), request)
 			reply := <-request.result
 			if condition == "caller" {
 				if fault.Project(reply.err).Code != fault.CodeUserCancelled {
@@ -59,7 +59,7 @@ func TestWorkModeRejectsBusyAndClosedOwner(t *testing.T) {
 			}
 			if want == protocol.ControlErrorSessionClosing {
 				request.command, _ = protocol.NewQueryStatusCommand("status")
-				state.handleCommand(request)
+				state.handleCommand(t.Context(), request)
 				assertRejectedCode(t, (<-request.result).result, want)
 				<-loop.outputs
 			}
@@ -78,7 +78,8 @@ func TestWorkModeHostReservationAndAcceptedCancellation(t *testing.T) {
 	host := NewChatSession(loop.runtime)
 	host.loop, host.started, host.interactive = loop, true, true
 	loop.state.Store(agentLoopRunning)
-	state := newAgentLoopRunState(loop, ctx)
+	close(loop.ready)
+	state := newAgentLoopRunState(ctx, loop)
 	command, _ := protocol.NewSetWorkModeCommand("direct-work-mode", domain.WorkModePlan)
 	if _, err := loop.Submit(ctx, command); fault.Project(err).Code != fault.CodeInvalidInput {
 		t.Fatalf("generic host reached mode control: %v", err)
@@ -104,7 +105,7 @@ func TestWorkModeHostReservationAndAcceptedCancellation(t *testing.T) {
 	if _, err := host.ReserveHandoff(ctx, HandoffResume); fault.Project(err).Code != fault.CodeSessionBusy {
 		t.Fatalf("resume crossed the mode reservation: %v", err)
 	}
-	state.handleCommand(request)
+	state.handleCommand(t.Context(), request)
 	cancel()
 	reply := <-replies
 	if reply.err != nil || reply.result.Disposition() != protocol.CommandDispositionUpdated {
@@ -125,17 +126,17 @@ func TestWorkModeHostReservationAndAcceptedCancellation(t *testing.T) {
 	}
 	host.finishAppend()
 
-	state.handleCommand(request)
+	state.handleCommand(t.Context(), request)
 	assertRejectedCode(t, (<-request.result).result, protocol.ControlErrorDuplicateRequest)
 }
 
 func TestWorkModeAndEffortAreIndependentSelections(t *testing.T) {
 	loop := newControlledAgentLoop(t, newControlledConversation(), &fakeJournal{})
-	state := newAgentLoopRunState(loop, context.Background())
+	state := newAgentLoopRunState(context.Background(), loop)
 	run := func(command protocol.Command) {
 		t.Helper()
 		request := loopCommandRequest{command: command, result: make(chan loopCommandResponse, 1)}
-		state.handleCommand(request)
+		state.handleCommand(t.Context(), request)
 		reply := <-request.result
 		if reply.err != nil || reply.result.Status() != protocol.CommandStatusAccepted {
 			t.Fatalf("command was not accepted: %+v", reply)
@@ -150,7 +151,7 @@ func TestWorkModeAndEffortAreIndependentSelections(t *testing.T) {
 	exit, _ := protocol.NewSetWorkModeCommand("exit", domain.WorkModeDefault)
 	run(chooseEffort)
 	run(enter)
-	state.active = &activeLoopTurn{profile: state.selectedProfile, input: queuedInput{requestID: "turn"}, selectionRevision: state.selectionRevision}
+	state.active = &activeLoopTurn{profile: state.selectedProfile, requestID: "turn", selectionRevision: state.selectionRevision}
 	run(reset)
 	if state.active.profile.WorkMode() != domain.WorkModePlan || state.active.profile.InferenceSettings().OpenAIEffort() != "high" ||
 		state.selectedProfile.WorkMode() != domain.WorkModePlan || state.selectedProfile.InferenceSettings() != loop.runtime.profile.InferenceSettings() {
@@ -198,16 +199,16 @@ func TestPlanModeRejectsPreparedMutationBeforeAnyCallIsRecorded(t *testing.T) {
 	journal := &fakeJournal{}
 	config := testRuntimeConfig(t, journal)
 	config.ToolBinding = testRuntimeToolBinding(t, func(components *tool.Components) { components.Read = executor })
-	conversation := &fakeToolConversation{fakeConversation: &fakeConversation{
+	conversation := &fakeConversation{
 		stream: fixedStream(completedProviderEventWithSample(t, sample)),
-	}}
-	value, err := New(conversation, config)
+	}
+	value, err := newFixtureRuntime(conversation, config)
 	requireNoError(t, err)
 	value.approvals.writeGrant.Store(true)
 	profile, err := value.profile.WithWorkMode(domain.WorkModePlan)
 	requireNoError(t, err)
 	var events []protocol.Event
-	err = value.runTurn(context.Background(), runtimeInputs("Plan the change"), profile, nil, func(event protocol.Event) {
+	err = value.runTestTurn(context.Background(), runtimeInputs("Plan the change"), profile, nil, func(event protocol.Event) {
 		events = append(events, event)
 	})
 	if fault.Project(err).Code != fault.CodeStreamProtocol {

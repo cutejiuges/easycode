@@ -52,7 +52,6 @@ func runtimeExecFixture(t *testing.T, journal Journal) (*Runtime, tool.Invocatio
 	requireNoError(t, err)
 	components := &fixedExecComponents{candidate: candidate}
 	runtime := &Runtime{journal: journal, sessionID: runtimeSessionID, threadID: runtimeThreadID, tools: tool.Components{PrepareExec: components, Exec: components}, newApprovalRequestID: tool.GenerateApprovalRequestID, interactiveApprovals: true}
-	seedRuntimeToolCall(t, runtime, runtimeTurnID, invocation, 0, 0)
 	return runtime, invocation, components
 }
 
@@ -115,7 +114,7 @@ func TestExecAdmissionCancellationLinearization(t *testing.T) {
 		journal := &execAdmissionCancelJournal{cancel: cancel, accepted: accepted}
 		runtime, invocation, executor := runtimeExecFixture(t, journal)
 		var events []protocol.Event
-		result, _, err := executeExecActivityTest(runtime, ctx, execApprovalEmitter(t, runtime, tool.ApprovalAllowOnce, &events), runtimeTurnID, invocation)
+		result, _, err := executeExecActivityTest(t, runtime, ctx, execApprovalEmitter(t, runtime, tool.ApprovalAllowOnce, &events), runtimeTurnID, invocation)
 		cancel()
 		if err != nil || runtime.poisoned.Load() {
 			t.Fatalf("known cancellation poisoned execution: %v", err)
@@ -137,7 +136,7 @@ func TestAcceptedExecApprovalSurvivesCancellationBeforeStart(t *testing.T) {
 	runtime, invocation, executor := runtimeExecFixture(t, journal)
 	var events []protocol.Event
 	approve := execApprovalEmitter(t, runtime, tool.ApprovalAllowOnce, &events)
-	result, _, err := executeExecActivityTest(runtime, ctx, func(event protocol.Event) {
+	result, _, err := executeExecActivityTest(t, runtime, ctx, func(event protocol.Event) {
 		approve(event)
 		if event.Kind == protocol.EventToolApprovalRequested {
 			cancel()

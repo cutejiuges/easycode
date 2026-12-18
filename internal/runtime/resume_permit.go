@@ -68,10 +68,9 @@ func (p *ResumePermit) Release(ctx context.Context) error {
 // Live 报告交互控制实例已启动且未进入终态，供宿主核对候选生命周期。
 func (session *ChatSession) Live() bool {
 	session.mu.Lock()
-	live, loop, cancelled := session.started && !session.closed && session.interactive, session.loop, session.runCancelled
+	live := session.runningLocked() && session.interactive
 	session.mu.Unlock()
-	return live && !signalClosed(loop.hostLifetimeDone) && !signalClosed(cancelled) && signalClosed(loop.ready) &&
-		loop.state.Load() == agentLoopRunning && !session.runtime.poisoned.Load() && !session.runtime.journal.Poisoned()
+	return live && !session.runtime.poisoned.Load() && !session.runtime.journal.Poisoned()
 }
 
 // ReserveHandoff 在处理输入或接纳指定交接之间确定唯一顺序。
@@ -91,7 +90,7 @@ func (session *ChatSession) reserveIdle(ctx context.Context, intent HandoffInten
 	}
 	permit := &ResumePermit{source: session, intent: intent}
 	session.mu.Lock()
-	if !session.started || session.closed || !session.interactive {
+	if !session.runningLocked() || !session.interactive {
 		session.mu.Unlock()
 		return nil, fault.New(fault.CodeTurnFailed, "interactive session is not running")
 	}
@@ -112,6 +111,9 @@ func (session *ChatSession) reserveIdle(ctx context.Context, intent HandoffInten
 func (session *ChatSession) beginAppend() error {
 	session.mu.Lock()
 	defer session.mu.Unlock()
+	if !session.runningLocked() || !session.interactive {
+		return fault.New(fault.CodeTurnFailed, "interactive session is not running")
+	}
 	if session.resumePermit != nil {
 		return fault.New(fault.CodeSessionBusy, "session is reserved for handoff")
 	}
