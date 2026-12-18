@@ -166,12 +166,12 @@ func TestCompactionDurableOrderAndCancellation(t *testing.T) {
 			runtime := newTestRuntime(t, conversation, journal)
 			runtime.threadUsage.Samples.Add(testRuntimeUsage(t))
 			prior := runtime.threadUsage
-			admission, code := runtime.preflightCompaction("")
+			admission, code := runtime.preflightCompactionFor(runtime.profile, "")
 			if code != "" {
 				t.Fatal(code)
 			}
 			var events []protocol.Event
-			err := runtime.runCompaction(ctx, "01900000-0000-7000-8000-000000000009", admission, func(event protocol.Event) { events = append(events, event) })
+			err := runtime.runTestCompaction(ctx, "01900000-0000-7000-8000-000000000009", admission, func(event protocol.Event) { events = append(events, event) })
 			success := test.failAt == 0 && !test.generationFailure && !test.noReduction && !test.finalizeFailure
 			if (err == nil) != success || conversation.installed.Load() != success {
 				t.Fatalf("success=%t installed=%t err=%v", success, conversation.installed.Load(), err)
@@ -190,7 +190,7 @@ func TestCompactionDurableOrderAndCancellation(t *testing.T) {
 					t.Fatal("installed checkpoint not counted")
 				}
 				if test.cancelAfterCompletion {
-					window, err := runtime.contextSnapshot()
+					window, err := runtime.contextSnapshotFor(runtime.profile)
 					total, sumErr := usage.Compactions.Total()
 					if err != nil || sumErr != nil || total.Output() != domain.KnownUsageMetric(0) || window.Total.Tokens == nil || *window.Total.Tokens == 0 {
 						t.Fatal("reported zero replaced local context estimate")

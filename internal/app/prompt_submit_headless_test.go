@@ -138,7 +138,7 @@ func TestPromptSubmitHookStreamPreservesStrictAndMixedAutoIdentity(t *testing.T)
 	journal := &promptHeadlessJournal{JournalWriter: writer, release: release}
 	var providerRequests atomic.Int32
 	conversation := &orderedConversation{add: func(string) { providerRequests.Add(1) }}
-	runtime, err := chatRuntime.New(conversation, chatRuntime.Config{
+	runtime, err := chatRuntime.New(bindOrderedConversation(t, conversation), chatRuntime.Config{
 		SessionID: identity.SessionID, ThreadID: identity.ThreadID, Journal: journal, ProviderWire: domain.ProviderOpenAI.Wire(),
 		InitialTaskProgress: domain.NewNoTaskProgress(), ContextProfile: mustAppContextProfile(t), ToolBinding: mustAppToolBinding(t),
 		ProjectInstructions: mustEmptyAppProjectInstructions(t), ContextBudget: contextplan.DisabledBudget(), ContextPlanner: contextplan.NewPlanner(),

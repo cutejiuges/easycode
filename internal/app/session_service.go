@@ -9,6 +9,7 @@ import (
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/provider"
+	chatRuntime "easycode/internal/runtime"
 	"easycode/internal/session"
 )
 
@@ -49,6 +50,8 @@ type assembledSession struct {
 	tools          []session.ToolHistoryEntry
 	identity       session.Identity
 	conversation   provider.Conversation
+	bound          chatRuntime.BoundConversation
+	projector      provider.TranscriptProjector
 	writer         managedJournal
 	history        domain.SemanticHistoryView
 	repair         session.RepairReport
@@ -87,6 +90,9 @@ func (service *sessionService) create(
 	if err != nil {
 		return assembledSession{}, err
 	}
+	if err := binding.bindOnline(ctx, &assembled); err != nil {
+		return assembledSession{}, err
+	}
 	writer, _, err := session.CreateRootJournal(ctx, service.repository, identity, config)
 	if err != nil {
 		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "create session journal failed", err)
@@ -106,6 +112,9 @@ func emptySession(binding sessionProvider, identity session.Identity, cwd string
 	conversation, err := binding.factory.NewConversation(identity.ThreadID)
 	if err != nil {
 		return assembledSession{}, fault.Wrap(fault.CodeProviderUnavailable, "create conversation failed", err)
+	}
+	if err := binding.validateConversation(conversation); err != nil {
+		return assembledSession{}, err
 	}
 	return assembledSession{
 		identity: identity, conversation: conversation, creationCWD: cwd,
@@ -154,6 +163,9 @@ func (service *sessionService) resume(
 		validated.pendingTurn = recovery
 	default:
 		return assembledSession{}, fault.New(fault.CodeSessionCorruption, "invalid turn recovery decision")
+	}
+	if err := binding.bindOnline(ctx, &validated); err != nil {
+		return assembledSession{}, err
 	}
 	if plan.Branch != nil || loaded.InitialRoot() {
 		if err := service.repository.ConfirmJournalDurability(ctx, lease); err != nil {
@@ -312,6 +324,9 @@ func (service *sessionService) restore(
 		return assembledSession{}, session.ReplayPlan{}, resumeValidationError("compaction transcript is invalid", err)
 	}
 	if err := ctx.Err(); err != nil {
+		return assembledSession{}, session.ReplayPlan{}, err
+	}
+	if err := binding.validateConversation(conversation); err != nil {
 		return assembledSession{}, session.ReplayPlan{}, err
 	}
 	tasks, taskErr := plan.TaskProgress()

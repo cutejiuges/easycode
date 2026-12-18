@@ -47,7 +47,7 @@ func (state *agentLoopRunState) effortSnapshot(profile contextplan.ProviderProfi
 		if state.active.turnID.Valid() {
 			active, err = protocol.NewTurnEffortActive(state.active.turnID, phase, captured, state.active.selectionRevision, state.active.worker.cancelRequested)
 		} else {
-			active, err = protocol.NewStartingEffortActive(state.active.input.requestID, phase, captured, state.active.selectionRevision, state.active.worker.cancelRequested)
+			active, err = protocol.NewStartingEffortActive(state.active.requestID, phase, captured, state.active.selectionRevision, state.active.worker.cancelRequested)
 		}
 		payload.Activity = "turn"
 		if state.active.compactionID.Valid() {

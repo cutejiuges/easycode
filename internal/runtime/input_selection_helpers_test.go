@@ -5,13 +5,15 @@ import (
 	"testing"
 
 	"easycode/internal/domain"
+	"easycode/internal/protocol"
 	"easycode/internal/session"
 	"easycode/internal/tool"
 )
 
 // seedRuntimeToolCall 为独立于 sample 编排的单元测试提供明确的已准入 ready 来源。
-func seedRuntimeToolCall(t *testing.T, r *Runtime, turn domain.TurnID, inv tool.Invocation, sample, call uint32) {
+func seedRuntimeToolCall(t *testing.T, tg *toolTurnState, turn domain.TurnID, inv tool.Invocation, sample, call uint32) {
 	t.Helper()
+	r := tg.session
 	if !r.sessionID.Valid() {
 		r.sessionID = runtimeSessionID
 	}
@@ -20,31 +22,38 @@ func seedRuntimeToolCall(t *testing.T, r *Runtime, turn domain.TurnID, inv tool.
 	}
 	origin, err := tool.NewToolCallOrigin(r.sessionID, r.threadID, turn, sample, call)
 	requireNoError(t, err)
-	if existing := r.toolTurn.toolCalls[inv.InvocationID()]; existing != nil {
+	if existing := tg.toolCalls[inv.InvocationID()]; existing != nil {
 		if existing.origin != origin || !existing.original.Equal(inv) {
 			t.Fatal("fixture call source mismatch")
 		}
 		return
 	}
-	if err := r.registerToolCall(origin, inv); err != nil {
+	if err := tg.registerToolCall(origin, inv); err != nil {
 		t.Fatal(err)
 	}
 }
 
 // executeReadyFixtureCalls 给独立调度测试显式提供真实调用形状及组内位置。
 // 它不重置已存在调用，重复身份仍由生产重入与准入规则拒绝。
-func executeReadyFixtureCalls(t *testing.T, r *Runtime, ctx context.Context, turn domain.TurnID, invocations []tool.Invocation, emitters ...Emitter) ([]tool.InvocationResult, error) {
+func executeReadyFixtureCalls(t *testing.T, tg *toolTurnState, ctx context.Context, turn domain.TurnID, invocations []tool.Invocation, emitters ...Emitter) ([]tool.InvocationResult, error) {
 	t.Helper()
 	var sample uint32
-	for _, state := range r.toolTurn.toolCalls {
+	for _, state := range tg.toolCalls {
 		sample = max(sample, state.origin.SampleIndex+1)
 	}
 	for i, inv := range invocations {
-		if r.toolTurn.toolCalls[inv.InvocationID()] == nil {
-			seedRuntimeToolCall(t, r, turn, inv, sample, uint32(i))
+		if tg.toolCalls[inv.InvocationID()] == nil {
+			seedRuntimeToolCall(t, tg, turn, inv, sample, uint32(i))
 		}
 	}
-	return r.executeToolCalls(ctx, turn, invocations, emitters...)
+	if tg.resultBudget == nil {
+		tg.resultBudget = tool.NewResultBudget()
+	}
+	tg.emit = func(protocol.Event) {}
+	if len(emitters) == 1 {
+		tg.emit = emitters[0]
+	}
+	return tg.executeToolCalls(ctx, turn, invocations)
 }
 
 func runtimeFixtureOrigin(t *testing.T, sample, call uint32) tool.ToolCallOrigin {

@@ -6,6 +6,7 @@ import (
 
 	"easycode/internal/domain"
 	"easycode/internal/fault"
+	"easycode/internal/protocol"
 	"easycode/internal/tool"
 )
 
@@ -17,13 +18,14 @@ func (e confirmedToolUncertainty) Error() string { return e.cause.Error() }
 func (e confirmedToolUncertainty) Unwrap() error { return e.cause }
 
 // scheduleToolCalls 以只读批次和独占屏障调度同一 sample，按调用顺序提交结果。
-func (runtime *Runtime) scheduleToolCalls(ctx context.Context, turnID domain.TurnID, invocations []tool.Invocation, emit Emitter) ([]tool.InvocationResult, error) {
+func (tg *toolTurnState) scheduleToolCalls(ctx context.Context, turnID domain.TurnID, invocations []tool.Invocation) ([]tool.InvocationResult, error) {
+	runtime := tg.session
 	runtime.readObservations.beginGroup()
 	results := make([]tool.InvocationResult, len(invocations))
 	for index := 0; index < len(invocations); {
 		invocation := invocations[index]
 		if invocation.Capability().Exclusive() {
-			result, aborted, err := runtime.executeExclusiveCall(ctx, emit, turnID, invocation)
+			result, aborted, err := tg.executeExclusiveCall(ctx, tg.emit, turnID, invocation)
 			results[index] = result
 			if err == nil && !aborted {
 				index++
@@ -35,7 +37,7 @@ func (runtime *Runtime) scheduleToolCalls(ctx context.Context, turnID domain.Tur
 				code, message = "user_aborted", "Tool cancelled: user aborted tool approval"
 				err = fault.Wrap(fault.CodeUserCancelled, "turn was aborted", context.Canceled)
 			}
-			call := runtime.toolTurn.toolCalls[invocation.InvocationID()]
+			call := tg.toolCalls[invocation.InvocationID()]
 			// 前序尚未持久收口时，保留可恢复的前缀及触发失败的原始错误。
 			if _, confirmed := err.(confirmedToolUncertainty); runtime.poisoned.Load() && !confirmed {
 				return nil, err
@@ -45,7 +47,7 @@ func (runtime *Runtime) scheduleToolCalls(ctx context.Context, turnID domain.Tur
 			}
 			for next := index + 1; next < len(invocations); next++ {
 				results[next] = tool.NewInvocationErrorResult(invocations[next], tool.ResultCancelled, code, message)
-				if persistErr := runtime.persistToolResult(context.WithoutCancel(ctx), turnID, &results[next]); persistErr != nil {
+				if persistErr := tg.persistToolResult(context.WithoutCancel(ctx), turnID, &results[next]); persistErr != nil {
 					return nil, errors.Join(err, persistErr)
 				}
 			}
@@ -55,7 +57,7 @@ func (runtime *Runtime) scheduleToolCalls(ctx context.Context, turnID domain.Tur
 		for end < len(invocations) && !invocations[end].Capability().Exclusive() {
 			end++
 		}
-		batch, err := runtime.executeReadBatch(ctx, turnID, invocations[index:end])
+		batch, err := tg.executeReadBatch(ctx, turnID, invocations[index:end])
 		if err != nil {
 			return nil, err
 		}
@@ -63,4 +65,19 @@ func (runtime *Runtime) scheduleToolCalls(ctx context.Context, turnID domain.Tur
 		index = end
 	}
 	return results, nil
+}
+
+func (tg *toolTurnState) executeToolCalls(ctx context.Context, turnID domain.TurnID, invocations []tool.Invocation) ([]tool.InvocationResult, error) {
+	runtime := tg.session
+	if err := tg.resultBudget.BeginSample(len(invocations)); err != nil {
+		return nil, err
+	}
+	for _, invocation := range invocations {
+		event, err := protocol.NewToolReady(activityForInvocation(invocation))
+		if err != nil {
+			return nil, err
+		}
+		tg.emit(runtime.decorate(event, turnID))
+	}
+	return tg.scheduleToolCalls(ctx, turnID, invocations)
 }

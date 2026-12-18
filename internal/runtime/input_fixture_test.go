@@ -2,14 +2,29 @@ package runtime
 
 import (
 	"context"
+	contextplan "easycode/internal/context"
 	"encoding/json"
 
 	"easycode/internal/domain"
 	"easycode/internal/provider"
 )
 
+func (r *Runtime) runTestTurn(ctx context.Context, inputs []domain.UserInput, profile contextplan.ProviderProfile, control turnInputControl, emit Emitter) error {
+	op := operation{session: r, profile: profile, emit: emit}
+	return op.runTurn(ctx, inputs, control)
+}
+
+func (r *Runtime) runTestCompaction(ctx context.Context, id domain.CompactionID, a compactionAdmission, emit Emitter) error {
+	op := operation{session: r, profile: a.profile, emit: emit}
+	return op.runCompaction(ctx, id, a)
+}
+
+func fixtureTurn(r *Runtime, control turnInputControl, emit Emitter) *turnRun {
+	return &turnRun{id: runtimeTurnID, control: control, op: &operation{session: r, profile: r.profile, emit: emit}, tools: toolTurnState{session: r, emit: emit}}
+}
+
 func (runtime *Runtime) runFixtureTurn(ctx context.Context, inputs []domain.UserInput, emit Emitter) error {
-	return runtime.runTurn(ctx, inputs, runtime.profile, nil, emit)
+	return runtime.runTestTurn(ctx, inputs, runtime.profile, nil, emit)
 }
 
 func runtimeInputs(text string) []domain.UserInput {

@@ -25,9 +25,6 @@ func (runtime *Runtime) contextPlanWithRevision(profile contextplan.ProviderProf
 	plan, err := runtime.planWindowFor(profile, view, footprint)
 	return plan, view.Revision(), err
 }
-func (runtime *Runtime) planWindow(view domain.ActiveContextView, footprint domain.NativeHistoryFootprint) (contextplan.ContextPlan, error) {
-	return runtime.planWindowFor(runtime.operationProfile, view, footprint)
-}
 func (runtime *Runtime) planWindowFor(profile contextplan.ProviderProfile, view domain.ActiveContextView, footprint domain.NativeHistoryFootprint) (contextplan.ContextPlan, error) {
 	input, err := contextplan.NewPlanningInput(profile, runtime.toolCatalogFor(profile.WorkMode()), runtime.projectInstructions, view, footprint, contextplan.NewSamplingInput(), runtime.budget)
 	if err != nil {
@@ -42,9 +39,6 @@ func (runtime *Runtime) planWindowFor(profile contextplan.ProviderProfile, view 
 		return contextplan.ContextPlan{}, err
 	}
 	return runtime.planner.Plan(input)
-}
-func (runtime *Runtime) contextSnapshot() (protocol.ContextMetricsPayload, error) {
-	return runtime.contextSnapshotFor(runtime.operationProfile)
 }
 func (runtime *Runtime) contextSnapshotFor(profile contextplan.ProviderProfile) (protocol.ContextMetricsPayload, error) {
 	plan, revision, err := runtime.contextPlanWithRevision(profile)
@@ -86,9 +80,6 @@ type compactionAdmission struct {
 	next    provider.SessionStartContinuation
 }
 
-func (runtime *Runtime) preflightCompaction(instructions string) (compactionAdmission, protocol.ControlErrorCode) {
-	return runtime.preflightCompactionFor(runtime.operationProfile, instructions)
-}
 func (runtime *Runtime) preflightCompactionFor(profile contextplan.ProviderProfile, instructions string) (compactionAdmission, protocol.ControlErrorCode) {
 	kernel := runtime.providerOperations.compaction
 	if kernel == nil {
@@ -144,20 +135,23 @@ func (runtime *Runtime) preflightCompactionFor(profile contextplan.ProviderProfi
 	return compactionAdmission{profile: profile, kernel: kernel, preview: preview, before: before}, ""
 }
 
-func (runtime *Runtime) runCompaction(ctx context.Context, id domain.CompactionID, admission compactionAdmission, emit Emitter) (resultErr error) {
-	runtime.markSkillsStarted()
+func (op *operation) runCompaction(ctx context.Context, id domain.CompactionID, admission compactionAdmission) (resultErr error) {
+	runtime := op.session
 	if !runtime.active.CompareAndSwap(false, true) {
-		return runtime.failCompaction(id, protocol.CompactionFailureSession, false, nil, emit)
+		return runtime.failCompaction(id, protocol.CompactionFailureSession, false, nil, op.emit)
 	}
 	defer runtime.active.Store(false)
-	runtime.operationProfile = admission.profile
-	defer func() { runtime.operationProfile = runtime.profile }()
+	runtime.markSkillsStarted()
 	defer func() { runtime.releaseFailedContinuation(ctx, resultErr) }()
-	_, err := runtime.runCompactionOwned(ctx, id, admission, domain.ManualCompactionScope(), emit)
+	if ctx.Err() != nil {
+		return runtime.failCompaction(id, protocol.CompactionFailureCancelled, false, nil, op.emit)
+	}
+	_, err := op.runCompactionOwned(ctx, id, admission, domain.ManualCompactionScope(), op.emit)
 	return err
 }
 
-func (runtime *Runtime) runCompactionOwned(ctx context.Context, id domain.CompactionID, admission compactionAdmission, scope domain.CompactionScope, emit Emitter) (bool, error) {
+func (op *operation) runCompactionOwned(ctx context.Context, id domain.CompactionID, admission compactionAdmission, scope domain.CompactionScope, emit Emitter) (bool, error) {
+	runtime := op.session
 	originalFocus := admission.preview.Input().Instructions()
 	var request *modelAttempt
 	checkpointCommitted := false
@@ -216,7 +210,7 @@ func (runtime *Runtime) runCompactionOwned(ctx context.Context, id domain.Compac
 	if ctx.Err() != nil {
 		return fail(compactionFailureCode(ctx, ctx.Err()), true, nil)
 	}
-	runtime.cache.frozen, err = contextplan.NewCacheSources(admission.before)
+	summarySources, err := contextplan.NewCacheSources(admission.before)
 	if err != nil {
 		return fail(protocol.CompactionFailureSession, true, nil)
 	}
@@ -238,7 +232,7 @@ func (runtime *Runtime) runCompactionOwned(ctx context.Context, id domain.Compac
 	if scope.Trigger == domain.CompactionAuto {
 		o.Sample = &scope.SampleIndex
 	}
-	request = runtime.beginModelAttempt(ctx, o, admission.preview.Estimate())
+	request = op.beginModelAttempt(ctx, o, admission.preview.Estimate())
 	if err := request.enter(ctx); err != nil {
 		return fail(compactionFailureCode(ctx, err), true, nil)
 	}
@@ -260,7 +254,7 @@ func (runtime *Runtime) runCompactionOwned(ctx context.Context, id domain.Compac
 		runtime.poisoned.Store(true)
 		return fail(protocol.CompactionFailureSession, true, prepared)
 	}
-	candidate, err := runtime.planWindow(view, footprint)
+	candidate, err := runtime.planWindowFor(op.profile, view, footprint)
 	if err == nil {
 		err = contextplan.CheckCompactionCandidate(admission.before, candidate)
 	}
@@ -281,7 +275,7 @@ func (runtime *Runtime) runCompactionOwned(ctx context.Context, id domain.Compac
 	if receiptErr != nil {
 		return fail(protocol.CompactionFailureResponse, true, prepared)
 	}
-	observation, observationErr := runtime.cacheObservation(receipt, usage, domain.RequestSummary, id)
+	observation, observationErr := runtime.cacheObservation(summarySources, receipt, usage, domain.RequestSummary, id)
 	if observationErr != nil {
 		return fail(protocol.CompactionFailureResponse, true, prepared)
 	}
@@ -333,17 +327,17 @@ func (runtime *Runtime) runCompactionOwned(ctx context.Context, id domain.Compac
 	var postErr error
 	if runtime.interactiveApprovals && post.plan.Kind() != session.PostCompactPlanNone {
 		target, err := domain.NewCompactionHookTarget(id, scope)
-		snapshot, snapshotErr := runtime.contextSnapshot()
+		snapshot, snapshotErr := runtime.contextSnapshotFor(op.profile)
 		if err != nil || snapshotErr != nil || snapshot.Revision != view.Revision() {
 			runtime.poisoned.Store(true)
 			return fail(protocol.CompactionFailureSession, false, nil)
 		}
-		postErr = runtime.runPostCompact(ctx, target, summary, records[0].Sequence, snapshot, post, emit)
+		postErr = op.runPostCompact(ctx, target, summary, records[0].Sequence, snapshot, post, emit)
 	}
 	if postErr == nil {
 		target := domain.SessionStartTarget{Source: domain.SessionStartCompact, CompactionID: id, Scope: scope,
 			CheckpointSequence: records[0].Sequence, CheckpointRevision: view.Revision(), CheckpointDigest: checkpoint.Source().Digest()}
-		postErr = runtime.runCompactSessionStart(ctx, target, admission, emit)
+		postErr = op.runCompactSessionStart(ctx, target, admission, emit)
 		if postErr == nil {
 			postErr = runtime.dispatchCompact(ctx, id, scope, "", &summary)
 		}

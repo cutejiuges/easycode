@@ -163,7 +163,7 @@ func TestResumePermitOwnerCancellationAndFinishing(t *testing.T) {
 	loop.hostLifetimeDone = lifetimeDone
 	loop.state.Store(agentLoopRunning)
 	close(loop.ready)
-	owner := newAgentLoopRunState(loop, context.Background())
+	owner := newAgentLoopRunState(context.Background(), loop)
 	defer func() {
 		owner.clearResumePermit()
 		close(loop.done)
@@ -198,7 +198,7 @@ func TestResumePermitOwnerCancellationAndFinishing(t *testing.T) {
 	}
 
 	owner.active = &activeLoopTurn{
-		input:        queuedInput{requestID: "finishing"},
+		requestID:    "finishing",
 		terminalSeen: true,
 		worker:       loopWorker{cancel: func() {}},
 	}
@@ -225,7 +225,7 @@ func TestResumePermitOwnerCancellationAndFinishing(t *testing.T) {
 	}
 	command, _ := protocol.NewQueryStatusCommand("closed-parent")
 	query := loopCommandRequest{command: command, hostStopped: source.stop, result: make(chan loopCommandResponse, 1)}
-	owner.handleCommand(query)
+	owner.handleCommand(t.Context(), query)
 	assertRejectedCode(t, (<-query.result).result, protocol.ControlErrorSessionClosing)
 	if len(loop.outputs) != 1 {
 		t.Fatal("closing source published a status snapshot")

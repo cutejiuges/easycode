@@ -47,6 +47,16 @@ func TestCacheObservationOnlyAfterDurableFinalize(t *testing.T) {
 			if err := runtime.cache.snapshot.Validate(); err != nil {
 				t.Fatal(err)
 			}
+			before := runtime.cache.snapshot.LastTurn
+			journal.hook = func(drafts []session.RecordDraft) {
+				if drafts[len(drafts)-1].EventKind() == session.EventTurnCompleted {
+					runtime.toolHistory = failedResultObserver{rejectNative: true}
+				}
+			}
+			conversation.stream = fixedStream(completedProviderEvent(t))
+			if _, err := collectTurn(runtime, t.Context(), nil); err == nil || !runtime.poisoned.Load() || runtime.cache.snapshot.LastTurn != before || runtime.threadUsage.Samples.Count() != 2 || journal.calls != 6 {
+				t.Fatal("failed projection changed committed totals", err)
+			}
 		})
 	}
 }

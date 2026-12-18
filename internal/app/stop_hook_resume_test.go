@@ -11,6 +11,7 @@ import (
 
 	"easycode/internal/config"
 	"easycode/internal/domain"
+	"easycode/internal/fault"
 	"easycode/internal/session"
 )
 
@@ -32,6 +33,19 @@ func testStopRecoveryWindows(t *testing.T, cfg config.Config, root, workspace, p
 		t.Run(fmt.Sprintf("recovery-%d-%s", checkpoint.Sequence, checkpoint.EventKind), func(t *testing.T) {
 			writeJournalPrefix(t, path, baseline, checkpoint.Sequence)
 			prefix := readAppTestFile(t, path)
+			if checkpoint.EventKind == session.EventTurnStopHookDecided && cfg.Provider.Family == domain.ProviderOpenAI {
+				s := mustOpenSessionService(t, root)
+				defer s.close()
+				_, _, torn := installTornSessionTail(t, s, loaded.Identity)
+				s.recovery = &recoveryAttempt{}
+				factory := &fakeProviderFactory{Provider: fixtureProvider(t)}
+				_, err := s.resume(t.Context(), testSessionProvider(factory, "responses"), cfg.Provider.Model, thread)
+				if err == nil || fault.Project(err).Code != fault.CodeInvalidConfiguration || s.recovery.fatal() || factory.networkCalls.Load() != 0 || factory.restoreCalls.Load() != 1 {
+					t.Fatal("pending feedback did not block takeover", err)
+				}
+				assertRecoveryFileBytes(t, path, torn)
+				assertSessionLeaseAvailable(t, s, thread)
+			}
 			loads := 0
 			load := func(context.Context, string, string) (domain.HookSnapshot, error) {
 				loads++

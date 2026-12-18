@@ -66,7 +66,7 @@ func runtimeWriteInvocation(t *testing.T) (tool.Invocation, tool.WriteCandidate)
 
 func writeTestRuntime(t *testing.T, journal Journal, c tool.WriteCandidate, e tool.WriteExecutor) *Runtime {
 	t.Helper()
-	r := newTestRuntime(t, &fakeToolConversation{fakeConversation: &fakeConversation{}}, journal)
+	r := newTestRuntime(t, &fakeConversation{}, journal)
 	r.tools.PrepareWrite = &fixedWritePreparer{candidate: c}
 	r.tools.Write = e
 	r.interactiveApprovals = true
@@ -97,7 +97,7 @@ func TestWriteAcceptedStartedCallsExecutorOnceEvenAfterCancellation(t *testing.T
 					cancel()
 				}
 			}
-			results, err := executeReadyFixtureCalls(t, runtime, ctx, runtimeTurnID, []tool.Invocation{invocation})
+			results, err := executeReadyFixtureCalls(t, &toolTurnState{session: runtime}, ctx, runtimeTurnID, []tool.Invocation{invocation})
 			requireNoError(t, err)
 			if boundary == "before-start" {
 				if executor.calls != 0 || results[0].Status() != tool.ResultCancelled {
@@ -123,14 +123,15 @@ func TestWriteUncertainStopsSiblingsButPersistsFrozenOutput(t *testing.T) {
 	reader := &recordingReadExecutor{}
 	runtime.tools.Read = reader
 	read := testRuntimeInvocations(t, 1)[0]
-	results, err := executeReadyFixtureCalls(t, runtime, context.Background(), runtimeTurnID, []tool.Invocation{invocation, read})
+	tg := &toolTurnState{session: runtime}
+	results, err := executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{invocation, read})
 	if err == nil || len(results) != 2 || !runtime.poisoned.Load() || reader.calls.Load() != 0 || results[0].Status() != tool.ResultOutcomeUncertain || results[1].Status() != tool.ResultCancelled {
 		t.Fatal("uncertain 未停止后续执行", err)
 	}
-	if err := runtime.commitToolOutputs(context.Background(), runtimeTurnID, results); err != nil {
+	if err := tg.commitToolOutputs(context.Background(), runtimeTurnID, results); err != nil {
 		t.Fatal("健康 journal 未保存配对 output", err)
 	}
-	if runtime.conversation.(*fakeToolConversation).prepareCalls.Load() != 1 {
+	if runtime.conversation.(*fakeConversation).prepareCalls.Load() != 1 {
 		t.Fatal("未形成配对输出")
 	}
 }
@@ -166,7 +167,7 @@ func TestWriteRecoveryNeverCallsPreparerOrExecutor(t *testing.T) {
 				if executor.calls != 0 || runtime.tools.PrepareWrite.(*fixedWritePreparer).calls != 0 || runtime.approvals.writeGrant.Load() || len(runtime.readObservations.current) != 0 {
 					t.Fatal("恢复访问工作区或恢复授权")
 				}
-				result := runtime.conversation.(*fakeToolConversation).results[0]
+				result := runtime.conversation.(*fakeConversation).results[0]
 				want := "session_interrupted_before_execution"
 				if !approved {
 					want = "session_interrupted_before_approval"

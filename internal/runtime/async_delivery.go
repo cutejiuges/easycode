@@ -21,7 +21,8 @@ type previewAsync func(domain.AsyncHookContext) (*provider.PreparedAsyncContext,
 
 // selectAsync 只缩短已选中的后缀，未选项留到下一次合法消费点。
 // 有原始候选时预览沿用该候选的提交权；独立的工具后增量则必须先释放才能再次预览。
-func (r *Runtime) selectAsync(ctx context.Context, turn domain.TurnID, index uint32, placement domain.AsyncPlacement, base []session.RecordDraft, preview previewAsync) (asyncSelection, error) {
+func (op *operation) selectAsync(ctx context.Context, turn domain.TurnID, index uint32, placement domain.AsyncPlacement, base []session.RecordDraft, preview previewAsync) (asyncSelection, error) {
+	r := op.session
 	items := r.readyHookFeedback()
 	if len(items) == 0 {
 		return asyncSelection{}, nil
@@ -43,7 +44,7 @@ func (r *Runtime) selectAsync(ctx context.Context, turn domain.TurnID, index uin
 		}
 		candidate, err := preview(value)
 		if err == nil {
-			selection, errCheck := r.checkAsyncCandidate(candidate, value.Delivery, base)
+			selection, errCheck := op.checkAsyncCandidate(candidate, value.Delivery, base)
 			if errCheck == nil {
 				selection.items = items
 				return selection, nil
@@ -64,12 +65,12 @@ func (r *Runtime) selectAsync(ctx context.Context, turn domain.TurnID, index uin
 	return asyncSelection{}, nil
 }
 
-func (r *Runtime) checkAsyncCandidate(candidate *provider.PreparedAsyncContext, delivery domain.AsyncHookDelivery, base []session.RecordDraft) (asyncSelection, error) {
+func (op *operation) checkAsyncCandidate(candidate *provider.PreparedAsyncContext, delivery domain.AsyncHookDelivery, base []session.RecordDraft) (asyncSelection, error) {
 	view, footprint, err := candidate.Preview()
 	if err != nil {
 		return asyncSelection{}, err
 	}
-	sampling, _, err := r.planHistory(view, footprint)
+	sampling, _, err := op.planHistory(view, footprint)
 	if err != nil {
 		return asyncSelection{}, err
 	}
@@ -101,7 +102,8 @@ func (r *Runtime) checkAsyncCandidate(candidate *provider.PreparedAsyncContext, 
 }
 
 // commitAsyncAfterTools 仅在工具输出已独立提交、没有真实追加时执行。
-func (r *Runtime) commitAsyncAfterTools(ctx context.Context, turn domain.TurnID, index uint32) error {
+func (op *operation) commitAsyncAfterTools(ctx context.Context, turn domain.TurnID, index uint32) error {
+	r := op.session
 	if err := r.drainHookWork(ctx); err != nil {
 		return err
 	}
@@ -109,7 +111,7 @@ func (r *Runtime) commitAsyncAfterTools(ctx context.Context, turn domain.TurnID,
 	if preparer := r.providerOperations.async; preparer != nil {
 		preview = preparer.PrepareAsyncContext
 	}
-	selection, err := r.selectAsync(ctx, turn, index, domain.AsyncAfterTools, nil, preview)
+	selection, err := op.selectAsync(ctx, turn, index, domain.AsyncAfterTools, nil, preview)
 	if err != nil || selection.change == nil {
 		return err
 	}
@@ -118,29 +120,31 @@ func (r *Runtime) commitAsyncAfterTools(ctx context.Context, turn domain.TurnID,
 			_ = selection.change.Discard()
 		}
 	}()
-	return r.commitAsyncBatch(ctx, turn, selection, nil)
+	return op.commitAsyncBatch(ctx, turn, selection, nil)
 }
 
-func (r *Runtime) commitAsyncContinuation(ctx context.Context, turn domain.TurnID, index uint32, batch *sampleBatch) (bool, error) {
+func (op *operation) commitAsyncContinuation(ctx context.Context, turn domain.TurnID, index uint32, batch *sampleBatch) (bool, error) {
+	r := op.session
 	if err := r.drainHookWork(ctx); err != nil {
 		return false, err
 	}
-	selection, err := r.selectAsync(ctx, turn, index, domain.AsyncContinuation, batch.drafts, batch.sample.PreviewAsync)
+	selection, err := op.selectAsync(ctx, turn, index, domain.AsyncContinuation, batch.drafts, batch.sample.PreviewAsync)
 	if err != nil || selection.change == nil {
 		return false, err
 	}
-	err = r.commitAsyncBatch(ctx, turn, selection, batch)
+	err = op.commitAsyncBatch(ctx, turn, selection, batch)
 	return err == nil, err
 }
 
 // commitAsyncBatch 使用原 ctx 仲裁接纳。接纳后必须完整安装，即使此时收到取消。
 // 续轮的联合候选持有采样的提交权，工具后的独立增量不携带采样。
-func (r *Runtime) commitAsyncBatch(ctx context.Context, turn domain.TurnID, selection asyncSelection, batch *sampleBatch) error {
+func (op *operation) commitAsyncBatch(ctx context.Context, turn domain.TurnID, selection asyncSelection, batch *sampleBatch) error {
+	r := op.session
 	records, err := r.journal.AppendBatch(ctx, selection.drafts)
 	if err != nil {
 		if r.journal.Poisoned() {
 			if batch != nil {
-				r.sampleWriteFailed()
+				batch.sampleWriteFailed()
 			}
 			r.poisoned.Store(true)
 		}
@@ -150,16 +154,13 @@ func (r *Runtime) commitAsyncBatch(ctx context.Context, turn domain.TurnID, sele
 		return fault.Wrap(fault.CodeSessionWrite, "persist async context failed", err)
 	}
 	r.resolveHookFeedback(selection.items, true)
-	if err := selection.change.Finalize(); err != nil || len(records) != len(selection.drafts) {
-		r.poisoned.Store(true)
-		return fault.New(fault.CodeStreamProtocol, "finalize async context failed")
-	}
 	if batch != nil {
-		if err := r.sampleDurable(records[0].Sequence); err != nil {
-			r.poisoned.Store(true)
+		if err := batch.install(records, len(selection.drafts), selection.change.Finalize); err != nil {
 			return err
 		}
-		r.recordCommittedSample(batch)
+	} else if err := selection.change.Finalize(); err != nil || len(records) != len(selection.drafts) {
+		r.poisoned.Store(true)
+		return fault.New(fault.CodeStreamProtocol, "finalize async context failed")
 	}
 	if r.nativeBatchHistory != nil {
 		if err := r.nativeBatchHistory.NativeBatchCommitted(nativeSequences(records)); err != nil {
@@ -168,9 +169,9 @@ func (r *Runtime) commitAsyncBatch(ctx context.Context, turn domain.TurnID, sele
 		}
 	}
 	if batch != nil {
-		r.emitSampleCommit(turn, records[0].Sequence)
+		batch.emitSampleCommit(turn, records[0].Sequence)
 	}
-	r.emitTranscriptCommit(turn, records[len(records)-1].Sequence)
+	r.emitTranscriptCommit(op.emit, turn, records[len(records)-1].Sequence)
 	return nil
 }
 

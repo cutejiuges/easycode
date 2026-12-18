@@ -8,7 +8,8 @@ import (
 	"errors"
 )
 
-func (runtime *Runtime) executePatchCall(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
+func (tg *toolTurnState) executePatchCall(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
+	runtime := tg.session
 	patch, ok := invocation.Patch()
 	if !ok || runtime.tools.PreparePatch == nil || runtime.tools.Patch == nil {
 		return tool.InvocationResult{}, false, fault.New(fault.CodeTurnFailed, "Patch runtime is not configured")
@@ -22,7 +23,7 @@ func (runtime *Runtime) executePatchCall(ctx context.Context, emit Emitter, turn
 			code = value.Code()
 		}
 		result := tool.NewPatchErrorResult(patch, tool.ResultError, code, "Patch failed: "+code)
-		if persistErr := runtime.persistToolResult(context.WithoutCancel(ctx), turnID, &result); persistErr != nil {
+		if persistErr := tg.persistToolResult(context.WithoutCancel(ctx), turnID, &result); persistErr != nil {
 			return tool.InvocationResult{}, false, persistErr
 		}
 		return result, false, nil
@@ -39,7 +40,7 @@ func (runtime *Runtime) executePatchCall(ctx context.Context, emit Emitter, turn
 		return tool.InvocationResult{}, false, fault.New(fault.CodeTurnFailed, "approval request is invalid")
 	}
 	policy := runtime.tools.Policy.Decide(callFromPatchInvocation(patch))
-	return runtime.executeWithApproval(ctx, emit, request, invocation, policy, "Patch", exclusiveAction{
+	return tg.executeWithApproval(ctx, emit, request, invocation, policy, "Patch", exclusiveAction{
 		execute: func(ctx context.Context) tool.InvocationResult {
 			runtime.readObservations.invalidate(candidate.RelativePath())
 			return runtime.tools.Patch.Execute(ctx, candidate)

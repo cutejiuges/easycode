@@ -54,7 +54,7 @@ func TestSearchOwnerRetainsCaptureAcrossCancellationAndBlockedPublication(t *tes
 		t.Run(map[bool]string{false: "write", true: "finish"}[atFinish], func(t *testing.T) {
 			capture := &heldTextCapture{entered: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{}), atFinish: atFinish}
 			journal := &fakeJournal{failAt: 2, definiteFailure: true}
-			rt := newTestRuntime(t, &fakeToolConversation{fakeConversation: &fakeConversation{}}, journal)
+			rt := newTestRuntime(t, &fakeConversation{}, journal)
 			rt.textOutputStore = heldTextStore{capture}
 			rt.tools.Glob = capturedGlobExecutor{}
 			input, _ := tool.NewGlobInput("*.txt", "", 10)
@@ -65,7 +65,7 @@ func TestSearchOwnerRetainsCaptureAcrossCancellationAndBlockedPublication(t *tes
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				_, err := executeReadyFixtureCalls(t, rt, ctx, runtimeTurnID, []tool.Invocation{inv})
+				_, err := executeReadyFixtureCalls(t, &toolTurnState{session: rt}, ctx, runtimeTurnID, []tool.Invocation{inv})
 				done <- err
 			}()
 			<-capture.entered

@@ -29,14 +29,14 @@ func TestFailureCancellationAfterResultKeepsRouteAndStartsNoScript(t *testing.T)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			j := &hookFaultJournal{kind: session.EventToolCallResult, after: true, cancel: cancel}
-			r, inv, runner, _, _ := postRuntimeFixture(t, j, domain.HookFeedbackModel)
+			r, tg, inv, runner, _, _ := postRuntimeFixture(t, j, domain.HookFeedbackModel)
 			if matched {
 				installFailureBranches(t, r, runner, true)
 			}
 			r.tools.Patch = postPatchOutcome{tool.ResultError}
-			result, _, err := r.executeApproved(ctx, postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalAllowOnce), runtimeTurnID, inv)
-			state := r.toolTurn.toolCalls[inv.InvocationID()].post
-			if result.Status() != tool.ResultError || state.route != domain.PostHookRouteFailure || runner.calls != 0 || state.terminal == nil || r.toolTurn.resultTicket != nil {
+			result, _, err := tg.executeApproved(ctx, postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalAllowOnce), runtimeTurnID, inv)
+			state := tg.toolCalls[inv.InvocationID()].post
+			if result.Status() != tool.ResultError || state.route != domain.PostHookRouteFailure || runner.calls != 0 || state.terminal == nil || tg.resultTicket != nil {
 				t.Fatal("cancellation changed route or started script", err)
 			}
 			want := domain.HookEventUnmatched

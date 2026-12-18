@@ -11,7 +11,8 @@ import (
 	"easycode/internal/session"
 )
 
-func (r *Runtime) runCompactSessionStart(ctx context.Context, target domain.SessionStartTarget, admission compactionAdmission, emit Emitter) (resultErr error) {
+func (op *operation) runCompactSessionStart(ctx context.Context, target domain.SessionStartTarget, admission compactionAdmission, emit Emitter) (resultErr error) {
+	r := op.session
 	selection := r.selectSessionStart(domain.SessionStartCompact)
 	if len(selection.declarations) == 0 && selection.skip == "" {
 		return nil
@@ -40,18 +41,16 @@ func (r *Runtime) runCompactSessionStart(ctx context.Context, target domain.Sess
 	if attempt.state != session.SessionStartApplied {
 		return r.closeSessionStart(ctx, observed, attempt)
 	}
-	return r.commitCompactSessionStart(ctx, admission, observed, attempt)
+	return op.commitCompactSessionStart(ctx, admission, observed, attempt)
 }
 
-func (r *Runtime) commitCompactSessionStart(ctx context.Context, admission compactionAdmission, emit Emitter, attempt sessionStartAttempt) (resultErr error) {
+func (op *operation) commitCompactSessionStart(ctx context.Context, admission compactionAdmission, emit Emitter, attempt sessionStartAttempt) (resultErr error) {
+	r := op.session
 	if ctx.Err() != nil {
 		attempt.cancel()
 		return r.closeSessionStart(ctx, emit, attempt)
 	}
 	preparer := r.providerOperations.sessionStart
-	if preparer == nil {
-		return r.sessionStartFailure()
-	}
 	prepared, err := preparer.PrepareCompactSessionStartContext(attempt.candidate, admission.next)
 	if err != nil {
 		if sessionStartBudgetRejection(err) {
@@ -67,7 +66,7 @@ func (r *Runtime) commitCompactSessionStart(ctx context.Context, admission compa
 			}
 		}
 	}()
-	draft, revision, err := r.prepareCompactSessionStartDraft(prepared, admission, attempt)
+	draft, revision, err := op.prepareCompactSessionStartDraft(prepared, admission, attempt)
 	if sessionStartBudgetRejection(err) {
 		attempt.skip(domain.HookFeedbackBudgetExceeded)
 		if ctx.Err() != nil {
@@ -95,13 +94,14 @@ func (r *Runtime) commitCompactSessionStart(ctx context.Context, admission compa
 	return ctx.Err()
 }
 
-func (r *Runtime) prepareCompactSessionStartDraft(prepared *provider.PreparedSessionStartContext, admission compactionAdmission, attempt sessionStartAttempt) (session.RecordDraft, uint64, error) {
+func (op *operation) prepareCompactSessionStartDraft(prepared *provider.PreparedSessionStartContext, admission compactionAdmission, attempt sessionStartAttempt) (session.RecordDraft, uint64, error) {
+	r := op.session
 	var draft session.RecordDraft
 	view, footprint, err := prepared.Preview()
 	if err != nil {
 		return draft, 0, err
 	}
-	plan, err := r.planWindow(view, footprint)
+	plan, err := r.planWindowFor(op.profile, view, footprint)
 	if err != nil {
 		return draft, 0, err
 	}
@@ -112,7 +112,7 @@ func (r *Runtime) prepareCompactSessionStartDraft(prepared *provider.PreparedSes
 	if err != nil {
 		return draft, 0, err
 	}
-	sampling, _, err := r.planHistory(next, nextFootprint)
+	sampling, _, err := op.planHistory(next, nextFootprint)
 	if err != nil {
 		return draft, 0, err
 	}

@@ -261,7 +261,13 @@ ProviderKernel
   HistoryProjector
 ```
 
-App 在同一装配边界按已验证的 family/wire 选择在线工厂和离线读取器。在线工厂用显式 ThreadID 创建或恢复会话，各会话独占可变历史及续写状态。离线预览使用 journal 身份和相同协议的只读策略，无需在线凭据。Runtime 装配时绑定输入、工具、Stop、压缩及续写清理等小接口，执行路径直接使用绑定。可选能力沿用各入口现有错误，OpenAI 回退后的增量能力按实际会话状态查询。缓存诊断使用实际 wire，Context 从当前推理设置读取输出预算。
+App 在同一装配边界按已验证的 family/wire 选择在线工厂和离线读取器。在线工厂用显式 ThreadID 创建或恢复会话，各会话独占可变历史及续写状态。离线预览使用 journal 身份和相同协议的只读策略，无需在线凭据。
+
+App 先核对实际会话与工厂、日志的协议身份，再把同一会话及其缓存、自动压缩策略交给 [BindConversation](../../internal/runtime/provider_operations.go)。`Runtime` 只接收完成的绑定。缓存策略必须匹配实际会话的协议族。流式、输入编码及准备、完整目录的 wire 能力、输出预检与提交必须齐备。策略不匹配或缺少已启用路径需要的操作时返回 `invalid_configuration`。有效的自动阈值要求压缩内核，响应续写要求能清理续写状态。工具需求与真实 Facade 共用能力枚举和传输映射，保留手动压缩拒绝和可选的方案投影。
+
+宿主还需要同一会话的展示投影。检查位于建根前、暂存目标同步和发布前，以及恢复完成原生校验与义务判定后、修复和接管前。只有已决定且待交付的 Stop 反馈额外要求交付操作。新 Hook 在恢复后独立检查，按交互、可用性、有效声明和未消费来源判断模型反馈需要的操作。重载和启用在空闲许可内预检，控制循环复核后发布。拒绝保留当前代次、授权及待交付项。
+
+OpenAI 回退后的增量能力按实际会话状态查询。缓存诊断使用实际 wire，Context 从当前推理设置读取输出预算。
 
 `internal/provider` 按 Go 组合式 Template Method 共享原生历史窗口、准备与一次性提交或丢弃、有序回放。两个适配器以各自的强类型条目接入，并负责原生编码、reducer、工具配对、计量、缓存和 transport 策略。未知扩展使用受控 opaque 数据。两家的普通采样和独立摘要分别共用流驱动，两类操作复用排空清理，各自保留终态、事件和提交边界。Runtime 负责业务预算、队列、审批、Hooks 和 durable 提交，App 与 Session 负责验证、lease 和 writer 接管。[Provider 共享职责规格](../../openspec/specs/architecture/single-current-contract/spec.md)
 
@@ -298,7 +304,7 @@ Anthropic 编译 thinking/type/budget/display 及独立 output_config.effort，d
 
 profile 的 request_policy 只记录实际非默认普通 wire 设置；默认 canonical bytes/revision 不变，显式 Anthropic 4096 与缺省等价，显式 disabled 与省略不同。非默认 source revision 内容派生；UI 来源标签、配置路径、usage 与动态 identity 不进入指纹。所有模式、省略行为和输出边界见 [配置规格](../../openspec/specs/config/json-file/spec.md)和 [Provider 推理控制规格](../../openspec/specs/provider/reasoning-control/spec.md)。
 
-`internal/domain/effort.go` 的 reset/auto/value 仅派生 effort，`internal/context/inference.go` 共享启动及运行中组合校验并保留输出额度原始来源。现有 AgentLoop owner 持有最新选择与 uint64 进程序号，接收前完成候选、结果和有界观测编码校验，交换后 context 观测失败独立处理；不增加设置 writer 或控制 goroutine。每个 turn 在 worker 启动前捕获完整 ProviderProfile，独立摘要在预检接纳时捕获；worker 的 operationProfile 供所有候选、工具/Stop/自动摘要后续请求使用，owner 活动查询只读取已发布数值，idle 按选定 profile 纯规划。
+`internal/domain/effort.go` 的 reset/auto/value 仅派生 effort，`internal/context/inference.go` 共享启动及运行中组合校验并保留输出额度原始来源。现有 AgentLoop owner 持有最新选择与 uint64 进程序号，接收前完成候选、结果和有界观测编码校验，交换后 context 观测失败独立处理；不增加设置 writer 或控制 goroutine。每个 turn 在 worker 启动前捕获完整 ProviderProfile，独立摘要在预检接纳时捕获。所有候选、工具、Stop 续轮和自动摘要都使用本次 `operation.profile`。活动查询只读取已发布数值，空闲时按最新选择规划。
 
 `provider.NewSamplingInput` 必须携带有效 InferenceSettings，双 Kernel 的 body/properties/evidence/receipt 全部读取输入，不回读启动配置作为请求 fallback。仅实际 wire 属性改变才改变 profile 和请求身份；source/selection_revision 不进入 Provider、Session 或缓存。WebSocket 按既有属性比较选择 full/incremental，失败、取消、独立摘要和重连保留既有 reset 生命周期，不实现 configuration_update/pin 路径。
 
@@ -492,11 +498,25 @@ Anthropic input_tokens 是 uncached 输入；OpenAI total 包含 cached 子集�
 
 ### 7.3 AgentLoop 输入控制
 
+[Runtime 接管](../../internal/runtime/runtime_ownership.go)串行化启动前安装和恢复。启动和恢复先取得独占权，再核对日志与会话是否可继续。恢复失败导致写入或投影状态不可信时，后续启动不能发布就绪。控制循环在空闲期间仍持有独占权，完成 Hook、文件证据和授权清理后永久退出。另一循环接管失败只关闭自己的输出和完成信号，不能准备输入、管理 Hook 或登记退出原因。同一循环重复运行直接返回错误。
+
+[操作与回合](../../internal/runtime/turn.go)按以下生存期分配写入权。
+
+| 范围 | 状态与退出条件 |
+|---|---|
+| 会话 | 保留 G10 绑定、基准设置、原生历史、已提交任务与用量、缓存基线、有效读取证据、授权及就绪的异步反馈 |
+| [控制循环](../../internal/runtime/agent_loop.go) | 单一事件循环管理命令、去重、输入额度和已发布快照。首请求即便被提示检查拒绝，也保持关联至 worker 退出 |
+| [操作](../../internal/runtime/agent_loop_worker.go) | 在接纳时捕获本次 profile 与事件、快照出口。手动压缩独立捕获，自动压缩沿用当前回合。高频展示不重算窗口 |
+| 普通回合 | 持有身份、输入控制、显式技能、两组调用身份、预算和计量。工具证据及票据由本轮持有，恢复按计划另建证据表。回合退出结清待激活读取，保留有效的已激活读取 |
+| [普通样本](../../internal/runtime/sample_commit.go) | 单次请求独占流排空、观察、展示与冻结缓存来源。普通或联合写入确认后先绑定真实序号，再由选中的候选安装并计量一次。独立摘要使用单独的来源 |
+
+普通完成与 Stop 放行都在必要历史投影成功后发布整轮合计。在线与恢复共用 Stop 原生反馈安装步骤，按已提交的原生序号更新 Stop 历史。决定或交付已保存但必要投影失败时，在线保留日志并发送一次失败，恢复返回实际错误。已提交的样本只结算一次。宿主终态、事件通道关闭和 worker 退出分别处理，只有最后一项解除活动身份。
+
 `runtime.AgentLoop` 驱动单 turn Runtime，是 Session 实例级的唯一 admission owner。空闲 submit 得到 `starting`，活动期间的 submit 进入同时受条数和 UTF-8 字节约束的 FIFO，并得到 `queued`；strict-next 输入独立形成 durable turn，自动输入可在完整工具 outputs 后进入同轮后续 sample；两者均不注入正在运行的 Provider stream。command result 只确认进程内 obligation，只有关联的 `turn.started` 表示 `turn_started` 已成功 `Sync`。外部 request identity、queue 状态与 control metadata 都不写 Session，也不进入 Provider request/cache fingerprint。
 
 queue 是有界、非 durable 的进程内状态。stdin EOF 只停止新 admission，并按 FIFO 排空已经接受的输入；显式 shutdown 则停止 admission、取消活动 turn、为所有尚未开始的输入发布 `session_shutdown` discard，并等待 Runtime durable terminal 与 worker cleanup。interrupt 必须携带当前活动 `turn_id`，过期目标不得误取消下一 turn。普通 Provider failure 后 loop 可以继续；journal poisoned 或 durable 结果不确定时停止所有后续 Provider 副作用。
 
-普通 turn 与手动摘要的 worker 由同一生命周期负责启动、定向取消、顺序发布和最终退出。各操作仍持有自己的业务处理和接纳规则。Exec 与 Hook 直接使用进程边界的 Handle、Clock 和 Timer，分别实施各自的 sandbox、信任、输出采集及收尾。
+选择队列前缀和预检手动压缩都可能跨越宿主取消点，领取输入或启动 worker 前需再次观察宿主信号。同轮安全点也遵循此限制。writer 接收前明确取消的回合不产生开始记录，也不污染写入健康状态。普通 turn 与手动摘要的 worker 由同一生命周期负责启动、定向取消、顺序发布和最终退出。各操作仍持有自己的业务处理和接纳规则。Exec 与 Hook 直接使用进程边界的 Handle、Clock 和 Timer，分别实施各自的 sandbox、信任、输出采集及收尾。
 
 该控制器同时处理严格跨 turn follow-up 与自动同轮输入。自动输入只在完整 durable tool outputs 后、下一 sample 前领取，strict-next 保持 FIFO 屏障。TUI 通过 ChatSession 的长期控制流接入同一 AgentLoop；一次性 headless 保留严格提交接口，二者共享唯一执行 owner。
 
@@ -1225,7 +1245,7 @@ TUI 草稿在构造时解析并冻结引用。工作区准备复用该列表，�
 
 native user_inputs 的必需 files 保存 input_id/attachments，文件元数据与确切原生文本块共同验证；不引入外层 record、版本、迁移器、Catalog 或外部 JSONL 字段。提交事件先按完整冻结输入派生 total/items/omitted 摘要（整个 JSON 至多 4 KiB），再进入 writer admission；成功 Sync 后只发布已经验证的事件。SemanticMessage/TranscriptItem 保存独立集合，committed_history 的 file_attachment 只计实际包装一次，与 native footprint 取覆盖；digest、身份、来源根和查询状态不进入稳定前缀。主线/picker 只显示摘要，Ctrl+O 由已有 transcript owner 提供全部冻结内容及范围/部分行语义，共用四页缓存。
 
-queued/工具安全点/Stop discard-rebuild 不重读文件；恢复和离线预览在 repair 前严格核验，来源删除仍可恢复。内容冻结与 operationProfile 捕获独立：strict-next 真正启动用最新 effort，同轮工具/Stop/自动摘要用旧捕获；manual compaction 在接纳时单独捕获。source.BeginClose 先关门并取消所有 pre-admission 借用，真实 Done 之后才关闭 Workspace/writer/lease；超时不放弃所有权。验证映射与跨平台范围见 [verification.md](../../openspec/changes/archive/2026-11-17-add-workspace-file-mentions/verification.md)。
+queued/工具安全点/Stop discard-rebuild 不重读文件；恢复和离线预览在 repair 前严格核验，来源删除仍可恢复。冻结内容与捕获模型设置相互独立。严格下一轮输入启动时使用最新 effort，同轮工具、Stop 和自动摘要沿用本轮设置。手动压缩在接纳时单独捕获。source.BeginClose 先关门并取消所有 pre-admission 借用，真实 Done 之后才关闭 Workspace/writer/lease；超时不放弃所有权。验证映射与跨平台范围见 [verification.md](../../openspec/changes/archive/2026-11-17-add-workspace-file-mentions/verification.md)。
 
 ## 双 Provider 被动推理展示
 

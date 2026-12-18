@@ -15,12 +15,12 @@ func TestHookShutdownRetainsTurnUntilRunnerCleanup(t *testing.T) {
 	_, inv, runner, ds := hookRuntimeFixture(t, journal, 1)
 	patch, _ := inv.Patch()
 	ready, _ := tool.NewPatchReadyCall(patch.ProviderCallID(), tool.WireCustomFreeform, patch.Input())
-	conversation := &fakeToolConversation{fakeConversation: &fakeConversation{stream: fixedStream(completedProviderEventWithSample(t, newPreparedSampleWithReady(t, ready)))}}
+	conversation := &fakeConversation{stream: fixedStream(completedProviderEventWithSample(t, newPreparedSampleWithReady(t, ready)))}
 	config := testRuntimeConfig(t, journal)
 	config.InteractiveApprovals = true
 	config.GenerateInvocationID = func() (tool.InvocationID, error) { return inv.InvocationID(), nil }
 	config.GenerateTurnID = func() (domain.TurnID, error) { return runtimeTurnID, nil }
-	r, err := New(conversation, config)
+	r, err := newFixtureRuntime(conversation, config)
 	requireNoError(t, err)
 	installRuntimeTestHooks(t, r, runner, "/workspace", ds)
 	entered, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})

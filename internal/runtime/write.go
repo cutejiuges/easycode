@@ -9,13 +9,14 @@ import (
 	"easycode/internal/tool"
 )
 
-func (runtime *Runtime) executeWriteCall(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
+func (tg *toolTurnState) executeWriteCall(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
+	runtime := tg.session
 	v, ok := invocation.Write()
 	if !ok || runtime.tools.PrepareWrite == nil || runtime.tools.Write == nil {
 		return tool.InvocationResult{}, false, fault.New(fault.CodeTurnFailed, "Write runtime is not configured")
 	}
 	finish := func(result tool.InvocationResult) (tool.InvocationResult, bool, error) {
-		if err := runtime.persistToolResult(context.WithoutCancel(ctx), turnID, &result); err != nil {
+		if err := tg.persistToolResult(context.WithoutCancel(ctx), turnID, &result); err != nil {
 			return tool.InvocationResult{}, false, err
 		}
 		return result, false, nil
@@ -58,7 +59,7 @@ func (runtime *Runtime) executeWriteCall(ctx context.Context, emit Emitter, turn
 	}
 	call, _ := tool.NewWriteReadyCall(v.ProviderCallID(), v.Input())
 	policy := runtime.tools.Policy.Decide(call)
-	return runtime.executeWithApproval(ctx, emit, request, invocation, policy, "Write", exclusiveAction{
+	return tg.executeWithApproval(ctx, emit, request, invocation, policy, "Write", exclusiveAction{
 		execute: func(ctx context.Context) tool.InvocationResult {
 			runtime.readObservations.invalidate(candidate.RelativePath())
 			return runtime.tools.Write.Execute(ctx, candidate)

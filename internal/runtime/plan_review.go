@@ -32,7 +32,7 @@ func (state *agentLoopRunState) offerPlanReview(turn *activeLoopTurn) {
 		return
 	}
 	ref := protocol.PlanReviewRef{SessionID: runtime.sessionID, ThreadID: runtime.threadID, Sample: turn.lastSample}
-	item, err := protocol.NewPlanReviewOfferItem(turn.input.requestID, ref, markdown)
+	item, err := protocol.NewPlanReviewOfferItem(turn.requestID, ref, markdown)
 	if err != nil {
 		return
 	}
@@ -40,7 +40,7 @@ func (state *agentLoopRunState) offerPlanReview(turn *activeLoopTurn) {
 	state.loop.outputs <- item
 }
 
-func (state *agentLoopRunState) approvePlan(request loopCommandRequest) {
+func (state *agentLoopRunState) approvePlan(ctx context.Context, request loopCommandRequest) {
 	if !state.canChangeWorkMode(request) {
 		return
 	}
@@ -69,10 +69,10 @@ func (state *agentLoopRunState) approvePlan(request loopCommandRequest) {
 		state.reject(request, protocol.ControlErrorInputEncodingLimit, true)
 		return
 	}
-	state.startApprovedPlan(request, input)
+	state.startApprovedPlan(ctx, request, input)
 }
 
-func (state *agentLoopRunState) startApprovedPlan(request loopCommandRequest, input domain.UserInput) {
+func (state *agentLoopRunState) startApprovedPlan(ctx context.Context, request loopCommandRequest, input domain.UserInput) {
 	requestID := request.command.RequestID()
 	profile, err := state.selectedProfile.WithWorkMode(domain.WorkModeDefault)
 	if err != nil {
@@ -97,5 +97,5 @@ func (state *agentLoopRunState) startApprovedPlan(request loopCommandRequest, in
 	state.emitResult(request, result)
 	state.loop.outputs <- mode
 	// 启动和普通输入使用同一会话 context，确认请求取消不影响已接纳的实施。
-	state.startNext()
+	state.startNext(ctx)
 }

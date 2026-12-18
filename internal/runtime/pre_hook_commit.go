@@ -11,7 +11,8 @@ import (
 )
 
 // appendPreFacts 在成功 Sync 后安装同一批次的完整快照，绝不发布未提交的候选。
-func (r *Runtime) appendPreFacts(ctx context.Context, turn domain.TurnID, state *toolExecutionCall, drafts []session.RecordDraft) error {
+func (tg *toolTurnState) appendPreFacts(ctx context.Context, turn domain.TurnID, state *toolExecutionCall, drafts []session.RecordDraft) error {
+	r := tg.session
 	records, err := r.commitHookFacts(ctx, drafts)
 	if err != nil {
 		return err
@@ -104,7 +105,7 @@ func (r *Runtime) appendPreFacts(ctx context.Context, turn domain.TurnID, state 
 		r.poisoned.Store(true)
 		return err
 	}
-	r.emitHookActivity(turn, activity)
+	r.emitHookActivity(tg.emit, turn, activity)
 	return nil
 }
 

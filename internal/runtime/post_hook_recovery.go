@@ -9,12 +9,12 @@ import (
 )
 
 // reconcilePostHooks 只重用 durable 前缀，不读取配置、artifact 或进程状态。
-func (r *Runtime) reconcilePostHooks(ctx context.Context, turn domain.TurnID, call session.ReplayedToolCall, result tool.InvocationResult) (bool, error) {
+func (tg *toolTurnState) reconcilePostHooks(ctx context.Context, turn domain.TurnID, call session.ReplayedToolCall, result tool.InvocationResult) (bool, error) {
 	if call.PostHooks == nil {
 		return false, nil
 	}
 	g := call.PostHooks
-	owner := r.toolTurn.toolCalls[call.Invocation.InvocationID()]
+	owner := tg.toolCalls[call.Invocation.InvocationID()]
 	route, err := tool.SelectPostHookRoute(result, owner.admission)
 	if err != nil {
 		return false, err
@@ -48,6 +48,6 @@ func (r *Runtime) reconcilePostHooks(ctx context.Context, turn domain.TurnID, ca
 			prefix = append(prefix, finished)
 		}
 	}
-	err = r.completePostHooks(ctx, turn, result, state, disposition, code, "recovery", prefix)
+	err = tg.completePostHooks(ctx, turn, result, state, disposition, code, "recovery", prefix)
 	return disposition == domain.PostHookUncertain, err
 }

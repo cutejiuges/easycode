@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sync/atomic"
 
@@ -26,7 +27,7 @@ func NewHookCatalog(initial domain.HookSnapshot, capture func(context.Context) (
 func (s *ChatSession) HookView() protocol.HookView {
 	v := s.runtime.hookView()
 	s.mu.Lock()
-	v.Busy = v.Busy || !s.started || s.closed || !s.interactive || s.appendAdmissions != 0 || s.workModePending || s.resumePermit != nil
+	v.Busy = v.Busy || !s.runningLocked() || !s.interactive || s.appendAdmissions != 0 || s.workModePending || s.resumePermit != nil
 	s.mu.Unlock()
 	return v
 }
@@ -82,6 +83,17 @@ func (s *ChatSession) ManageHooks(ctx context.Context, command protocol.Command)
 		}
 		change.candidate = candidate
 	}
+	if control.Action == protocol.HookReload || control.Action == protocol.HookEnable {
+		if err := ctx.Err(); err != nil {
+			return reply, err
+		}
+		if !permit.Valid() {
+			return reply, fault.New(fault.CodeSessionBusy, "hook operation rejected")
+		}
+		if err := r.checkHookChange(control, change.candidate); err != nil {
+			return reply, err
+		}
+	}
 	result, err := s.loop.submitRequest(ctx, loopCommandRequest{command: command, hookChange: change, hostStopped: s.stop})
 	if err != nil {
 		return reply, err
@@ -93,6 +105,32 @@ func (s *ChatSession) ManageHooks(ctx context.Context, command protocol.Command)
 		reply.Sources = changedHookSources(before, change.candidate)
 	}
 	return reply, nil
+}
+
+// checkHookChange 在管理许可内预演启用集合，不触碰共享目录、授权或待交付反馈。
+func (r *Runtime) checkHookChange(control protocol.HookControl, candidate domain.HookSnapshot) error {
+	h := &r.hooks
+	h.mu.Lock()
+	if control.Action == protocol.HookEnable {
+		if _, ok := h.find(control.Reference); !ok || !h.disabled[control.Reference.Key()] || h.cleanupUncertain.Load() || h.availability != domain.HookOK {
+			h.mu.Unlock()
+			return fault.New(fault.CodeSessionBusy, "hook operation rejected")
+		}
+	}
+	current, availability, disabled := h.snapshot, h.availability, maps.Clone(h.disabled)
+	h.mu.Unlock()
+	if control.Action == protocol.HookEnable {
+		candidate = current
+		delete(disabled, control.Reference.Key())
+	} else {
+		kept := hookReferences(candidate)
+		for _, d := range current.Declarations() {
+			if _, exists := kept[d.Reference]; !exists {
+				delete(disabled, d.Reference.Key())
+			}
+		}
+	}
+	return r.checkHookBindings(candidate.Enabled(disabled), availability, r.sessionStartSource)
 }
 
 func changedHookSources(before, after domain.HookSnapshot) []string {
@@ -205,11 +243,16 @@ func (h *hookState) manage(d domain.HookDeclaration, action protocol.HookAction)
 	return true
 }
 
-func (h *hookState) publish(next domain.HookSnapshot) []domain.HookReference {
+func hookReferences(next domain.HookSnapshot) map[domain.HookReference]bool {
 	kept := make(map[domain.HookReference]bool)
 	for _, d := range next.Declarations() {
 		kept[d.Reference] = d.Delegatable
 	}
+	return kept
+}
+
+func (h *hookState) publish(next domain.HookSnapshot) []domain.HookReference {
+	kept := hookReferences(next)
 	var drop []domain.HookReference
 	for _, old := range h.snapshot.Declarations() {
 		key := old.Reference.Key()

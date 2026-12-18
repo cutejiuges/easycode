@@ -12,6 +12,7 @@ import (
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
 	"easycode/internal/provider"
+	"easycode/internal/session"
 )
 
 type controlledInvocation struct {
@@ -23,6 +24,7 @@ type controlledInvocation struct {
 }
 
 type controlledConversation struct {
+	fixtureToolOutputs
 	history        domain.SemanticHistoryView
 	calls          chan controlledInvocation
 	cancelObserved chan struct{}
@@ -38,7 +40,7 @@ func newControlledConversation() *controlledConversation {
 func (*controlledConversation) Family() domain.ProviderFamily { return domain.ProviderOpenAI }
 
 func (*controlledConversation) Capabilities() provider.Capabilities {
-	return provider.Capabilities{Streaming: true}
+	return (&fakeConversation{}).Capabilities()
 }
 
 func (conversation *controlledConversation) ProjectHistory() domain.SemanticHistoryView {
@@ -93,7 +95,7 @@ func TestAgentLoopFIFOQueueCapacityDedupeAndDrain(t *testing.T) {
 	conversation := newControlledConversation()
 	config := testRuntimeConfig(t, &fakeJournal{})
 	config.GenerateTurnID = sequentialTurnIDs()
-	runtimeValue, err := New(conversation, config)
+	runtimeValue, err := newFixtureRuntime(conversation, config)
 	requireNoError(t, err)
 	loopConfig := DefaultAgentLoopConfig()
 	loopConfig.MaxQueuedInputs = 2
@@ -402,7 +404,7 @@ func newControlledAgentLoop(t *testing.T, conversation provider.Conversation, jo
 	t.Helper()
 	config := testRuntimeConfig(t, journal)
 	config.GenerateTurnID = sequentialTurnIDs()
-	runtimeValue, err := New(conversation, config)
+	runtimeValue, err := newFixtureRuntime(conversation, config)
 	requireNoError(t, err)
 	loop, err := NewAgentLoop(runtimeValue, DefaultAgentLoopConfig())
 	requireNoError(t, err)
@@ -543,4 +545,71 @@ func terminalCount(items []protocol.ControlItem, requestID protocol.RequestID) i
 // ProjectAssistantSample 在不模拟原生采样的测试替身中明确失败，不猜测展示列表。
 func (*controlledConversation) ProjectAssistantSample(domain.AssistantSampleReference) (domain.AssistantSampleText, error) {
 	return domain.AssistantSampleText{}, domain.HookConfigInvalid
+}
+
+// 用恢复的写入接纳点和真实循环就绪信号覆盖接管竞争，不依赖调度时序。
+func TestRuntimeControlCoversRecoveryIdleAndRetirement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	j := &fakeJournal{}
+	loop := newControlledAgentLoop(t, newControlledConversation(), j)
+	r := loop.runtime
+	reject := func() {
+		t.Helper()
+		host := NewChatSession(r)
+		if err := host.StartInteractive(ctx); err == nil || ctx.Err() != nil || !signalClosed(host.Done()) || signalClosed(host.loop.Ready()) || !signalClosed(host.loop.Done()) {
+			t.Fatal("competing host failed to retire", err)
+		}
+		draft, _ := domain.NewLiteralInputDraft("unadmitted")
+		if _, err := host.Append(ctx, draft); err == nil {
+			t.Fatal("competing host admitted input")
+		}
+		host.MarkHookExit()
+		if _, open := <-host.loop.Outputs(); open {
+			t.Fatal("competing host published output")
+		}
+	}
+	plan, err := session.NewToolRecoveryPlan(runtimeTurnID, 1, nil, session.ToolOutputsPaired)
+	requireNoError(t, err)
+	j.hook = func([]session.RecordDraft) { reject() }
+	requireNoError(t, r.ReconcileToolTurn(ctx, plan))
+	j.hook = nil
+	if r.skillInstallation.started {
+		t.Fatal("failed host froze input sources during recovery")
+	}
+	done := startAgentLoop(t, loop)
+	r.ActivateHooks()
+	r.approvals.writeGrant.Store(true)
+	reject()
+	if !r.retireHooks("resume") {
+		t.Fatal("failed host claimed retirement")
+	}
+	if loop.Run(ctx) == nil || r.ReconcileToolTurn(ctx, plan) == nil || r.InstallSessionStartSource(domain.SessionStartResume) == nil || j.calls != 1 || !r.approvals.writeGrant.Load() {
+		t.Fatal("idle control lost")
+	}
+	requireNoError(t, loop.CloseInput(ctx))
+	requireNoError(t, <-done)
+	reject()
+	if r.approvals.writeGrant.Load() {
+		t.Fatal("owner failed to clear grants")
+	}
+}
+
+func TestHostCancellationDuringPrefixSelection(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	loop := newControlledAgentLoop(t, newControlledConversation(), &fakeJournal{})
+	state := newAgentLoopRunState(ctx, loop)
+	state.enqueueInput(queuedInput{value: runtimeInputs("pending")[0], automatic: true, requestID: "queued"})
+	loop.runtime.userInputCommitted = func(input domain.UserInput) (protocol.Event, error) {
+		cancel()
+		return protocol.NewUserInputCommitted(input)
+	}
+	state.startNext(ctx)
+	if state.active != nil || state.queuedBytes != 0 || len(loop.outputs) != 1 {
+		t.Fatal("cancelled input was claimed or not settled")
+	}
+	if status, ok := (<-loop.outputs).InputStatus(); !ok || status.Reason() != protocol.InputReasonShutdown {
+		t.Fatal("cancelled input was not returned for shutdown")
+	}
 }

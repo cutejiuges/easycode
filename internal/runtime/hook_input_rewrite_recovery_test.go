@@ -54,7 +54,7 @@ func TestPreRewriteRecoveryFromFixedCrashCutsNeverRerunsAndPreservesFrozenBytes(
 			if runner.runs != 0 || runner.preflights != 0 || prepares() != 0 || executes() != 0 {
 				t.Fatal("recovery reopened old external sources")
 			}
-			conversation := r.conversation.(*fakeToolConversation)
+			conversation := r.conversation.(*fakeConversation)
 			if conversation.calls.Load() != 0 || len(conversation.results) != 1 {
 				t.Fatal("recovery contacted network or lost result pairing")
 			}

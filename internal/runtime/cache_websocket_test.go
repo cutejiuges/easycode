@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"easycode/internal/codec"
+	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
 	"easycode/internal/provider/openai"
@@ -58,9 +59,10 @@ func TestWebSocketDurabilityAndOuterCancellation(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			config := testRuntimeConfig(t, journal)
-			config.CachePolicy = policy
+			bound, err := BindConversation(conversation, policy, contextplan.AutoCompactionPolicy{})
+			requireNoError(t, err)
 			config.GenerateTurnID = sequentialTurnIDs()
-			runtime, err := New(conversation, config)
+			runtime, err := New(bound, config)
 			requireNoError(t, err)
 			journal.hook = func(drafts []session.RecordDraft) {
 				for _, draft := range drafts {

@@ -56,8 +56,9 @@ func TestArtifactAuthorizationFollowsDurableResult(t *testing.T) {
 					journal.failAt = 1
 				}
 				runtime := &Runtime{threadID: thread, journal: journal, artifactReferences: refs}
-				seedRuntimeToolCall(t, runtime, runtimeTurnID, invocation, 0, 0)
-				err := runtime.persistToolResult(context.Background(), runtimeTurnID, &result)
+				tg := &toolTurnState{session: runtime}
+				seedRuntimeToolCall(t, tg, runtimeTurnID, invocation, 0, 0)
+				err := tg.persistToolResult(context.Background(), runtimeTurnID, &result)
 				_, exists := refs.Lookup(descriptor.ID())
 				if (err != nil) != fail || exists == fail || runtime.poisoned.Load() != fail {
 					t.Fatalf("artifact crossed Sync boundary: fail=%v readable=%v error=%v", fail, exists, err)
@@ -67,8 +68,9 @@ func TestArtifactAuthorizationFollowsDurableResult(t *testing.T) {
 			refs, _ := tool.NewArtifactReferences(wrongThread, nil)
 			journal := &fakeJournal{}
 			runtime := &Runtime{threadID: wrongThread, journal: journal, artifactReferences: refs}
-			seedRuntimeToolCall(t, runtime, runtimeTurnID, invocation, 0, 0)
-			if err := runtime.persistToolResult(context.Background(), runtimeTurnID, &result); err == nil || len(journal.snapshot()) != 0 {
+			tg := &toolTurnState{session: runtime}
+			seedRuntimeToolCall(t, tg, runtimeTurnID, invocation, 0, 0)
+			if err := tg.persistToolResult(context.Background(), runtimeTurnID, &result); err == nil || len(journal.snapshot()) != 0 {
 				t.Fatal("foreign descriptor reached journal")
 			}
 		})

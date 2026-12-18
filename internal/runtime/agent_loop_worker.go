@@ -3,6 +3,9 @@ package runtime
 import (
 	"context"
 
+	contextplan "easycode/internal/context"
+	"easycode/internal/domain"
+	"easycode/internal/fault"
 	"easycode/internal/protocol"
 )
 
@@ -14,14 +17,24 @@ type loopWorker struct {
 	finished        <-chan error
 }
 
-func startLoopWorker(ctx context.Context, runtime *Runtime, run func(context.Context, Emitter) error) loopWorker {
+// operation 固定 worker 的模型设置和出口。自动压缩沿用所属回合的设置。
+type operation struct {
+	session *Runtime
+	profile contextplan.ProviderProfile
+	emit    Emitter
+	publish func(runtimePublication)
+}
+
+func startLoopWorker(ctx context.Context, runtime *Runtime, profile contextplan.ProviderProfile, run func(context.Context, *operation) error) loopWorker {
 	operationCtx, cancel := context.WithCancel(ctx)
 	events := make(chan runtimePublication)
 	finished := make(chan error, 1)
 	go func() {
-		runtime.snapshotPublisher = func(publication runtimePublication) { events <- publication }
-		err := run(operationCtx, func(event protocol.Event) { events <- runtime.publishContext(event) })
-		runtime.snapshotPublisher = nil
+		op := operation{session: runtime, profile: profile,
+			publish: func(publication runtimePublication) { events <- publication },
+			emit:    func(event protocol.Event) { events <- runtime.publishContext(profile, event) },
+		}
+		err := run(operationCtx, &op)
 		close(events)
 		finished <- err
 		close(finished)
@@ -44,4 +57,163 @@ func (worker *loopWorker) finish(open bool) bool {
 		worker.cancel()
 	}
 	return open
+}
+
+type activeLoopTurn struct {
+	profile            contextplan.ProviderProfile
+	selectionRevision  uint64
+	autoCompactionSeen bool
+	compactionID       domain.CompactionID
+	compactionScope    domain.CompactionScope
+	compactionPhase    loopCompactionPresentation
+	claim              []queuedInput
+	inputControl       *loopInputControl
+	stopping           bool
+	requestID          protocol.RequestID
+	worker             loopWorker
+	turnID             domain.TurnID
+	terminalSeen       bool
+	completed          bool
+	lastSample         domain.AssistantSampleReference
+}
+
+func (state *agentLoopRunState) startTurn(ctx context.Context, inputs []queuedInput) *activeLoopTurn {
+	profile, revision := state.selectedProfile, state.selectionRevision
+	control := &loopInputControl{loop: state.loop, reply: make(chan []domain.UserInput, 1), resolved: make(chan bool, 1)}
+	runtime := state.loop.runtime
+	values := queuedDomainInputs(inputs)
+	worker := startLoopWorker(ctx, runtime, profile, func(ctx context.Context, op *operation) error {
+		return op.runTurn(ctx, values, control)
+	})
+	return &activeLoopTurn{profile: profile, selectionRevision: revision, requestID: inputs[0].requestID, claim: inputs, inputControl: control, worker: worker}
+}
+
+func (state *agentLoopRunState) startNext(ctx context.Context) {
+	if state.active != nil || state.compaction != nil || len(state.queue) == 0 || state.mode == loopModeClosing {
+		return
+	}
+	// worker 完成与宿主取消可能同时可读。排空只允许已接纳输入继续，取消则不再领取。
+	if ctx.Err() != nil || state.hostClosed(state.loop.interactiveStopped) {
+		state.handleContextDone(ctx)
+		return
+	}
+	count := state.prefixSize(domain.TurnID(state.queue[0].value.ID()), 0, true)
+	if count != 0 {
+		state.revokeNotice()
+		state.refreshContextSnapshot()
+	}
+	// 编码和窗口投影期间输入仍在队列中。领取前最后一次判定宿主是否已关闭。
+	if ctx.Err() != nil || state.hostClosed(state.loop.interactiveStopped) {
+		state.handleContextDone(ctx)
+		return
+	}
+	if count == 0 {
+		state.mode = loopModeClosing
+		state.discardQueue(protocol.ControlErrorSessionFailed)
+		return
+	}
+	state.active = state.startTurn(ctx, state.takePrefix(count))
+}
+
+func (state *agentLoopRunState) activeChannels() (<-chan runtimePublication, <-chan error) {
+	if state.active == nil {
+		return nil, nil
+	}
+	return state.active.worker.events, state.active.worker.finished
+}
+
+func (state *agentLoopRunState) cancelActive() {
+	if state.compaction != nil {
+		state.compaction.worker.requestCancel()
+	}
+	state.cancelActiveTurn()
+}
+
+func (state *agentLoopRunState) cancelActiveTurn() {
+	if state.active != nil && state.active.worker.requestCancel() {
+		state.revokeNotice()
+		state.loop.runtime.interruptToolApproval(state.active.turnID)
+	}
+}
+
+func (state *agentLoopRunState) handleTurnEvent(publication runtimePublication, open bool) {
+	event := publication.event
+	if !open {
+		state.active.worker.events = nil
+		return
+	}
+	if publication.cacheOnly {
+		state.cacheSnapshot = publication.cacheSnapshot
+		return
+	}
+	item, err := protocol.NewCorrelatedTurnItem(state.active.requestID, event)
+	if event.CompactionID.Valid() {
+		item, err = state.correlateCompactionEvent(state.active.requestID, event)
+		if err == nil {
+			err = state.active.acceptCompactionEvent(publication)
+		}
+	}
+	if err != nil {
+		state.runErr = fault.New(fault.CodeTurnFailed, "runtime emitted an invalid control event")
+		state.mode = loopModeClosing
+		state.discardQueue(protocol.ControlErrorSessionFailed)
+		state.cancelActive()
+		return
+	}
+	if !protocol.IsTransientPresentation(event.Kind) {
+		state.installPublication(publication)
+	}
+	if event.Kind == protocol.EventTurnStarted {
+		state.lastIdle = ""
+		state.active.turnID = event.TurnID
+	}
+	if event.Kind == protocol.EventTurnCompleted || event.Kind == protocol.EventTurnFailed {
+		state.lastIdle = event.TurnID
+		state.active.terminalSeen = true
+		state.active.completed = event.Kind == protocol.EventTurnCompleted
+	}
+	if event.Kind == protocol.EventTranscriptCommitted && state.active.profile.WorkMode() == domain.WorkModePlan {
+		if commit, err := protocol.DecodeTranscriptCommitted(event); err == nil && commit.Sample != nil {
+			state.active.lastSample = domain.AssistantSampleReference{TurnID: event.TurnID, SampleIndex: commit.Sample.SampleIndex}
+		}
+	}
+	state.loop.outputs <- item
+	if event.Kind == protocol.EventTurnStarted {
+		for _, input := range state.active.claim {
+			state.emitInputStatus(input, event.TurnID, protocol.InputClaimed, "")
+		}
+	}
+}
+
+func (state *agentLoopRunState) handleTurnFinished(workerErr error, open bool) {
+	if !state.active.worker.finish(open) {
+		return
+	}
+	if workerErr != nil && state.active.autoCompactionSeen {
+		state.returnAutomatic(protocol.InputReasonFailed)
+	}
+	if !state.active.terminalSeen && state.runErr == nil {
+		state.runErr = fault.New(fault.CodeTurnFailed, "runtime turn ended without a terminal event")
+		state.mode = loopModeClosing
+		state.discardQueue(protocol.ControlErrorSessionFailed)
+	}
+	if state.loop.runtime.poisoned.Load() || state.loop.runtime.journal.Poisoned() {
+		if state.runErr == nil {
+			state.runErr = fault.New(fault.CodeSessionWrite, "session cannot continue")
+		}
+		state.mode = loopModeClosing
+		state.discardQueue(protocol.ControlErrorSessionFailed)
+	}
+	for _, input := range state.active.claim {
+		state.emitInputStatus(input, state.active.turnID, protocol.InputReturned, protocol.InputReasonFailed)
+		state.releaseClaimedInput(input)
+	}
+	state.active.claim = nil
+	finished := state.active
+	state.completeRequest(finished.requestID)
+	state.active = nil
+	state.refreshContextSnapshot()
+	if workerErr == nil {
+		state.offerPlanReview(finished)
+	}
 }

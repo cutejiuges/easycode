@@ -16,13 +16,13 @@ func TestExecShutdownTimeoutRetainsTurnUntilExecutorCleanup(t *testing.T) {
 	exec, _ := invocation.Exec()
 	ready, err := tool.NewExecReadyCall(exec.ProviderCallID(), exec.Input())
 	requireNoError(t, err)
-	conversation := &fakeToolConversation{fakeConversation: &fakeConversation{stream: fixedStream(completedProviderEventWithSample(t, newPreparedSampleWithReady(t, ready)))}}
+	conversation := &fakeConversation{stream: fixedStream(completedProviderEventWithSample(t, newPreparedSampleWithReady(t, ready)))}
 	config := testRuntimeConfig(t, journal)
 	config.ToolBinding = testRuntimeToolBinding(t, func(tools *tool.Components) { tools.PrepareExec, tools.Exec = executor, executor })
 	config.InteractiveApprovals = true
 	config.GenerateInvocationID = func() (tool.InvocationID, error) { return invocation.InvocationID(), nil }
 	config.GenerateTurnID = func() (domain.TurnID, error) { return runtimeTurnID, nil }
-	runtime, err := New(conversation, config)
+	runtime, err := newFixtureRuntime(conversation, config)
 	requireNoError(t, err)
 	entered, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	executor.onExecute = func(ctx context.Context) {

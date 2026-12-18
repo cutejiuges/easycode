@@ -92,7 +92,7 @@ func TestPromptSubmitFiltersClaimWithoutDetachingTurnRequest(t *testing.T) {
 	claim := []queuedInput{{value: first, requestID: "first", automatic: true}, {value: second, requestID: "sibling", automatic: true}}
 	control := &loopInputControl{resolved: make(chan bool, 1)}
 	state := agentLoopRunState{loop: loop, outstanding: map[protocol.RequestID]struct{}{"first": {}, "sibling": {}}, queuedBytes: first.ByteSize() + second.ByteSize()}
-	state.active = &activeLoopTurn{turnID: runtimeTurnID, inputControl: control, input: claim[0], claim: claim}
+	state.active = &activeLoopTurn{turnID: runtimeTurnID, inputControl: control, requestID: claim[0].requestID, claim: claim}
 	state.handleInputResolution(inputResolution{turnID: runtimeTurnID, control: control, inputs: []domain.UserInput{first, second}, rejected: []promptSubmitRejection{{code: domain.HookDenied}, {}}})
 	if !<-control.resolved || len(state.active.claim) != 1 || state.active.claim[0].value.ID() != second.ID() || state.queuedBytes != second.ByteSize() || len(state.outstanding) != 2 {
 		t.Fatal("partial return detached the owner or lost input quota")
@@ -327,7 +327,7 @@ func TestPromptSubmitSeparatesDenialsFromNativeWriterOutcome(t *testing.T) {
 			})
 			installPromptTestHook(t, r, runner, declaration)
 			control := &promptResolutionFixture{inputs: make(map[domain.InputID]protocol.InputState)}
-			err = r.runTurn(ctx, []domain.UserInput{denied, allowed}, r.profile, control, hookTrustEmitter(t, r, protocol.HookTrustSession, nil))
+			err = r.runTestTurn(ctx, []domain.UserInput{denied, allowed}, r.profile, control, hookTrustEmitter(t, r, protocol.HookTrustSession, nil))
 			for _, batch := range j.snapshot() {
 				for _, draft := range batch {
 					if bytes.Contains(draft.PayloadBytes(), []byte("context for "+string(denied.ID()))) ||
@@ -362,14 +362,25 @@ func enqueueFixtureFeedback(t *testing.T, r *Runtime, ordinal int, text string) 
 	r.background.bytes += size
 }
 
+type rejectedBatchProjection struct{}
+
+func (rejectedBatchProjection) NativeBatchCommitted([]uint64) error { return context.DeadlineExceeded }
+
 func TestAsyncContinuationCancellationAtWriterAdmission(t *testing.T) {
 	for _, family := range []domain.ProviderFamily{domain.ProviderOpenAI, domain.ProviderAnthropic} {
-		for _, position := range []string{"before", "after"} {
+		positions := []string{"before", "after"}
+		if family == domain.ProviderOpenAI {
+			positions = append(positions, "sync", "projection")
+		}
+		for _, position := range positions {
 			t.Run(string(family)+"/"+position, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				j := &promptWriteFaultJournal{async: true}
 				r, requests := newHookProviderFixture(t, j, family, nil, func(int) string { return "answer" })
+				if position == "projection" {
+					r.nativeBatchHistory = rejectedBatchProjection{}
+				}
 				j.hook = func(drafts []session.RecordDraft) {
 					if drafts[0].EventKind() == session.EventTurnInputsCommitted {
 						enqueueFixtureFeedback(t, r, 0, "context")
@@ -380,12 +391,33 @@ func TestAsyncContinuationCancellationAtWriterAdmission(t *testing.T) {
 						cancel()
 						return nil, ctx.Err()
 					}
+					if position == "sync" {
+						j.failAt = j.calls + 1
+					}
 					records, err := j.fakeJournal.AppendBatch(ctx, drafts)
 					cancel()
 					return records, err
 				}
-				err := r.runFixtureTurn(ctx, runtimeInputs("input"), func(protocol.Event) {})
+				var failed protocol.TurnFailedPayload
+				err := r.runFixtureTurn(ctx, runtimeInputs("input"), func(e protocol.Event) {
+					if e.Kind == protocol.EventTurnFailed {
+						failed, _ = protocol.DecodeTurnFailed(e)
+					}
+				})
 				batches := j.snapshot()
+				if position == "sync" || position == "projection" {
+					disposition, commits := protocol.SampleUncertain, 0
+					if position == "projection" {
+						disposition, commits = protocol.SampleDurable, 1
+					}
+					if err == nil || !r.poisoned.Load() || requests.Load() != 1 || failed.Resolution == nil || failed.Resolution.Disposition != disposition || int(r.threadUsage.Samples.Count()) != commits || len(batches) != 2+commits {
+						t.Fatal("wrong settlement", failed, err)
+					}
+					return
+				}
+				if position == "before" && (failed.Resolution == nil || failed.Resolution.Disposition != protocol.SampleNotCommitted) || position == "after" && failed.Resolution != nil {
+					t.Fatal("wrong cancellation resolution", failed)
+				}
 				if !errors.Is(err, context.Canceled) || requests.Load() != 1 || r.poisoned.Load() || batches[len(batches)-1][0].EventKind() != session.EventTurnFailed {
 					t.Fatal("cancellation started another sample or lost terminal", err, requests.Load())
 				}

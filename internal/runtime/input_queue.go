@@ -4,8 +4,15 @@ import (
 	"context"
 
 	"easycode/internal/domain"
+	"easycode/internal/fault"
 	"easycode/internal/protocol"
 )
+
+type queuedInput struct {
+	value     domain.UserInput
+	automatic bool
+	requestID protocol.RequestID
+}
 
 type inputClaimRequest struct {
 	turnID  domain.TurnID
@@ -78,10 +85,11 @@ func (state *agentLoopRunState) emitInputStatus(input queuedInput, turnID domain
 	}
 }
 
-func (state *agentLoopRunState) takePrefix(turnID domain.TurnID, index uint32, initial bool) []queuedInput {
+// prefixSize 只试算可编码的连续前缀，保留后续取消或拒绝时的队列归属。
+func (state *agentLoopRunState) prefixSize(turnID domain.TurnID, index uint32, initial bool) int {
 	count := 0
 	for i, input := range state.queue {
-		if !input.automatic && (!initial || i > 0) {
+		if state.hostClosed(state.loop.interactiveStopped) || !input.automatic && (!initial || i > 0) {
 			break
 		}
 		inputs := queuedDomainInputs(state.queue[:i+1])
@@ -94,9 +102,10 @@ func (state *agentLoopRunState) takePrefix(turnID domain.TurnID, index uint32, i
 			break
 		}
 	}
-	if count == 0 {
-		return nil
-	}
+	return count
+}
+
+func (state *agentLoopRunState) takePrefix(count int) []queuedInput {
 	taken := append([]queuedInput(nil), state.queue[:count]...)
 	copy(state.queue, state.queue[count:])
 	clear(state.queue[len(state.queue)-count:])
@@ -107,22 +116,25 @@ func (state *agentLoopRunState) takePrefix(turnID domain.TurnID, index uint32, i
 func (state *agentLoopRunState) handleInputClaim(request inputClaimRequest) {
 	var claimed []queuedInput
 	if state.active != nil && state.active.inputControl == request.control && state.active.turnID == request.turnID && !state.active.worker.cancelRequested && len(state.active.claim) == 0 && !state.active.terminalSeen {
-		claimed = state.takePrefix(request.turnID, request.index, false)
-		state.active.claim = claimed
-		for _, input := range claimed {
-			state.emitInputStatus(input, request.turnID, protocol.InputClaimed, "")
+		count := state.prefixSize(request.turnID, request.index, false)
+		if count > 0 && !state.hostClosed(state.loop.interactiveStopped) {
+			claimed = state.takePrefix(count)
+			state.active.claim = claimed
+			for _, input := range claimed {
+				state.emitInputStatus(input, request.turnID, protocol.InputClaimed, "")
+			}
 		}
 	}
 	request.control.reply <- queuedDomainInputs(claimed)
 }
 
 func (state *agentLoopRunState) handleInputResolution(resolution inputResolution) {
-	if state.active == nil || state.active.inputControl != resolution.control || state.active.turnID != resolution.turnID {
+	if state.active == nil || state.active.inputControl != resolution.control {
 		resolution.control.resolved <- false
 		return
 	}
 	claim := state.active.claim
-	matches := len(claim) == len(resolution.inputs)
+	matches := state.active.turnID == resolution.turnID && len(claim) == len(resolution.inputs)
 	for i := range claim {
 		if !matches {
 			break
@@ -139,7 +151,9 @@ func (state *agentLoopRunState) handleInputResolution(resolution inputResolution
 		state.active.claim = nil
 	}
 	if !matches {
+		state.runErr = fault.New(fault.CodeTurnFailed, "input settlement does not match the active claim")
 		state.mode = loopModeClosing
+		state.discardQueue(protocol.ControlErrorSessionFailed)
 		state.cancelActive()
 	}
 	resolution.control.resolved <- matches
@@ -147,7 +161,7 @@ func (state *agentLoopRunState) handleInputResolution(resolution inputResolution
 
 func (state *agentLoopRunState) releaseClaimedInput(input queuedInput) {
 	state.queuedBytes -= input.value.ByteSize()
-	if input.requestID != state.active.input.requestID {
+	if input.requestID != state.active.requestID {
 		state.completeRequest(input.requestID)
 	}
 }
@@ -236,4 +250,77 @@ func (state *agentLoopRunState) retract(request loopCommandRequest) {
 	}
 	clear(state.queue[len(kept):])
 	state.queue = kept
+}
+
+func (state *agentLoopRunState) submitInput(ctx context.Context, request loopCommandRequest) {
+	requestID := request.command.RequestID()
+	automatic := request.command.Kind() == protocol.CommandSubmitConversationalInput
+	if automatic && state.active != nil && state.active.stopping {
+		state.reject(request, protocol.ControlErrorInputStopping, true)
+		return
+	}
+	count := len(state.queue)
+	if state.active != nil {
+		count += len(state.active.claim)
+	}
+	if count >= state.loop.config.MaxQueuedInputs || state.queuedBytes+request.command.InputByteSize() > state.loop.config.MaxQueuedBytes {
+		state.reject(request, protocol.ControlErrorInputQueueFull, true)
+		return
+	}
+	id, err := domain.GenerateInputID()
+	if err != nil {
+		state.reject(request, protocol.ControlErrorInvalidInput, true)
+		return
+	}
+	value, err := domain.NewUserInput(id, request.command.Text())
+	if a, ok := request.command.SkillAttachment(); ok && err == nil {
+		value, err = value.WithSkillAttachment(a)
+	}
+	if err == nil && request.command.FileAttachments().Len() > 0 {
+		value, err = value.WithFileAttachments(request.command.FileAttachments())
+	}
+	if err != nil {
+		state.reject(request, protocol.ControlErrorInvalidInput, true)
+		return
+	}
+	a, _ := inputAssociation(domain.TurnID(id), 15, []domain.UserInput{value})
+	if !state.loop.runtime.inputEncodingFits(a, []domain.UserInput{value}) {
+		state.reject(request, protocol.ControlErrorInputEncodingLimit, true)
+		return
+	}
+	disposition := protocol.CommandDispositionQueued
+	if state.active == nil && state.compaction == nil && len(state.queue) == 0 {
+		disposition = protocol.CommandDispositionStarting
+	}
+	var result protocol.CommandResult
+	if automatic {
+		result, _ = protocol.NewAcceptedInputResult(request.command, disposition, id)
+	} else {
+		result, _ = protocol.NewAcceptedCommandResult(request.command, disposition)
+	}
+	state.enqueueInput(queuedInput{requestID: requestID, value: value, automatic: automatic})
+	state.emitResult(request, result)
+	state.startNext(ctx)
+}
+
+func (state *agentLoopRunState) discardQueue(code protocol.ControlErrorCode) {
+	for _, input := range state.queue {
+		state.queuedBytes -= input.value.ByteSize()
+		if input.automatic {
+			reason := protocol.InputReasonShutdown
+			if code == protocol.ControlErrorSessionFailed {
+				reason = protocol.InputReasonFailed
+			}
+			state.emitInputStatus(input, "", protocol.InputReturned, reason)
+			state.completeRequest(input.requestID)
+			continue
+		}
+		item, err := protocol.NewInputDiscardItem(input.requestID, code)
+		if err == nil {
+			state.loop.outputs <- item
+		}
+		state.completeRequest(input.requestID)
+	}
+	clear(state.queue)
+	state.queue = state.queue[:0]
 }

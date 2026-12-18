@@ -98,7 +98,7 @@ data: {"type":"message_stop"}
 	}
 	conversation, err := factory.NewConversation(runtimeThreadID)
 	requireNoError(t, err)
-	r, err := New(conversation, cfg)
+	r, err := newFixtureRuntime(conversation, cfg)
 	requireNoError(t, err)
 	r.interactiveApprovals = true
 	return r, requests

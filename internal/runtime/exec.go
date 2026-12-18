@@ -10,13 +10,14 @@ import (
 	"easycode/internal/tool"
 )
 
-func (runtime *Runtime) executeExecCall(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
+func (tg *toolTurnState) executeExecCall(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
+	runtime := tg.session
 	execInvocation, ok := invocation.Exec()
 	if !ok || runtime.tools.PrepareExec == nil || runtime.tools.Exec == nil {
 		return tool.InvocationResult{}, false, fault.New(fault.CodeTurnFailed, "Exec runtime is not configured")
 	}
 	finish := func(result tool.InvocationResult, aborted bool) (tool.InvocationResult, bool, error) {
-		if err := runtime.persistToolResult(context.WithoutCancel(ctx), turnID, &result); err != nil {
+		if err := tg.persistToolResult(context.WithoutCancel(ctx), turnID, &result); err != nil {
 			return tool.InvocationResult{}, false, err
 		}
 		return result, aborted, nil
@@ -31,7 +32,7 @@ func (runtime *Runtime) executeExecCall(ctx context.Context, emit Emitter, turnI
 	if candidate.Validate() != nil || candidate.Invocation() != execInvocation {
 		return tool.InvocationResult{}, false, fault.New(fault.CodeTurnFailed, "Exec candidate does not match invocation")
 	}
-	allowance, err := runtime.resultBodyAllowance(invocation)
+	allowance, err := tg.resultBodyAllowance(invocation)
 	if err != nil {
 		return tool.InvocationResult{}, false, err
 	}
@@ -47,7 +48,7 @@ func (runtime *Runtime) executeExecCall(ctx context.Context, emit Emitter, turnI
 	if err != nil {
 		return tool.InvocationResult{}, false, fault.New(fault.CodeTurnFailed, "Exec approval is invalid")
 	}
-	return runtime.executeWithApproval(ctx, emit, request, invocation, tool.PolicyAsk, "Exec", exclusiveAction{
+	return tg.executeWithApproval(ctx, emit, request, invocation, tool.PolicyAsk, "Exec", exclusiveAction{
 		execute: func(ctx context.Context) tool.InvocationResult {
 			summary := strings.Join(strings.Fields(execInvocation.Input().Command()), " ")
 			runes := []rune(summary)

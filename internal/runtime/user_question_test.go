@@ -96,7 +96,7 @@ func TestQuestionAcceptedAnswerRetainsShutdownOwnerUntilSync(t *testing.T) {
 	}
 }
 
-func runtimeQuestionFixture(t *testing.T, journal Journal) (*Runtime, *fakeToolConversation) {
+func runtimeQuestionFixture(t *testing.T, journal Journal) (*Runtime, *fakeConversation) {
 	t.Helper()
 	input, err := tool.NewQuestionInput([]tool.Question{{ID: "choice", Header: "Choice", Question: "Choose?", Options: []tool.QuestionOption{{Label: "Yes", Description: "Choice only"}, {Label: "Other", Description: "Another choice"}}}})
 	requireNoError(t, err)
@@ -110,12 +110,12 @@ func runtimeQuestionFixture(t *testing.T, journal Journal) (*Runtime, *fakeToolC
 		}
 		return fixedStream(completedProviderEventWithSample(t, sample))(ctx, in)
 	}
-	c := &fakeToolConversation{fakeConversation: base}
+	c := base
 	config := testRuntimeConfig(t, journal)
 	config.InteractiveQuestions = true
 	config.ToolBinding = testRuntimeToolBinding(t, func(tools *tool.Components) { tools.Question = builtin.NewQuestionExecutor() })
 	config.GenerateTurnID = func() (domain.TurnID, error) { return runtimeTurnID, nil }
-	r, err := New(c, config)
+	r, err := newFixtureRuntime(c, config)
 	requireNoError(t, err)
 	return r, c
 }

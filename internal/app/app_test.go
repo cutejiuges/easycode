@@ -13,12 +13,12 @@ import (
 
 	"easycode/internal/config"
 	contextplan "easycode/internal/context"
-	"easycode/internal/context/estimate"
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/headless"
 	"easycode/internal/protocol"
 	"easycode/internal/provider"
+	"easycode/internal/provider/openai"
 	chatRuntime "easycode/internal/runtime"
 	"easycode/internal/session"
 	"easycode/internal/tool"
@@ -37,7 +37,7 @@ func TestChatResourcesShutdownTimeoutEscalatesAndClosesDependencies(t *testing.T
 	release := make(chan struct{})
 	conversation := &orderedConversation{release: release, started: streamStarted}
 	journal := &orderedManagedJournal{}
-	runtimeInstance, err := chatRuntime.New(conversation, chatRuntime.Config{
+	runtimeInstance, err := chatRuntime.New(bindOrderedConversation(t, conversation), chatRuntime.Config{
 		SessionID: runtimeSessionIDForApp, ThreadID: runtimeThreadIDForApp, Journal: journal,
 		ProviderWire:        domain.ProviderOpenAI.Wire(),
 		InitialTaskProgress: domain.NewNoTaskProgress(),
@@ -63,8 +63,8 @@ func TestChatResourcesShutdownTimeoutEscalatesAndClosesDependencies(t *testing.T
 	<-streamStarted
 	var releaseOnce sync.Once
 	providerResource := &orderedProviderResource{
-		factory: fakeProviderFactory{family: domain.ProviderOpenAI},
-		force:   func() { releaseOnce.Do(func() { close(release) }) },
+		Provider: fixtureProvider(t),
+		force:    func() { releaseOnce.Do(func() { close(release) }) },
 	}
 	resources := &chatResources{provider: providerResource, writer: journal, session: chat}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -102,7 +102,7 @@ func TestStreamEscalationClosesProviderBeforeLoopAndJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	providerResource := &orderedProviderResource{
-		factory: fakeProviderFactory{family: domain.ProviderOpenAI},
+		Provider: fixtureProvider(t),
 		force: func() {
 			add("provider:close")
 			close(release)
@@ -214,24 +214,24 @@ func (journal *orderedManagedJournal) Close(context.Context) error {
 }
 
 type orderedConversation struct {
+	*openai.Conversation
 	add     func(string)
 	release <-chan struct{}
 	started chan<- struct{}
 }
 
-func (*orderedConversation) Family() domain.ProviderFamily { return domain.ProviderOpenAI }
-
-func (*orderedConversation) Capabilities() provider.Capabilities {
-	return provider.Capabilities{Streaming: true}
-}
-
-func (*orderedConversation) ProjectHistory() domain.SemanticHistoryView {
-	return domain.SemanticHistoryView{Provider: domain.ProviderOpenAI, Turns: []domain.SemanticTurn{}}
-}
-
-func (*orderedConversation) historyFootprint() (domain.NativeHistoryFootprint, error) {
-	estimated, _ := domain.NewEstimatedTokenEstimate(estimate.MethodByteHeuristic, 0)
-	return domain.NewNativeHistoryFootprint(domain.ProviderOpenAI, 0, estimated)
+func bindOrderedConversation(t *testing.T, c *orderedConversation) chatRuntime.BoundConversation {
+	t.Helper()
+	raw, err := fixtureProvider(t).NewConversation(runtimeThreadIDForApp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Conversation = raw.(*openai.Conversation)
+	bound, err := chatRuntime.BindConversation(c, domain.DefaultCachePolicy(), contextplan.AutoCompactionPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bound
 }
 
 func (conversation *orderedConversation) Stream(ctx context.Context, _ provider.TurnInput) (provider.StreamEvents, error) {
@@ -263,26 +263,10 @@ func (conversation *orderedConversation) Stream(ctx context.Context, _ provider.
 }
 
 type orderedProviderResource struct {
-	factory    fakeProviderFactory
+	*openai.Provider
 	add        func(string)
 	force      func()
 	closeCalls atomic.Int32
-}
-
-func (resource *orderedProviderResource) Family() domain.ProviderFamily {
-	return resource.factory.Family()
-}
-
-func (resource *orderedProviderResource) Capabilities() provider.Capabilities {
-	return resource.factory.Capabilities()
-}
-
-func (resource *orderedProviderResource) NewConversation(threadID domain.ThreadID) (provider.Conversation, error) {
-	return resource.factory.NewConversation(threadID)
-}
-
-func (resource *orderedProviderResource) RestoreConversation(ctx context.Context, threadID domain.ThreadID, commits []provider.RestoreRecord) (provider.Conversation, provider.CheckpointReader, error) {
-	return resource.factory.RestoreConversation(ctx, threadID, commits)
 }
 
 func (resource *orderedProviderResource) Close() error {
@@ -298,7 +282,7 @@ func (resource *orderedProviderResource) Close() error {
 
 func mustIdleAppRuntime(t *testing.T, journal chatRuntime.Journal) *chatRuntime.Runtime {
 	t.Helper()
-	runtimeInstance, err := chatRuntime.New(&orderedConversation{}, chatRuntime.Config{
+	runtimeInstance, err := chatRuntime.New(bindOrderedConversation(t, &orderedConversation{}), chatRuntime.Config{
 		SessionID: runtimeSessionIDForApp, ThreadID: runtimeThreadIDForApp, Journal: journal,
 		ProviderWire:        domain.ProviderOpenAI.Wire(),
 		InitialTaskProgress: domain.NewNoTaskProgress(),
@@ -428,11 +412,6 @@ type catalogWriteExecutor struct{}
 
 func (catalogWriteExecutor) Execute(context.Context, tool.WriteCandidate) tool.InvocationResult {
 	return tool.InvocationResult{}
-}
-
-// ProjectAssistantSample 在不模拟原生采样的测试替身中明确失败，不猜测展示列表。
-func (*orderedConversation) ProjectAssistantSample(domain.AssistantSampleReference) (domain.AssistantSampleText, error) {
-	return domain.AssistantSampleText{}, domain.HookConfigInvalid
 }
 
 func openChatResources(

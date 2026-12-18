@@ -10,37 +10,59 @@ import (
 	"testing"
 	"time"
 
-	"easycode/internal/context/estimate"
+	"easycode/internal/config"
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/provider"
+	"easycode/internal/provider/openai"
+	"easycode/internal/secret"
 	"easycode/internal/session"
 )
 
 type fakeProviderFactory struct {
-	family       domain.ProviderFamily
-	restoreErr   error
-	newCalls     atomic.Int32
-	restoreCalls atomic.Int32
-	networkCalls atomic.Int32
-	restored     []provider.NativeCommitEnvelope
+	*openai.Provider
+	restoreErr     error
+	omitProjection bool
+	newCalls       atomic.Int32
+	restoreCalls   atomic.Int32
+	networkCalls   atomic.Int32
+	restored       []provider.NativeCommitEnvelope
 }
 
 func testSessionProvider(factory provider.Factory, wire string) sessionProvider {
 	binding, _ := bindProvider(factory.Family())
 	binding.wire = wire
-	return binding.bindSession(factory)
+	return binding.bindSession(factory, config.ProviderSettings{})
 }
 
-func (factory *fakeProviderFactory) Family() domain.ProviderFamily { return factory.family }
+func fixtureProvider(t *testing.T) *openai.Provider {
+	t.Helper()
+	instance, err := openai.New(openai.Config{BaseURL: "https://example.invalid", Model: "gpt-test", APIKey: secret.New("fixture-key")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = instance.Close() })
+	return instance
+}
 
-func (*fakeProviderFactory) Capabilities() provider.Capabilities {
-	return provider.Capabilities{Streaming: true}
+func (factory *fakeProviderFactory) localConversation(thread domain.ThreadID) (provider.Conversation, error) {
+	c, err := factory.Provider.NewConversation(thread)
+	if err != nil {
+		return nil, err
+	}
+	base := &fakeAppConversation{c.(onlineChat), &factory.networkCalls}
+	if factory.omitProjection {
+		return base, nil
+	}
+	return struct {
+		*fakeAppConversation
+		provider.TranscriptProjector
+	}{base, c.(provider.TranscriptProjector)}, nil
 }
 
 func (factory *fakeProviderFactory) NewConversation(threadID domain.ThreadID) (provider.Conversation, error) {
 	factory.newCalls.Add(1)
-	return &fakeAppConversation{family: factory.family, networkCalls: &factory.networkCalls}, nil
+	return factory.localConversation(threadID)
 }
 
 func (factory *fakeProviderFactory) RestoreConversation(_ context.Context, threadID domain.ThreadID, commits []provider.RestoreRecord) (provider.Conversation, provider.CheckpointReader, error) {
@@ -56,34 +78,48 @@ func (factory *fakeProviderFactory) RestoreConversation(_ context.Context, threa
 		}
 		factory.restored[index] = cloned
 	}
-	return &fakeAppConversation{family: factory.family, networkCalls: &factory.networkCalls}, nil, nil
+	c, err := factory.localConversation(threadID)
+	return c, nil, err
+}
+
+type onlineChat interface {
+	provider.Conversation
+	provider.UserInputEncoder
+	provider.UserInputPreparer
+	provider.ToolResultPreparer
 }
 
 type fakeAppConversation struct {
-	family       domain.ProviderFamily
+	onlineChat
 	networkCalls *atomic.Int32
-	history      domain.SemanticHistoryView
-}
-
-func (conversation *fakeAppConversation) Family() domain.ProviderFamily { return conversation.family }
-
-func (*fakeAppConversation) Capabilities() provider.Capabilities {
-	return provider.Capabilities{Streaming: true}
-}
-
-func (conversation *fakeAppConversation) ProjectHistory() domain.SemanticHistoryView {
-	turns := append([]domain.SemanticTurn(nil), conversation.history.Turns...)
-	return domain.SemanticHistoryView{Provider: conversation.family, Turns: turns}
-}
-
-func (conversation *fakeAppConversation) historyFootprint() (domain.NativeHistoryFootprint, error) {
-	estimated, _ := domain.NewEstimatedTokenEstimate(estimate.MethodByteHeuristic, 0)
-	return domain.NewNativeHistoryFootprint(conversation.family, 0, estimated)
 }
 
 func (conversation *fakeAppConversation) Stream(context.Context, provider.TurnInput) (provider.StreamEvents, error) {
 	conversation.networkCalls.Add(1)
 	return nil, errors.New("unexpected network call")
+}
+
+func TestMissingProjectionPreventsPublication(t *testing.T) {
+	s := newTestSessionService(t)
+	defer s.close()
+	f := &fakeProviderFactory{Provider: fixtureProvider(t), omitProjection: true}
+	b := testSessionProvider(f, "responses")
+	cwd := t.TempDir()
+	if _, err := s.create(t.Context(), b, "gpt-test", cwd); err == nil || fault.Project(err).Code != fault.CodeInvalidConfiguration {
+		t.Fatal(err)
+	}
+	id, err := session.GenerateRootIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	creation := &journalCreation{target: id, admit: func(session.Identity) bool { t.Fatal("unexpected publication"); return false }}
+	if _, err := s.createStaged(t.Context(), b, "gpt-test", cwd, creation, func(context.Context) error { t.Fatal("unexpected environment check"); return nil }); err == nil || fault.Project(err).Code != fault.CodeInvalidConfiguration {
+		t.Fatal(err)
+	}
+	journals, err := s.repository.EnumerateJournals(t.Context())
+	if err != nil || len(journals) != 0 || f.newCalls.Load() != 2 || f.networkCalls.Load() != 0 {
+		t.Fatal("invalid admission created a journal or contacted the provider", err)
+	}
 }
 
 func TestSessionServiceOwnershipFailuresReleaseTheCurrentOwner(t *testing.T) {
@@ -93,7 +129,7 @@ func TestSessionServiceOwnershipFailuresReleaseTheCurrentOwner(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := service.resume(t.Context(), binding.bindSession(factory), "gpt-test", identity.ThreadID); !errors.Is(err, &fault.Error{Code: want}) {
+		if _, err := service.resume(t.Context(), binding.bindSession(factory, config.ProviderSettings{}), "gpt-test", identity.ThreadID); !errors.Is(err, &fault.Error{Code: want}) {
 			t.Fatalf("resume error = %v, want %s", err, want)
 		}
 		if factory.restoreCalls.Load() != restores || factory.networkCalls.Load() != 0 {
@@ -107,7 +143,7 @@ func TestSessionServiceOwnershipFailuresReleaseTheCurrentOwner(t *testing.T) {
 		service.plan = func(context.Context, session.LoadResult) (session.ReplayPlan, error) {
 			return session.ReplayPlan{}, errors.New("fixture replay failure")
 		}
-		factory := &fakeProviderFactory{family: domain.ProviderOpenAI}
+		factory := &fakeProviderFactory{Provider: fixtureProvider(t)}
 		check(t, service, identity, factory, fault.CodeSessionCorruption, 0)
 	})
 
@@ -124,14 +160,14 @@ func TestSessionServiceOwnershipFailuresReleaseTheCurrentOwner(t *testing.T) {
 			plan.Identity.ThreadID = differentThread
 			return plan, err
 		}
-		factory := &fakeProviderFactory{family: domain.ProviderOpenAI}
+		factory := &fakeProviderFactory{Provider: fixtureProvider(t)}
 		check(t, service, identity, factory, fault.CodeSessionIncompatible, 0)
 	})
 
 	t.Run("mismatched wire", func(t *testing.T) {
 		service, identity := createClosedTestSession(t, domain.ProviderOpenAI, domain.AnthropicMessagesWire, "gpt-test")
 		defer service.close()
-		factory := &fakeProviderFactory{family: domain.ProviderOpenAI}
+		factory := &fakeProviderFactory{Provider: fixtureProvider(t)}
 		check(t, service, identity, factory, fault.CodeSessionIncompatible, 0)
 		if preview, cleanupFailed, err := previewSession(context.Background(), service.repository.RootPath(), identity.ThreadID, defaultPreviewDependencies()); err == nil || err.Error() != "stored history source is unsupported" || cleanupFailed || len(preview.Messages) != 0 {
 			t.Fatalf("preview mismatch = %#v, %t, %v", preview, cleanupFailed, err)
@@ -143,7 +179,7 @@ func TestSessionServiceOwnershipFailuresReleaseTheCurrentOwner(t *testing.T) {
 		service, identity := createClosedTestSession(t, domain.ProviderOpenAI, "responses", "gpt-test")
 		defer service.close()
 		factory := &fakeProviderFactory{
-			family: domain.ProviderOpenAI, restoreErr: errors.New("fixture restore failure"),
+			Provider: fixtureProvider(t), restoreErr: errors.New("fixture restore failure"),
 		}
 		check(t, service, identity, factory, fault.CodeSessionCorruption, 1)
 	})
@@ -154,7 +190,7 @@ func TestSessionServiceOwnershipFailuresReleaseTheCurrentOwner(t *testing.T) {
 		service.start = func(*session.JournalLease, session.Identity, uint64) (journalStartResult, error) {
 			return journalStartResult{}, errors.New("fixture writer start failure")
 		}
-		factory := &fakeProviderFactory{family: domain.ProviderOpenAI}
+		factory := &fakeProviderFactory{Provider: fixtureProvider(t)}
 		check(t, service, identity, factory, fault.CodeSessionWrite, 1)
 	})
 }
@@ -170,7 +206,7 @@ func TestSessionServiceInChatRevalidatesBeforeRepair(t *testing.T) {
 	defer service.close()
 	path, durable, torn := installTornSessionTail(t, service, identity)
 	_, plan := loadAppPlan(t, service, identity.ThreadID)
-	factory := &fakeProviderFactory{family: domain.ProviderOpenAI}
+	factory := &fakeProviderFactory{Provider: fixtureProvider(t)}
 
 	service.expectedResumeCWD = t.TempDir()
 	if _, err := service.resume(context.Background(), testSessionProvider(factory, "responses"), "gpt-test", identity.ThreadID); !errors.Is(err, errResumeDirectory) {
@@ -233,7 +269,7 @@ func TestSessionServiceRecoveryRecordsOnlyConfirmedRepair(t *testing.T) {
 	path, durable, torn := installTornSessionTail(t, service, identity)
 	_, plan := loadAppPlan(t, service, identity.ThreadID)
 	service.expectedResumeCWD = plan.SessionMetadata.CreationCWD
-	factory := &fakeProviderFactory{family: domain.ProviderOpenAI}
+	factory := &fakeProviderFactory{Provider: fixtureProvider(t)}
 	replay, start := service.plan, service.start
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -309,7 +345,7 @@ func testInterruptedWriteFailure(t *testing.T, failure error) {
 	service := newTestSessionService(t)
 	defer service.close()
 	created, err := service.create(
-		context.Background(), testSessionProvider(&fakeProviderFactory{family: domain.ProviderOpenAI}, "responses"), "gpt-test", t.TempDir(),
+		context.Background(), testSessionProvider(&fakeProviderFactory{Provider: fixtureProvider(t)}, "responses"), "gpt-test", t.TempDir(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -328,7 +364,7 @@ func testInterruptedWriteFailure(t *testing.T, failure error) {
 	if err := created.writer.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	factory := &fakeProviderFactory{family: domain.ProviderOpenAI}
+	factory := &fakeProviderFactory{Provider: fixtureProvider(t)}
 	assertRecoveryWriteStops(t, service, testSessionProvider(factory, "responses"), "gpt-test", created.identity.ThreadID, session.EventTurnFailed, failure)
 	if factory.networkCalls.Load() != 0 {
 		t.Fatal("failed recovery contacted the provider")
@@ -397,18 +433,18 @@ func createClosedTestSession(
 ) (*sessionService, session.Identity) {
 	t.Helper()
 	service := newTestSessionService(t)
-	created, err := service.create(
-		context.Background(), testSessionProvider(&fakeProviderFactory{family: family}, wire), model, t.TempDir(),
-	)
+	identity, err := session.GenerateRootIdentity()
 	if err != nil {
-		_ = service.close()
 		t.Fatal(err)
 	}
-	if err := created.writer.Close(context.Background()); err != nil {
-		_ = service.close()
+	writer, _, err := session.CreateRootJournal(t.Context(), service.repository, identity, session.RootJournalConfig{Provider: family, ProviderWire: wire, Model: model, CreationCWD: t.TempDir(), CreatedAt: time.Now().UTC()})
+	if err != nil {
 		t.Fatal(err)
 	}
-	return service, created.identity
+	if err := writer.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return service, identity
 }
 
 func assertSessionLeaseAvailable(t *testing.T, service *sessionService, threadID domain.ThreadID) {
@@ -441,9 +477,4 @@ func loadAppPlan(t *testing.T, service *sessionService, threadID domain.ThreadID
 		t.Fatal(err)
 	}
 	return loaded, plan
-}
-
-// ProjectAssistantSample 在不模拟原生采样的测试替身中明确失败，不猜测展示列表。
-func (*fakeAppConversation) ProjectAssistantSample(domain.AssistantSampleReference) (domain.AssistantSampleText, error) {
-	return domain.AssistantSampleText{}, domain.HookConfigInvalid
 }

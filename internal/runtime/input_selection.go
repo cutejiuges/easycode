@@ -13,11 +13,12 @@ import (
 	"easycode/internal/tool"
 )
 
-// toolTurnState 集中由 turn owner 维护的工具调用、输出预算与样本展示状态。
+// toolTurnState 集中由 turn owner 维护的调用证据、显式技能和输出预算，恢复只借用会话依赖与证据表。
 type toolTurnState struct {
+	session                *Runtime
+	emit                   Emitter
+	skills                 []domain.SkillAttachment
 	toolCalls              map[tool.InvocationID]*toolExecutionCall
-	activityEmitter        Emitter
-	activityInvocations    map[tool.InvocationID]tool.Invocation
 	resultBudget           *tool.ResultBudget
 	resultTicket           *tool.ResultBudgetTicket
 	resultTicketInvocation tool.InvocationID
@@ -55,25 +56,27 @@ type toolExecutionCall struct {
 	running        bool
 }
 
-func (r *Runtime) registerToolCall(origin tool.ToolCallOrigin, inv tool.Invocation) error {
+func (tg *toolTurnState) registerToolCall(origin tool.ToolCallOrigin, inv tool.Invocation) error {
+	r := tg.session
 	if origin.Validate() != nil || origin.SessionID != r.sessionID || origin.ThreadID != r.threadID || inv.Validate() != nil {
 		return fault.New(fault.CodeStreamProtocol, "invalid tool call source")
 	}
-	if r.toolTurn.toolCalls == nil {
-		r.toolTurn.toolCalls = make(map[tool.InvocationID]*toolExecutionCall)
+	if tg.toolCalls == nil {
+		tg.toolCalls = make(map[tool.InvocationID]*toolExecutionCall)
 	}
-	if _, exists := r.toolTurn.toolCalls[inv.InvocationID()]; exists || len(r.toolTurn.toolCalls) >= maxToolCallsPerTurn {
+	if _, exists := tg.toolCalls[inv.InvocationID()]; exists || len(tg.toolCalls) >= maxToolCallsPerTurn {
 		return fault.New(fault.CodeStreamProtocol, "duplicate or excessive tool call source")
 	}
 	digest, err := toolCallSourceDigest(origin, inv)
 	if err != nil {
 		return err
 	}
-	r.toolTurn.toolCalls[inv.InvocationID()] = &toolExecutionCall{hookRemaining: 30 * time.Second, origin: origin, original: inv.Clone(), sourceDigest: digest, resultOrigin: tool.InputResultExecution}
+	tg.toolCalls[inv.InvocationID()] = &toolExecutionCall{hookRemaining: 30 * time.Second, origin: origin, original: inv.Clone(), sourceDigest: digest, resultOrigin: tool.InputResultExecution}
 	return nil
 }
-func (r *Runtime) executionCall(turn domain.TurnID, inv tool.Invocation) (*toolExecutionCall, error) {
-	state := r.toolTurn.toolCalls[inv.InvocationID()]
+func (tg *toolTurnState) executionCall(turn domain.TurnID, inv tool.Invocation) (*toolExecutionCall, error) {
+	r := tg.session
+	state := tg.toolCalls[inv.InvocationID()]
 	if state == nil || state.origin.SessionID != r.sessionID || state.origin.ThreadID != r.threadID || state.origin.TurnID != turn || !state.original.Equal(inv) {
 		return nil, fault.New(fault.CodeStreamProtocol, "tool invocation source mismatch")
 	}
@@ -111,8 +114,8 @@ func (state *toolExecutionCall) evidence() (tool.InputResultEvidence, error) {
 	}
 	return tool.NewInputResultEvidence(selection, state.admission, state.resultOrigin)
 }
-func (r *Runtime) resultEvidence(result tool.InvocationResult) (tool.InputResultEvidence, error) {
-	state := r.toolTurn.toolCalls[result.InvocationID()]
+func (tg *toolTurnState) resultEvidence(result tool.InvocationResult) (tool.InputResultEvidence, error) {
+	state := tg.toolCalls[result.InvocationID()]
 	if state == nil {
 		return tool.InputResultEvidence{}, fault.New(fault.CodeStreamProtocol, "tool result has no ready source")
 	}
@@ -120,7 +123,8 @@ func (r *Runtime) resultEvidence(result tool.InvocationResult) (tool.InputResult
 }
 
 // admitToolExecution 在 started 持久化后才开放执行，明确区分接收前取消与写入故障。
-func (r *Runtime) admitToolExecution(ctx context.Context, turnID domain.TurnID, inv tool.Invocation) (bool, error) {
+func (tg *toolTurnState) admitToolExecution(ctx context.Context, turnID domain.TurnID, inv tool.Invocation) (bool, error) {
+	r := tg.session
 	if ctx.Err() != nil {
 		return false, nil
 	}
@@ -141,16 +145,17 @@ func (r *Runtime) admitToolExecution(ctx context.Context, turnID domain.TurnID, 
 		r.poisoned.Store(true)
 		return false, fault.New(fault.CodeSessionWrite, "tool execution start has no durable sequence")
 	}
-	if _, err := r.registerExecutionAdmission(inv, records[0].Sequence); err != nil {
+	if _, err := tg.registerExecutionAdmission(inv, records[0].Sequence); err != nil {
 		r.poisoned.Store(true)
 		return false, err
 	}
-	r.emitToolStarted(turnID, inv)
+	tg.emitToolStarted(turnID, inv)
 	return true, nil
 }
 
-func (r *Runtime) registerExecutionAdmission(inv tool.Invocation, sequence uint64) (tool.ExecutionAdmission, error) {
-	state := r.toolTurn.toolCalls[inv.InvocationID()]
+func (tg *toolTurnState) registerExecutionAdmission(inv tool.Invocation, sequence uint64) (tool.ExecutionAdmission, error) {
+	r := tg.session
+	state := tg.toolCalls[inv.InvocationID()]
 	if state == nil || state.admission.Sequence() != 0 || sequence == 0 || sequence <= state.detailSequence {
 		return tool.ExecutionAdmission{}, fault.New(fault.CodeStreamProtocol, "tool admission has no unique ready source")
 	}
@@ -177,23 +182,23 @@ func (r *Runtime) registerExecutionAdmission(inv tool.Invocation, sequence uint6
 }
 
 // rememberToolResult 只在 Sync 后安装冻结结果及摘要，重入不再执行或重新关闭预算。
-func (r *Runtime) rememberToolResult(turn domain.TurnID, result tool.InvocationResult) error {
-	state := r.toolTurn.toolCalls[result.InvocationID()]
+func (tg *toolTurnState) rememberToolResult(turn domain.TurnID, result tool.InvocationResult) (tool.InputResultEvidence, error) {
+	state := tg.toolCalls[result.InvocationID()]
 	if state == nil || state.origin.TurnID != turn || state.hasResult {
-		return fault.New(fault.CodeStreamProtocol, "tool result source mismatch")
+		return tool.InputResultEvidence{}, fault.New(fault.CodeStreamProtocol, "tool result source mismatch")
 	}
 	evidence, err := state.evidence()
 	if err != nil || evidence.ValidateResult(result) != nil {
-		return fault.New(fault.CodeStreamProtocol, "invalid frozen tool execution evidence")
+		return tool.InputResultEvidence{}, fault.New(fault.CodeStreamProtocol, "invalid frozen tool execution evidence")
 	}
 	draft, err := session.NewToolCallResultDraft(turn, result)
 	if err != nil {
-		return err
+		return tool.InputResultEvidence{}, err
 	}
 	state.result = result
 	state.resultDigest = domain.HookDigest(draft.PayloadBytes())
 	state.hasResult = true
-	return nil
+	return evidence, nil
 }
 func (state *toolExecutionCall) cachedResult() (tool.InvocationResult, error) {
 	evidence, err := state.evidence()
@@ -205,9 +210,4 @@ func (state *toolExecutionCall) cachedResult() (tool.InvocationResult, error) {
 		return tool.InvocationResult{}, fault.New(fault.CodeStreamProtocol, "cached tool result mismatch")
 	}
 	return state.result, nil
-}
-
-// resetToolTurn 只在 turn 退役或会话 owner 已停止时释放调用事实缓存。
-func (r *Runtime) resetToolTurn() {
-	r.toolTurn.toolCalls = make(map[tool.InvocationID]*toolExecutionCall)
 }

@@ -47,11 +47,7 @@ func (r *Runtime) commitHookFacts(ctx context.Context, drafts []session.RecordDr
 	}
 	return records, nil
 }
-func (r *Runtime) emitHookActivity(turn domain.TurnID, p protocol.HookActivityPayload) {
-	emitter := r.toolTurn.activityEmitter
-	if p.Reference.Event == domain.HookStop {
-		emitter = r.turnEmitter
-	}
+func (r *Runtime) emitHookActivity(emitter Emitter, turn domain.TurnID, p protocol.HookActivityPayload) {
 	if !r.interactiveApprovals || emitter == nil {
 		return
 	}
@@ -61,8 +57,9 @@ func (r *Runtime) emitHookActivity(turn domain.TurnID, p protocol.HookActivityPa
 	}
 }
 
-func (r *Runtime) writeHookGateResult(ctx context.Context, turn domain.TurnID, inv tool.Invocation, p domain.HookPlan, status domain.HookOutcome, code domain.HookCode, completed, blocking int, prefix []session.RecordDraft, recovery bool) (tool.InvocationResult, error) {
-	state, err := r.executionCall(turn, inv)
+func (tg *toolTurnState) writeHookGateResult(ctx context.Context, turn domain.TurnID, inv tool.Invocation, p domain.HookPlan, status domain.HookOutcome, code domain.HookCode, completed, blocking int, prefix []session.RecordDraft, recovery bool) (tool.InvocationResult, error) {
+	r := tg.session
+	state, err := tg.executionCall(turn, inv)
 	if err != nil {
 		return tool.InvocationResult{}, err
 	}
@@ -109,7 +106,7 @@ func (r *Runtime) writeHookGateResult(ctx context.Context, turn domain.TurnID, i
 	if recovery {
 		result, err = tool.FreezeInputRewriteResult(result, evidence, tool.SafetyResultBytes, tool.BudgetRecovery)
 	} else {
-		result, err = r.freezeResultUsingEvidence(result, evidence)
+		result, err = tg.freezeResultUsingEvidence(result, evidence)
 	}
 	if err != nil {
 		return tool.InvocationResult{}, err
@@ -119,16 +116,16 @@ func (r *Runtime) writeHookGateResult(ctx context.Context, turn domain.TurnID, i
 		return tool.InvocationResult{}, err
 	}
 	prefix = append(prefix, resultDraft)
-	if err = r.appendPreFacts(context.WithoutCancel(ctx), turn, state, prefix); err != nil {
+	if err = tg.appendPreFacts(context.WithoutCancel(ctx), turn, state, prefix); err != nil {
 		return tool.InvocationResult{}, err
 	}
 	if !recovery {
-		if err = r.commitResultBudget(result, state.resultSequence); err != nil {
+		if err = tg.commitResultBudget(result, state.resultSequence); err != nil {
 			r.poisoned.Store(true)
 			return tool.InvocationResult{}, err
 		}
 	}
-	if err = r.notifyToolResult(turn, result, state.resultSequence); err != nil {
+	if err = tg.notifyToolResult(turn, result, state.resultSequence); err != nil {
 		return tool.InvocationResult{}, err
 	}
 	return result, nil
@@ -146,8 +143,9 @@ func (r *Runtime) confirmedGateFailure(status domain.HookOutcome) error {
 	return nil
 }
 
-func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.TurnID, inv tool.Invocation) (tool.InvocationResult, bool, error) {
-	state, err := r.executionCall(turn, inv)
+func (tg *toolTurnState) checkToolHooks(ctx context.Context, emit Emitter, turn domain.TurnID, inv tool.Invocation) (tool.InvocationResult, bool, error) {
+	r := tg.session
+	state, err := tg.executionCall(turn, inv)
 	if err != nil {
 		return tool.InvocationResult{}, true, err
 	}
@@ -172,7 +170,7 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 	}
 	plainFailure := func(status tool.ResultStatus, code domain.HookCode) (tool.InvocationResult, bool, error) {
 		result := tool.NewInvocationErrorResult(inv, status, string(code), "Hook stopped: "+string(code))
-		err := r.persistToolResult(context.WithoutCancel(ctx), turn, &result)
+		err := tg.persistToolResult(context.WithoutCancel(ctx), turn, &result)
 		return result, true, err
 	}
 	if ctx.Err() != nil {
@@ -239,7 +237,7 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 	if err != nil {
 		return tool.InvocationResult{}, true, err
 	}
-	if err = r.appendPreFacts(ctx, turn, state, []session.RecordDraft{planned}); err != nil {
+	if err = tg.appendPreFacts(ctx, turn, state, []session.RecordDraft{planned}); err != nil {
 		if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && !r.poisoned.Load() {
 			return plainFailure(tool.ResultCancelled, domain.HookCancelled)
 		}
@@ -247,7 +245,7 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 	}
 	// 尚未启动本项检查，阻断位置等于已完成项数。
 	stopBeforeCheck := func(status domain.HookOutcome, code domain.HookCode, ordinal int) (tool.InvocationResult, bool, error) {
-		out, err := r.writeHookGateResult(ctx, turn, inv, p, status, code, ordinal, ordinal, nil, false)
+		out, err := tg.writeHookGateResult(ctx, turn, inv, p, status, code, ordinal, ordinal, nil, false)
 		if err != nil {
 			return tool.InvocationResult{}, true, err
 		}
@@ -281,7 +279,7 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 		}
 		id, _ := domain.NewHookRunIdentity(p, ordinal)
 		started, _ := session.NewHookExecutionStartedDraft(turn, id)
-		if err = r.appendPreFacts(ctx, turn, state, []session.RecordDraft{started}); err != nil {
+		if err = tg.appendPreFacts(ctx, turn, state, []session.RecordDraft{started}); err != nil {
 			if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && !r.poisoned.Load() {
 				return stopBeforeCheck(domain.HookCancel, domain.HookCancelled, ordinal)
 			}
@@ -322,7 +320,7 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 			return tool.InvocationResult{}, true, err
 		}
 		if result.Status != domain.HookContinue {
-			out, err := r.writeHookGateResult(ctx, turn, inv, p, result.Status, result.Code, ordinal+1, ordinal, []session.RecordDraft{finished}, false)
+			out, err := tg.writeHookGateResult(ctx, turn, inv, p, result.Status, result.Code, ordinal+1, ordinal, []session.RecordDraft{finished}, false)
 			if err != nil {
 				return tool.InvocationResult{}, true, err
 			}
@@ -335,7 +333,7 @@ func (r *Runtime) checkToolHooks(ctx context.Context, emit Emitter, turn domain.
 			gate, _ := session.NewToolHookGateDecidedDraft(turn, decision)
 			batch = append(batch, gate)
 		}
-		if err = r.appendPreFacts(context.WithoutCancel(ctx), turn, state, batch); err != nil {
+		if err = tg.appendPreFacts(context.WithoutCancel(ctx), turn, state, batch); err != nil {
 			return tool.InvocationResult{}, true, err
 		}
 		reportCheck(result)

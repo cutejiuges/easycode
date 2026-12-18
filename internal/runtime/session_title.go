@@ -8,7 +8,7 @@ import (
 	"easycode/internal/session"
 )
 
-func (state *agentLoopRunState) renameSession(request loopCommandRequest) {
+func (state *agentLoopRunState) renameSession(ctx context.Context, request loopCommandRequest) {
 	if state.active != nil || state.compaction != nil || len(state.queue) != 0 {
 		state.reject(request, protocol.ControlErrorSessionBusy, true)
 		return
@@ -24,7 +24,7 @@ func (state *agentLoopRunState) renameSession(request loopCommandRequest) {
 		return
 	}
 	if title != state.title {
-		if _, err := state.loop.runtime.journal.AppendBatch(context.WithoutCancel(state.ctx), []session.RecordDraft{draft}); err != nil {
+		if _, err := state.loop.runtime.journal.AppendBatch(context.WithoutCancel(ctx), []session.RecordDraft{draft}); err != nil {
 			state.runErr = fault.New(fault.CodeSessionWrite, "session title save could not be confirmed")
 			state.mode = loopModeClosing
 			state.reject(request, protocol.ControlErrorSessionFailed, true)

@@ -33,7 +33,8 @@ func resultRecordSequence(records []session.Record) uint64 {
 	return records[len(records)-1].Sequence
 }
 
-func (r *Runtime) installTaskProgress(turn domain.TurnID, result tool.InvocationResult, sequence uint64) error {
+func (tg *toolTurnState) installTaskProgress(turn domain.TurnID, result tool.InvocationResult, sequence uint64) error {
+	r := tg.session
 	if result.Capability() != tool.CapabilityTaskProgress {
 		return nil
 	}
@@ -69,14 +70,15 @@ func (r *Runtime) installTaskProgress(turn domain.TurnID, result tool.Invocation
 		r.poisoned.Store(true)
 		return err
 	}
-	if r.toolTurn.activityEmitter != nil {
-		r.toolTurn.activityEmitter(event)
+	if tg.emit != nil {
+		tg.emit(event)
 	}
 	return nil
 }
 
-func (r *Runtime) executeTaskCall(ctx context.Context, turn domain.TurnID, inv tool.Invocation) (tool.InvocationResult, bool, error) {
-	call, err := r.executionCall(turn, inv)
+func (tg *toolTurnState) executeTaskCall(ctx context.Context, turn domain.TurnID, inv tool.Invocation) (tool.InvocationResult, bool, error) {
+	r := tg.session
+	call, err := tg.executionCall(turn, inv)
 	if err != nil {
 		return tool.InvocationResult{}, false, err
 	}
@@ -91,30 +93,27 @@ func (r *Runtime) executeTaskCall(ctx context.Context, turn domain.TurnID, inv t
 	defer func() { call.running = false }()
 	fail := func(status tool.ResultStatus, code, message string) (tool.InvocationResult, bool, error) {
 		result := tool.NewInvocationErrorResult(inv, status, code, message)
-		err := r.persistToolResult(context.WithoutCancel(ctx), turn, &result)
+		err := tg.persistToolResult(context.WithoutCancel(ctx), turn, &result)
 		return result, false, err
 	}
-	if r.toolTurn.resultBudget.BodyExhausted() {
+	if tg.resultBudget.BodyExhausted() {
 		return fail(tool.ResultError, "result_budget_exceeded", "Task not updated: turn result budget exhausted")
 	}
 	ready, err := inv.ReadyCall()
 	if err != nil || r.tools.Policy.Decide(ready) != tool.PolicyAllow {
 		return fail(tool.ResultDenied, "permission_denied", "Task updates are not allowed")
 	}
-	allowance, err := r.resultAllowance(inv.Capability())
+	allowance, err := tg.resultAllowance(inv.Capability())
 	if err != nil {
 		return tool.InvocationResult{}, false, err
 	}
 	preparer := r.providerOperations.toolOutputs
-	if preparer == nil {
-		return tool.InvocationResult{}, false, fmt.Errorf("task output preparation is unavailable")
-	}
 	preflight, err := preparer.PrepareToolOutputPreflight(inv)
 	if err != nil || preflight == nil {
 		return tool.InvocationResult{}, false, fmt.Errorf("task output preflight is unavailable")
 	}
 	v, _ := inv.Task()
-	result, err := r.executeExclusive(ctx, turn, inv, exclusiveAction{
+	result, err := tg.executeExclusive(ctx, turn, inv, exclusiveAction{
 		execute: func(ctx context.Context) tool.InvocationResult {
 			result := r.tools.Task.Execute(ctx, v)
 			if result.Status() != tool.ResultSuccess {
@@ -124,7 +123,7 @@ func (r *Runtime) executeTaskCall(ctx context.Context, turn domain.TurnID, inv t
 			if freezeErr != nil || session.PreflightTaskResult(session.Identity{SessionID: r.sessionID, ThreadID: r.threadID}, turn, frozen) != nil {
 				return tool.NewInvocationErrorResult(inv, tool.ResultError, "result_budget_exceeded", "Task not updated: complete result exceeds limits")
 			}
-			evidence, evidenceErr := r.resultEvidence(frozen)
+			evidence, evidenceErr := tg.resultEvidence(frozen)
 			if evidenceErr != nil {
 				return tool.InvocationResult{}
 			}

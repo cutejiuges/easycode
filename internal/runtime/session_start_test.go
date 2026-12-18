@@ -44,9 +44,9 @@ func TestSessionStartCompactCancellationFollowsWriterAdmission(t *testing.T) {
 				}
 				return domain.HookRunResult{Identity: identity, Status: domain.HookCancel, Code: domain.HookCancelled, Origin: "execution", Cancelled: true, CleanupConfirmed: true}
 			}}
-			snapshot := sessionStartTestSnapshot(t, "compact", "fixture")
+			snapshot := sessionStartTestSnapshot(t, domain.HookFeedbackNone, "compact", "fixture")
 			installSessionStartTestHooks(t, r, snapshot, runner)
-			admission, code := r.preflightCompaction("")
+			admission, code := r.preflightCompactionFor(r.profile, "")
 			if code != "" {
 				t.Fatal(code)
 			}
@@ -54,7 +54,7 @@ func TestSessionStartCompactCancellationFollowsWriterAdmission(t *testing.T) {
 			requireNoError(t, err)
 			complete, cancelled, reviews := 0, 0, 0
 			trust := hookTrustEmitter(t, r, protocol.HookTrustSession, nil)
-			err = r.runCompaction(ctx, id, admission, func(event protocol.Event) {
+			err = r.runTestCompaction(ctx, id, admission, func(event protocol.Event) {
 				if event.Kind == protocol.EventCompactionCompleted {
 					complete++
 				}
@@ -100,7 +100,7 @@ func TestSessionStartRespectsAllTrustAndSharedDeadline(t *testing.T) {
 			}
 			return domain.HookRunResult{Identity: identity, Status: domain.HookContinue, Code: domain.HookOK, Origin: "execution", ExitKnown: true, CleanupConfirmed: true}
 		}}
-		snapshot := sessionStartTestSnapshot(t, "startup", "first", "second")
+		snapshot := sessionStartTestSnapshot(t, domain.HookFeedbackNone, "startup", "first", "second")
 		installSessionStartTestHooks(t, r, snapshot, runner)
 		r.hooks.now = func() time.Time { return time.Unix(int64(runs)*30, 0) }
 		turn, err := domain.GenerateTurnID()
@@ -127,13 +127,13 @@ func TestSessionStartRespectsAllTrustAndSharedDeadline(t *testing.T) {
 	}
 }
 
-func sessionStartTestSnapshot(t *testing.T, source string, names ...string) domain.HookSnapshot {
+func sessionStartTestSnapshot(t *testing.T, feedback domain.HookFeedbackPolicy, source string, names ...string) domain.HookSnapshot {
 	t.Helper()
 	scope, err := domain.ParseSessionStartHookScope(source)
 	requireNoError(t, err)
 	declarations := make([]domain.HookDeclaration, 0, len(names))
 	for _, name := range names {
-		declaration, err := domain.NewSessionStartHookDeclaration(domain.HookSourceProject, domain.HookFeedbackNone, domain.HookDigest([]byte("fixture")), name, scope, "true", 5)
+		declaration, err := domain.NewSessionStartHookDeclaration(domain.HookSourceProject, feedback, domain.HookDigest([]byte("fixture")), name, scope, "true", 5)
 		requireNoError(t, err)
 		declarations = append(declarations, declaration)
 	}
@@ -192,7 +192,7 @@ func TestSessionStartAppliedSyncDeterminesInitialInputDisposition(t *testing.T) 
 		control := &stopInputFixture{}
 		var applied int
 		trust := hookTrustEmitter(t, r, protocol.HookTrustSession, nil)
-		err = r.runTurn(ctx, runtimeInputs("original"), r.profile, control, func(event protocol.Event) {
+		err = r.runTestTurn(ctx, runtimeInputs("original"), r.profile, control, func(event protocol.Event) {
 			trust(event)
 			if event.Kind == protocol.EventSessionStart {
 				value, err := protocol.DecodeSessionStart(event)
@@ -247,7 +247,7 @@ func TestSessionStartRetainsActivationOnInputPreflightAndOmitsOverBudgetContext(
 	requireNoError(t, err)
 	view, footprint, err := plain.Preview()
 	requireNoError(t, err)
-	plan, err := r.planWindow(view, footprint)
+	plan, err := r.planWindowFor(r.profile, view, footprint)
 	requireNoError(t, err)
 	tokens, ok := plan.TotalEstimate().Tokens()
 	if err := plain.Discard(); !ok || err != nil {
@@ -257,15 +257,15 @@ func TestSessionStartRetainsActivationOnInputPreflightAndOmitsOverBudgetContext(
 	r.budget, err = contextplan.NewBudget(tokens+1, 0, 0)
 	requireNoError(t, err)
 	ctx := context.Background()
-	denied := r.commitInitialInputs(ctx, runtimeTurnID, runtimeInputs(strings.Repeat("oversized first attempt ", 2000)), nil, func(event protocol.Event) {
+	denied := fixtureTurn(r, nil, func(event protocol.Event) {
 		t.Fatal("a locally rejected input dispatched activity", event.Kind)
-	})
+	}).commitInitialInputs(ctx, runtimeInputs(strings.Repeat("oversized first attempt ", 2000)))
 	if !denied.preflightRejected || len(r.readyHookFeedback()) != 1 || r.sessionStartSource != domain.SessionStartResume || len(journal.snapshot()) != 0 {
 		t.Fatal("input rejection consumed or dispatched the activation", denied.err)
 	}
 	var skipped bool
 	trust := hookTrustEmitter(t, r, protocol.HookTrustSession, nil)
-	result := r.commitInitialInputs(ctx, runtimeTurnID, inputs, nil, func(event protocol.Event) {
+	result := fixtureTurn(r, nil, func(event protocol.Event) {
 		trust(event)
 		if event.Kind == protocol.EventSessionStart {
 			value, err := protocol.DecodeSessionStart(event)
@@ -273,7 +273,7 @@ func TestSessionStartRetainsActivationOnInputPreflightAndOmitsOverBudgetContext(
 				skipped = true
 			}
 		}
-	})
+	}).commitInitialInputs(ctx, inputs)
 	history := conversation.ProjectHistory()
 	if result.err != nil || !result.committed || !skipped || len(r.readyHookFeedback()) != 0 || r.sessionStartSource != "" || len(history.Turns) != 1 ||
 		len(history.Turns[0].Messages) != 1 || history.Turns[0].Messages[0].Text != inputs[0].Text() {
@@ -291,7 +291,7 @@ func TestSessionStartManualCancellationReturnsAutoAndRetainsStrictNext(t *testin
 	conversation := newCompactionConversation()
 	conversation.stream = fixedStream(completedProviderEvent(t))
 	r := newTestRuntime(t, conversation, &fakeJournal{})
-	installSessionStartTestHooks(t, r, sessionStartTestSnapshot(t, "compact", "fixture"), postCompactTestRunner{run: func(context.Context, domain.HookRunIdentity) domain.HookRunResult {
+	installSessionStartTestHooks(t, r, sessionStartTestSnapshot(t, domain.HookFeedbackNone, "compact", "fixture"), postCompactTestRunner{run: func(context.Context, domain.HookRunIdentity) domain.HookRunResult {
 		t.Error("cancelled review dispatched a command")
 		return domain.HookRunResult{}
 	}})

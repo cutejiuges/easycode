@@ -49,7 +49,7 @@ func TestPostCompactRecoverySyncFailureKeepsCommittedCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer instance.Close()
-	provider := binding.bindSession(instance)
+	provider := binding.bindSession(instance, settings)
 
 	service := mustOpenSessionService(t, root)
 	defer service.close()

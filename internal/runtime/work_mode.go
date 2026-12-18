@@ -19,7 +19,7 @@ func (session *ChatSession) SetWorkMode(ctx context.Context, requestID protocol.
 
 func (session *ChatSession) submitWorkModeControl(ctx context.Context, command protocol.Command) (protocol.CommandResult, error) {
 	session.mu.Lock()
-	if !session.started || session.closed || !session.interactive {
+	if !session.runningLocked() || !session.interactive {
 		session.mu.Unlock()
 		return protocol.CommandResult{}, fault.New(fault.CodeTurnFailed, "interactive session is not running")
 	}

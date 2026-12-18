@@ -20,7 +20,8 @@ type modelAttempt struct {
 	settled     bool
 }
 
-func (r *Runtime) beginModelAttempt(ctx context.Context, o domain.HookObservation, estimate domain.TokenEstimate) *modelAttempt {
+func (op *operation) beginModelAttempt(ctx context.Context, o domain.HookObservation, estimate domain.TokenEstimate) *modelAttempt {
+	r := op.session
 	events := []domain.HookEvent{domain.HookPreModelRequest, domain.HookPostModelRequest}
 	if o.Kind == "sampling" {
 		events = append(events, domain.HookStopFailure)
@@ -35,7 +36,7 @@ func (r *Runtime) beginModelAttempt(ctx context.Context, o domain.HookObservatio
 	o.Event = domain.HookPreModelRequest
 	o.Attempt = 1
 	o.RequestID = string(identity)
-	o.Provider, o.Model = r.operationProfile.Family(), r.operationProfile.Model()
+	o.Provider, o.Model = op.profile.Family(), op.profile.Model()
 	if tokens, ok := estimate.Tokens(); ok {
 		o.Estimate = &tokens
 	}

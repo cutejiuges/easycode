@@ -29,4 +29,8 @@ func (s *ChatSession) ResolveHookTrust(ctx context.Context, turn domain.TurnID, 
 }
 
 // MarkHookExit 仅标记主动退出；清理与结束事件仍由控制所有者按序完成。
-func (s *ChatSession) MarkHookExit() { s.runtime.retireHooks("exit") }
+func (s *ChatSession) MarkHookExit() {
+	if s.Live() {
+		s.runtime.retireHooks("exit")
+	}
+}

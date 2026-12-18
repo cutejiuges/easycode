@@ -10,11 +10,18 @@ import (
 
 // ReconcileStopTurn 只消费已验证的 durable 事实，不读取当前配置、输入队列或网络。
 func (r *Runtime) ReconcileStopTurn(ctx context.Context, plan session.StopRecoveryPlan) error {
-	if plan.Validate() != nil || r.poisoned.Load() || r.journal.Poisoned() || !r.active.CompareAndSwap(false, true) {
+	if ctx == nil || r == nil || r.journal == nil || plan.Validate() != nil {
 		return fault.New(fault.CodeSessionCorruption, "invalid stop recovery")
 	}
-	defer r.active.Store(false)
+	if err := r.beginRecovery(); err != nil {
+		return err
+	}
+	defer r.endRecovery()
+	op := operation{session: r}
 	state := plan.State()
+	if err := r.providerOperations.checkStopRecovery(state); err != nil {
+		return err
+	}
 	check := &stopCheck{state: state}
 	if state.Decision == nil {
 		disposition, code, source := domain.StopCancelled, domain.HookStopInterrupted, domain.NewStopPlanSource()
@@ -36,10 +43,7 @@ func (r *Runtime) ReconcileStopTurn(ctx context.Context, plan session.StopRecove
 		} else if state.Plan.Kind() == domain.StopPlanUnavailable {
 			disposition, code = domain.StopError, state.Plan.UnavailableCode()
 		}
-		_, err := r.decideStop(ctx, func(protocol.Event) {}, check, disposition, code, domain.HookOriginRecovery, source, prefix, domain.StopFeedback{}, nil)
-		if check.state.Decision != nil {
-			return nil
-		}
+		_, err := op.decideStop(ctx, check, disposition, code, domain.HookOriginRecovery, source, prefix, domain.StopFeedback{}, nil)
 		return err
 	}
 	if state.PendingFeedback() {
@@ -49,9 +53,6 @@ func (r *Runtime) ReconcileStopTurn(ctx context.Context, plan session.StopRecove
 			return err
 		}
 		preparer := r.providerOperations.stop
-		if preparer == nil {
-			return fault.New(fault.CodeSessionCorruption, "stop feedback recovery is unavailable")
-		}
 		prepared, err := preparer.PrepareStopContinuation(candidate)
 		if err != nil {
 			return fault.New(fault.CodeSessionCorruption, "stop feedback recovery encoding failed")
@@ -65,18 +66,11 @@ func (r *Runtime) ReconcileStopTurn(ctx context.Context, plan session.StopRecove
 		if err != nil {
 			return err
 		}
-		if err := prepared.Finalize(); err != nil {
-			r.poisoned.Store(true)
+		if err := r.installStopDelivery(prepared, records); err != nil {
 			return err
 		}
-		if r.toolHistory != nil {
-			if err := r.toolHistory.NativeCommitted(records[0].Sequence, nil); err != nil {
-				r.poisoned.Store(true)
-				return err
-			}
-		}
 		check.state.DeliverySequence, check.state.DetailSequence = records[0].Sequence, records[0].Sequence
-		if err := r.publishStop(plan.TurnID(), check.state, protocol.StopHookDelivered); err != nil {
+		if err := op.publishStop(plan.TurnID(), check.state, protocol.StopHookDelivered); err != nil {
 			return err
 		}
 	}

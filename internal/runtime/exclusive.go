@@ -47,8 +47,9 @@ func (runtime *Runtime) commitApprovalDecision(ctx context.Context, fact session
 	return nil
 }
 
-func (runtime *Runtime) commitApprovalDenial(ctx context.Context, emit Emitter, request tool.ApprovalRequest, resolution approvalResolution, fact session.RecordDraft, result tool.InvocationResult, label string) (tool.InvocationResult, bool, error) {
-	result, err := runtime.freezeResult(result)
+func (tg *toolTurnState) commitApprovalDenial(ctx context.Context, emit Emitter, request tool.ApprovalRequest, resolution approvalResolution, fact session.RecordDraft, result tool.InvocationResult, label string) (tool.InvocationResult, bool, error) {
+	runtime := tg.session
+	result, err := tg.freezeResult(result)
 	if err != nil {
 		return tool.InvocationResult{}, false, err
 	}
@@ -62,11 +63,11 @@ func (runtime *Runtime) commitApprovalDenial(ctx context.Context, emit Emitter, 
 		runtime.poisoned.Store(true)
 		return tool.InvocationResult{}, false, fault.Wrap(fault.CodeSessionWrite, "persist "+label+" denial failed", err)
 	}
-	if err := runtime.commitResultBudget(result, resultRecordSequence(records)); err != nil {
+	if err := tg.commitResultBudget(result, resultRecordSequence(records)); err != nil {
 		runtime.poisoned.Store(true)
 		return tool.InvocationResult{}, false, err
 	}
-	if err := runtime.notifyToolResult(turnID, result, resultRecordSequence(records)); err != nil {
+	if err := tg.notifyToolResult(turnID, result, resultRecordSequence(records)); err != nil {
 		return result, false, err
 	}
 	runtime.emitApprovalResolved(emit, request, resolution)
@@ -74,8 +75,9 @@ func (runtime *Runtime) commitApprovalDenial(ctx context.Context, emit Emitter, 
 }
 
 // executeWithApproval 持久化唯一审批决定，之后由独立的 started 门禁接纳执行。
-func (runtime *Runtime) executeWithApproval(ctx context.Context, emit Emitter, request tool.ApprovalRequest, invocation tool.Invocation, policy tool.PolicyDecision, label string, action exclusiveAction) (tool.InvocationResult, bool, error) {
-	resolution, err := runtime.decideApproval(ctx, emit, request, invocation, policy)
+func (tg *toolTurnState) executeWithApproval(ctx context.Context, emit Emitter, request tool.ApprovalRequest, invocation tool.Invocation, policy tool.PolicyDecision, label string, action exclusiveAction) (tool.InvocationResult, bool, error) {
+	runtime := tg.session
+	resolution, err := tg.decideApproval(ctx, emit, request, invocation, policy)
 	if err != nil {
 		return tool.InvocationResult{}, false, err
 	}
@@ -84,7 +86,7 @@ func (runtime *Runtime) executeWithApproval(ctx context.Context, emit Emitter, r
 		return tool.InvocationResult{}, false, err
 	}
 	if resolution.outcome == tool.ApprovalOutcomeDeny || resolution.outcome == tool.ApprovalOutcomeAbort {
-		return runtime.commitApprovalDenial(ctx, emit, request, resolution, fact, resolution.rejection(label, invocation), label)
+		return tg.commitApprovalDenial(ctx, emit, request, resolution, fact, resolution.rejection(label, invocation), label)
 	}
 	if err := runtime.commitApprovalDecision(ctx, fact, label); err != nil {
 		return tool.InvocationResult{}, false, err
@@ -96,14 +98,15 @@ func (runtime *Runtime) executeWithApproval(ctx context.Context, emit Emitter, r
 		runtime.approvals.grant(request.Capability()).Store(true)
 	}
 	runtime.emitApprovalResolved(emit, request, resolution)
-	result, err := runtime.executeExclusive(ctx, request.TurnID(), invocation, action)
+	result, err := tg.executeExclusive(ctx, request.TurnID(), invocation, action)
 	return result, false, err
 }
 
 // executeExclusive 把 started 接收作为取消线性化点，返回前持久化唯一关联结果。
-func (runtime *Runtime) executeExclusive(ctx context.Context, turnID domain.TurnID, invocation tool.Invocation, strategy exclusiveStrategy) (tool.InvocationResult, error) {
+func (tg *toolTurnState) executeExclusive(ctx context.Context, turnID domain.TurnID, invocation tool.Invocation, strategy exclusiveStrategy) (tool.InvocationResult, error) {
+	runtime := tg.session
 	finish := func(result tool.InvocationResult) (tool.InvocationResult, error) {
-		if err := runtime.persistToolResult(ctx, turnID, &result); err != nil {
+		if err := tg.persistToolResult(ctx, turnID, &result); err != nil {
 			return tool.InvocationResult{}, err
 		}
 		if result.Status() == tool.ResultOutcomeUncertain {
@@ -111,7 +114,7 @@ func (runtime *Runtime) executeExclusive(ctx context.Context, turnID domain.Turn
 		}
 		return result, nil
 	}
-	admitted, err := runtime.admitToolExecution(ctx, turnID, invocation)
+	admitted, err := tg.admitToolExecution(ctx, turnID, invocation)
 	if err != nil {
 		return tool.InvocationResult{}, err
 	}
@@ -129,11 +132,12 @@ func (runtime *Runtime) executeExclusive(ctx context.Context, turnID domain.Turn
 	return finish(result)
 }
 
-func (runtime *Runtime) executeApproved(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
+func (tg *toolTurnState) executeApproved(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
+	runtime := tg.session
 	if runtime.poisoned.Load() || runtime.journal.Poisoned() {
 		return tool.InvocationResult{}, false, fault.New(fault.CodeSessionWrite, "session journal is poisoned")
 	}
-	call, sourceErr := runtime.executionCall(turnID, invocation)
+	call, sourceErr := tg.executionCall(turnID, invocation)
 	if sourceErr != nil {
 		return tool.InvocationResult{}, false, sourceErr
 	}
@@ -146,12 +150,12 @@ func (runtime *Runtime) executeApproved(ctx context.Context, emit Emitter, turnI
 	}
 	call.running = true
 	defer func() { call.running = false }()
-	if runtime.toolTurn.resultBudget.BodyExhausted() {
+	if tg.resultBudget.BodyExhausted() {
 		result := tool.NewInvocationErrorResult(invocation, tool.ResultError, "result_budget_exceeded", "Tool not executed: turn result budget exhausted")
-		err := runtime.persistToolResult(context.WithoutCancel(ctx), turnID, &result)
+		err := tg.persistToolResult(context.WithoutCancel(ctx), turnID, &result)
 		return result, false, err
 	}
-	if result, blocked, err := runtime.checkToolHooks(ctx, emit, turnID, invocation); blocked || err != nil {
+	if result, blocked, err := tg.checkToolHooks(ctx, emit, turnID, invocation); blocked || err != nil {
 		return result, false, err
 	}
 	selection, selectionErr := call.selection()
@@ -163,16 +167,13 @@ func (runtime *Runtime) executeApproved(ctx context.Context, emit Emitter, turnI
 		return tool.InvocationResult{}, false, fault.New(fault.CodeStreamProtocol, "tool input was not selected")
 	}
 	invocation = effective
-	if runtime.toolTurn.activityInvocations != nil {
-		runtime.toolTurn.activityInvocations[invocation.InvocationID()] = invocation.Clone()
-	}
 	if ctx.Err() != nil {
 		result := tool.NewInvocationErrorResult(invocation, tool.ResultCancelled, "cancelled_before_execution", "Tool cancelled before execution")
-		err := runtime.persistToolResult(context.WithoutCancel(ctx), turnID, &result)
+		err := tg.persistToolResult(context.WithoutCancel(ctx), turnID, &result)
 		return result, false, err
 	}
 
-	state, code, prepareErr := runtime.preparePostHooks(ctx, emit, turnID, invocation)
+	state, code, prepareErr := tg.preparePostHooks(ctx, emit, turnID, invocation)
 	if code != domain.HookOK || prepareErr != nil {
 		if state != nil {
 			state.stopCode = code
@@ -188,10 +189,10 @@ func (runtime *Runtime) executeApproved(ctx context.Context, emit Emitter, turnI
 			status = tool.ResultCancelled
 		}
 		result := tool.NewInvocationErrorResult(invocation, status, string(code), "Hook stopped: "+string(code))
-		if err := runtime.persistToolResult(context.WithoutCancel(ctx), turnID, &result); err != nil {
+		if err := tg.persistToolResult(context.WithoutCancel(ctx), turnID, &result); err != nil {
 			return tool.InvocationResult{}, false, err
 		}
-		if err := runtime.runPostHooks(ctx, turnID, invocation, result); err != nil {
+		if err := tg.runPostHooks(ctx, turnID, invocation, result); err != nil {
 			return result, false, err
 		}
 		if prepareErr != nil {
@@ -203,10 +204,10 @@ func (runtime *Runtime) executeApproved(ctx context.Context, emit Emitter, turnI
 		return result, false, nil
 	}
 	finishBeforeExecution := func(result tool.InvocationResult) (tool.InvocationResult, bool, error) {
-		if err := runtime.persistToolResult(context.WithoutCancel(ctx), turnID, &result); err != nil {
+		if err := tg.persistToolResult(context.WithoutCancel(ctx), turnID, &result); err != nil {
 			return tool.InvocationResult{}, false, err
 		}
-		if err := runtime.runPostHooks(ctx, turnID, invocation, result); err != nil {
+		if err := tg.runPostHooks(ctx, turnID, invocation, result); err != nil {
 			return result, false, err
 		}
 		return result, false, nil
@@ -214,7 +215,7 @@ func (runtime *Runtime) executeApproved(ctx context.Context, emit Emitter, turnI
 	if ctx.Err() != nil {
 		return finishBeforeExecution(tool.NewInvocationErrorResult(invocation, tool.ResultCancelled, "cancelled_before_execution", "Tool cancelled before execution"))
 	}
-	allowance, allowanceErr := runtime.resultAllowance(invocation.Capability())
+	allowance, allowanceErr := tg.resultAllowance(invocation.Capability())
 	if allowanceErr != nil {
 		return tool.InvocationResult{}, false, allowanceErr
 	}
@@ -240,11 +241,11 @@ func (runtime *Runtime) executeApproved(ctx context.Context, emit Emitter, turnI
 	var err error
 	switch invocation.Capability() {
 	case tool.CapabilityPatch:
-		result, aborted, err = runtime.executePatchCall(ctx, emit, turnID, invocation)
+		result, aborted, err = tg.executePatchCall(ctx, emit, turnID, invocation)
 	case tool.CapabilityWrite:
-		result, aborted, err = runtime.executeWriteCall(ctx, emit, turnID, invocation)
+		result, aborted, err = tg.executeWriteCall(ctx, emit, turnID, invocation)
 	case tool.CapabilityExec:
-		result, aborted, err = runtime.executeExecCall(ctx, emit, turnID, invocation)
+		result, aborted, err = tg.executeExecCall(ctx, emit, turnID, invocation)
 	default:
 		return tool.InvocationResult{}, false, fault.New(fault.CodeTurnFailed, "exclusive capability is unsupported")
 	}
@@ -259,13 +260,13 @@ func (runtime *Runtime) executeApproved(ctx context.Context, emit Emitter, turnI
 				return result, aborted, fault.New(fault.CodeStreamProtocol, "invalid uncertain post hook state")
 			}
 			state.route = route
-			if skipErr := runtime.skipUnselectedPost(ctx, turnID, result, state); skipErr != nil {
+			if skipErr := tg.skipUnselectedPost(ctx, turnID, result, state); skipErr != nil {
 				return result, aborted, skipErr
 			}
 		}
 		return result, aborted, err
 	}
-	if postErr := runtime.runPostHooks(ctx, turnID, invocation, result); postErr != nil {
+	if postErr := tg.runPostHooks(ctx, turnID, invocation, result); postErr != nil {
 		return result, aborted, postErr
 	}
 	return result, aborted, err

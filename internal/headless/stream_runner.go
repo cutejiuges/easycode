@@ -232,9 +232,10 @@ func (runner *StreamRunner) Run(ctx context.Context) Result {
 		transportWasCancelled = true
 	}
 
-	readerFinished := loopFinished
+	// 未取得启动确认就收到宿主取消时，不能再读取命令或准备附件。
+	readerFinished := loopFinished || transportWasCancelled || runContext.Err() != nil
 	var readerDone chan streamReaderResult
-	if !loopFinished {
+	if !readerFinished {
 		readerDone = make(chan streamReaderResult, 1)
 		go func() {
 			readerDone <- readStreamCommands(runContext, runner.config.Input, runner.loop)
