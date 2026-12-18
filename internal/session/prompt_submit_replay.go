@@ -23,15 +23,14 @@ func (plan *replayAccumulator) beginPromptSubmit(active *activeReplayTurn, recor
 	check, err := DecodePromptSubmitPlanned(record)
 	if err != nil || active == nil || record.TurnID != active.turnID ||
 		active.promptSubmit != nil || check.fields.TargetSampleIndex != active.nextSampleIndex ||
-		active.inputAtSample || active.autoCompactedSample || active.pendingCalls != nil {
+		active.inputAtSample || active.autoCompactedSample {
 		return replayCorrupt("prompt submit plan is outside its input safe point")
 	}
 	if check.fields.Placement == domain.InputInitial {
-		if active.initialInputs || active.sessionStartChecked {
+		if active.position.phase != awaitingInitialInput || active.sessionStartChecked {
 			return replayCorrupt("prompt submit plan followed initial input preparation")
 		}
-	} else if !active.initialInputs || (active.stop != nil && !active.stop.PendingFeedback()) ||
-		(active.stop == nil && (!active.nextSampleReady || !active.outputs.Committed())) {
+	} else if !active.allowsSteering() {
 		return replayCorrupt("prompt submit plan has no continuation safe point")
 	}
 	if plan.promptSubmitInputs == nil {
@@ -61,7 +60,7 @@ func (check *promptSubmitReplay) allowsFollowing(active *activeReplayTurn, batch
 	}
 	kind := batch[0].EventKind
 	if check.closed != PromptSubmitCompleted {
-		return kind == EventTurnFailed || (active.stop != nil && active.stop.PendingFeedback() &&
+		return kind == EventTurnFailed || (active.position.owesStopFeedback() &&
 			kind == EventProviderNativeCommit && len(batch) == 1)
 	}
 	if check.plan.fields.Placement == domain.InputInitial && len(check.passed) == 0 {
@@ -207,74 +206,6 @@ func (plan *replayAccumulator) acceptPromptSubmitInputs(active *activeReplayTurn
 		}
 	}
 	return nil
-}
-
-// tornInputAssociations 只保留可能影响尾部修复的输入关联及异步批次前缀。
-type tornInputAssociations struct {
-	firstKind EventKind
-	async     []Record
-	records   []Record
-}
-
-func collectTornInputAssociations(batch []Record) tornInputAssociations {
-	var result tornInputAssociations
-	if len(batch) > 0 && batch[0].EventKind == EventProviderNativeCommit {
-		commit, err := DecodeNativeCommitPayload(batch[0])
-		if err != nil || commit.Async != nil || len(batch) > 1 && batch[1].EventKind == EventSessionStartHookClosed {
-			result.async = slices.Clone(batch)
-		}
-	}
-	for _, record := range batch {
-		if record.EventKind == EventTurnInputsCommitted {
-			result.firstKind = batch[0].EventKind
-			result.records = append(result.records, record)
-		}
-	}
-	return result
-}
-
-func (plan *replayAccumulator) validateTornPromptInputAssociations(active *activeReplayTurn, tail tornInputAssociations, seen map[domain.InputID]struct{}, activation *sessionStartReplay, compactionOpen bool) error {
-	if len(tail.async) > 0 {
-		return plan.validateTornAsync(active, tail.async, activation, compactionOpen, seen)
-	}
-	sessionStartOpen := activation != nil
-	if len(plan.promptSubmitInputs) == 0 {
-		return nil
-	}
-	for _, record := range tail.records {
-		payload, err := DecodeTurnInputsPayload(record)
-		if err != nil {
-			return replayCorrupt("torn prompt submit input association is invalid")
-		}
-		if active == nil || active.promptSubmit == nil {
-			if err := plan.acceptPromptSubmitInputs(active, payload.InputIDs); err != nil {
-				return err
-			}
-			continue
-		}
-		if len(tail.records) != 1 || record.TurnID != active.turnID || active.pendingCalls != nil || compactionOpen {
-			return replayCorrupt("torn prompt submit input association crossed its safe point")
-		}
-		stopDelivery := active.stop != nil && active.stop.PendingFeedback()
-		if !tail.matchesShape(record, stopDelivery, sessionStartOpen) {
-			return replayCorrupt("torn prompt submit input association has invalid batch shape")
-		}
-		if err := validateBoundInputAssociation(plan, active, payload, seen, stopDelivery); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (tail tornInputAssociations) matchesShape(record Record, stopDelivery, sessionStartOpen bool) bool {
-	switch {
-	case stopDelivery:
-		return !sessionStartOpen && tail.firstKind == EventProviderNativeCommit && record.BatchSize == 3 && record.BatchIndex == 1
-	case sessionStartOpen:
-		return tail.firstKind == EventSessionStartHookClosed && record.BatchSize == 3 && record.BatchIndex == 1
-	default:
-		return tail.firstKind == EventTurnInputsCommitted && record.BatchSize == 2 && record.BatchIndex == 0
-	}
 }
 
 // PromptSubmitRecoveryPlan 只持有合法但尚未关闭的检查前缀。

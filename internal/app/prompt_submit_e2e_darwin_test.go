@@ -5,6 +5,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
 	"easycode/internal/secret"
+	"easycode/internal/session"
 )
 
 func TestPromptSubmitDualProviderSteeringStopAndCanonicalRestore(t *testing.T) {
@@ -189,6 +191,13 @@ func TestPromptSubmitDualProviderSteeringStopAndCanonicalRestore(t *testing.T) {
 			if err := os.Remove(hookPath); err != nil {
 				t.Fatal(err)
 			}
+			if family == domain.ProviderOpenAI {
+				loaded, plan := loadToolLoopPlan(t, root, thread)
+				if len(plan.Stops) == 0 || len(plan.Tools) != 2 {
+					t.Fatal("missing tool group or Stop")
+				}
+				assertCorrectionRecovery(t, cfg, workspace, prefix, loaded, plan.Stops[0])
+			}
 			restored := open(string(thread))
 			if len(recorder.snapshot()) != 5 || len(restored.history.Turns) != 1 || strings.Contains(restored.history.Turns[0].Messages[0].Text, "BLOCK_") {
 				t.Fatal("recovery reran checks or lost the original native history")
@@ -200,5 +209,44 @@ func TestPromptSubmitDualProviderSteeringStopAndCanonicalRestore(t *testing.T) {
 				t.Fatal("gate metadata changed canonical continuation or cache evidence")
 			}
 		})
+	}
+}
+
+// 在工具配对后的 Stop 纠正检查处中断。关闭检查的写入失败时，不能先交付反馈或终态。
+func assertCorrectionRecovery(t *testing.T, cfg config.Config, workspace string, original []byte, loaded session.LoadResult, stop session.ReplayedStop) {
+	t.Helper()
+	var cut uint64
+	for _, record := range loaded.Records[stop.DecisionSequence : stop.DeliverySequence-1] {
+		if record.EventKind == session.EventPromptSubmitHookPlanned {
+			cut = record.Sequence
+			break
+		}
+	}
+	if cut == 0 {
+		t.Fatal("missing prompt check before Stop feedback")
+	}
+	prefix := prefixLines(original, int(cut))
+	root, path, thread := installPreviewFixture(t, prefix)
+	service := mustOpenSessionService(t, root)
+	defer service.close()
+	_, before := loadAppPlan(t, service, thread)
+	pending, ok := before.TurnRecovery().(session.StopRecoveryPlan)
+	if !ok || !pending.State().PendingFeedback() || before.InterruptedPromptSubmit == nil {
+		t.Fatal("Stop and correction did not coexist")
+	}
+	factory := &fakeProviderFactory{family: domain.ProviderOpenAI}
+	assertRecoveryWriteStops(t, service, testSessionProvider(factory, "responses"), cfg.Provider.Model, thread, session.EventPromptSubmitHookClosed, errors.New("fixture prompt sync failure"))
+	assertRecoveryFileBytes(t, path, prefix)
+	expected, _ := stop.Decision.Feedback()
+	for range 2 {
+		resumed := mustOpenChatResources(t, t.Context(), cfg, root, string(thread), workspace)
+		closeAppTestResources(t, resumed)
+		after, plan := loadAppPlan(t, service, thread)
+		feedback := plan.NativeCommits[len(plan.NativeCommits)-1].Feedback
+		if len(after.Records) != int(cut)+3 || after.Records[cut].EventKind != session.EventPromptSubmitHookClosed ||
+			after.Records[cut+2].EventKind != session.EventTurnFailed || len(plan.NativeCommits) != len(before.NativeCommits)+1 ||
+			feedback == nil || *feedback != expected || plan.TurnRecovery() != nil || len(plan.Tools) != 2 {
+			t.Fatal("recovery changed tool output, accepted correction or repeated Stop")
+		}
 	}
 }

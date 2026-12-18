@@ -255,7 +255,7 @@ func assertHeadlessPromptStream(t *testing.T, output string) {
 
 func assertHeadlessPromptJournalPrivate(t *testing.T, loaded session.LoadResult, forbidden ...string) {
 	t.Helper()
-	if _, err := session.NewReplayPlanner().Plan(loaded); err != nil {
+	if _, err := session.NewReplayPlanner().Plan(t.Context(), loaded); err != nil {
 		t.Fatalf("headless rejection left invalid journal history: %v", err)
 	}
 	for _, record := range loaded.Records {

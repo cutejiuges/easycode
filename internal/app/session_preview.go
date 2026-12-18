@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -17,6 +16,7 @@ import (
 type previewDependencies struct {
 	open            func(string) (*session.Repository, error)
 	load            func(context.Context, *session.JournalLease) (session.LoadResult, error)
+	history         func(domain.ProviderFamily, string) (provider.StoredHistoryReader, error)
 	closeLease      func(*session.JournalLease) error
 	closeRepository func(*session.Repository) error
 }
@@ -24,6 +24,13 @@ type previewDependencies struct {
 func defaultPreviewDependencies() previewDependencies {
 	return previewDependencies{
 		open: session.OpenOrCreateRepository, load: session.NewLoader().Load,
+		history: func(family domain.ProviderFamily, wire string) (provider.StoredHistoryReader, error) {
+			binding, err := bindProvider(family)
+			if err != nil || binding.wire != wire {
+				return nil, fmt.Errorf("stored history source is unsupported")
+			}
+			return binding.history, nil
+		},
 		closeLease:      func(lease *session.JournalLease) error { return lease.Close() },
 		closeRepository: func(repo *session.Repository) error { return repo.Close() },
 	}
@@ -40,13 +47,9 @@ func previewSession(ctx context.Context, root string, thread domain.ThreadID, de
 	if err != nil {
 		return result, false, err
 	}
+	var leaseCloseErr error
 	defer func() {
-		err := deps.closeRepository(repo)
-		cleanupFailed = cleanupFailed || err != nil
-		resultErr = errors.Join(resultErr, err)
-		if resultErr == nil {
-			resultErr = ctx.Err()
-		}
+		cleanupFailed, resultErr = finishSessionRead(ctx, resultErr, leaseCloseErr, deps.closeRepository(repo))
 		if resultErr != nil {
 			result = tui.SessionPreview{}
 		}
@@ -55,36 +58,35 @@ func previewSession(ctx context.Context, root string, thread domain.ThreadID, de
 	if err != nil {
 		return result, false, err
 	}
-	defer func() {
-		err := deps.closeLease(lease)
-		cleanupFailed = cleanupFailed || err != nil
-		resultErr = errors.Join(resultErr, err)
-	}()
+	defer func() { leaseCloseErr = deps.closeLease(lease) }()
 	loaded, err := deps.load(ctx, lease)
 	if err != nil {
 		return result, false, err
 	}
-	plan, err := session.NewReplayPlanner().Plan(loaded)
+	plan, err := session.NewReplayPlanner().Plan(ctx, loaded)
 	if err != nil {
+		return result, false, err
+	}
+	if err := ctx.Err(); err != nil {
 		return result, false, err
 	}
 	meta := plan.SessionMetadata
 	if plan.Identity.ThreadID != thread {
 		return result, false, fmt.Errorf("preview thread identity is inconsistent")
 	}
-	binding, err := bindProvider(meta.Provider)
-	if err != nil || binding.wire != meta.ProviderWire {
-		return result, false, fmt.Errorf("stored history source is unsupported")
+	history, err := deps.history(meta.Provider, meta.ProviderWire)
+	if err != nil {
+		return result, false, err
 	}
-	if err := validateSampleUsageEvidence(ctx, binding.history, plan, nil); err != nil {
+	if err := validateSampleUsageEvidence(ctx, history, plan, nil); err != nil {
 		return result, false, err
 	}
 	records, err := orderedRestoreRecords(ctx, plan)
 	if err != nil {
 		return result, false, err
 	}
-	view, err := binding.history.ProjectStoredHistory(ctx, provider.HistorySource{ThreadID: thread, Family: meta.Provider, Wire: meta.ProviderWire, Model: meta.Model}, records, func(checkpoints provider.CheckpointReader) error {
-		return validateCompactionUsageEvidence(ctx, binding.history, checkpoints, plan, nil)
+	view, err := history.ProjectStoredHistory(ctx, provider.HistorySource{ThreadID: thread, Family: meta.Provider, Wire: meta.ProviderWire, Model: meta.Model}, records, func(checkpoints provider.CheckpointReader) error {
+		return validateCompactionUsageEvidence(ctx, history, checkpoints, plan, nil)
 	})
 	if err != nil {
 		return result, false, err
@@ -92,9 +94,9 @@ func previewSession(ctx context.Context, root string, thread domain.ThreadID, de
 	result = boundSessionPreview(view)
 	result.Title = plan.Title
 	result.ParentThreadID = plan.ThreadMetadata.ParentThreadID
-	result.Incomplete = loaded.NeedsRepair() || plan.HasOpenHookRuns() || plan.InterruptedTail != nil || plan.ToolRecovery != nil ||
-		plan.StopRecovery != nil || plan.InterruptedCompaction != nil || plan.InterruptedPostCompact != nil
-	return result, false, ctx.Err()
+	result.Incomplete = loaded.NeedsRepair() || plan.HasOpenHookRuns() || plan.TurnRecovery() != nil ||
+		plan.InterruptedCompaction != nil || plan.InterruptedPostCompact != nil
+	return result, false, nil
 }
 
 func boundSessionPreview(view domain.SemanticHistoryView) tui.SessionPreview {

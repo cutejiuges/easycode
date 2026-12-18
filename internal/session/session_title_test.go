@@ -45,7 +45,7 @@ func TestSessionTitleReplaysLatestCanonicalRecord(t *testing.T) {
 			if err != nil || loaded.NextSequence != test.nextSeq || loaded.NeedsRepair() != test.torn {
 				t.Fatalf("title journal load = next seq %d, repair %v, error %v", loaded.NextSequence, loaded.NeedsRepair(), err)
 			}
-			plan, err := NewReplayPlanner().Plan(loaded)
+			plan, err := NewReplayPlanner().Plan(t.Context(), loaded)
 			if err != nil || plan.Title != test.title {
 				t.Fatalf("replay title = %q, %v", plan.Title, err)
 			}
@@ -178,7 +178,7 @@ func TestSessionTitleSyncFailureWaitsForFinalSyncAndReplaysWrittenTitle(t *testi
 	if err != nil || loaded.NeedsRepair() {
 		t.Fatalf("reload after final Sync = repair %v, error %v", loaded.NeedsRepair(), err)
 	}
-	plan, err := NewReplayPlanner().Plan(loaded)
+	plan, err := NewReplayPlanner().Plan(t.Context(), loaded)
 	if err != nil || plan.Title != "复核 @src/parser" || loaded.NextSequence != 12 {
 		t.Fatalf("recovered durable title = %q, next seq %d, error %v", plan.Title, loaded.NextSequence, err)
 	}

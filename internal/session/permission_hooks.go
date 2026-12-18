@@ -213,9 +213,9 @@ func (l *hookRunLedger) acceptToolRun(run *hookRun, active *activeReplayTurn) er
 
 // firstPendingTool 返回第一个未收口调用。同步检查和后台准入共用调用顺序。
 func (a *activeReplayTurn) firstPendingTool() *ReplayedToolCall {
-	for i := range a.pendingCalls {
-		if !callComplete(a.pendingCalls[i]) {
-			return &a.pendingCalls[i]
+	for i := range a.position.calls {
+		if !callComplete(a.position.calls[i]) {
+			return &a.position.calls[i]
 		}
 	}
 	return nil

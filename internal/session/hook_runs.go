@@ -280,10 +280,10 @@ func (a *activeReplayTurn) allowsIndependentRun(id domain.HookRunIdentity, start
 	if a == nil {
 		return true
 	}
-	if a.stop == nil || a.stop.DeliverySequence != 0 {
+	if a.position.phase != checkingStop || a.position.stop.DeliverySequence != 0 {
 		return a.allowsRunAtTool(id)
 	}
-	if !starting || !a.stop.PendingFeedback() {
+	if !starting || !a.position.owesStopFeedback() {
 		return false
 	}
 	_, scope, ok := id.Target.Compaction()

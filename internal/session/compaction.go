@@ -251,7 +251,8 @@ func (state *compactionReplay) accept(plan *replayAccumulator, batch []Record, t
 				return replayCorrupt("manual compaction overlaps turn")
 			}
 		} else {
-			if turn == nil || payload.Scope.TurnID != turn.turnID || payload.Scope.SampleIndex != turn.nextSampleIndex || turn.inputAtSample || turn.autoCompactedSample || turn.pendingCalls != nil || (turn.stop != nil && !turn.stop.PendingFeedback()) || (!turn.initialInputs && turn.sessionStartChecked) || (turn.initialInputs && turn.stop == nil && (!turn.hadToolSample || !turn.outputs.Committed())) {
+			if turn == nil || payload.Scope.TurnID != turn.turnID || payload.Scope.SampleIndex != turn.nextSampleIndex ||
+				!turn.allowsAutoCompaction() {
 				return replayCorrupt("automatic compaction boundary is invalid")
 			}
 			turn.autoCompactedSample = true

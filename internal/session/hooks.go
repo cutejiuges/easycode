@@ -191,8 +191,8 @@ func (g ReplayedHookGate) Validate(original tool.Invocation) error {
 }
 
 func (active *activeReplayTurn) hookCall(invocation string) (*ReplayedToolCall, error) {
-	for i := range active.pendingCalls {
-		call := &active.pendingCalls[i]
+	for i := range active.position.calls {
+		call := &active.position.calls[i]
 		if string(call.Invocation.InvocationID()) != invocation {
 			continue
 		}
@@ -200,7 +200,7 @@ func (active *activeReplayTurn) hookCall(invocation string) (*ReplayedToolCall, 
 			return nil, replayCorrupt("hook gate has no pending mutation")
 		}
 		for j := 0; j < i; j++ {
-			if !callComplete(active.pendingCalls[j]) {
+			if !callComplete(active.position.calls[j]) {
 				return nil, replayCorrupt("hook gate crossed an unfinished call")
 			}
 		}

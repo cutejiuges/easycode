@@ -52,8 +52,7 @@ type assembledSession struct {
 	writer         managedJournal
 	history        domain.SemanticHistoryView
 	repair         session.RepairReport
-	toolRecovery   *session.ToolRecoveryPlan
-	stopRecovery   *session.StopRecoveryPlan
+	pendingTurn    session.TurnRecovery
 	stops          []session.ReplayedStop
 	tasks          domain.TaskProgressState
 }
@@ -62,7 +61,7 @@ func newSessionService(repository *session.Repository) *sessionService {
 	return &sessionService{
 		repository: repository,
 		load:       session.NewLoader().Load,
-		plan:       session.NewReplayPlanner().PlanContext,
+		plan:       session.NewReplayPlanner().Plan,
 		start: func(lease *session.JournalLease, identity session.Identity, nextSequence uint64) (journalStartResult, error) {
 			writer, startErr := session.StartJournalWriter(lease, identity, nextSequence)
 			if startErr != nil {
@@ -145,6 +144,17 @@ func (service *sessionService) resume(
 	if err != nil {
 		return assembledSession{}, err
 	}
+	// 只读还原不移交执行权。确认分支后才能修复或接管日志。
+	var interrupted *session.InterruptedTail
+	switch recovery := plan.TurnRecovery().(type) {
+	case nil:
+	case session.InterruptedTail:
+		interrupted = &recovery
+	case session.ToolRecoveryPlan, session.StopRecoveryPlan:
+		validated.pendingTurn = recovery
+	default:
+		return assembledSession{}, fault.New(fault.CodeSessionCorruption, "invalid turn recovery decision")
+	}
 	if plan.Branch != nil || loaded.InitialRoot() {
 		if err := service.repository.ConfirmJournalDurability(ctx, lease); err != nil {
 			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
@@ -182,7 +192,7 @@ func (service *sessionService) resume(
 		lease = nil
 	}
 	if plan.HasOpenHookRuns() || plan.InterruptedCompaction != nil || plan.InterruptedPostCompact != nil || plan.InterruptedSessionStart != nil ||
-		plan.InterruptedPromptSubmit != nil || plan.InterruptedTail != nil {
+		plan.InterruptedPromptSubmit != nil || interrupted != nil {
 		service.recovery.mutating()
 	}
 	journal := &recoveryJournal{writer: writer, attempt: service.recovery}
@@ -227,8 +237,8 @@ func (service *sessionService) resume(
 	if err := appendHookClosures(ctx, journal, closures); err != nil {
 		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "close interrupted hook run failed", err)
 	}
-	if plan.InterruptedTail != nil {
-		failureDraft, draftErr := session.NewTurnFailedDraft(plan.InterruptedTail.TurnID, session.TurnFailedPayload{
+	if interrupted != nil {
+		failureDraft, draftErr := session.NewTurnFailedDraft(interrupted.TurnID, session.TurnFailedPayload{
 			Code: "session_interrupted", Message: "session turn was interrupted",
 		})
 		if draftErr != nil {
@@ -304,16 +314,6 @@ func (service *sessionService) restore(
 	if err := ctx.Err(); err != nil {
 		return assembledSession{}, session.ReplayPlan{}, err
 	}
-	var stopRecovery *session.StopRecoveryPlan
-	if plan.StopRecovery != nil {
-		cloned := plan.StopRecovery.Clone()
-		stopRecovery = &cloned
-	}
-	var toolRecovery *session.ToolRecoveryPlan
-	if plan.ToolRecovery != nil {
-		cloned := plan.ToolRecovery.Clone()
-		toolRecovery = &cloned
-	}
 	tasks, taskErr := plan.TaskProgress()
 	if taskErr != nil {
 		return assembledSession{}, session.ReplayPlan{}, fault.New(fault.CodeSessionCorruption, "task progress history is invalid")
@@ -321,12 +321,12 @@ func (service *sessionService) restore(
 	return assembledSession{
 		creationCWD: metadata.CreationCWD, compactions: compactions, identity: plan.Identity, conversation: conversation,
 		parentThreadID: plan.ThreadMetadata.ParentThreadID, threadUsage: usage,
-		title: plan.Title,
-		tools: plan.Tools,
-		stops: plan.Stops, stopRecovery: stopRecovery,
+		title:         plan.Title,
+		tools:         plan.Tools,
+		stops:         plan.Stops,
 		nativeCommits: plan.NativeCommits,
-		history:       conversation.ProjectHistory(), toolRecovery: toolRecovery,
-		tasks: tasks,
+		history:       conversation.ProjectHistory(),
+		tasks:         tasks,
 	}, plan, nil
 }
 

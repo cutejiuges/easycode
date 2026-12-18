@@ -55,12 +55,16 @@ func TestBranchLineageKeepsCanonicalRecordsAndRepairsOnlyCurrentTail(t *testing.
 	if err != nil || !loaded.NeedsRepair() {
 		t.Fatalf("load current tail = %#v, %v", loaded.Repair, err)
 	}
-	plan, err := NewReplayPlanner().Plan(loaded)
+	plan, err := NewReplayPlanner().Plan(t.Context(), loaded)
 	if err != nil || plan.Branch == nil || plan.Branch.ParentThreadID != testBranchID || plan.Branch.SourceSequence != 12 ||
 		plan.Identity.SessionID != testSessionID || plan.Identity.ThreadID != testGrandchildID ||
 		plan.SessionMetadata.RootThreadID != testThreadID || plan.Title != "Second branch" || len(plan.NativeCommits) != 2 {
 		t.Fatalf("lineage plan identity = %#v, branch = %#v, title = %q, error = %v", plan.Identity, plan.Branch, plan.Title, err)
 	}
+	wrong := loaded
+	wrong.Records = cloneRecords(loaded.Records)
+	wrong.Records[11].ThreadID = testThreadID
+	requireReplayRejection(t, wrong, "outside its thread segment")
 	if err := repo.ConfirmJournalDurability(ctx, lease); err != nil {
 		t.Fatal(err)
 	}
@@ -127,8 +131,8 @@ func TestBranchReplayRetainsAncestorArtifactError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fixture must pass loader and prefix verification before semantic replay: %v", err)
 	}
-	_, replayErr := NewReplayPlanner().Plan(loaded)
-	_, metadataErr := NewReplayPlanner().PlanMetadata(loaded)
+	_, replayErr := NewReplayPlanner().Plan(t.Context(), loaded)
+	_, metadataErr := NewReplayPlanner().PlanMetadata(t.Context(), loaded)
 	for _, err := range []error{replayErr, metadataErr} {
 		if err == nil || !strings.Contains(err.Error(), "artifact page has no matching committed reference") {
 			t.Fatalf("ancestor artifact corruption was lost: %v", err)
@@ -181,7 +185,7 @@ func TestPublicationUsesOneLeaseAndDoesNotDependOnParentProcess(t *testing.T) {
 	requireNoError(t, err)
 	defer resumed.Close()
 	branchLoaded := loadFixtureJournal(t, ctx, resumed)
-	plan, err := NewReplayPlanner().Plan(branchLoaded)
+	plan, err := NewReplayPlanner().Plan(t.Context(), branchLoaded)
 	if err != nil || plan.Title != "Renamed independently" || plan.Identity.ThreadID != testBranchID {
 		t.Fatalf("resume with ancestor busy: identity=%#v title=%q err=%v", plan.Identity, plan.Title, err)
 	}
@@ -219,6 +223,37 @@ func TestBranchCopySeparatesTargetFailureAndUnsafeSource(t *testing.T) {
 	}
 	if actual := readBranchTestJournal(t, repo, testThreadID); !bytes.Equal(actual, content[:len(content)-1]) {
 		t.Fatal("branch attempt modified damaged source bytes")
+	}
+}
+
+func TestBranchReplayKeepsCorruptionBeforeLateCancellation(t *testing.T) {
+	// 两份日志都只有元数据和一个独立批次。有效对照在 EOF 校验和成功出口各检查一次取消。
+	lines := bytes.SplitAfterN(readCurrentFixture(t, "root.jsonl"), []byte{'\n'}, 3)
+	prepare := func(ctx context.Context, tail RecordDraft) error {
+		repo := openBranchTestRepository(t, securePathHooks{})
+		source := openBranchTestSource(t, repo, bytes.Join(lines[:2], nil))
+		_, err := source.AppendBatch(t.Context(), []RecordDraft{tail})
+		requireNoError(t, err)
+		_, _, err = repo.PrepareBranch(ctx, source, testBranchID, "")
+		if source.Poisoned() != IsBranchSourceUnsafe(err) {
+			t.Fatal("source health disagrees with the failed copy", err)
+		}
+		return err
+	}
+	control := &replayBoundary{Context: t.Context()}
+	if err := prepare(control, mustDraft(t, EventTurnStarted, testTurnID, TurnStartedPayload{})); !IsBranchSourceEmpty(err) {
+		t.Fatal("missing valid empty branch control", err)
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	failed := mustDraft(t, EventTurnFailed, testTurnID, TurnFailedPayload{Code: "user_cancelled"})
+	early := &replayBoundary{Context: t.Context(), at: control.checks - 2, stop: cancelled}
+	if err := prepare(early, failed); !errors.Is(err, context.Canceled) || IsBranchSourceUnsafe(err) {
+		t.Fatal("cancelled replay disabled the source before reading its last batch", err)
+	}
+	late := &replayBoundary{Context: t.Context(), at: control.checks - 1, stop: cancelled}
+	if err := prepare(late, failed); !IsBranchSourceUnsafe(err) {
+		t.Fatal("lost invalid turn boundary after replay", err)
 	}
 }
 

@@ -34,10 +34,11 @@ func TestPostCompactReplayPreservesCheckpointAndStopAcrossRecovery(t *testing.T)
 	}
 	for _, test := range tests {
 		prefix := finalLoadResult(loaded.Identity, loaded.Records[:test.sequence], testThreadID, RepairReport{})
-		plan, err := planner.Plan(prefix)
+		plan, err := planner.Plan(t.Context(), prefix)
+		stop, hasStop := plan.TurnRecovery().(StopRecoveryPlan)
 		if err != nil || plan.InterruptedCompaction != nil || len(plan.Compactions) != 1 ||
 			plan.Compactions[0].TerminalSequence != 13 || plan.Compactions[0].Completed == nil ||
-			plan.StopRecovery == nil || !plan.StopRecovery.State().PendingFeedback() || len(plan.NativeCommits) != 2 {
+			!hasStop || !stop.State().PendingFeedback() || len(plan.NativeCommits) != 2 {
 			t.Fatalf("sequence %d did not preserve checkpoint and pending Stop feedback: %v", test.sequence, err)
 		}
 		if test.state == "" {
@@ -59,8 +60,9 @@ func TestPostCompactReplayPreservesCheckpointAndStopAcrossRecovery(t *testing.T)
 			t.Fatalf("sequence %d closed as %+v: %v", test.sequence, closed, err)
 		}
 		recovered := append(append([]Record(nil), prefix.Records...), record)
-		after, err := planner.Plan(finalLoadResult(loaded.Identity, recovered, testThreadID, RepairReport{}))
-		if err != nil || after.InterruptedPostCompact != nil || after.StopRecovery == nil || !after.StopRecovery.State().PendingFeedback() {
+		after, err := planner.Plan(t.Context(), finalLoadResult(loaded.Identity, recovered, testThreadID, RepairReport{}))
+		stop, hasStop = after.TurnRecovery().(StopRecoveryPlan)
+		if err != nil || after.InterruptedPostCompact != nil || !hasStop || !stop.State().PendingFeedback() {
 			t.Fatalf("sequence %d did not consume exactly the observer tail: %v", test.sequence, err)
 		}
 	}
@@ -87,14 +89,14 @@ func TestPostCompactReplayPreservesCheckpointAndStopAcrossRecovery(t *testing.T)
 	}
 	f := replayFixture{t: t, records: loaded.Records[:12:12], next: 13}
 	f.appendBatch(admission(domain.HookPreCompact, compact))
-	if plan, err := planner.Plan(f.loaded()); err != nil || !plan.HasOpenHookRuns() || plan.InterruptedCompaction == nil {
+	if plan, err := planner.Plan(t.Context(), f.loaded()); err != nil || !plan.HasOpenHookRuns() || plan.InterruptedCompaction == nil {
 		t.Fatal("lost pre-compact admission during pending Stop feedback", err)
 	}
 	f = replayFixture{t: t, records: loaded.Records, next: loaded.NextSequence}
 	f.appendBatch(admission(domain.HookPostCompact, compact))
 	early := f
 	early.appendBatch(admission(domain.HookStop, stop))
-	if _, err := planner.Plan(early.loaded()); err == nil {
+	if _, err := planner.Plan(t.Context(), early.loaded()); err == nil {
 		t.Fatal("accepted asynchronous Stop before feedback delivery")
 	}
 	rows := bytes.Split(readCurrentFixture(t, "stop_compound.jsonl"), []byte{'\n'})
@@ -102,8 +104,9 @@ func TestPostCompactReplayPreservesCheckpointAndStopAcrossRecovery(t *testing.T)
 	requireNoError(t, err)
 	f.appendBatch(mustDraft(t, EventProviderNativeCommit, testTurnID, feedback))
 	f.appendBatch(admission(domain.HookStop, stop))
-	plan, err := planner.Plan(f.loaded())
-	if err != nil || plan.StopRecovery == nil || plan.StopRecovery.State().PendingFeedback() || !plan.HasOpenHookRuns() {
+	plan, err := planner.Plan(t.Context(), f.loaded())
+	delivered, hasStop := plan.TurnRecovery().(StopRecoveryPlan)
+	if err != nil || !hasStop || delivered.State().PendingFeedback() || !plan.HasOpenHookRuns() {
 		t.Fatal("late checks broke the delivered Stop prefix", err)
 	}
 }
@@ -151,13 +154,7 @@ func TestPostCompactReplayRejectsInvalidCompleteFactsBeforeRepair(t *testing.T) 
 			if err != nil || !loaded.NeedsRepair() {
 				t.Fatal("expected valid envelope and a repair ticket", err)
 			}
-			planner := NewReplayPlanner()
-			if _, err := planner.Plan(loaded); err == nil {
-				t.Fatal("replay accepted an observer closure inconsistent with its prefix")
-			}
-			if _, err := planner.PlanMetadata(loaded); err == nil {
-				t.Fatal("metadata replay accepted an observer closure inconsistent with its prefix")
-			}
+			requireReplayRejection(t, loaded, "")
 		})
 	}
 }

@@ -14,7 +14,6 @@ import (
 
 	"easycode/internal/domain"
 	"easycode/internal/headless"
-	"easycode/internal/session"
 	"easycode/internal/tool"
 )
 
@@ -85,43 +84,15 @@ func TestHookTerminalHelper(t *testing.T) {
 // assertFailureTerminalFacts 在真实终端退出后读取生产回放，核验原冲突与取消终态。
 func assertFailureTerminalFacts(t *testing.T, root string) {
 	t.Helper()
-	var thread domain.ThreadID
-	if err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !d.IsDir() && filepath.Ext(path) == ".jsonl" {
-			b, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			record, err := session.DecodeRecord(bytes.SplitN(b, []byte("\n"), 2)[0])
-			if err != nil {
-				return err
-			}
-			thread = record.ThreadID
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	service := mustOpenSessionService(t, root)
+	defer service.close()
+	journals, err := service.repository.EnumerateJournals(t.Context())
+	if err != nil || len(journals) != 1 {
+		t.Fatalf("expected one terminal journal, got %d: %v", len(journals), err)
 	}
-	repo, err := session.OpenOrCreateRepository(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer repo.Close()
-	lease, err := repo.Open(context.Background(), thread)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lease.Close()
-	loaded, err := session.NewLoader().Load(context.Background(), lease)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan, err := session.NewReplayPlanner().Plan(loaded)
-	if err != nil || len(plan.Tools) != 3 {
-		t.Fatal("terminal lost original calls", err)
+	_, plan := loadAppPlan(t, service, journals[0].ThreadID)
+	if len(plan.Tools) != 3 {
+		t.Fatal("terminal lost original calls")
 	}
 	last := plan.Tools[2]
 	if !last.HasResult || last.Result.Status() != tool.ResultConflict || last.PostHooks == nil || last.PostHooks.Terminal == nil || last.PostHooks.Terminal.Route != domain.PostHookRouteFailure || last.PostHooks.Terminal.Disposition != domain.PostHookCancelled || last.PostHooks.Terminal.Code != domain.HookCancelled {

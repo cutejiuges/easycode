@@ -50,7 +50,7 @@ func testStopRecoveryWindows(t *testing.T, cfg config.Config, root, workspace, p
 				t.Fatal("recovery changed prefix or load order", err)
 			}
 			_, plan := loadToolLoopPlan(t, root, thread)
-			if plan.StopRecovery != nil || plan.ToolRecovery != nil || plan.InterruptedTail != nil || len(plan.Turns) != 1 {
+			if plan.TurnRecovery() != nil || len(plan.Turns) != 1 {
 				t.Fatal("recovery left an open turn")
 			}
 			for _, state := range plan.Stops {

@@ -1,6 +1,8 @@
 package session
 
 import (
+	"context"
+
 	"easycode/internal/domain"
 	"easycode/internal/tool"
 )
@@ -31,9 +33,12 @@ type replayedToolSample struct {
 }
 
 // projectToolHistory 只消费已经通过语法校验的调用，保持原生与详情顺序。
-func projectToolHistory(samples []replayedToolSample) ([]ToolHistoryEntry, error) {
+func projectToolHistory(ctx context.Context, samples []replayedToolSample) ([]ToolHistoryEntry, error) {
 	entries := make([]ToolHistoryEntry, 0)
 	for _, sample := range samples {
+		if err := contextError(ctx); err != nil {
+			return nil, err
+		}
 		for _, call := range sample.calls {
 			admission, err := call.ExecutionAdmission()
 			if err != nil {

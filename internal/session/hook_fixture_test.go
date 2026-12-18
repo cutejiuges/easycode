@@ -38,7 +38,7 @@ func TestFixedHookCorruptionPrecedesTornTailRepair(t *testing.T) {
 				if !loaded.NeedsRepair() {
 					t.Fatal("missing torn tail")
 				}
-				if _, err := NewReplayPlanner().Plan(loaded); err == nil {
+				if _, err := NewReplayPlanner().Plan(t.Context(), loaded); err == nil {
 					t.Fatal("corrupt hook evidence reached repair")
 				}
 			}

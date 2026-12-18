@@ -107,7 +107,7 @@ func TestSessionStartRealRunnerBothProvidersAndCheckpointRestore(t *testing.T) {
 				if err != nil || bytes.Contains(before, []byte("RAW-SESSION-START-STDERR")) || bytes.Contains(before, []byte("private-session-start-key")) {
 					t.Fatal("unsafe saved session", err)
 				}
-				_, plan := loadToolLoopPlan(t, root, thread)
+				loaded, plan := loadToolLoopPlan(t, root, thread)
 				if len(plan.Compactions) != 1 {
 					t.Fatal("expected one verified checkpoint", len(plan.Compactions))
 				}
@@ -116,6 +116,9 @@ func TestSessionStartRealRunnerBothProvidersAndCheckpointRestore(t *testing.T) {
 				after, err := os.ReadFile(journalPath)
 				if err != nil || !bytes.Equal(before, after) {
 					t.Fatal("offline restore changed completed facts", err)
+				}
+				if trigger == "manual" && family == domain.ProviderOpenAI {
+					assertInterruptedCompactSessionStart(t, ctx, cfg, workspace, before, loaded, nil)
 				}
 				if len(recorder.snapshot()) != len(captured) {
 					t.Fatal("restoring context dispatched a provider request")
@@ -372,7 +375,11 @@ func TestSessionStartCompactPrecedesFrozenStopContinuation(t *testing.T) {
 			if len(plan.Stops) != 2 || len(plan.Compactions) != 1 || plan.Stops[0].DeliverySequence == 0 || plan.Stops[1].Plan.Sample().SampleIndex != 1 || plan.Stops[1].Plan.Sample().TurnID != plan.Stops[0].Plan.Sample().TurnID {
 				t.Fatal("Stop did not preserve its sample identity")
 			}
-			assertInterruptedCompactSessionStartBeforeStop(t, ctx, cfg, root, workspace, thread, loaded, plan.Stops[0])
+			path, err := resources.service.repository.JournalPath(thread)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertInterruptedCompactSessionStart(t, ctx, cfg, workspace, readAppTestFile(t, path), loaded, &plan.Stops[0])
 			requestCount := len(recorder.snapshot())
 			if requestCount != len(captured) {
 				t.Fatal("recovery contacted the Provider", requestCount)
@@ -381,8 +388,9 @@ func TestSessionStartCompactPrecedesFrozenStopContinuation(t *testing.T) {
 	}
 }
 
-func assertInterruptedCompactSessionStartBeforeStop(t *testing.T, ctx context.Context, cfg config.Config, root, workspace string, thread domain.ThreadID, loaded session.LoadResult, stop session.ReplayedStop) {
+func assertInterruptedCompactSessionStart(t *testing.T, ctx context.Context, cfg config.Config, workspace string, original []byte, loaded session.LoadResult, stop *session.ReplayedStop) {
 	t.Helper()
+	thread := loaded.Identity.ThreadID
 	var interrupted uint64
 	for _, record := range loaded.Records {
 		if record.EventKind != session.EventSessionStartHookStarted {
@@ -398,22 +406,17 @@ func assertInterruptedCompactSessionStartBeforeStop(t *testing.T, ctx context.Co
 			break
 		}
 	}
-	feedback, ok := stop.Decision.Feedback()
-	if interrupted == 0 || !ok || interrupted >= stop.DeliverySequence {
-		t.Fatal("live journal did not contain an interrupted compact boundary before Stop delivery")
+	if interrupted == 0 || stop != nil && interrupted >= stop.DeliverySequence {
+		t.Fatal("missing compact activation before feedback")
 	}
-	repo, err := session.OpenOrCreateRepository(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path, err := repo.JournalPath(thread)
-	_ = repo.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	original := readAppTestFile(t, path)
 	prefix := prefixLines(original, int(interrupted))
 	resumeRoot, resumePath, _ := installPreviewFixture(t, prefix)
+	pending, before := loadToolLoopPlan(t, resumeRoot, thread)
+	_, hasStop := before.TurnRecovery().(session.StopRecoveryPlan)
+	if _, err := session.NewReplayPlanner().PlanMetadata(ctx, pending); err != nil || before.InterruptedSessionStart == nil ||
+		(stop != nil) != hasStop || stop == nil && before.TurnRecovery() != nil {
+		t.Fatal("wrong compact activation obligations", err)
+	}
 	runner := &appHookRunner{}
 	var recovered []byte
 	for range 2 {
@@ -432,13 +435,22 @@ func assertInterruptedCompactSessionStartBeforeStop(t *testing.T, ctx context.Co
 		recovered = current
 	}
 	result, plan := loadToolLoopPlan(t, resumeRoot, thread)
-	if runner.runs.Load() != 0 || len(result.Records) != int(interrupted)+3 || plan.StopRecovery != nil || plan.InterruptedSessionStart != nil {
+	if runner.runs.Load() != 0 || len(result.Records) <= int(interrupted) || plan.TurnRecovery() != nil || plan.InterruptedSessionStart != nil {
 		t.Fatal("recovery executed a Hook or left unfinished work")
 	}
 	closed, err := session.DecodeSessionStartHookClosed(result.Records[interrupted])
+	if err != nil || closed.State != session.SessionStartUncertain || closed.Native != nil {
+		t.Fatal("incorrect activation closure", err)
+	}
+	if stop == nil {
+		if len(result.Records) != int(interrupted)+1 || len(plan.NativeCommits) != len(before.NativeCommits) {
+			t.Fatal("idle compact recovery wrote more than the activation closure")
+		}
+		return
+	}
+	feedback, ok := stop.Decision.Feedback()
 	latest := plan.NativeCommits[len(plan.NativeCommits)-1]
-	if err != nil || closed.State != session.SessionStartUncertain || closed.Native != nil ||
-		latest.Sequence != interrupted+2 || latest.Feedback == nil || *latest.Feedback != feedback ||
+	if !ok || len(result.Records) != int(interrupted)+3 || latest.Sequence != interrupted+2 || latest.Feedback == nil || *latest.Feedback != feedback ||
 		result.Records[interrupted+2].EventKind != session.EventTurnFailed {
 		t.Fatal("recovery did not close SessionStart before delivering the exact frozen Stop bytes", err)
 	}

@@ -111,6 +111,15 @@ type catalogSnapshot struct {
 	cleanupFailed bool
 }
 
+// finishSessionRead 在内部资源和仓库均已释放后决定是否交付列表或预览。
+// 读取已失败时保留其原始原因。读取成功后，清理失败不能掩盖清理期间的取消。
+func finishSessionRead(ctx context.Context, readErr, resourceErr, repositoryErr error) (bool, error) {
+	if readErr == nil {
+		readErr = ctx.Err()
+	}
+	return resourceErr != nil || repositoryErr != nil, errors.Join(readErr, resourceErr, repositoryErr)
+}
+
 // loadSessionCatalog 在一次协调所持有的快照上依次执行各范围查询。
 func loadSessionCatalog(ctx context.Context, paths dataPaths, deps sessionListDependencies, queries ...catalog.ListQuery) (snapshot catalogSnapshot, resultErr error) {
 	if err := ctx.Err(); err != nil {
@@ -120,12 +129,12 @@ func loadSessionCatalog(ctx context.Context, paths dataPaths, deps sessionListDe
 	if err != nil {
 		return snapshot, err
 	}
+	var catalogCloseErr error
 	defer func() {
-		err := deps.closeRepository(repository)
-		snapshot.cleanupFailed = snapshot.cleanupFailed || err != nil
-		resultErr = errors.Join(resultErr, err)
-		if resultErr == nil {
-			resultErr = ctx.Err()
+		failed, err := finishSessionRead(ctx, resultErr, catalogCloseErr, deps.closeRepository(repository))
+		if err != nil {
+			snapshot = catalogSnapshot{cleanupFailed: failed || snapshot.cleanupFailed}
+			resultErr = err
 		}
 	}()
 	if err := ctx.Err(); err != nil {
@@ -135,11 +144,7 @@ func loadSessionCatalog(ctx context.Context, paths dataPaths, deps sessionListDe
 	if err != nil {
 		return snapshot, err
 	}
-	defer func() {
-		err := instance.Close()
-		snapshot.cleanupFailed = snapshot.cleanupFailed || err != nil
-		resultErr = errors.Join(resultErr, err)
-	}()
+	defer func() { catalogCloseErr = instance.Close() }()
 	if err := ctx.Err(); err != nil {
 		return snapshot, err
 	}
@@ -151,6 +156,8 @@ func loadSessionCatalog(ctx context.Context, paths dataPaths, deps sessionListDe
 	}
 	snapshot.report, err = instance.Reconcile(ctx, repository)
 	if err != nil {
+		var closeErr *catalog.JournalCloseError
+		snapshot.cleanupFailed = errors.As(err, &closeErr)
 		return snapshot, err
 	}
 	for _, query := range queries {
@@ -163,7 +170,7 @@ func loadSessionCatalog(ctx context.Context, paths dataPaths, deps sessionListDe
 		}
 		snapshot.rows = append(snapshot.rows, rows)
 	}
-	return snapshot, ctx.Err()
+	return snapshot, nil
 }
 
 func defaultSessionListDependencies() sessionListDependencies {

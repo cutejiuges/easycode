@@ -87,7 +87,16 @@ func TestBranchPublicationRejectsSourceLossAtAdmission(t *testing.T) {
 func TestRewindPickerTransfersOrReleasesItsSourcePermit(t *testing.T) {
 	ctx, stop := context.WithTimeout(context.Background(), 8*time.Second)
 	defer stop()
-	source, _, _ := startBranchGateSource(t, ctx)
+	source, _, cwd := startBranchGateSource(t, ctx)
+	binding, _ := bindProvider(domain.ProviderOpenAI)
+	rewind := newRewindPickerExecutor(binding, "gpt-test", cwd)
+	replay := source.service.plan
+	source.service.plan = expireReplay
+	expired, _ := rewind(ctx, tui.PickerRequest{Operation: tui.PickerRewind, Source: source.identity.ThreadID}, source)
+	source.service.plan = replay
+	if expired.Fatal || expired.Error != pickerFailure(context.DeadlineExceeded) || source.writer.Poisoned() {
+		t.Fatal("rewind timeout poisoned source", expired.Error)
+	}
 	owner := newPickerOwner(nil)
 	owner.initial = source
 	selected := tui.RewindSelection{
@@ -440,6 +449,13 @@ func TestBranchInvalidProviderEvidenceClosesSourceWritesBeforePublication(t *tes
 		t.Error("invalid provider evidence reached publication")
 		return false
 	}}
+	replay := service.plan
+	service.plan = expireReplay
+	_, err = service.createStaged(ctx, testSessionProvider(instance, "responses"), "gpt-test", "", creation, func(context.Context) error { return nil })
+	if !errors.Is(err, context.DeadlineExceeded) || source.Poisoned() || session.IsBranchSourceUnsafe(err) {
+		t.Fatal("branch timeout poisoned source", err)
+	}
+	service.plan = replay
 	_, err = service.createStaged(ctx, testSessionProvider(instance, "responses"), "gpt-test", "", creation, func(context.Context) error { return nil })
 	if !session.IsBranchSourceUnsafe(err) || !source.Poisoned() || !bytes.Equal(readPickerJournal(t, path), invalid) {
 		t.Fatalf("branch did not preserve bytes and stop the corrupt source: %v", err)
