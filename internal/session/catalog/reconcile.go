@@ -10,8 +10,21 @@ import (
 	"easycode/internal/session"
 )
 
+// JournalCloseError 表示协调取得的日志租约未能成功关闭，宿主不能安全地重试刷新。
+type JournalCloseError struct{ Err error }
+
+func (*JournalCloseError) Error() string   { return "close session journal for catalog failed" }
+func (e *JournalCloseError) Unwrap() error { return e.Err }
+
 // Reconcile 从当前 JSONL 事实源完整重建本次可查询投影。
 func (catalog *Catalog) Reconcile(ctx context.Context, repository *session.Repository) (ReconciliationReport, error) {
+	return catalog.reconcile(ctx, repository, session.NewReplayPlanner().PlanMetadata)
+}
+
+func (catalog *Catalog) reconcile(
+	ctx context.Context, repository *session.Repository,
+	replay func(context.Context, session.LoadResult) (session.ReplayMetadata, error),
+) (ReconciliationReport, error) {
 	if err := catalog.ready(ctx); err != nil {
 		return ReconciliationReport{}, err
 	}
@@ -30,7 +43,6 @@ func (catalog *Catalog) Reconcile(ctx context.Context, repository *session.Repos
 	next := make([]Entry, 0, len(locations))
 	report := ReconciliationReport{Present: len(locations)}
 	loader := session.NewLoader()
-	planner := session.NewReplayPlanner()
 	projector := NewProjector()
 	for _, location := range locations {
 		lease, err := repository.Open(ctx, location.ThreadID)
@@ -51,19 +63,17 @@ func (catalog *Catalog) Reconcile(ctx context.Context, repository *session.Repos
 			continue
 		}
 
-		loaded, loadErr := loader.Load(ctx, lease)
-		entry, projectErr := Entry{}, loadErr
-		if loadErr == nil {
-			plan, planErr := planner.PlanMetadata(loaded)
-			projectErr = planErr
-			if planErr == nil {
-				entry, projectErr = projector.Project(location.RelativePath, loaded, plan)
+		loaded, projectErr := loader.Load(ctx, lease)
+		var entry Entry
+		if projectErr == nil {
+			var meta session.ReplayMetadata
+			meta, projectErr = replay(ctx, loaded)
+			if projectErr == nil && ctx.Err() == nil {
+				entry, projectErr = projector.Project(location.RelativePath, loaded, meta)
 			}
 		}
-		if err := lease.Close(); err != nil {
-			return ReconciliationReport{}, fmt.Errorf("close session journal for catalog: %w", err)
-		}
-		if err := ctx.Err(); err != nil {
+		closeErr := lease.Close()
+		if err := finishJournal(ctx, projectErr, closeErr); err != nil {
 			return ReconciliationReport{}, err
 		}
 		if projectErr != nil {
@@ -77,4 +87,18 @@ func (catalog *Catalog) Reconcile(ctx context.Context, repository *session.Repos
 		return ReconciliationReport{}, err
 	}
 	return report, nil
+}
+
+// finishJournal 在租约关闭后区分整次协调中止与仅排除当前日志的校验失败。
+func finishJournal(ctx context.Context, operationErr, closeErr error) error {
+	if err := ctx.Err(); err != nil && !errors.Is(operationErr, err) {
+		operationErr = errors.Join(operationErr, err)
+	}
+	if closeErr != nil {
+		return errors.Join(operationErr, &JournalCloseError{Err: closeErr})
+	}
+	if errors.Is(operationErr, context.Canceled) || errors.Is(operationErr, context.DeadlineExceeded) {
+		return operationErr
+	}
+	return nil
 }

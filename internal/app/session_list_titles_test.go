@@ -5,6 +5,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,8 @@ import (
 	"easycode/internal/config"
 	"easycode/internal/domain"
 	"easycode/internal/session"
+	"easycode/internal/session/catalog"
+	"easycode/internal/tui"
 )
 
 func TestSessionListShowsNamedAndUnnamedSessionsOffline(t *testing.T) {
@@ -99,5 +102,36 @@ func finishSessionTitleFixture(t *testing.T, writer *session.JournalWriter, titl
 	}
 	if closeErr := writer.Close(ctx); appendErr != nil || closeErr != nil {
 		t.Fatalf("write title: %v; close: %v", appendErr, closeErr)
+	}
+}
+
+type failedDiscovery struct {
+	t   *testing.T
+	err error
+}
+
+func (failedDiscovery) Open(context.Context) error { return nil }
+func (failedDiscovery) Close() error               { return nil }
+func (c failedDiscovery) Reconcile(context.Context, *session.Repository) (catalog.ReconciliationReport, error) {
+	return catalog.ReconciliationReport{}, c.err
+}
+func (c failedDiscovery) List(context.Context, catalog.ListQuery) (catalog.ListResult, error) {
+	c.t.Error("query after failed reconciliation")
+	return catalog.ListResult{}, c.err
+}
+
+func TestPickerRejectsJournalCleanupFailure(t *testing.T) {
+	deps := defaultSessionListDependencies()
+	d := pickerDiscovery{paths: dataPaths{sessionRoot: filepath.Join(privateAppTempDir(t), "sessions")}, dependencies: &deps}
+	for _, fatal := range []bool{false, true} {
+		cause := context.Canceled
+		if fatal {
+			cause = errors.Join(cause, &catalog.JournalCloseError{Err: errors.New("journal close")})
+		}
+		deps.newCatalog = func(catalog.Config) (sessionListCatalog, error) { return failedDiscovery{t, cause}, nil }
+		result, err := d.list(t.Context(), tui.PickerRequest{Operation: tui.PickerRefresh})
+		if !errors.Is(err, context.Canceled) || result.Fatal != fatal || d.snapshot != nil {
+			t.Fatal("incorrect cleanup classification", result.Fatal, err)
+		}
 	}
 }

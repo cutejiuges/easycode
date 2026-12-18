@@ -42,7 +42,7 @@ func TestHistoricalBranchKeepsExactCutAndFullSourceWitness(t *testing.T) {
 	stage, child, err := repo.PrepareHistoricalBranch(ctx, source, testBranchID, "", cuts[0])
 	requireNoError(t, err)
 	t.Cleanup(func() { _ = stage.Close() })
-	childPlan, err := NewReplayPlanner().Plan(child)
+	childPlan, err := NewReplayPlanner().Plan(t.Context(), child)
 	if err != nil || len(childPlan.Compactions) != 1 || childPlan.Title != "Conversation (Branch)" ||
 		childPlan.Branch == nil || childPlan.Branch.SourceSequence != 10 || len(child.Records) != 11 {
 		t.Fatalf("historical child = %d records, window=%d, title=%q, branch=%v, error=%v",
@@ -112,7 +112,7 @@ func readHistoricalCuts(t *testing.T, writer *JournalWriter) ([]HistoricalCut, b
 	t.Helper()
 	loaded, err := writer.ReadHistorySnapshot(context.Background())
 	requireNoError(t, err)
-	plan, err := NewReplayPlanner().PlanContext(context.Background(), loaded)
+	plan, err := NewReplayPlanner().Plan(t.Context(), loaded)
 	requireNoError(t, err)
 	return plan.HistoricalCuts()
 }

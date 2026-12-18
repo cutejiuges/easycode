@@ -12,7 +12,6 @@ import (
 
 	"easycode/internal/config"
 	"easycode/internal/domain"
-	"easycode/internal/fault"
 	"easycode/internal/protocol"
 	"easycode/internal/secret"
 	"easycode/internal/session"
@@ -52,28 +51,11 @@ func TestPostCompactRecoverySyncFailureKeepsCommittedCheckpoint(t *testing.T) {
 	defer instance.Close()
 	provider := binding.bindSession(instance)
 
-	service, err := openSessionService(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	service := mustOpenSessionService(t, root)
 	defer service.close()
-	service.recovery = &recoveryAttempt{}
-	normalStart := service.start
-	syncFailure := errors.New("fixture post-compact close sync failure")
-	failing := &failingManagedJournal{appendErr: syncFailure}
-	service.start = func(*session.JournalLease, session.Identity, uint64) (journalStartResult, error) {
-		return journalStartResult{writer: failing}, nil
-	}
-	failed, err := service.resume(ctx, provider, model, thread)
-	if !errors.Is(err, &fault.Error{Code: fault.CodeSessionWrite}) || !errors.Is(err, syncFailure) || failed.writer != nil ||
-		failing.appendCalls.Load() != 1 || failing.closeCalls.Load() != 1 || !service.recovery.fatal() {
-		t.Fatalf("uncertain observer compensation left a usable session: %v", err)
-	}
-	assertSessionLeaseAvailable(t, service, thread)
+	assertRecoveryWriteStops(t, service, provider, model, thread, session.EventPostCompactHookClosed, errors.New("fixture post-compact close sync failure"))
 	assertRecoveryFileBytes(t, path, prefix)
 
-	service.start = normalStart
-	service.recovery = nil
 	for range 2 {
 		resumed, err := service.resume(ctx, provider, model, thread)
 		if err != nil {

@@ -133,7 +133,7 @@ func (repository *Repository) PrepareRoot(ctx context.Context, id Identity, conf
 	if err != nil {
 		return nil, LoadResult{}, err
 	}
-	meta, err := planMetadata(ctx, loaded)
+	meta, err := NewReplayPlanner().PlanMetadata(ctx, loaded)
 	if err == nil && (!loaded.InitialRoot() || meta.Identity != id || meta.Title != title ||
 		!bytes.Equal(loaded.Records[0].Payload, drafts[0].PayloadBytes())) {
 		err = fmt.Errorf("staged root journal does not match the requested session")

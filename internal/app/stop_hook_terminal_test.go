@@ -121,7 +121,7 @@ func TestStopTerminalHelper(t *testing.T) {
 	thread := resources.identity.ThreadID
 	closeAppTestResources(t, resources)
 	_, plan := loadToolLoopPlan(t, root, thread)
-	if calls.Load() != 4 || len(plan.Stops) != 4 || plan.StopRecovery != nil {
+	if calls.Load() != 4 || len(plan.Stops) != 4 || plan.TurnRecovery() != nil {
 		t.Fatal("unexpected terminal result")
 	}
 	last := plan.Stops[len(plan.Stops)-1]

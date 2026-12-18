@@ -70,7 +70,7 @@ func TestPromptSubmitRecoveryClosesJournalBeforeLoadingHooks(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, replay := loadToolLoopPlan(t, root, thread)
-		if replay.InterruptedPromptSubmit != nil || replay.InterruptedTail != nil || len(replay.NativeCommits) != 0 {
+		if replay.InterruptedPromptSubmit != nil || replay.TurnRecovery() != nil || len(replay.NativeCommits) != 0 {
 			t.Fatal("recovery left work open or wrote native user input")
 		}
 		current := readSwitchJournal(t, journalPath)
@@ -79,6 +79,50 @@ func TestPromptSubmitRecoveryClosesJournalBeforeLoadingHooks(t *testing.T) {
 		}
 		previous = current
 	}
+	t.Run("old async run survives prompt compensation", func(t *testing.T) {
+		raw := readAppTestFile(t, "../session/testdata/current/async_context.jsonl")
+		root, path, thread := installPreviewFixture(t, raw)
+		source, _ := loadToolLoopPlan(t, root, thread)
+		// 保留第 13 行的准入，略去结束和手动压缩。同一实例开始新回合并中断提示检查。
+		prefix := bytes.Clone(prefixLines(raw, 13))
+		for i, index := range []int{14, 15, 16, 21, 22, 23} {
+			r := source.Records[index]
+			if r.EventKind == session.EventTurnStarted {
+				r.Payload = source.Records[4].Payload
+			}
+			r.Sequence = uint64(14 + i)
+			r.BatchID = r.Sequence - uint64(r.BatchIndex)
+			_, line, err := session.EncodeRecord(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prefix = append(append(prefix, line...), '\n')
+		}
+		writeAppTestFile(t, path, prefix, 0600)
+		service := mustOpenSessionService(t, root)
+		defer service.close()
+		// 模拟已写入普通中断终态、尚未向 Runtime 交接异步草稿时退出。
+		first, err := service.resume(t.Context(), testSessionProvider(&fakeProviderFactory{family: domain.ProviderOpenAI}, "responses"), cfg.Provider.Model, thread)
+		if err != nil || first.writer.Close(t.Context()) != nil || len(first.hookRecovery) != 1 {
+			t.Fatal("missing deferred async closure", err)
+		}
+		cut, plan := loadAppPlan(t, service, thread)
+		if len(cut.Records) != 22 || cut.Records[20].EventKind != session.EventPromptSubmitHookClosed || cut.Records[21].EventKind != session.EventTurnFailed ||
+			plan.TurnRecovery() != nil || !plan.HasOpenHookRuns() || plan.InterruptedPromptSubmit != nil {
+			t.Fatal("unexpected order before async handoff")
+		}
+		durable := readAppTestFile(t, path)
+		for range 2 {
+			resumed := mustOpenChatResources(t, t.Context(), cfg, root, string(thread), workspace)
+			closeAppTestResources(t, resumed)
+			after, plan := loadAppPlan(t, service, thread)
+			if len(after.Records) != 23 || after.Records[22].TurnID != source.Records[12].TurnID || plan.HasOpenHookRuns() ||
+				!bytes.HasPrefix(readAppTestFile(t, path), durable) || !bytes.Equal(after.Records[22].Payload, first.hookRecovery[0].PayloadBytes()) {
+				t.Fatal("reopen did not settle exactly the original outstanding run")
+			}
+			durable = readAppTestFile(t, path)
+		}
+	})
 }
 
 func TestAsyncContextRestoreKeepsNativeCursorsOutsideUserRecall(t *testing.T) {
@@ -89,10 +133,7 @@ func TestAsyncContextRestoreKeepsNativeCursorsOutsideUserRecall(t *testing.T) {
 	if err != nil || len(preview.Messages) != 5 || preview.Messages[3].Message.Text != "second input" || len(preview.Messages[3].Message.Prompt) != 0 {
 		t.Fatal("hook context leaked into session preview or displaced user input", err)
 	}
-	service, err := openSessionService(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	service := mustOpenSessionService(t, root)
 	defer service.close()
 	instance, err := openai.New(openai.Config{BaseURL: "https://example.invalid", Model: "fixture-model", APIKey: secret.New("fixture-key")})
 	if err != nil {
@@ -255,7 +296,8 @@ func TestRestoreAsyncContinuationAfterTools(t *testing.T) {
 			baseline := readAppTestFile(t, path)
 			writeJournalPrefix(t, path, baseline, seq-1)
 			torn, prior := loadToolLoopPlan(t, root, thread)
-			if !torn.NeedsRepair() || prior.ToolRecovery == nil || !prior.ToolRecovery.Outputs().Committed() || len(prior.SampleUsages) != 1 {
+			paired, ok := prior.TurnRecovery().(session.ToolRecoveryPlan)
+			if !torn.NeedsRepair() || !ok || !paired.Outputs().Committed() || len(prior.SampleUsages) != 1 {
 				t.Fatal("partial continuation survived")
 			}
 			writeJournalPrefix(t, path, baseline, seq)

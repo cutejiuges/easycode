@@ -26,7 +26,7 @@ func tornRepairFixture(t *testing.T) (*Loader, *JournalLease, LoadResult, string
 
 func TestLoadSemanticFailureWithTornTailDoesNotMutate(t *testing.T) {
 	_, lease, loaded, path, original := tornRepairFixture(t)
-	if _, err := NewReplayPlanner().Plan(loaded); err == nil {
+	if _, err := NewReplayPlanner().Plan(t.Context(), loaded); err == nil {
 		t.Fatal("missing metadata accepted")
 	}
 	after, err := os.ReadFile(path)

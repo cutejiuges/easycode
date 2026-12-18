@@ -56,8 +56,8 @@ func newRewindPickerExecutor(binding providerBinding, model, cwd string) pickerR
 			}
 			return fail(err)
 		}
-		if loaded.Identity != source.identity || replay.HasOpenHookRuns() || replay.InterruptedTail != nil || replay.ToolRecovery != nil ||
-			replay.StopRecovery != nil || replay.InterruptedCompaction != nil || replay.InterruptedPostCompact != nil ||
+		if loaded.Identity != source.identity || replay.HasOpenHookRuns() || replay.TurnRecovery() != nil ||
+			replay.InterruptedCompaction != nil || replay.InterruptedPostCompact != nil ||
 			replay.InterruptedSessionStart != nil {
 			err := writer.MarkBranchSourceUnsafe(errors.New("session rewind requires a closed source journal"))
 			return fail(fault.Wrap(fault.CodeSessionCorruption, "source session committed history is invalid", err))

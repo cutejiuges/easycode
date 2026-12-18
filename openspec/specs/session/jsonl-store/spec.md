@@ -1191,3 +1191,29 @@ async_hook_context SHALL 使用 provider_native_commit 的独立封闭角色和�
 #### Scenario: Reject repeated continuation or stale delivery
 - **WHEN** 一次无 calls 异步续轮已提交，随后同 turn 再次尝试用另一异步结果续轮，或跨 turn 重用前一 run
 - **THEN** 严格回放拒绝。合法的下一普通回合只能消费同一激活实例中实际尚未交付的结果
+
+### Requirement: Caller cancellation bounds semantic replay
+
+完整回放及元数据回放 MUST 显式接收调用方的取消和截止时间，并在进入回放、物理切批前、语义回放的每批开始前（含初始元数据）、进入尾部验证前和返回成功结果前检查。完整回放在跨工具样本生成可见历史时也 SHALL 在样本之间响应取消。观察到取消或超时后不得开始后续批次、下一工具样本投影或成功交付部分计划。允许当前同步工作单元完成。在同一批次内部不得向调用方交付已消费一部分记录的状态。
+
+取消和截止时间错误 MUST 能被调用方分别识别，不得映射成 Session 损坏。批次处理已经返回的真实错误须按原错误传播，不能在错误出口被迟到的取消覆盖。较早检查点已经观察到的取消不能被后续记录掩盖。只读回放没有可用结果时，调用方不得借空值推断日志空闲、允许修复、原生证据有效或分支源已损坏。此契约只约束只读回放，不能撤销已接纳的持久化动作。
+
+#### Scenario: Cancel before replay or between batches
+
+- **WHEN** 回放入口已取消，或已完成一个批次后、进入下一个批次前取消
+- **THEN** 两种回放都返回可识别的取消错误，无可用计划或元数据。后一批次即便包含语义错误也不会被处理
+
+#### Scenario: Deadline expires while producing history
+
+- **WHEN** 已完成语义验证，在生成后续工具样本历史前已观察到调用方截止时间到期
+- **THEN** 返回可识别的超时错误，不交付部分历史、用量或可执行补偿计划。元数据路径无需为支持取消而生成历史
+
+#### Scenario: Cancel before handing off an otherwise valid result
+
+- **WHEN** 最后一个批次或最后一个工具样本已处理，成功交付前的检查观察到取消，包括只有初始元数据的合法日志
+- **THEN** 两种模式都返回取消和空结果，不使用局部投影，不发起依赖这次成功验证的修复、所有权移交或分支发布
+
+#### Scenario: Keep ordinary corruption handling
+
+- **WHEN** 当前批次先检出已提交的非法关联，返回该错误前没有更早观察到取消
+- **THEN** 保持既有损坏拒绝和禁止修复规则，不能将其解释为取消或正常结束

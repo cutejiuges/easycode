@@ -232,7 +232,7 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 					decisions++
 				}
 			}
-			if ready != 3 || started != 3 || results != 3 || decisions != 2 || plan.ToolRecovery != nil || len(plan.NativeCommits) != 8 || len(plan.SampleUsages) != 4 {
+			if ready != 3 || started != 3 || results != 3 || decisions != 2 || plan.TurnRecovery() != nil || len(plan.NativeCommits) != 8 || len(plan.SampleUsages) != 4 {
 				t.Fatalf("ledger counts = %d/%d/%d/%d, commits=%d usage=%d", ready, started, results, decisions, len(plan.NativeCommits), len(plan.SampleUsages))
 			}
 			var usages []domain.SampleUsage
@@ -306,7 +306,7 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 						t.Fatal("recovery repeated process or Provider side effects")
 					}
 					recovered, recoveryPlan := loadToolLoopPlan(t, root, resources.identity.ThreadID)
-					if recoveryPlan.ToolRecovery != nil || recoveryPlan.InterruptedTail != nil {
+					if recoveryPlan.TurnRecovery() != nil {
 						t.Fatal("recovery did not seal interrupted turn")
 					}
 					var found bool

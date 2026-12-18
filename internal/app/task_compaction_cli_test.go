@@ -80,7 +80,7 @@ func TestTaskBuiltCLICompactionQueriesAndIndependentResumeRequests(t *testing.T)
 			thread, prefix, saved := runTaskCompactionCLI(t, binary, home, workspace, configuration, requestCount)
 			loaded := loadHeadlessJournal(t, filepath.Join(home, ".easycode", "sessions"), thread)
 			assertNoSessionStartFrames(t, loaded, "", "")
-			plan, err := session.NewReplayPlanner().Plan(loaded)
+			plan, err := session.NewReplayPlanner().Plan(t.Context(), loaded)
 			if err != nil || len(plan.Compactions) != 1 || plan.Compactions[0].Completed == nil {
 				t.Fatal("headless compaction did not save a replayable checkpoint", err)
 			}
@@ -156,7 +156,7 @@ func TestTaskBuiltCLICompactionQueriesAndIndependentResumeRequests(t *testing.T)
 					}
 					loaded := loadHeadlessJournal(t, filepath.Join(resumedHome, ".easycode", "sessions"), thread)
 					assertNoSessionStartFrames(t, loaded, result.stdout, result.stderr)
-					plan, err := session.NewReplayPlanner().Plan(loaded)
+					plan, err := session.NewReplayPlanner().Plan(t.Context(), loaded)
 					state, stateErr := plan.TaskProgress()
 					if err != nil || stateErr != nil || !state.Equal(saved) || len(plan.Compactions) != 1 || len(plan.Tools) != 1 {
 						t.Fatal("resume rewrote task truth or repeated compaction", err, stateErr)

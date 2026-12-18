@@ -31,17 +31,24 @@ func TestPreRewriteRecoveryFromFixedCrashCutsNeverRerunsAndPreservesFrozenBytes(
 			}
 			loaded, err := session.NewLoader().Load(context.Background(), lease)
 			requireNoError(t, err)
-			plan, err := session.NewReplayPlanner().Plan(loaded)
-			if err != nil || plan.ToolRecovery == nil {
+			plan, err := session.NewReplayPlanner().Plan(t.Context(), loaded)
+			recovery, ok := plan.TurnRecovery().(session.ToolRecoveryPlan)
+			if err != nil || !ok {
 				t.Fatal("missing crash recovery", err)
+			}
+			calls := recovery.Calls()
+			calls[0].Hooks.PlanSequence = 0
+			again, ok := plan.TurnRecovery().(session.ToolRecoveryPlan)
+			if !ok || again.Calls()[0].Hooks.PlanSequence == 0 || plan.Tools[0].PreHooks.PlanSequence == 0 {
+				t.Fatal("caller mutated shared recovery evidence")
 			}
 			writer, err := session.StartJournalWriter(lease, loaded.Identity, loaded.NextSequence)
 			requireNoError(t, err)
 			defer writer.Close(context.Background())
 			r, _, runner, _ := hookRuntimeFixture(t, writer, 0)
-			bindRuntimeRecoveryFixture(t, r, *plan.ToolRecovery)
+			bindRuntimeRecoveryFixture(t, r, recovery)
 			prepares, executes, _ := rewriteCandidateFixture(t, r, plan.Tools[0].Invocation)
-			if err := r.ReconcileToolTurn(context.Background(), *plan.ToolRecovery); err != nil {
+			if err := r.ReconcileToolTurn(context.Background(), recovery); err != nil {
 				t.Fatal(err)
 			}
 			if runner.runs != 0 || runner.preflights != 0 || prepares() != 0 || executes() != 0 {
@@ -75,8 +82,8 @@ func TestPreRewriteRecoveryFromFixedCrashCutsNeverRerunsAndPreservesFrozenBytes(
 			}
 			reloaded, err := session.NewLoader().Load(context.Background(), lease)
 			requireNoError(t, err)
-			sealed, err := session.NewReplayPlanner().Plan(reloaded)
-			if err != nil || sealed.ToolRecovery != nil || len(sealed.Tools) != 1 || sealed.Tools[0].Result.Preview() != result.Preview() {
+			sealed, err := session.NewReplayPlanner().Plan(t.Context(), reloaded)
+			if err != nil || sealed.TurnRecovery() != nil || len(sealed.Tools) != 1 || sealed.Tools[0].Result.Preview() != result.Preview() {
 				t.Fatal("second crash/reload changed compensation", err)
 			}
 			results, gates := 0, 0

@@ -204,7 +204,7 @@ func testHookResumeReconcilesEveryBatch(t *testing.T, event domain.HookEvent, re
 						t.Fatal("recovery performed external operation")
 					}
 					_, plan := loadToolLoopPlan(t, root, thread)
-					if plan.ToolRecovery != nil || plan.InterruptedTail != nil {
+					if plan.TurnRecovery() != nil {
 						t.Fatal("unsealed recovery")
 					}
 					again := mustOpenChatResourcesWithHooks(t, context.Background(), cfg, dataPaths{sessionRoot: root}, string(thread), false, workspace, chatResourceHooks{loadHooks: load, newHookRunner: makeRunner})
@@ -240,7 +240,7 @@ func testHookResumeReconcilesEveryBatch(t *testing.T, event domain.HookEvent, re
 									uncertain = g != nil && g.Terminal != nil && g.Terminal.Disposition == domain.PostHookUncertain && (secondPlan.Tools[0].Result.Code() == "ok" && event == domain.HookPostToolUse || secondPlan.Tools[0].Result.Code() == "write_conflict" && event == domain.HookPostToolUseFailure)
 								}
 							}
-							if secondPlan.ToolRecovery != nil || !uncertain {
+							if secondPlan.TurnRecovery() != nil || !uncertain {
 								t.Fatal("second recovery lost frozen uncertainty")
 							}
 							if runner.runs.Load() != beforeRuns || requests.Load() != beforeRequests {

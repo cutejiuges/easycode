@@ -114,7 +114,6 @@ func NewStopRecoveryPlan(state ReplayedStop) (StopRecoveryPlan, error) {
 func (p StopRecoveryPlan) TurnID() domain.TurnID   { return p.state.Plan.Sample().TurnID }
 func (p StopRecoveryPlan) NextSampleIndex() uint32 { return p.state.Plan.Sample().SampleIndex + 1 }
 func (p StopRecoveryPlan) State() ReplayedStop     { return p.state.Clone() }
-func (p StopRecoveryPlan) Clone() StopRecoveryPlan { return StopRecoveryPlan{p.state.Clone()} }
 func (p StopRecoveryPlan) Validate() error {
 	if p.state.Validate() != nil || p.state.Decision != nil && p.state.Decision.Disposition != domain.StopContinued {
 		return fmt.Errorf("invalid stop recovery state")
@@ -122,21 +121,17 @@ func (p StopRecoveryPlan) Validate() error {
 	return nil
 }
 
-func beginStopCheck(active *activeReplayTurn, record Record) error {
+func sampleStop(active *activeReplayTurn, record Record) (*ReplayedStop, error) {
 	p, err := DecodeTurnStopHookPlanned(record)
-	if err != nil || active.stop != nil || p.Sample().TurnID != active.turnID || p.Sample().SampleIndex != active.nextSampleIndex || p.Continuations() != active.stopContinuations {
-		return replayCorrupt("stop plan does not match committed sample")
+	if err != nil || p.Sample().TurnID != active.turnID || p.Sample().SampleIndex != active.nextSampleIndex || p.Continuations() != active.stopContinuations {
+		return nil, replayCorrupt("stop plan does not match committed sample")
 	}
-	active.stop = &ReplayedStop{Plan: p.Clone(), PlanSequence: record.Sequence, DetailSequence: record.Sequence}
-	return nil
+	return &ReplayedStop{Plan: p.Clone(), PlanSequence: record.Sequence, DetailSequence: record.Sequence}, nil
 }
 
 // acceptStopBatch 独立检查完成语法，不借用工具 output、approval 或调用槽。
 func acceptStopBatch(plan *replayAccumulator, active *activeReplayTurn, batch []Record, seenInputs map[domain.InputID]struct{}) (bool, ReplayedTurnState, error) {
-	s := active.stop
-	if s == nil {
-		return false, "", nil
-	}
+	s := active.position.stop
 	if !batchHasTurn(batch, active.turnID) {
 		return true, "", replayCorrupt("stop fact scope mismatch")
 	}
@@ -144,7 +139,6 @@ func acceptStopBatch(plan *replayAccumulator, active *activeReplayTurn, batch []
 	if s.DeliverySequence != 0 {
 		if first.EventKind == EventProviderNativeCommit && len(batch) >= 3 && batch[1].EventKind == EventSampleUsage {
 			plan.recordStop(s)
-			active.stop = nil
 			return false, "", nil
 		}
 		if first.EventKind == EventTurnFailed && len(batch) == 1 {
@@ -203,7 +197,7 @@ func acceptStopBatch(plan *replayAccumulator, active *activeReplayTurn, batch []
 }
 
 func acceptStopDecision(plan *replayAccumulator, active *activeReplayTurn, batch []Record) (ReplayedTurnState, error) {
-	s := active.stop
+	s := active.position.stop
 	if s == nil || s.Started != nil || s.Decision != nil || len(batch) == 0 || batch[0].EventKind != EventTurnStopHookDecided {
 		return "", replayCorrupt("invalid stop decision placement")
 	}
@@ -254,7 +248,7 @@ func acceptStopDecision(plan *replayAccumulator, active *activeReplayTurn, batch
 }
 
 func acceptStopDelivery(plan *replayAccumulator, active *activeReplayTurn, batch []Record, seenInputs map[domain.InputID]struct{}) error {
-	s := active.stop
+	s := active.position.stop
 	if s == nil || !s.PendingFeedback() || batch[0].EventKind != EventProviderNativeCommit || len(batch) != 1 && len(batch) != 3 {
 		return replayCorrupt("invalid stop delivery batch")
 	}
@@ -278,6 +272,5 @@ func acceptStopDelivery(plan *replayAccumulator, active *activeReplayTurn, batch
 	s.DeliverySequence = batch[0].Sequence
 	s.DetailSequence = batch[len(batch)-1].Sequence
 	active.lastSequence = s.DetailSequence
-	active.nextSampleReady = true
 	return s.Validate()
 }

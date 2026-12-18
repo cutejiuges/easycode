@@ -252,7 +252,7 @@ func TestTaskReplayEnforcesExclusiveNoApprovalAndNoHookGrammar(t *testing.T) {
 				}
 				f.appendBatch(draft)
 			}
-			plan, err := NewReplayPlanner().Plan(f.loaded())
+			plan, err := NewReplayPlanner().Plan(t.Context(), f.loaded())
 			valid := phase == "ready" || phase == "started" || phase == "result" || phase == "failure_before_start" || phase == "cancel_before_start" || phase == "uncertain_started"
 			if !valid {
 				if err == nil {
@@ -260,7 +260,8 @@ func TestTaskReplayEnforcesExclusiveNoApprovalAndNoHookGrammar(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || len(plan.Tools) != 1 || plan.ToolRecovery == nil || plan.ToolRecovery.Calls()[0].ApprovalSequence != 0 || plan.Tools[0].PreHooks != nil || plan.Tools[0].PostHooks != nil {
+			group, hasGroup := plan.TurnRecovery().(ToolRecoveryPlan)
+			if err != nil || len(plan.Tools) != 1 || !hasGroup || group.Calls()[0].ApprovalSequence != 0 || plan.Tools[0].PreHooks != nil || plan.Tools[0].PostHooks != nil {
 				t.Fatal("valid task no-approval ledger rejected", err)
 			}
 		})
@@ -301,7 +302,7 @@ func TestTaskProgressUsesActualResultPrefixAcrossReplacementsAndFailedTurns(t *t
 	f.appendBatch(failedDraft)
 	f.appendBatch(mustDraft(t, EventProviderNativeCommit, domain.TurnID("018f1d8a-7b5c-7def-8123-456789abcded"), validToolOutputsCommit()))
 	f.appendBatch(mustDraft(t, EventTurnFailed, domain.TurnID("018f1d8a-7b5c-7def-8123-456789abcded"), TurnFailedPayload{Code: "user_cancelled"}))
-	plan, err := NewReplayPlanner().Plan(f.loaded())
+	plan, err := NewReplayPlanner().Plan(t.Context(), f.loaded())
 	requireNoError(t, err)
 	if len(plan.Tools) != 5 || len(plan.Turns) != 2 {
 		t.Fatal("task replacements lost failed-turn history")
@@ -311,7 +312,7 @@ func TestTaskProgressUsesActualResultPrefixAcrossReplacementsAndFailedTurns(t *t
 		loaded := f.loaded()
 		loaded.Records = loaded.Records[:sequence]
 		loaded.NextSequence = sequence + 1
-		prefix, err := NewReplayPlanner().Plan(loaded)
+		prefix, err := NewReplayPlanner().Plan(t.Context(), loaded)
 		if err != nil {
 			t.Fatal("valid record prefix rejected", sequence, err)
 		}

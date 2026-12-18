@@ -6,10 +6,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"easycode/internal/domain"
+	"easycode/internal/provider"
 	"easycode/internal/session"
 	"easycode/internal/tui"
 )
@@ -133,44 +135,82 @@ func TestPreviewTitleUsesJournalInsteadOfPickerSnapshot(t *testing.T) {
 	if err != nil || len(refreshed.Entries) != 1 || refreshed.Entries[0].ThreadID != thread || refreshed.Entries[0].Title != after.Title {
 		t.Fatalf("refreshed discovery = %+v, %v", refreshed, err)
 	}
+	// 已经生成预览后，租约关闭过程中发生的取消和关闭错误也必须同时可见。
+	requestCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	deps := defaultPreviewDependencies()
+	deps.closeLease = func(lease *session.JournalLease) error {
+		cancel()
+		return errors.Join(lease.Close(), os.ErrClosed)
+	}
+	rejected, failed, err := previewSession(requestCtx, root, thread, deps)
+	if !failed || !errors.Is(err, os.ErrClosed) || !errors.Is(err, context.Canceled) || !reflect.DeepEqual(rejected, tui.SessionPreview{}) {
+		t.Error("lost failure at preview publication", err)
+	}
+	refreshCtx, cancelRefresh := context.WithCancel(t.Context())
+	defer cancelRefresh()
+	list := defaultSessionListDependencies()
+	list.closeRepository = func(repo *session.Repository) error {
+		cancelRefresh()
+		return errors.Join(repo.Close(), os.ErrClosed)
+	}
+	discovery.dependencies = &list
+	previous := discovery.snapshot
+	request.ID++
+	failedRefresh, err := discovery.list(refreshCtx, request)
+	if !failedRefresh.Fatal || !errors.Is(err, os.ErrClosed) || !errors.Is(err, context.Canceled) || discovery.snapshot != previous {
+		t.Fatal("lost failure at catalog publication", err)
+	}
 	unchanged, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(unchanged, content) {
 		t.Fatalf("discovery or preview changed journal: %v", err)
 	}
 }
 
-// previewValidationBarrier 只在测试中阻塞离线 reader 的逐条取消检查。
+// previewValidationBarrier 在真实样本验证成功后阻塞，避免依赖回放和读取的取消检查次数。
 type previewValidationBarrier struct {
-	context.Context
-	armed   bool
-	checks  int
-	entered chan struct{}
-	release chan struct{}
+	provider.CompactionUsageValidator
+	samples          provider.SampleUsageValidator
+	entered, release chan struct{}
 }
 
-func (c *previewValidationBarrier) Err() error {
-	if c.armed {
-		c.checks++
-		if c.checks == 2 {
-			close(c.entered)
-			<-c.release
-		}
+func (b *previewValidationBarrier) ValidateSampleUsage(commit provider.NativeCommitEnvelope, usage domain.SampleUsage) error {
+	if err := b.samples.ValidateSampleUsage(commit, usage); err != nil {
+		return err
 	}
-	return c.Context.Err()
+	select {
+	case <-b.entered:
+		return errors.New("unexpected second sample")
+	default:
+		close(b.entered)
+		<-b.release
+		return nil
+	}
 }
+
+func (*previewValidationBarrier) ProjectStoredHistory(context.Context, provider.HistorySource, []provider.RestoreRecord, provider.StoredUsageCheck) (domain.SemanticHistoryView, error) {
+	return domain.SemanticHistoryView{}, errors.New("unexpected projection")
+}
+
 func TestPreviewCancellationDuringNativeValidationReleasesLease(t *testing.T) {
-	for _, fixture := range []string{"input_only_openai.jsonl", "input_only_anthropic.jsonl"} {
+	for _, fixture := range []string{"question_openai_complete.jsonl", "question_anthropic_complete.jsonl"} {
 		t.Run(fixture, func(t *testing.T) {
 			data := readAppTestFile(t, "../session/testdata/current/"+fixture)
 			root, path, thread := installPreviewFixture(t, data)
-			ctx, cancel := context.WithCancel(context.Background())
+			service := mustOpenSessionService(t, root)
+			defer service.close()
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			barrier := &previewValidationBarrier{Context: ctx, entered: make(chan struct{}), release: make(chan struct{})}
+			barrier := &previewValidationBarrier{entered: make(chan struct{}), release: make(chan struct{})}
 			deps := defaultPreviewDependencies()
-			deps.load = func(_ context.Context, lease *session.JournalLease) (session.LoadResult, error) {
-				loaded, err := session.NewLoader().Load(ctx, lease)
-				barrier.armed = true
-				return loaded, err
+			resolve := deps.history
+			deps.history = func(family domain.ProviderFamily, wire string) (provider.StoredHistoryReader, error) {
+				reader, err := resolve(family, wire)
+				if err != nil {
+					return nil, err
+				}
+				barrier.CompactionUsageValidator, barrier.samples = reader, reader
+				return barrier, nil
 			}
 			type outcome struct {
 				preview tui.SessionPreview
@@ -178,52 +218,104 @@ func TestPreviewCancellationDuringNativeValidationReleasesLease(t *testing.T) {
 				err     error
 			}
 			done := make(chan outcome, 1)
-			go func() { p, c, err := previewSession(barrier, root, thread, deps); done <- outcome{p, c, err} }()
-			<-barrier.entered
-			// 在释放 barrier 前不执行 Fatal，保证唯一 worker 必定被等待。
-			repo, openErr := session.OpenOrCreateRepository(root)
-			var busyErr error
-			if openErr == nil {
-				lease, err := repo.Open(context.Background(), thread)
-				busyErr = err
-				if lease != nil {
-					lease.Close()
-				}
+			go func() { p, c, err := previewSession(ctx, root, thread, deps); done <- outcome{p, c, err} }()
+			select {
+			case <-barrier.entered:
+			case first := <-done:
+				t.Fatal("preview did not validate a sample", first.err)
+			}
+			// 释放屏障并等待唯一 worker 后再报告断言。
+			lease, busyErr := service.repository.Open(t.Context(), thread)
+			if lease != nil {
+				_ = lease.Close()
 			}
 			cancel()
-			var result outcome
-			early := false
 			select {
-			case result = <-done:
-				early = true
-				t.Error("cancel abandoned native validator")
+			case <-done:
+				close(barrier.release)
+				t.Fatal("cancel abandoned native validator")
 			default:
 			}
 			close(barrier.release)
-			if !early {
-				result = <-done
-			}
-			if openErr != nil {
-				t.Fatal(openErr)
-			}
-			defer repo.Close()
+			result := <-done
 			if !session.IsJournalBusy(busyErr) {
 				t.Fatal("validation lost exclusive lease", busyErr)
 			}
-			if !errors.Is(result.err, context.Canceled) || result.cleanup || len(result.preview.Messages) != 0 {
+			if !errors.Is(result.err, context.Canceled) || result.cleanup || !reflect.DeepEqual(result.preview, tui.SessionPreview{}) {
 				t.Fatal("cancel leaked successful preview", result.err)
 			}
-			lease, err := repo.Open(context.Background(), thread)
-			if err != nil {
-				t.Fatal("cancel leaked lease", err)
-			}
-			if err = lease.Close(); err != nil {
-				t.Fatal(err)
-			}
-			after, err := os.ReadFile(path)
-			if err != nil || !bytes.Equal(after, data) {
-				t.Fatal("cancel changed journal", err)
+			assertSessionLeaseAvailable(t, service, thread)
+			if !bytes.Equal(readAppTestFile(t, path), data) {
+				t.Fatal("cancel changed journal")
 			}
 		})
+	}
+}
+
+func TestPreviewCancellationStopsReplayBeforeCorruptSuffix(t *testing.T) {
+	data := readAppTestFile(t, "../session/testdata/current/root.jsonl")
+	root, path, thread := installPreviewFixture(t, data)
+	service := mustOpenSessionService(t, root)
+	defer service.close()
+	source, err := service.create(t.Context(), testSessionProvider(&fakeProviderFactory{family: domain.ProviderOpenAI}, "responses"), "gpt-test", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.writer.Close(t.Context())
+	for _, borrow := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		deps := defaultPreviewDependencies()
+		deps.history = func(domain.ProviderFamily, string) (provider.StoredHistoryReader, error) {
+			t.Error("resolved history after cancellation")
+			return nil, ctx.Err()
+		}
+		if borrow {
+			deps.open = func(string) (*session.Repository, error) { return service.repository, nil }
+			deps.closeRepository = keepBorrowedRepository
+		} else {
+			// 两次清理都实际完成，再注入关闭失败，确认内层错误不会被外层结果覆盖。
+			closed := false
+			deps.closeLease = func(lease *session.JournalLease) error {
+				closed = true
+				return errors.Join(lease.Close(), os.ErrClosed)
+			}
+			deps.closeRepository = func(repo *session.Repository) error {
+				if !closed {
+					t.Error("repository closed before lease")
+				}
+				return repo.Close()
+			}
+		}
+		load := deps.load
+		deps.load = func(ctx context.Context, lease *session.JournalLease) (session.LoadResult, error) {
+			loaded, err := load(ctx, lease)
+			if err != nil {
+				return loaded, err
+			}
+			// 只破坏内存中的末批关联。后台回放会先报损坏，外层的取消检查无法掩盖它。
+			loaded.Records[len(loaded.Records)-1].ThreadID = ""
+			if _, err := session.NewReplayPlanner().Plan(ctx, loaded); err == nil {
+				t.Fatal("invalid replay control accepted")
+			}
+			cancel()
+			return loaded, nil
+		}
+		preview, cleanup, err := previewSession(ctx, root, thread, deps)
+		cancel()
+		wantFailure := !borrow
+		if !errors.Is(err, context.Canceled) || cleanup != wantFailure || errors.Is(err, os.ErrClosed) != wantFailure || !reflect.DeepEqual(preview, tui.SessionPreview{}) {
+			t.Fatalf("borrow=%t: %v, cleanup=%t", borrow, err, cleanup)
+		}
+		assertSessionLeaseAvailable(t, service, thread)
+	}
+	draft, err := session.NewSessionTitleUpdatedDraft("still writable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = source.writer.AppendBatch(t.Context(), []session.RecordDraft{draft}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, readAppTestFile(t, path)) {
+		t.Fatal("replay changed journal")
 	}
 }

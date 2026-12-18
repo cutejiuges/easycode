@@ -80,9 +80,10 @@ func TestAsyncCompletionCanEndAnInterruptedTurnOfAnotherOwner(t *testing.T) {
 		}
 		repo, lease := installCurrentFixture(t, content)
 		loaded := loadFixtureJournal(t, context.Background(), lease)
-		plan, err := NewReplayPlanner().Plan(loaded)
+		plan, err := NewReplayPlanner().Plan(t.Context(), loaded)
 		requireNoError(t, err)
-		if plan.InterruptedTail == nil || plan.InterruptedTail.Sequence != 17 || plan.InterruptedTail.TurnID == finish.TurnID || plan.HasOpenHookRuns() == closed {
+		tail, hasTail := plan.TurnRecovery().(InterruptedTail)
+		if !hasTail || tail.Sequence != 17 || tail.TurnID == finish.TurnID || plan.HasOpenHookRuns() == closed {
 			t.Fatal("physical EOF changed turn recovery")
 		}
 		recovery, err := plan.InterruptedHookRuns(true)
@@ -92,7 +93,7 @@ func TestAsyncCompletionCanEndAnInterruptedTurnOfAnotherOwner(t *testing.T) {
 				t.Fatal("lost pending owner")
 			}
 			loaded.Records[16].Payload = next.Payload
-			if _, err := NewReplayPlanner().Plan(loaded); err == nil {
+			if _, err := NewReplayPlanner().Plan(t.Context(), loaded); err == nil {
 				t.Fatal("another activation took over an unsettled run")
 			}
 		} else if len(recovery) != 0 {
@@ -103,7 +104,7 @@ func TestAsyncCompletionCanEndAnInterruptedTurnOfAnotherOwner(t *testing.T) {
 			f.appendBatch(mustDraft(t, EventTurnFailed, next.TurnID, TurnFailedPayload{Code: "user_cancelled"}))
 			history := f.loaded()
 			history.historical = &historicalSnapshot{turnStarts: map[uint64]int64{17: 1}}
-			view, err := NewReplayPlanner().Plan(history)
+			view, err := NewReplayPlanner().Plan(t.Context(), history)
 			requireNoError(t, err)
 			if cuts, _ := view.HistoricalCuts(); len(cuts) != 0 || !view.HasBlockedHookCuts() {
 				t.Fatal("late settlement reopened an invalid historical cut")
@@ -154,7 +155,7 @@ func TestCurrentFixtureRejectsUnsupportedShapeReadOnly(t *testing.T) {
 			repository, lease := installCurrentFixture(t, content)
 			loaded, loadErr := NewLoader().Load(context.Background(), lease)
 			if loadErr == nil {
-				_, loadErr = NewReplayPlanner().Plan(loaded)
+				_, loadErr = NewReplayPlanner().Plan(t.Context(), loaded)
 			}
 			if loadErr == nil || (!strings.Contains(loadErr.Error(), "unsupported") &&
 				!strings.Contains(loadErr.Error(), "unknown")) {

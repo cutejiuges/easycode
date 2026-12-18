@@ -171,7 +171,7 @@ func TestFreshRootPublishesOnlyCompleteBatches(t *testing.T) {
 		lease, err := repo.Open(ctx, id.ThreadID)
 		requireNoError(t, err)
 		loaded := loadFixtureJournal(t, ctx, lease)
-		plan, err := NewReplayPlanner().Plan(loaded)
+		plan, err := NewReplayPlanner().Plan(t.Context(), loaded)
 		requireNoError(t, err)
 		next := uint64(3)
 		if title != "" {

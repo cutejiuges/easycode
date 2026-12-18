@@ -29,8 +29,9 @@ func TestPreCompactReplayKeepsStopRecoveryAtEachBoundary(t *testing.T) {
 				switch record.EventKind {
 				case EventCompactionStarted, EventPreCompactHookStarted, EventPreCompactHookFinished, EventPreCompactHookDecided:
 					prefix := finalLoadResult(loaded.Identity, loaded.Records[:i+1], testThreadID, RepairReport{})
-					plan, err := planner.Plan(prefix)
-					if err != nil || plan.InterruptedCompaction == nil || plan.StopRecovery == nil || !plan.StopRecovery.State().PendingFeedback() || len(plan.NativeCommits) != 2 {
+					plan, err := planner.Plan(t.Context(), prefix)
+					stop, hasStop := plan.TurnRecovery().(StopRecoveryPlan)
+					if err != nil || plan.InterruptedCompaction == nil || !hasStop || !stop.State().PendingFeedback() || len(plan.NativeCommits) != 2 {
 						t.Fatalf("%s did not preserve the pending Stop boundary: %v", record.EventKind, err)
 					}
 				}
@@ -38,10 +39,11 @@ func TestPreCompactReplayKeepsStopRecoveryAtEachBoundary(t *testing.T) {
 					t.Fatalf("current fixture record is not canonical: %v", err)
 				}
 			}
-			plan, err := planner.Plan(loaded)
+			plan, err := planner.Plan(t.Context(), loaded)
 			requireNoError(t, err)
 			if name == "stop_compaction_failed.jsonl" {
-				if plan.InterruptedCompaction != nil || len(plan.Compactions) != 1 || plan.Compactions[0].Failed == nil || plan.Compactions[0].Failed.Code != protocol.CompactionFailureHookDenied || plan.StopRecovery == nil || !plan.StopRecovery.State().PendingFeedback() {
+				stop, hasStop := plan.TurnRecovery().(StopRecoveryPlan)
+				if plan.InterruptedCompaction != nil || len(plan.Compactions) != 1 || plan.Compactions[0].Failed == nil || plan.Compactions[0].Failed.Code != protocol.CompactionFailureHookDenied || !hasStop || !stop.State().PendingFeedback() {
 					t.Fatal("the hook denial did not close only the compaction")
 				}
 				return
@@ -111,7 +113,7 @@ func TestPreCompactReplayRejectsForgedEvidenceBeforeTornTailRepair(t *testing.T)
 				if test.kind != EventCompactionFailed {
 					t.Fatal("statically invalid complete record reached tail repair planning")
 				}
-				_, err = NewReplayPlanner().Plan(loaded)
+				_, err = NewReplayPlanner().Plan(t.Context(), loaded)
 			}
 			if err == nil {
 				t.Fatal("accepted forged check evidence", test.name)
@@ -167,7 +169,7 @@ func TestPreCompactReplayAccountsForFocusSeparators(t *testing.T) {
 			appendDraft(NewPreCompactHookFinishedDraft(result, strings.Repeat("x", count)))
 		}
 		appendDraft(NewPreCompactHookDecidedDraft(start.ID, start.Scope, start.PreCompact, len(start.PreCompact.checks), "", domain.HookOK))
-		_, err = NewReplayPlanner().Plan(finalLoadResult(loaded.Identity, prefix, testThreadID, RepairReport{}))
+		_, err = NewReplayPlanner().Plan(t.Context(), finalLoadResult(loaded.Identity, prefix, testThreadID, RepairReport{}))
 		if overLimit != (err != nil) {
 			t.Fatalf("focus separator budget rejected=%v, over limit=%v", err, overLimit)
 		}

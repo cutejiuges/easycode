@@ -2,6 +2,24 @@
 
 > 本文按事件发生时记录事实，不作为当前功能清单。版本数字、工具数量、平台验收和当时未实现项需结合后续条目与[当前能力清单](capability-status.md)阅读；当前内部格式没有 canary/schema_version 等版本门禁。
 
+## 2026-12-18　从当前完整批次判断还欠哪些事实
+
+已提交工具结果、已配对输出和已采样续轮是三个不同的边界。历史里仍有工具，当前回合可能已进入 Stop 或普通待采样。`TestReplayContinuationAfterPairedTools` 对照残批、完整续轮和后续两种采样。保留原组调用槽到投影结束，可以同时看到早先的真实结果和下一组的未完成调用。
+
+`TestSessionStartActivationFixtureRetainsOnlyCompleteDelivery` 复现了一个校验和正确、计划摘要错配的关闭行。输入行还没写入时，原来的尾批收集会丢掉这条证据。`TestPromptSubmitReplayBindsSessionStartAndStopInput` 也验证了只看输入行会漏掉前一个回合的 Stop 反馈。残批必须保留同批已经可见的前导行，共享完整批次的关联校验，失败发生在截断之前。
+
+`TestReplayPlannerReportsToolRecoveryStates` 将 16 次请求的合法前缀与多出来的无调用成功样本对照。后一种没有 `tool_call_ready` 可以校验采样序号，忽略构造 Stop 目标的错误会绕开上限。检查下一样本的资格不能抹掉最后一次工具配对仍需收尾的事实。
+
+主回合关闭后，早先准入的异步运行仍可能尚未结算。`TestPromptSubmitRecoveryClosesJournalBeforeLoadingHooks` 在写入失败终态和提交异步草稿之间重开，只结算原运行。`TestPromptSubmitDualProviderSteeringStopAndCanonicalRestore` 在工具配对和 Stop 继续决定后注入提示检查关闭失败，确认失败时不提前投递反馈，重开不接受未提交的纠正输入。
+
+## 2026-12-18　区分回放取消、丢弃过期结果和清理失败
+
+目录和预览在读取后曾切换到后台 Context。`TestPreviewCancellationStopsReplayBeforeCorruptSuffix` 在真实加载后取消并只破坏末批的内存关联，旧实现仍处理该批并报告日志损坏。回放必须收到原请求。`TestCatalogCancellationDuringMetadataReplay` 还核对第二份日志取消后旧快照、日志字节和租约可用性。关闭失败要沿清理标志传给选择器，仅合并错误无法阻止误重试。原生校验的屏障放在真实样本校验成功后，避免上游增加取消检查导致测试提前通过。
+
+`TestPreviewTitleUsesJournalInsteadOfPickerSnapshot` 在已经得到标题及列表后，分别于租约和仓库关闭时取消并返回关闭错误。先合并关闭错误再判断是否检查取消会丢失取消原因。两层清理结束后，先根据读取结果决定是否检查取消，再合并清理错误。失败时不能交付预览或替换选择器缓存。
+
+分支暂存已证明副本字节和源前缀相同时，回放返回的损坏就是源故障。原先在错误出口再次读取 `ctx.Err()` 会让迟到的取消掩盖损坏。`TestBranchReplayKeepsCorruptionBeforeLateCancellation` 用相邻的取消边界复现并区分两种结果。回放因取消退出时源仍可写，回放已确认独立的 `turn_failed` 没有对应活动回合时必须停用源 writer。
+
 ## 2026-12-17　同步检查完成时先核对提交，再更新活动视图
 
 同步 PreToolUse 的不确定结果和目标取消已提交，调用方仍须收到失败。过去只在返回错误为空时结算活动，导致 `/hooks` 仍显示 `running`。现在先确认提交和投影，更新活动后再返回回合失败。`TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary` 同时核对同步 Pre 和 Post 的活动、原工具结果、日志和宿主事件。

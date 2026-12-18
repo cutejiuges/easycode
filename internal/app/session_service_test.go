@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"easycode/internal/context/estimate"
 	"easycode/internal/domain"
@@ -86,6 +87,20 @@ func (conversation *fakeAppConversation) Stream(context.Context, provider.TurnIn
 }
 
 func TestSessionServiceOwnershipFailuresReleaseTheCurrentOwner(t *testing.T) {
+	check := func(t *testing.T, service *sessionService, identity session.Identity, factory *fakeProviderFactory, want fault.Code, restores int32) {
+		t.Helper()
+		binding, err := bindProvider(factory.Family())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.resume(t.Context(), binding.bindSession(factory), "gpt-test", identity.ThreadID); !errors.Is(err, &fault.Error{Code: want}) {
+			t.Fatalf("resume error = %v, want %s", err, want)
+		}
+		if factory.restoreCalls.Load() != restores || factory.networkCalls.Load() != 0 {
+			t.Fatalf("provider calls restore/network = %d/%d, want %d/0", factory.restoreCalls.Load(), factory.networkCalls.Load(), restores)
+		}
+		assertSessionLeaseAvailable(t, service, identity.ThreadID)
+	}
 	t.Run("replay planner", func(t *testing.T) {
 		service, identity := createClosedTestSession(t, domain.ProviderOpenAI, "responses", "gpt-test")
 		defer service.close()
@@ -93,13 +108,7 @@ func TestSessionServiceOwnershipFailuresReleaseTheCurrentOwner(t *testing.T) {
 			return session.ReplayPlan{}, errors.New("fixture replay failure")
 		}
 		factory := &fakeProviderFactory{family: domain.ProviderOpenAI}
-		if _, err := service.resume(context.Background(), testSessionProvider(factory, "responses"), "gpt-test", identity.ThreadID); !errors.Is(err, &fault.Error{Code: fault.CodeSessionCorruption}) {
-			t.Fatalf("resume error = %v", err)
-		}
-		if factory.restoreCalls.Load() != 0 {
-			t.Fatalf("restore calls = %d", factory.restoreCalls.Load())
-		}
-		assertSessionLeaseAvailable(t, service, identity.ThreadID)
+		check(t, service, identity, factory, fault.CodeSessionCorruption, 0)
 	})
 
 	t.Run("mismatched thread", func(t *testing.T) {
@@ -111,36 +120,21 @@ func TestSessionServiceOwnershipFailuresReleaseTheCurrentOwner(t *testing.T) {
 		}
 		planner := session.NewReplayPlanner()
 		service.plan = func(ctx context.Context, loaded session.LoadResult) (session.ReplayPlan, error) {
-			plan, err := planner.PlanContext(ctx, loaded)
+			plan, err := planner.Plan(ctx, loaded)
 			plan.Identity.ThreadID = differentThread
 			return plan, err
 		}
 		factory := &fakeProviderFactory{family: domain.ProviderOpenAI}
-		if _, err := service.resume(context.Background(), testSessionProvider(factory, "responses"), "gpt-test", identity.ThreadID); !errors.Is(err, &fault.Error{Code: fault.CodeSessionIncompatible}) {
-			t.Fatalf("resume error = %v", err)
-		}
-		if factory.restoreCalls.Load() != 0 {
-			t.Fatalf("restore calls = %d", factory.restoreCalls.Load())
-		}
-		assertSessionLeaseAvailable(t, service, identity.ThreadID)
+		check(t, service, identity, factory, fault.CodeSessionIncompatible, 0)
 	})
 
 	t.Run("mismatched wire", func(t *testing.T) {
 		service, identity := createClosedTestSession(t, domain.ProviderOpenAI, domain.AnthropicMessagesWire, "gpt-test")
 		defer service.close()
 		factory := &fakeProviderFactory{family: domain.ProviderOpenAI}
-		binding, err := bindProvider(factory.Family())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = service.resume(context.Background(), binding.bindSession(factory), "gpt-test", identity.ThreadID); !errors.Is(err, &fault.Error{Code: fault.CodeSessionIncompatible}) {
-			t.Fatalf("resume error = %v", err)
-		}
+		check(t, service, identity, factory, fault.CodeSessionIncompatible, 0)
 		if preview, cleanupFailed, err := previewSession(context.Background(), service.repository.RootPath(), identity.ThreadID, defaultPreviewDependencies()); err == nil || err.Error() != "stored history source is unsupported" || cleanupFailed || len(preview.Messages) != 0 {
 			t.Fatalf("preview mismatch = %#v, %t, %v", preview, cleanupFailed, err)
-		}
-		if factory.restoreCalls.Load() != 0 || factory.networkCalls.Load() != 0 {
-			t.Fatal("mismatched wire entered a provider")
 		}
 		assertSessionLeaseAvailable(t, service, identity.ThreadID)
 	})
@@ -151,13 +145,7 @@ func TestSessionServiceOwnershipFailuresReleaseTheCurrentOwner(t *testing.T) {
 		factory := &fakeProviderFactory{
 			family: domain.ProviderOpenAI, restoreErr: errors.New("fixture restore failure"),
 		}
-		if _, err := service.resume(context.Background(), testSessionProvider(factory, "responses"), "gpt-test", identity.ThreadID); !errors.Is(err, &fault.Error{Code: fault.CodeSessionCorruption}) {
-			t.Fatalf("resume error = %v", err)
-		}
-		if factory.restoreCalls.Load() != 1 || factory.networkCalls.Load() != 0 {
-			t.Fatalf("provider calls restore/network = %d/%d", factory.restoreCalls.Load(), factory.networkCalls.Load())
-		}
-		assertSessionLeaseAvailable(t, service, identity.ThreadID)
+		check(t, service, identity, factory, fault.CodeSessionCorruption, 1)
 	})
 
 	t.Run("writer start", func(t *testing.T) {
@@ -167,14 +155,14 @@ func TestSessionServiceOwnershipFailuresReleaseTheCurrentOwner(t *testing.T) {
 			return journalStartResult{}, errors.New("fixture writer start failure")
 		}
 		factory := &fakeProviderFactory{family: domain.ProviderOpenAI}
-		if _, err := service.resume(context.Background(), testSessionProvider(factory, "responses"), "gpt-test", identity.ThreadID); !errors.Is(err, &fault.Error{Code: fault.CodeSessionWrite}) {
-			t.Fatalf("resume error = %v", err)
-		}
-		if factory.restoreCalls.Load() != 1 || factory.networkCalls.Load() != 0 {
-			t.Fatalf("provider calls restore/network = %d/%d", factory.restoreCalls.Load(), factory.networkCalls.Load())
-		}
-		assertSessionLeaseAvailable(t, service, identity.ThreadID)
+		check(t, service, identity, factory, fault.CodeSessionWrite, 1)
 	})
+}
+
+func expireReplay(ctx context.Context, loaded session.LoadResult) (session.ReplayPlan, error) {
+	expired, cancel := context.WithDeadline(ctx, time.Time{})
+	defer cancel()
+	return session.NewReplayPlanner().Plan(expired, loaded)
 }
 
 func TestSessionServiceInChatRevalidatesBeforeRepair(t *testing.T) {
@@ -201,8 +189,13 @@ func TestSessionServiceInChatRevalidatesBeforeRepair(t *testing.T) {
 		t.Fatal("incompatible recovery ran a Provider")
 	}
 
-	// 回放通过后正式条目消失，不能通过原句柄修复已移走的根日志。
 	replay := service.plan
+	service.plan = expireReplay
+	if _, err := service.resume(t.Context(), testSessionProvider(factory, "responses"), "gpt-test", identity.ThreadID); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, &fault.Error{Code: fault.CodeSessionCorruption}) || factory.restoreCalls.Load() != 0 {
+		t.Fatal("replay timeout misclassified", err)
+	}
+	assertSessionLeaseAvailable(t, service, identity.ThreadID)
+	assertRecoveryFileBytes(t, path, torn)
 	service.plan = func(ctx context.Context, loaded session.LoadResult) (session.ReplayPlan, error) {
 		result, err := replay(ctx, loaded)
 		if move := os.Rename(path, path+".moved"); move != nil {
@@ -246,6 +239,7 @@ func TestSessionServiceRecoveryRecordsOnlyConfirmedRepair(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	service.recovery = &recoveryAttempt{}
+	// 回放通过后正式条目消失，不能通过原句柄修复已移走的根日志。
 	service.plan = func(ctx context.Context, loaded session.LoadResult) (session.ReplayPlan, error) {
 		result, err := replay(ctx, loaded)
 		cancel()
@@ -303,44 +297,16 @@ func assertRecoveryFileBytes(t *testing.T, path string, want []byte) {
 
 func TestSessionServiceInterruptedCompensationFailureDoesNotBecomeUsable(t *testing.T) {
 	t.Parallel()
-	service := newTestSessionService(t)
-	service.recovery = &recoveryAttempt{}
-	defer service.close()
-	factory := &fakeProviderFactory{family: domain.ProviderOpenAI}
-	created, err := service.create(context.Background(), testSessionProvider(factory, "responses"), "gpt-test", t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	turnID, _ := domain.GenerateTurnID()
-	startedDraft, err := session.NewTurnStartedDraft(turnID, string(turnID))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = created.writer.AppendBatch(context.Background(), []session.RecordDraft{startedDraft})
-	if err := created.writer.Close(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	failing := &failingManagedJournal{}
-	service.start = func(*session.JournalLease, session.Identity, uint64) (journalStartResult, error) {
-		return journalStartResult{writer: failing}, nil
-	}
-	restorer := &fakeProviderFactory{family: domain.ProviderOpenAI}
-	resumed, err := service.resume(context.Background(), testSessionProvider(restorer, "responses"), "gpt-test", created.identity.ThreadID)
-	if !errors.Is(err, &fault.Error{Code: fault.CodeSessionWrite}) || resumed.writer != nil {
-		t.Fatalf("resume = %#v, %v", resumed, err)
-	}
-	if failing.appendCalls.Load() != 1 || failing.closeCalls.Load() != 1 || restorer.networkCalls.Load() != 0 {
-		t.Fatalf("append/close/network = %d/%d/%d", failing.appendCalls.Load(), failing.closeCalls.Load(), restorer.networkCalls.Load())
-	}
-	if !service.recovery.fatal() {
-		t.Fatal("uncertain durable compensation classified retryable")
-	}
-	assertSessionLeaseAvailable(t, service, created.identity.ThreadID)
+	testInterruptedWriteFailure(t, errors.New("fixture sync failure"))
 }
 
 func TestSessionServiceInterruptedAppendFailureReleasesLease(t *testing.T) {
+	testInterruptedWriteFailure(t, errors.New("fixture append failure"))
+}
+
+func testInterruptedWriteFailure(t *testing.T, failure error) {
+	t.Helper()
 	service := newTestSessionService(t)
-	service.recovery = &recoveryAttempt{}
 	defer service.close()
 	created, err := service.create(
 		context.Background(), testSessionProvider(&fakeProviderFactory{family: domain.ProviderOpenAI}, "responses"), "gpt-test", t.TempDir(),
@@ -362,35 +328,44 @@ func TestSessionServiceInterruptedAppendFailureReleasesLease(t *testing.T) {
 	if err := created.writer.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	failing := &failingManagedJournal{appendErr: errors.New("fixture append failure")}
-	service.start = func(*session.JournalLease, session.Identity, uint64) (journalStartResult, error) {
+	factory := &fakeProviderFactory{family: domain.ProviderOpenAI}
+	assertRecoveryWriteStops(t, service, testSessionProvider(factory, "responses"), "gpt-test", created.identity.ThreadID, session.EventTurnFailed, failure)
+	if factory.networkCalls.Load() != 0 {
+		t.Fatal("failed recovery contacted the provider")
+	}
+}
+
+func assertRecoveryWriteStops(t *testing.T, service *sessionService, provider sessionProvider, model string, thread domain.ThreadID, want session.EventKind, failure error) {
+	t.Helper()
+	candidate := *service
+	candidate.recovery = &recoveryAttempt{}
+	failing := &failingManagedJournal{appendErr: failure}
+	candidate.start = func(*session.JournalLease, session.Identity, uint64) (journalStartResult, error) {
 		return journalStartResult{writer: failing}, nil
 	}
-	factory := &fakeProviderFactory{family: domain.ProviderOpenAI}
-	if _, err := service.resume(context.Background(), testSessionProvider(factory, "responses"), "gpt-test", created.identity.ThreadID); !errors.Is(err, &fault.Error{Code: fault.CodeSessionWrite}) {
-		t.Fatalf("resume error = %v", err)
+	failed, err := candidate.resume(t.Context(), provider, model, thread)
+	if !errors.Is(err, &fault.Error{Code: fault.CodeSessionWrite}) || !errors.Is(err, failure) || failed.writer != nil || failed.pendingTurn != nil {
+		t.Fatalf("failed recovery returned a usable session or lost its cause: %v", err)
 	}
-	if failing.appendCalls.Load() != 1 || failing.closeCalls.Load() != 1 || factory.networkCalls.Load() != 0 {
-		t.Fatalf("append/close/network = %d/%d/%d", failing.appendCalls.Load(), failing.closeCalls.Load(), factory.networkCalls.Load())
+	if !candidate.recovery.fatal() || candidate.recovery.committed || failing.appendCalls.Load() != 1 || failing.closeCalls.Load() != 1 || failing.kind != want {
+		t.Fatalf("expected only one failed %s append and one close, got %s", want, failing.kind)
 	}
-	if !service.recovery.fatal() {
-		t.Fatal("uncertain durable compensation classified retryable")
-	}
-	assertSessionLeaseAvailable(t, service, created.identity.ThreadID)
+	assertSessionLeaseAvailable(t, service, thread)
 }
 
 type failingManagedJournal struct {
+	kind        session.EventKind
 	appendCalls atomic.Int32
 	closeCalls  atomic.Int32
 	appendErr   error
 }
 
-func (journal *failingManagedJournal) AppendBatch(context.Context, []session.RecordDraft) ([]session.Record, error) {
+func (journal *failingManagedJournal) AppendBatch(_ context.Context, drafts []session.RecordDraft) ([]session.Record, error) {
 	journal.appendCalls.Add(1)
-	if journal.appendErr != nil {
-		return nil, journal.appendErr
+	if len(drafts) == 1 {
+		journal.kind = drafts[0].EventKind()
 	}
-	return nil, errors.New("fixture sync failure")
+	return nil, journal.appendErr
 }
 
 func (*failingManagedJournal) Poisoned() bool { return true }
@@ -402,7 +377,12 @@ func (journal *failingManagedJournal) Close(context.Context) error {
 
 func newTestSessionService(t *testing.T) *sessionService {
 	t.Helper()
-	service, err := openSessionService(filepath.Join(t.TempDir(), "sessions"))
+	return mustOpenSessionService(t, filepath.Join(t.TempDir(), "sessions"))
+}
+
+func mustOpenSessionService(t *testing.T, root string) *sessionService {
+	t.Helper()
+	service, err := openSessionService(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,18 +424,19 @@ func assertSessionLeaseAvailable(t *testing.T, service *sessionService, threadID
 
 func loadAppPlan(t *testing.T, service *sessionService, threadID domain.ThreadID) (session.LoadResult, session.ReplayPlan) {
 	t.Helper()
-	lease, err := service.repository.Open(context.Background(), threadID)
+	lease, err := service.repository.Open(t.Context(), threadID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := session.NewLoader().Load(context.Background(), lease)
+	loaded, err := session.NewLoader().Load(t.Context(), lease)
 	if err != nil {
+		_ = lease.Close()
 		t.Fatal(err)
 	}
 	if err := lease.Close(); err != nil {
 		t.Fatal(err)
 	}
-	plan, err := session.NewReplayPlanner().Plan(loaded)
+	plan, err := session.NewReplayPlanner().Plan(t.Context(), loaded)
 	if err != nil {
 		t.Fatal(err)
 	}

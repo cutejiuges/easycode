@@ -99,6 +99,27 @@ func (r *sessionStartReplay) acceptsClosure(close SessionStartClosedPayload) boo
 	return false
 }
 
+// validatePendingDelivery 判断已完成的检查能否直接交付，不能假定缺失行还可以补做检查。
+func (r *sessionStartReplay) validatePendingDelivery() error {
+	if r.plan.target.Source == domain.SessionStartCompact || r.started != nil ||
+		r.lastStatus() == domain.HookCancel || r.lastStatus() == domain.HookUncertain || len(r.selectedProofs()) == 0 {
+		return replayCorrupt("torn async prefix cannot deliver session start context")
+	}
+	return nil
+}
+
+// validateClosure 对完整交付和残批中已读到的关闭行使用同一份冻结证据。
+func (r *sessionStartReplay) validateClosure(record Record, metadata SessionMetaPayload) (SessionStartClosedPayload, error) {
+	close, err := DecodeSessionStartHookClosed(record)
+	if err != nil || !r.acceptsClosure(close) {
+		return SessionStartClosedPayload{}, replayCorrupt("session start closure does not match finished prefix")
+	}
+	if close.State == SessionStartApplied && (close.Native.Provider != metadata.Provider || close.Native.Wire != metadata.ProviderWire) {
+		return SessionStartClosedPayload{}, replayCorrupt("session start native commit provider mismatch")
+	}
+	return close, nil
+}
+
 func (r *sessionStartReplay) accept(plan *replayAccumulator, active *activeReplayTurn, batch []Record, seenInputs map[domain.InputID]struct{}) (bool, error) {
 	first := batch[0]
 	switch first.EventKind {
@@ -119,9 +140,9 @@ func (r *sessionStartReplay) accept(plan *replayAccumulator, active *activeRepla
 		r.started = nil
 		r.finished = append(r.finished, result)
 	case EventSessionStartHookClosed:
-		close, err := DecodeSessionStartHookClosed(first)
-		if err != nil || !r.acceptsClosure(close) {
-			return false, replayCorrupt("session start closure does not match finished prefix")
+		close, err := r.validateClosure(first, plan.SessionMetadata)
+		if err != nil {
+			return false, err
 		}
 		if err := acceptSessionStartDelivery(plan, active, batch, seenInputs, close); err != nil {
 			return false, err
@@ -139,9 +160,6 @@ func acceptSessionStartDelivery(plan *replayAccumulator, active *activeReplayTur
 			return replayCorrupt("undelivered session start closure is not standalone")
 		}
 		return nil
-	}
-	if close.Native.Provider != plan.SessionMetadata.Provider || close.Native.Wire != plan.SessionMetadata.ProviderWire {
-		return replayCorrupt("session start native commit provider mismatch")
 	}
 	compact := close.Target.Source == domain.SessionStartCompact
 	if compact && len(batch) != 1 || !compact && (len(batch) != 3 || validateSessionStartBatchPrefix(batch[0], batch[1]) != nil || validateSessionStartBatchPrefix(batch[0], batch[2]) != nil) {
@@ -173,11 +191,10 @@ func (p SessionStartRecoveryPlan) CloseDraft() (RecordDraft, error) {
 
 type sessionStartLedger struct {
 	open       *sessionStartReplay
-	seenInputs bool
 	activation bool
 }
 
-func (ledger *sessionStartLedger) begin(record Record, active *activeReplayTurn, compactTarget domain.SessionStartTarget) error {
+func (ledger *sessionStartLedger) begin(record Record, active *activeReplayTurn, compactTarget domain.SessionStartTarget, hasCommittedInput bool) error {
 	plan, err := DecodeSessionStartHookPlanned(record)
 	if err != nil || record.BatchSize != 1 {
 		return replayCorrupt("invalid session start plan placement")
@@ -188,10 +205,10 @@ func (ledger *sessionStartLedger) begin(record Record, active *activeReplayTurn,
 			return replayCorrupt("session start compact plan does not match the installed checkpoint")
 		}
 	} else {
-		if active == nil || target.TurnID != active.turnID || active.sessionStartChecked || active.initialInputs || active.nextSampleIndex != 0 {
+		if active == nil || target.TurnID != active.turnID || active.sessionStartChecked || active.position.phase != awaitingInitialInput {
 			return replayCorrupt("invalid session start activation placement")
 		}
-		if target.Source == domain.SessionStartStartup && (ledger.activation || ledger.seenInputs) {
+		if target.Source == domain.SessionStartStartup && (ledger.activation || hasCommittedInput) {
 			return replayCorrupt("session start startup follows session activation")
 		}
 		if _, exists := active.runs.starts[active.activationID]; exists {

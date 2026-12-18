@@ -190,7 +190,7 @@ func TestToolLoopCrashPointsReconcileLocallyForBothProviders(t *testing.T) {
 						t.Fatalf("recovered request does not preserve local compensation: %s", body)
 					}
 					_, plan := loadToolLoopPlan(t, dataRoot, threadID)
-					if plan.ToolRecovery != nil || plan.InterruptedTail != nil || len(plan.Turns) != 2 || len(plan.SampleUsages) != 2 || len(plan.Tools) != 1 ||
+					if plan.TurnRecovery() != nil || len(plan.Turns) != 2 || len(plan.SampleUsages) != 2 || len(plan.Tools) != 1 ||
 						plan.Turns[0].State != session.ReplayedTurnFailed ||
 						plan.Turns[1].State != session.ReplayedTurnCompleted {
 						t.Fatalf("reconciled replay plan = %#v", plan)
@@ -257,28 +257,9 @@ func loadToolLoopPlan(
 	threadID domain.ThreadID,
 ) (session.LoadResult, session.ReplayPlan) {
 	t.Helper()
-	repository, err := session.OpenOrCreateRepository(dataRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = repository.Close() }()
-	lease, err := repository.Open(context.Background(), threadID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := session.NewLoader().Load(context.Background(), lease)
-	if err != nil {
-		_ = lease.Close()
-		t.Fatal(err)
-	}
-	if err := lease.Close(); err != nil {
-		t.Fatal(err)
-	}
-	plan, err := session.NewReplayPlanner().Plan(loaded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return loaded, plan
+	service := mustOpenSessionService(t, dataRoot)
+	defer service.close()
+	return loadAppPlan(t, service, threadID)
 }
 
 func writeOpenAIToolLoopSample(writer io.Writer, sample int) {

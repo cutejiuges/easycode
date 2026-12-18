@@ -42,7 +42,7 @@ func acceptInputBatch(plan *replayAccumulator, active *activeReplayTurn, batch [
 }
 
 func acceptBoundInputBatch(plan *replayAccumulator, active *activeReplayTurn, batch []Record, seen map[domain.InputID]struct{}, stopDelivery bool) error {
-	if active == nil || len(batch) != 2 || !batchHasTurn(batch, active.turnID) || batch[1].EventKind != EventProviderNativeCommit || active.pendingCalls != nil {
+	if active == nil || len(batch) != 2 || !batchHasTurn(batch, active.turnID) || batch[1].EventKind != EventProviderNativeCommit || active.position.phase == awaitingToolOutputs {
 		return replayCorrupt("input batch placement is invalid")
 	}
 	payload, err := DecodeTurnInputsPayload(batch[0])
@@ -94,8 +94,9 @@ func acceptBoundInputBatch(plan *replayAccumulator, active *activeReplayTurn, ba
 		plan.historical.bindInput(payload.InputIDs, batch[1].Sequence)
 	}
 	plan.recordNative(NativeCommitRecord{Sequence: batch[1].Sequence, TurnID: active.turnID, Role: domain.NativeCommitUserInputs, Inputs: a, Commit: commit})
-	active.nextSampleReady = true
-	active.initialInputs = true
+	if payload.Placement == domain.InputInitial {
+		active.position = replayPosition{phase: awaitingSample}
+	}
 	active.inputAtSample = true
 	active.lastSequence = batch[1].Sequence
 	return nil
@@ -104,10 +105,11 @@ func acceptBoundInputBatch(plan *replayAccumulator, active *activeReplayTurn, ba
 // validateBoundInputAssociation 支持完整提交及可见的撕裂尾批，不安装原生数据。
 func validateBoundInputAssociation(plan *replayAccumulator, active *activeReplayTurn, payload TurnInputsPayload, seen map[domain.InputID]struct{}, stopDelivery bool) error {
 	if payload.Placement == domain.InputInitial {
-		if stopDelivery || active.initialInputs || active.nextSampleIndex != 0 {
+		if stopDelivery || active.position.phase != awaitingInitialInput {
 			return replayCorrupt("initial inputs are duplicated")
 		}
-	} else if !active.initialInputs || (!stopDelivery && !active.outputs.Committed()) || stopDelivery && (active.stop == nil || !active.stop.PendingFeedback()) || active.inputAtSample || payload.TargetSampleIndex != active.nextSampleIndex {
+	} else if active.inputAtSample || payload.TargetSampleIndex != active.nextSampleIndex ||
+		!active.allowsSteering() || stopDelivery != active.position.owesStopFeedback() {
 		return replayCorrupt("steering input target is invalid")
 	}
 	if err := plan.acceptPromptSubmitInputs(active, payload.InputIDs); err != nil {

@@ -723,6 +723,24 @@ Open Catalog lock
 
 `catalog.json.lock` 为读取、重建和发布提供跨进程唯一 owner。Unix 适配器通过已持有的私有目录句柄打开快照、锁和暂存文件，在实际句柄上校验归属、普通文件和 `0600` 权限。缺失或损坏快照由已验证的 JSONL 重新投影。发布时在同一目录写入并同步暂存文件，校验目录项身份，原子替换后同步目录。安全或 I/O 检查失败直接返回。无法提供等价语义的平台失败关闭。
 
+`ReplayPlanner.Plan(ctx, loaded)` 和 `PlanMetadata(ctx, loaded)` 使用调用方 Context，共用同一套语义验证。入口、切批、每个语义批次、尾部校验、工具历史各样本和成功交付前检查取消。失败返回空结果。取消和超时保留错误链，分支暂存和回退不能因只读回放取消停用源 writer。上述检查不改变已接纳的持久化请求。列表和预览在内层资源及仓库清理结束后才交付。读取成功时仍检查清理期间的取消，关闭失败单独上报，已返回的校验错误不被迟到的取消覆盖。
+
+完整切批先于顺序回放。`replayCursor` 按线程段校验身份，处理独立运行、受保护的提示检查和压缩前缀，再将前导异步投递后的余段交给启动检查和回合处理。`replayAccumulator` 统一记录原生修订、已提交输入与运行凭据。只有完整回放收集历史、任务和切点。采样分配的调用槽由同组后续结果填充，组间不复用。元数据路径同样验证调用、输出选择、关联、残批和末尾的恢复资格。
+
+`replay_tail.go` 核对尾批中已读到的输入及其前导事实。激活关闭与完整批次共用计划摘要、执行前缀及 Provider 归属校验。复合 Stop 交付中的反馈和纠正输入必须属于同一活动回合。合法残批不消费异步凭据、不推进回合位置，也不安装可见历史。
+
+`activeReplayTurn` 按完整批次替换当前位置。跨采样的调用 ID、预算、异步续轮次数与已占用输入位置各自维护。工具后的输入准备与自动压缩受采样和调用余量约束。第 16 个样本仍可配对或收口，不能再为下一样本准备输入或接纳第 17 个成功样本。只有回放成功后才可读取 `ReplayPlan.TurnRecovery()`，返回值互斥。取出的 `Calls()` 和 `State()` 均与原计划及展示历史隔离。
+
+| 日志末尾 | 主回合结论 | 在线恢复行为 |
+|---|---|---|
+| 没有活动回合 | `nil` | 仍须结算未关闭的独立运行或手动压缩后的激活检查 |
+| 等待初始输入或普通待采样 | `InterruptedTail` | 保留原回合 ID 和开始序号，补一次失败终态。完整无调用异步续轮进入此位置 |
+| 工具组等待配对 | `ToolRecoveryPlan`，带原序调用 | 只补未完成的检查、结果和原生输出。结果齐备也须核实原生配对 |
+| 工具组已配对 | `ToolRecoveryPlan`，无调用 | 只补对应原因的终态。工具后反馈或纠正输入不重新打开原组 |
+| Stop 检查、待反馈或已交付 | `StopRecoveryPlan` | 按已提交前缀补缺失事实。已交付不重送，直到新样本或终态取代当前位置 |
+
+目录协调在投影前核对取消，释放当次租约后才分类。取消中止协调，不计入损坏，不发布本轮候选。`catalog.JournalCloseError` 保留租约关闭失败，宿主按清理失败处理，即使同时取消也不能降级为可重试的刷新失败。预览和列表自行打开的仓库由操作关闭。借用宿主根时只结束本次使用，源 writer 仍由宿主持有。预览先完成全部临时资源清理，失败清空标题和正文。
+
 Catalog 关闭后，app 按所选 thread ID 重新取得 journal lease。`sessionService.resume` 先执行 load、ReplayPlanner、配置兼容性与 Provider-native 校验，随后才可 repair 和转移 writer 所有权。选择和恢复之间发生占用、替换、损坏或配置不兼容时直接失败。worktree/project catalog、tag、全文搜索、实时索引和 thread graph 仍属后续能力。
 
 `sessions list` 新增独立发现入口：`cmd/easycode/sessions.go -> app.ListSessions -> catalog.Reconcile/List`，不进入聊天配置、项目指令、Provider 或 Runtime 装配。`ListQuery` 明确区分规范化创建目录和全部目录，按 committed `updated_at`/thread ID 双降序、先筛选后 limit+1，返回至多 200 条及 HasMore。`updated_at` 取末条 committed seq 的 UTC 时间，墙钟回拨不影响会话有效性。查询不依赖 Provider selector，`LatestCompatible` 仍保留原四字段精确匹配。
@@ -735,7 +753,8 @@ Catalog 关闭后，app 按所选 thread ID 重新取得 journal lease。`sessio
 - macOS/Linux 从已打开数据根使用 no-follow、descriptor-relative walker 逐级创建/打开日期目录与 journal，并从实际 handle 校验类型和权限；lease、Loader、repair 与 writer transfer 复用最终 journal handle。Windows 等尚未提供等价语义的平台当前明确失败关闭，跨平台实现与真实平台验证留在 P8。
 - 文件使用用户私有权限，Unix 下目标为文件 `0600`、目录 `0700`。
 - Loader 严格校验 canonical UUIDv7、UTC 时间、checksum、ID 归属、序号和 batch 完整性；只读返回完整 committed 前缀及待修复凭据。显式 Repair 绑定 lease、原始大小与 digest，只允许在完整语义/Provider 校验后截去 EOF 尾部半行或未完成尾批次；截断接收后必须等待 Sync 确定结果，失败 poison lease，不允许跳过中段损坏。
-- ReplayPlanner 只重放完整 batch。普通文本turn尾部直接追加 `turn_failed(code=session_interrupted)`；工具turn先按ledger在本地补齐cancelled/outcome-uncertain result与缺失Provider output，再追加唯一失败终态。两类恢复都不自动发起Provider请求。
+- `sessionService.restore` 只验证并还原数据。预览和分支不取得补偿权限，回退还须检查独立运行、压缩、激活及切点。正式恢复重读事实，先确认主结论，再按条件确认持久性、修复和接管 writer。
+- `sessionService.resume` 依次结算压缩与后置检查、SessionStart、PromptSubmit 和独立同步审批。普通中断在这里追加 `turn_failed`。只有工具或 Stop 交给已装配的 Runtime 分派一次，成功后刷新历史。独立异步运行的草稿最后逐条提交。任一必需提交失败立即停止，重开按实际持久化前缀继续，不自动采样或重跑工具、Hook。
 - 当前 `--resume <thread-id>` 通过日期编码的 UUIDv7 定位文件，恢复 native history 和只读语义视图；不恢复旧 API key、base URL、cwd 或其他动态 world state。
 - 仓库已建立不可变的当前文本与 Tool Loop fixture，用于验证 Loader/ReplayPlanner 的读取、续写 prefix 不变、账本顺序和双 Provider 恢复等价性；项目没有线上历史格式，因此开发期旧 fixture 与旧 reader 已删除。未经用户明确要求和新 OpenSpec，不引入历史 reader、迁移器或兼容窗口；不得在 resume 原地改写既有 records。
 - exclusive lease 是协作进程间的 advisory lock，不能阻止旧版 EasyCode 或非协作进程绕过锁直接写文件；混合版本运行前必须确保目标 thread 没有其他 owner，绕过锁产生的损坏继续由 checksum、seq 和完整回放校验发现。
@@ -854,7 +873,7 @@ continued 决定只保存最终反馈字节和来源、bytes/digest，尚未推�
 
 两家 Provider 都将 hook_feedback 编译为 user-level 数据包装，保留独立元数据并与 prior 决定逐字节核对。SemanticHistoryView/TranscriptView 使用独立 Hook 来源，只有实际 native 交付才有 cursor；原有 opaque、原生顺序和完整历史不丢失。完整窗口 footprint、压缩来源 digest 与 checkpoint 覆盖已消费反馈。Provider 请求仍只从原生历史编译。
 
-`StopRecoveryPlan` 独立于工具恢复。所有完整事实、原生来源和 checkpoint 校验早于 repair，lease 连续持有。先关闭 interrupted compaction，再对未开始/成功前缀补计划级中断；started 补实际 ordinal 的 outcome_uncertain。continued 尚未交付时纯编码原字节 FeedbackOnly，保存后关闭旧回合；已交付只补 terminal。重复崩溃不重新执行、不丢反馈、不重计 usage。写入无法确认则 poison，禁止重试或释放 owner。
+`StopRecoveryPlan` 与工具恢复互斥。所有完整事实、原生来源和 checkpoint 校验早于 repair，lease 连续持有。先关闭 interrupted compaction，再对未开始/成功前缀补计划级中断；started 补实际 ordinal 的 outcome_uncertain。continued 尚未交付时纯编码原字节 FeedbackOnly，保存后关闭旧回合；已交付只补 terminal。重复崩溃不重新执行、不丢反馈、不重计 usage。写入无法确认则 poison，禁止重试或释放 owner。
 
 `stop_hook_committed` 与只读 stop_hooks 详情按 target/plan/detail sequence/phase 绑定，宿主安装快照后通知。TUI 复用异步查询 owner、generation 和全局四页缓存；独立 Hook 条目不进入 recall。headless 校验后忽略内部通知，仍使用现有外部 v1 事件。测试入口为 `internal/runtime/stop*_test.go`、`internal/session/hook_fixture_test.go`、双 Provider `stop_projection_test.go`/`stop_hook_cache_test.go`、`internal/app/stop_hook*_test.go` 与 `internal/tui/stop*_test.go`；[验收记录](../../openspec/changes/archive/2026-11-13-add-stop-command-hooks/verification.md)单独列出平台实测。
 

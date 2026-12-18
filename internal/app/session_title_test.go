@@ -203,7 +203,7 @@ func TestSessionTitleFollowsToolRecoveryTerminal(t *testing.T) {
 	}
 	loaded, plan := loadToolLoopPlan(t, root, thread)
 	terminal, update := loaded.Records[len(loaded.Records)-2], loaded.Records[len(loaded.Records)-1]
-	if plan.Title != "Recovered tool loop" || terminal.EventKind != session.EventTurnFailed || update.EventKind != session.EventSessionTitleUpdated || update.Sequence != terminal.Sequence+1 || plan.ToolRecovery != nil {
+	if plan.Title != "Recovered tool loop" || terminal.EventKind != session.EventTurnFailed || update.EventKind != session.EventSessionTitleUpdated || update.Sequence != terminal.Sequence+1 || plan.TurnRecovery() != nil {
 		t.Fatal("rename bypassed durable Tool Loop recovery")
 	}
 }

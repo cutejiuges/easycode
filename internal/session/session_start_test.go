@@ -30,8 +30,9 @@ func TestSessionStartActivationFixtureRetainsOnlyCompleteDelivery(t *testing.T) 
 			if err != nil || loaded.NeedsRepair() != test.torn {
 				t.Fatalf("load repair status: %v, %v", loaded.NeedsRepair(), err)
 			}
-			plan, err := NewReplayPlanner().Plan(loaded)
-			if err != nil || plan.InterruptedTail == nil {
+			plan, err := NewReplayPlanner().Plan(t.Context(), loaded)
+			_, hasTail := plan.TurnRecovery().(InterruptedTail)
+			if err != nil || !hasTail {
 				t.Fatalf("initial turn replay: %v", err)
 			}
 			if !test.torn {
@@ -55,12 +56,30 @@ func TestSessionStartActivationFixtureRetainsOnlyCompleteDelivery(t *testing.T) 
 			draft, err := plan.InterruptedSessionStart.CloseDraft()
 			requireNoError(t, err)
 			recovered := appendRecoveryRecord(t, loaded, draft, recoveryRecordExpectation{finished: 1, state: SessionStartInterrupted})
-			after, err := NewReplayPlanner().Plan(recovered)
-			if err != nil || after.InterruptedSessionStart != nil || after.InterruptedTail == nil || len(after.NativeCommits) != 0 {
+			after, err := NewReplayPlanner().Plan(t.Context(), recovered)
+			_, hasTail = after.TurnRecovery().(InterruptedTail)
+			if err != nil || after.InterruptedSessionStart != nil || !hasTail || len(after.NativeCommits) != 0 {
 				t.Fatalf("recovery did not close just the SessionStart prefix: %v", err)
 			}
 		})
 	}
+	t.Run("unrelated applied closure", func(t *testing.T) {
+		closure := decodeFixtureRecord(t, rows[6])
+		value, err := DecodeSessionStartHookClosed(closure)
+		requireNoError(t, err)
+		value.PlanDigest = domain.HookDigest(nil)
+		draft, err := sessionStartCloseDraft(value)
+		requireNoError(t, err)
+		closure.Payload = draft.PayloadBytes()
+		_, line, err := EncodeRecord(closure)
+		requireNoError(t, err)
+		content := append(bytes.Join(append(rows[:6:6], line), []byte{'\n'}), '\n')
+		repo, lease := installCurrentFixture(t, content)
+		defer repo.Close()
+		defer lease.Close()
+		requireReplayRejection(t, loadFixtureJournal(t, ctx, lease), "")
+		assertJournalBytes(t, repo, content)
+	})
 	t.Run("wrong completed second line is corruption", func(t *testing.T) {
 		first := decodeFixtureRecord(t, rows[6])
 		draft, err := NewTurnFailedDraft(first.TurnID, TurnFailedPayload{Code: "session_interrupted", Message: "session turn was interrupted"})
@@ -122,7 +141,7 @@ func TestSessionStartStartupCannotFollowAnEarlierActivationOrInput(t *testing.T)
 			defer repo.Close()
 			defer lease.Close()
 			loaded := loadFixtureJournal(t, ctx, lease)
-			replayed, err := NewReplayPlanner().Plan(loaded)
+			replayed, err := NewReplayPlanner().Plan(t.Context(), loaded)
 			if test.activate && (err != nil || replayed.InterruptedSessionStart == nil) || !test.activate && err == nil {
 				t.Fatalf("unexpected startup replay admission: %v", err)
 			}
@@ -153,29 +172,28 @@ func TestSessionStartCompactFixturePrecedesPendingStop(t *testing.T) {
 		if err != nil || loaded.NeedsRepair() {
 			t.Fatalf("read applied closure: %v", err)
 		}
-		planner := NewReplayPlanner()
-		plan, err := planner.Plan(loaded)
-		if err != nil || plan.InterruptedSessionStart != nil || plan.StopRecovery == nil ||
-			!plan.StopRecovery.State().PendingFeedback() || len(plan.Compactions) != 1 || plan.Compactions[0].TerminalSequence != 13 ||
+		plan := replayBoth(t, loaded)
+		stop, hasStop := plan.TurnRecovery().(StopRecoveryPlan)
+		if plan.InterruptedSessionStart != nil || !hasStop ||
+			!stop.State().PendingFeedback() || len(plan.Compactions) != 1 || plan.Compactions[0].TerminalSequence != 13 ||
 			len(plan.NativeCommits) != 3 || plan.NativeCommits[2].TurnID != "" || plan.NativeCommits[2].Sequence != 22 ||
-			plan.NativeCommits[2].SessionStart.Target.Scope.TurnID != plan.StopRecovery.TurnID() {
-			t.Fatalf("compact closure did not preserve the real checkpoint and Stop obligation: %v", err)
-		}
-		if _, err := planner.PlanMetadata(loaded); err != nil {
-			t.Fatalf("catalog grammar disagrees with full replay: %v", err)
+			plan.NativeCommits[2].SessionStart.Target.Scope.TurnID != stop.TurnID() {
+			t.Fatal("compact closure did not preserve the real checkpoint and Stop obligation")
 		}
 
 		prefix := finalLoadResult(loaded.Identity, loaded.Records[:20], testThreadID, RepairReport{})
-		interrupted, err := planner.Plan(prefix)
-		if err != nil || interrupted.InterruptedSessionStart == nil || interrupted.StopRecovery == nil {
-			t.Fatalf("started compact prefix did not preserve the pending Stop: %v", err)
+		interrupted := replayBoth(t, prefix)
+		_, hasStop = interrupted.TurnRecovery().(StopRecoveryPlan)
+		if interrupted.InterruptedSessionStart == nil || !hasStop {
+			t.Fatal("started compact prefix did not preserve the pending Stop")
 		}
 		draft, err := interrupted.InterruptedSessionStart.CloseDraft()
 		requireNoError(t, err)
 		recovered := appendRecoveryRecord(t, prefix, draft, recoveryRecordExpectation{state: SessionStartUncertain})
-		after, err := planner.Plan(recovered)
-		if err != nil || after.InterruptedSessionStart != nil || after.StopRecovery == nil || len(after.NativeCommits) != 2 {
-			t.Fatalf("compact recovery synthesized context or discarded the Stop obligation: %v", err)
+		after := replayBoth(t, recovered)
+		_, hasStop = after.TurnRecovery().(StopRecoveryPlan)
+		if after.InterruptedSessionStart != nil || !hasStop || len(after.NativeCommits) != 2 {
+			t.Fatal("compact recovery synthesized context or discarded the Stop obligation")
 		}
 	})
 
@@ -219,13 +237,13 @@ func TestAsyncContextRejectsReplayAndRepairsOnlyUncommittedPrefix(t *testing.T) 
 	ctx := context.Background()
 	loaded := loadFixtureJournal(t, ctx, lease)
 	planner := NewReplayPlanner()
-	plan, err := planner.Plan(loaded)
+	plan, err := planner.Plan(t.Context(), loaded)
 	if err != nil || !loaded.NeedsRepair() || loaded.NextSequence != 31 || plan.InterruptedSessionStart == nil || len(plan.NativeCommits) != 4 || len(plan.SampleUsages) != 2 || plan.NativeCommits[2].Role != domain.NativeCommitAsyncHookContext {
 		t.Fatal("torn four-record delivery retained a partial context or dropped a committed continuation", err)
 	}
 	// 在第二条准入处截断，排除后续 finished 错配造成的误判。
 	candidate := LoadResult{Identity: loaded.Identity, Records: append([]Record(nil), loaded.Records[:13]...), NextSequence: 14}
-	_, err = planner.Plan(candidate)
+	_, err = planner.Plan(t.Context(), candidate)
 	requireNoError(t, err)
 	repeated, err := DecodeHookRunStarted(candidate.Records[7])
 	requireNoError(t, err)
@@ -234,7 +252,7 @@ func TestAsyncContextRejectsReplayAndRepairsOnlyUncommittedPrefix(t *testing.T) 
 	duplicate, err := NewHookRunStartedDraft(candidate.Records[12].TurnID, repeated)
 	requireNoError(t, err)
 	candidate.Records[12].Payload = duplicate.PayloadBytes()
-	if _, err := planner.Plan(candidate); err == nil {
+	if _, err := planner.Plan(t.Context(), candidate); err == nil {
 		t.Fatal("a new ordinal disguised duplicate admission of the same declaration")
 	}
 	// 新实例首次对话前的手动压缩可贡献异步上下文；目标再换实例即失效。
@@ -242,18 +260,24 @@ func TestAsyncContextRejectsReplayAndRepairsOnlyUncommittedPrefix(t *testing.T) 
 	changed.Records = append([]Record(nil), loaded.Records...)
 	turn := &changed.Records[21]
 	turn.Payload = loaded.Records[4].Payload
-	if _, err := planner.Plan(finalLoadResult(loaded.Identity, changed.Records[:22], testThreadID, RepairReport{})); err == nil {
+	if _, err := planner.Plan(t.Context(), finalLoadResult(loaded.Identity, changed.Records[:22], testThreadID, RepairReport{})); err == nil {
 		t.Fatal("turn reused a retired activation after manual compression")
 	}
 	other, err := NewTurnStartedDraft(turn.TurnID, string(turn.TurnID))
 	requireNoError(t, err)
 	turn.Payload = other.PayloadBytes()
-	if _, err := planner.Plan(changed); err == nil {
+	if _, err := planner.Plan(t.Context(), changed); err == nil {
 		t.Fatal("torn delivery reused manual compression feedback from another activation")
 	}
 	first, err := DecodeNativeCommitPayload(loaded.Records[11])
 	requireNoError(t, err)
-	tail := loaded.repair.inputs.async
+	tail := loaded.repair.inputs
+	// 四行批次只读到异步首行时，已有的同步候选必须足以支持紧邻交付。
+	partial := loaded
+	partial.repair = &repairTicket{inputs: collectTornInputAssociations(tail[:1])}
+	replayBoth(t, partial)
+	partial.Records = partial.Records[:29]
+	requireReplayRejection(t, partial, "cannot deliver session start context")
 	next, err := DecodeNativeCommitPayload(tail[0])
 	requireNoError(t, err)
 	original := next.Async.Receipts[0]
@@ -267,9 +291,7 @@ func TestAsyncContextRejectsReplayAndRepairsOnlyUncommittedPrefix(t *testing.T) 
 		draft, err := NewProviderNativeCommitDraft(tail[0].TurnID, next)
 		requireNoError(t, err)
 		tail[0].Payload = draft.PayloadBytes()
-		if _, err := planner.Plan(loaded); err == nil {
-			t.Fatal("torn batch concealed impossible async evidence")
-		}
+		requireReplayRejection(t, loaded, "")
 	}
 }
 
@@ -294,7 +316,6 @@ func TestReplayContinuationAfterPairedTools(t *testing.T) {
 	boundary := *f
 	delivery, err := DecodeNativeCommitPayload(loaded.Records[11])
 	requireNoError(t, err)
-	planner := NewReplayPlanner()
 	delivery.Async.Placement = domain.AsyncAfterTools
 	after := mustDraft(t, EventProviderNativeCommit, turn, delivery)
 	steer, err := domain.NewInputAssociation(turn, domain.InputSteering, 1, []domain.InputID{domain.InputID(testTurnID)})
@@ -303,27 +324,42 @@ func TestReplayContinuationAfterPairedTools(t *testing.T) {
 	requireNoError(t, err)
 	for _, ds := range [][]RecordDraft{{after}, {after, inputs, sample}} {
 		f.appendBatch(ds...)
-		plan, err := planner.Plan(f.loaded())
-		if err != nil || plan.ToolRecovery == nil || !plan.ToolRecovery.Outputs().Committed() || len(plan.SampleUsages) != 1 {
-			t.Fatal("lost paired group", err)
+		plan := replayBoth(t, f.loaded())
+		group, hasGroup := plan.TurnRecovery().(ToolRecoveryPlan)
+		if !hasGroup || !group.Outputs().Committed() || len(plan.SampleUsages) != 1 ||
+			len(plan.NativeCommits) < 4 || plan.NativeCommits[3].Role != domain.NativeCommitAsyncHookContext {
+			t.Fatal("lost paired group or delivery")
 		}
 		*f = boundary
 	}
 	delivery.Async.Placement, delivery.Async.SampleIndex = domain.AsyncContinuation, 2
 	f.appendBatch(sample, usage, mustDraft(t, EventProviderNativeCommit, turn, delivery))
-	plan, err := planner.Plan(f.loaded())
-	_, metaErr := planner.PlanMetadata(f.loaded())
-	if err != nil || metaErr != nil || plan.InterruptedTail == nil || plan.ToolRecovery != nil || len(plan.SampleUsages) != 2 {
-		t.Fatal("continuation", err, metaErr)
+	torn := boundary.loaded()
+	torn.repair = &repairTicket{inputs: collectTornInputAssociations(f.records[len(boundary.records) : len(f.records)-1])}
+	before := replayBoth(t, torn)
+	group, hasGroup := before.TurnRecovery().(ToolRecoveryPlan)
+	if !hasGroup || !group.Outputs().Committed() || len(before.SampleUsages) != 1 ||
+		len(before.NativeCommits) != 3 || before.NativeCommits[2].Role != domain.NativeCommitToolOutputs {
+		t.Fatal("torn continuation changed the paired prefix")
+	}
+	plan := replayBoth(t, f.loaded())
+	tail, hasTail := plan.TurnRecovery().(InterruptedTail)
+	if !hasTail || tail.Sequence != 5 || tail.TurnID != turn ||
+		len(plan.SampleUsages) != 2 || len(plan.NativeCommits) != 5 ||
+		plan.NativeCommits[3].Role != domain.NativeCommitSample || plan.NativeCommits[4].Role != domain.NativeCommitAsyncHookContext {
+		t.Fatal("continuation lost the original turn or reordered native history")
 	}
 	continued := *f
 	next := testReplayInvocation(t, "01890f3e-7bcd-7abc-8abc-0123456789ac", "next")
 	second, err := NewToolCallReadyDraft(turn, next, 2, 0)
 	requireNoError(t, err)
 	f.appendBatch(sample, usage, second)
-	plan, err = planner.Plan(f.loaded())
-	if err != nil || plan.ToolRecovery == nil || len(plan.ToolRecovery.Calls()) != 1 || plan.InterruptedTail != nil {
-		t.Fatal("lost next tool group", err)
+	plan = replayBoth(t, f.loaded())
+	group, hasGroup = plan.TurnRecovery().(ToolRecoveryPlan)
+	if !hasGroup || len(group.Calls()) != 1 ||
+		len(plan.Tools) != 2 || !plan.Tools[0].HasResult || plan.Tools[1].HasResult ||
+		plan.Tools[0].Invocation.InvocationID() != inv.InvocationID() || group.Calls()[0].Invocation.InvocationID() != next.InvocationID() {
+		t.Fatal("lost next tool group or rewrote earlier tool history")
 	}
 	*f = continued
 	stop, err := domain.NewUnavailableStopPlan(domain.AssistantSampleReference{TurnID: turn, SampleIndex: 2}, 0, domain.HookConfigInvalid)
@@ -331,8 +367,9 @@ func TestReplayContinuationAfterPairedTools(t *testing.T) {
 	draft, err := NewTurnStopHookPlannedDraft(stop)
 	requireNoError(t, err)
 	f.appendBatch(sample, usage, draft)
-	plan, err = planner.Plan(f.loaded())
-	if err != nil || plan.StopRecovery == nil || plan.InterruptedTail != nil {
-		t.Fatal("lost stop", err)
+	plan = replayBoth(t, f.loaded())
+	_, hasStop := plan.TurnRecovery().(StopRecoveryPlan)
+	if !hasStop {
+		t.Fatal("lost stop")
 	}
 }

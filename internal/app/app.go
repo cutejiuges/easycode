@@ -493,16 +493,18 @@ func openChatResourcesWithSnapshot(
 	if err != nil {
 		return nil, err
 	}
-	if assembled.stopRecovery != nil {
-		hooks.recovery.mutating()
-		if err := runtimeInstance.ReconcileStopTurn(ctx, assembled.stopRecovery.Clone()); err != nil {
-			return nil, err
+	if assembled.pendingTurn != nil {
+		switch recovery := assembled.pendingTurn.(type) {
+		case session.ToolRecoveryPlan:
+			hooks.recovery.mutating()
+			err = runtimeInstance.ReconcileToolTurn(ctx, recovery)
+		case session.StopRecoveryPlan:
+			hooks.recovery.mutating()
+			err = runtimeInstance.ReconcileStopTurn(ctx, recovery)
+		default:
+			return nil, fault.New(fault.CodeSessionCorruption, "invalid runtime recovery decision")
 		}
-		assembled.history = assembled.conversation.ProjectHistory()
-	}
-	if assembled.toolRecovery != nil {
-		hooks.recovery.mutating()
-		if err := runtimeInstance.ReconcileToolTurn(ctx, assembled.toolRecovery.Clone()); err != nil {
+		if err != nil {
 			return nil, err
 		}
 		assembled.history = assembled.conversation.ProjectHistory()

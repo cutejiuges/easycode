@@ -162,10 +162,11 @@ func (stage *JournalStage) writeBranch(ctx context.Context, source *JournalWrite
 	if loaded.Identity != cut.identity || loaded.NextSequence != cut.lastSequence+1 {
 		return source.MarkBranchSourceUnsafe(fmt.Errorf("session branch source cut is inconsistent"))
 	}
-	metadata, err := planMetadata(ctx, loaded)
+	metadata, err := NewReplayPlanner().PlanMetadata(ctx, loaded)
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		// 暂存副本已与源逐字节核对。只按回放自身的结果分类，迟到的取消不能抹去已确认的损坏。
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
 		}
 		return source.MarkBranchSourceUnsafe(err)
 	}

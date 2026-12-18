@@ -73,7 +73,7 @@ func TestTaskRecoveryUsesCommittedResultAndNeverRepeatsCompensation(t *testing.T
 				previous = current
 			}
 			_, replayed := loadToolLoopPlan(t, root, thread)
-			if replayed.ToolRecovery != nil {
+			if replayed.TurnRecovery() != nil {
 				t.Fatal("recovery left outputs unpaired")
 			}
 			last := replayed.Tools[len(replayed.Tools)-1]

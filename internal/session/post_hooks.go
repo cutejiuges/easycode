@@ -258,13 +258,13 @@ func (v ReplayedPostHooks) Validate(call ReplayedToolCall) error {
 }
 
 func (active *activeReplayTurn) postCall(invocation string) (*ReplayedToolCall, error) {
-	for i := range active.pendingCalls {
-		call := &active.pendingCalls[i]
+	for i := range active.position.calls {
+		call := &active.position.calls[i]
 		if string(call.Invocation.InvocationID()) != invocation {
 			continue
 		}
 		for j := 0; j < i; j++ {
-			if !callComplete(active.pendingCalls[j]) {
+			if !callComplete(active.position.calls[j]) {
 				return nil, replayCorrupt("post hook crossed unfinished call")
 			}
 		}

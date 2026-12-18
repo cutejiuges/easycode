@@ -1,8 +1,12 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -42,73 +46,88 @@ func TestReplayPlannerRejectsParallelCompletionOrderPersistence(t *testing.T) {
 			if test.lateStart {
 				fixture.appendBatch(mustDraft(t, EventProviderNativeCommit, testTurnID, validToolOutputsCommit()))
 			}
-			if _, err := NewReplayPlanner().Plan(fixture.loaded()); err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("unexpected replay error: %v", err)
-			}
+			requireReplayRejection(t, fixture.loaded(), test.want)
 		})
 	}
 }
 
 func TestReplayPlannerReportsToolRecoveryStates(t *testing.T) {
-	for _, test := range []struct {
-		name             string
-		appendTail       func(*replayFixture, tool.Invocation)
-		wantState        ReplayedToolCallState
-		outputsCommitted bool
-		wantCalls        int
-	}{
-		{name: "ready", wantState: ReplayedToolCallReady, wantCalls: 1},
-		{name: "started", wantState: ReplayedToolCallStarted, wantCalls: 1, appendTail: func(f *replayFixture, invocation tool.Invocation) {
-			f.appendBatch(mustStartedDraftForReplay(t, invocation))
-		}},
-		{name: "result", wantState: ReplayedToolCallResult, wantCalls: 1, appendTail: func(f *replayFixture, invocation tool.Invocation) {
-			f.appendBatch(mustStartedDraftForReplay(t, invocation))
-			f.appendBatch(mustResultDraftForReplay(t, invocation))
-		}},
-		{name: "outputs committed", outputsCommitted: true, appendTail: func(f *replayFixture, invocation tool.Invocation) {
-			f.appendBatch(mustStartedDraftForReplay(t, invocation))
-			f.appendBatch(mustResultDraftForReplay(t, invocation))
-			f.appendBatch(mustDraft(t, EventProviderNativeCommit, testTurnID, validToolOutputsCommit()))
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			fixture := newReplayFixture(t)
-			fixture.appendMetadata()
-			fixture.appendBatch(mustDraft(t, EventTurnStarted, testTurnID, TurnStartedPayload{}))
-			fixture.appendInitialInputs(testTurnID)
-			invocation := testReplayInvocation(t, "01890f3e-7bcd-7abc-8abc-0123456789ab", "call-1")
-			fixture.appendBatch(
-				mustDraft(t, EventProviderNativeCommit, testTurnID, validNativeCommit()),
-				mustDraft(t, EventSampleUsage, testTurnID, testSampleUsage(t)),
-				mustReadyDraftForReplay(t, invocation, 0, 0),
-			)
-			if test.appendTail != nil {
-				test.appendTail(fixture, invocation)
+	fixture := newReplayFixture(t)
+	fixture.appendMetadata()
+	fixture.appendBatch(mustDraft(t, EventTurnStarted, testTurnID, TurnStartedPayload{}))
+	fixture.appendInitialInputs(testTurnID)
+	invocation := testReplayInvocation(t, "01890f3e-7bcd-7abc-8abc-0123456789ab", "call-1")
+	sample := mustDraft(t, EventProviderNativeCommit, testTurnID, validNativeCommit())
+	usage := mustDraft(t, EventSampleUsage, testTurnID, testSampleUsage(t))
+	fixture.appendBatch(sample, usage, mustReadyDraftForReplay(t, invocation, 0, 0))
+
+	check := func(name string, want ReplayedToolCallState) {
+		t.Run(name, func(t *testing.T) {
+			plan := replayBoth(t, fixture.loaded())
+			group, ok := plan.TurnRecovery().(ToolRecoveryPlan)
+			if !ok || group.TurnID() != testTurnID || group.NextSampleIndex() != 1 {
+				t.Fatalf("tool recovery = %#v", group)
 			}
-			plan, err := NewReplayPlanner().Plan(fixture.loaded())
-			requireNoError(t, err)
-			if plan.ToolRecovery == nil || plan.ToolRecovery.TurnID() != testTurnID ||
-				plan.ToolRecovery.NextSampleIndex() != 1 || plan.ToolRecovery.Outputs().Committed() != test.outputsCommitted ||
-				len(plan.ToolRecovery.Calls()) != test.wantCalls {
-				t.Fatalf("tool recovery = %#v", plan.ToolRecovery)
-			}
-			calls := plan.ToolRecovery.Calls()
-			if test.wantCalls == 1 && calls[0].State != test.wantState {
-				t.Fatalf("tool recovery call = %#v", calls[0])
-			}
-			if test.outputsCommitted {
-				next := testReplayInvocation(t, "01890f3e-7bcd-7abc-8abc-0123456789ac", "call-1")
-				fixture.appendBatch(mustDraft(t, EventProviderNativeCommit, testTurnID, validNativeCommit()),
-					mustDraft(t, EventSampleUsage, testTurnID, testSampleUsage(t)), mustReadyDraftForReplay(t, next, 1, 0))
-				_, full := NewReplayPlanner().Plan(fixture.loaded())
-				_, metadata := NewReplayPlanner().PlanMetadata(fixture.loaded())
-				for _, err := range []error{full, metadata} {
-					if err == nil || !strings.Contains(err.Error(), "provider call ID is duplicated") {
-						t.Fatalf("reused provider ID: %v", err)
-					}
-				}
+			calls := group.Calls()
+			if group.Outputs() != ToolOutputsPending || len(calls) != 1 || calls[0].State != want {
+				t.Fatalf("pending group = %#v, want %s", group, want)
 			}
 		})
+	}
+	check("ready", ReplayedToolCallReady)
+	fixture.appendBatch(mustStartedDraftForReplay(t, invocation))
+	check("started", ReplayedToolCallStarted)
+	fixture.appendBatch(mustResultDraftForReplay(t, invocation))
+	check("result", ReplayedToolCallResult)
+	fixture.appendBatch(mustDraft(t, EventProviderNativeCommit, testTurnID, validToolOutputsCommit()))
+	t.Run("outputs committed", func(t *testing.T) {
+		group, ok := replayBoth(t, fixture.loaded()).TurnRecovery().(ToolRecoveryPlan)
+		if !ok || group.TurnID() != testTurnID || group.NextSampleIndex() != 1 || group.Outputs() != ToolOutputsPaired || len(group.Calls()) != 0 {
+			t.Fatalf("paired group = %#v", group)
+		}
+		next := testReplayInvocation(t, "01890f3e-7bcd-7abc-8abc-0123456789ac", "call-1")
+		duplicate := *fixture
+		duplicate.appendBatch(sample, usage, mustReadyDraftForReplay(t, next, 1, 0))
+		requireReplayRejection(t, duplicate.loaded(), "provider call ID is duplicated")
+	})
+	t.Run("sample limit", func(t *testing.T) {
+		// 第十六个样本可以配对并等待失败收尾，不能再提交一个无调用成功样本。
+		for i := uint32(1); i < 16; i++ {
+			call := testReplayInvocation(t, fmt.Sprintf("01890f3e-7bcd-7abc-8abc-%012x", i), fmt.Sprintf("next-%d", i))
+			fixture.appendBatch(sample, usage, mustReadyDraftForReplay(t, call, i, 0))
+			fixture.appendBatch(mustStartedDraftForReplay(t, call))
+			fixture.appendBatch(mustResultDraftForReplay(t, call))
+			fixture.appendBatch(mustDraft(t, EventProviderNativeCommit, testTurnID, validToolOutputsCommit()))
+		}
+		if group, ok := replayBoth(t, fixture.loaded()).TurnRecovery().(ToolRecoveryPlan); !ok || group.NextSampleIndex() != 16 {
+			t.Fatal("lost the final valid group")
+		}
+		fixture.appendBatch(sample, usage, mustDraft(t, EventTurnCompleted, testTurnID, TurnCompletedPayload{}))
+		requireReplayRejection(t, fixture.loaded(), "sample")
+	})
+}
+
+func replayBoth(t *testing.T, loaded LoadResult) ReplayPlan {
+	t.Helper()
+	planner := NewReplayPlanner()
+	plan, err := planner.Plan(t.Context(), loaded)
+	requireNoError(t, err)
+	meta, err := planner.PlanMetadata(t.Context(), loaded)
+	requireNoError(t, err)
+	if meta.Identity != plan.Identity || meta.hasCommittedInput != plan.hasCommittedInput || meta.Title != plan.Title {
+		t.Fatal("metadata disagrees with replay")
+	}
+	return plan
+}
+
+func requireReplayRejection(t *testing.T, loaded LoadResult, cause string) {
+	t.Helper()
+	planner := NewReplayPlanner()
+	plan, full := planner.Plan(t.Context(), loaded)
+	meta, partial := planner.PlanMetadata(t.Context(), loaded)
+	if full == nil || partial == nil || !strings.Contains(full.Error(), cause) || full.Error() != partial.Error() ||
+		!reflect.DeepEqual(plan, ReplayPlan{}) || !reflect.DeepEqual(meta, ReplayMetadata{}) {
+		t.Fatalf("expected both replay modes to reject %q without a projection: %v, %v", cause, full, partial)
 	}
 }
 
@@ -316,7 +335,7 @@ func TestPermissionReplayRequiresMatchingCompletedDelegation(t *testing.T) {
 				requireNoError(t, err)
 				f.appendBatch(d)
 			}
-			replay, err := NewReplayPlanner().Plan(f.loaded())
+			replay, err := NewReplayPlanner().Plan(t.Context(), f.loaded())
 			if phase != "approved" && phase != "missing-approval" {
 				if err == nil {
 					t.Fatal("accepted unverifiable delegation")
@@ -324,7 +343,11 @@ func TestPermissionReplayRequiresMatchingCompletedDelegation(t *testing.T) {
 				return
 			}
 			requireNoError(t, err)
-			call := replay.ToolRecovery.Calls()[0]
+			group, ok := replay.TurnRecovery().(ToolRecoveryPlan)
+			if !ok || len(group.Calls()) != 1 {
+				t.Fatal("missing approval recovery")
+			}
+			call := group.Calls()[0]
 			if call.State != ReplayedToolCallReady || (call.ApprovalSequence != 0) != (phase == "approved") {
 				t.Fatal("recovery elevated or lost approval")
 			}
@@ -360,7 +383,7 @@ func TestLateAsyncToolChecksUseOriginalTurnAndResult(t *testing.T) {
 		d, err := NewHookRunStartedDraft(testTurnID, s)
 		requireNoError(t, err)
 		f.appendBatch(d)
-		p, err := NewReplayPlanner().Plan(f.loaded())
+		p, err := NewReplayPlanner().Plan(t.Context(), f.loaded())
 		if event == domain.HookPostToolUseFailure {
 			if err == nil {
 				t.Fatal("accepted failure observer for successful Exec")
@@ -368,5 +391,90 @@ func TestLateAsyncToolChecksUseOriginalTurnAndResult(t *testing.T) {
 		} else if err != nil || !p.HasOpenHookRuns() {
 			t.Fatal("lost eligible late tool observer", event, err)
 		}
+	}
+}
+
+// replayBoundary 在同步回放的指定检查点切换到已取消或超时的请求。
+type replayBoundary struct {
+	context.Context
+	stop       context.Context
+	at, checks int
+}
+
+func (b *replayBoundary) Err() error {
+	b.checks++
+	if b.checks == b.at {
+		b.Context = b.stop
+	}
+	return b.Context.Err()
+}
+
+func TestReplayCancellationAtBatchAndHandoff(t *testing.T) {
+	f := newReplayFixture(t)
+	f.appendMetadata()
+	root := f.loaded()
+	title, err := NewSessionTitleUpdatedDraft("named")
+	requireNoError(t, err)
+	f.appendBatch(title)
+	f.appendBatch(title)
+	first, last := f.loaded(), f.loaded()
+	first.Records[2].ThreadID = ""
+	last.Records[3].ThreadID = ""
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, closeDeadline := context.WithDeadline(t.Context(), time.Time{})
+	defer closeDeadline()
+	planner := NewReplayPlanner()
+	for _, metadata := range []bool{false, true} {
+		check := func(ctx context.Context, loaded LoadResult, want error) {
+			t.Helper()
+			var plan ReplayPlan
+			var meta ReplayMetadata
+			var err error
+			if metadata {
+				meta, err = planner.PlanMetadata(ctx, loaded)
+			} else {
+				plan, err = planner.Plan(ctx, loaded)
+			}
+			if err == nil || !reflect.DeepEqual(plan, ReplayPlan{}) || !reflect.DeepEqual(meta, ReplayMetadata{}) {
+				t.Fatalf("replay returned usable data, metadata=%t", metadata)
+			}
+			if want != nil && !errors.Is(err, want) {
+				t.Fatalf("metadata=%t: got %v, want %v", metadata, err, want)
+			}
+		}
+		check(cancelled, LoadResult{}, context.Canceled)
+		// 两个对照只有非法身份所在的批次不同，避免绑定初始化阶段的检查次数。
+		control := &replayBoundary{Context: t.Context()}
+		check(control, first, nil)
+		check(t.Context(), last, nil)
+		check(&replayBoundary{Context: t.Context(), at: control.checks + 1, stop: cancelled}, last, context.Canceled)
+		badTail := root
+		badTail.Identity.ThreadID = ""
+		control.checks = 0
+		check(control, badTail, nil)
+		check(&replayBoundary{Context: t.Context(), at: control.checks + 1, stop: expired}, root, context.DeadlineExceeded)
+	}
+	last.Records[3].BatchSize = 0
+	if batches, err := replayBatches(&replayBoundary{Context: t.Context(), at: 3, stop: cancelled}, last.Records); !errors.Is(err, context.Canceled) || batches != nil {
+		t.Fatal("processed damaged batch after cancellation", err)
+	}
+	repo, lease := installCurrentFixture(t, readCurrentFixture(t, "question_openai_complete.jsonl"))
+	defer repo.Close()
+	defer lease.Close()
+	loaded := loadFixtureJournal(t, t.Context(), lease)
+	meta := &replayBoundary{Context: t.Context()}
+	_, err = planner.PlanMetadata(meta, loaded)
+	requireNoError(t, err)
+	full := &replayBoundary{Context: t.Context()}
+	history, err := planner.Plan(full, loaded)
+	requireNoError(t, err)
+	if len(history.Tools) != 3 || history.Tools[0].NativeSequence >= history.Tools[2].NativeSequence || full.checks-meta.checks != 2 {
+		t.Fatal("expected two ordered tool samples with independent cancellation")
+	}
+	// 两条路径共用的最后一次检查位于成功出口，完整路径在它之前逐样本检查。
+	plan, err := planner.Plan(&replayBoundary{Context: t.Context(), at: meta.checks + 1, stop: expired}, loaded)
+	if !errors.Is(err, context.DeadlineExceeded) || !reflect.DeepEqual(plan, ReplayPlan{}) {
+		t.Fatal("returned partial tool history", err)
 	}
 }
