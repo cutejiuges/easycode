@@ -42,15 +42,15 @@ func TestExecApprovalDefaultNoAndExactDecisionRouting(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			session := &fakeChatSession{}
-			model := NewModel(context.Background(), "test", session)
-			model.composer = composerWithText(t, "keep draft")
+			model := NewModel(testOperations{context.Background()}, "test", session)
+			model.editor.composer = composerWithText(t, "keep draft")
 			event := mustExecApproval(t)
 			model = updateModel(t, model, RuntimeEventMsg{Event: event})
 			if model.approval == nil || model.approval.selected != 1 {
 				t.Fatal("Exec must default to No")
 			}
 			model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("ignored")})
-			if model.composer.text != "keep draft" {
+			if model.editor.composer.text != "keep draft" {
 				t.Fatal("modal changed composer")
 			}
 			model = updateModel(t, model, tea.KeyMsg{Type: test.key})
@@ -72,7 +72,7 @@ func TestExecApprovalDefaultNoAndExactDecisionRouting(t *testing.T) {
 }
 
 func TestExecApprovalRejectsStaleResolution(t *testing.T) {
-	model := NewModel(context.Background(), "test", &fakeChatSession{})
+	model := NewModel(testOperations{context.Background()}, "test", &fakeChatSession{})
 	event := mustExecApproval(t)
 	model = updateModel(t, model, RuntimeEventMsg{Event: event})
 	for _, field := range []string{"turn", "invocation", "fingerprint"} {

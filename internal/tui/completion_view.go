@@ -12,11 +12,9 @@ import (
 const minCompletionColumns = len("> ") + 3 + 1 + len("[skill]")
 
 type completionLayoutKey struct {
-	generation                        uint64
-	width, space, selected            int
-	commonSpace, taskRows, effortRows int
-	completionRows, fileRows          int
-	sigil                             byte
+	generation             uint64
+	width, space, selected int
+	sigil                  byte
 }
 
 func completionBoundedText(value string, limit int) string {
@@ -42,9 +40,8 @@ func (m Model) completionSpace() int {
 	return space
 }
 
-func (m *Model) layoutCompletion() {
-	s := &m.completion
-	space, width := m.completionSpace(), min(m.widthOrDefault(), maxCompletionLineBytes)
+func (s *completionState) layout(width, space int) {
+	width = min(width, maxCompletionLineBytes)
 	count, rows := 0, 0
 	if width >= minCompletionColumns && space > 0 {
 		count = min(5, len(s.matches), max(1, space-1))
@@ -53,9 +50,7 @@ func (m *Model) layoutCompletion() {
 			rows++
 		}
 	}
-	shared := m.auxiliaryLayout(rows)
-	key := completionLayoutKey{generation: s.generation, width: width, space: space, selected: s.selected,
-		commonSpace: shared.space, taskRows: len(shared.taskLines), effortRows: shared.effortRows, completionRows: rows, fileRows: m.files.rows, sigil: s.target.sigil}
+	key := completionLayoutKey{generation: s.generation, width: width, space: space, selected: s.selected, sigil: s.target.sigil}
 	if s.layoutReady && s.layoutKey == key {
 		return
 	}

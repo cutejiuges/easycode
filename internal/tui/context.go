@@ -54,6 +54,7 @@ func parseContextCommand(word, remainder string) (localContextCommand, error) {
 }
 
 func (model Model) submitContextCommand(command localContextCommand) (tea.Model, tea.Cmd) {
+	model.queue.submissionGeneration++
 	var cmd tea.Cmd
 	if command.kind == protocol.CommandQueryCache {
 		target, ok := model.session.(cacheSession)
@@ -72,18 +73,20 @@ func (model Model) submitContextCommand(command localContextCommand) (tea.Model,
 			cmd = model.startPanelQuery(command.kind, target.QueryContext)
 		} else {
 			model.panelQuery.clear()
-			ctx := model.submitContext
-			cmd = func() tea.Msg {
+			handle := &operationHandle{}
+			model.queue.pendingCancel = handle.revoke
+			generation := model.queue.submissionGeneration
+			cmd = model.operation(handle, func(ctx context.Context) tea.Msg {
 				if _, err := target.CompactContext(ctx, command.instructions); err != nil {
-					return submissionFailedMsg{err: err}
+					return submissionFailedMsg{kind: command.kind, generation: generation, err: err}
 				}
 				return nil
-			}
+			}, submissionFailedMsg{kind: command.kind, generation: generation, err: context.Canceled})
 		}
 	}
-	snapshot := model.composer
-	model.pending = &snapshot
-	model.pendingContext = command.kind
+	snapshot := model.editor.composer
+	model.queue.pending = &snapshot
+	model.queue.pendingContext = command.kind
 	model.state = stateSubmitting
 	model.errorSummary = ""
 	return model, cmd
@@ -91,14 +94,15 @@ func (model Model) submitContextCommand(command localContextCommand) (tea.Model,
 
 func (model Model) cancelActiveCompaction() tea.Cmd {
 	if model.compaction.scope.Trigger == domain.CompactionAuto {
-		return interruptSession(model.session, model.compaction.scope.TurnID)
+		return model.interrupt(model.compaction.scope.TurnID)
 	}
+	id := model.activeCompactionID
+	refused := compactionCancelFailedMsg{id, "session_failed: compaction cancellation unavailable"}
 	target, ok := model.session.(contextSession)
 	if !ok {
-		return nil
+		return func() tea.Msg { return refused }
 	}
-	ctx, id := model.submitContext, model.activeCompactionID
-	return func() tea.Msg {
+	return model.operation(model.compaction.stop, func(ctx context.Context) tea.Msg {
 		result, err := target.CancelCompaction(ctx, id)
 		if err != nil {
 			return compactionCancelFailedMsg{id, safeErrorSummary(err)}
@@ -107,42 +111,51 @@ func (model Model) cancelActiveCompaction() tea.Cmd {
 			return compactionCancelFailedMsg{id, string(summary.Code()) + ": " + summary.Message()}
 		}
 		return nil
-	}
+	}, refused)
 }
 
-func (model Model) projectContextResult(result protocol.CommandResult) (tea.Model, tea.Cmd) {
+func (model Model) projectContextResult(result protocol.CommandResult) (tea.Model, tea.Cmd, bool) {
 	if result.CommandKind() == protocol.CommandCancelCompaction {
-		return model, nil
+		return model, nil, false
 	}
 	if (result.CommandKind() == protocol.CommandQueryCache || result.CommandKind() == protocol.CommandQueryContext) && result.RequestID() != model.panelQuery.id {
-		return model, nil
+		return model, nil, false
 	}
-	if model.pending == nil || model.pendingContext != result.CommandKind() {
-		return model, nil
+	if model.queue.pending == nil || model.queue.pendingContext != result.CommandKind() {
+		return model, nil, false
 	}
 	if result.Status() == protocol.CommandStatusAccepted {
 		if result.CommandKind() != protocol.CommandQueryCache {
-			model.composer.history.add(model.pending.text)
+			model.editor.composer.history.add(model.queue.pending.text)
 		}
-		model.composer.clear()
+		model.editor.composer.clear()
 		if result.CommandKind() == protocol.CommandCompactContext {
-			model.clearPlanReviewOffer()
+			model.planReview.clearOffer()
 			model.prepareCompaction(result.CompactionID(), domain.ManualCompactionScope())
 		}
 	} else {
-		model.restoreComposer(*model.pending)
+		model.restoreComposer(*model.queue.pending)
 		summary, _ := result.Error()
 		model.errorSummary = string(summary.Code()) + ": " + summary.Message()
 	}
-	model.pending = nil
-	model.pendingContext = ""
+	if model.queue.pendingContext != protocol.CommandCompactContext {
+		if result.Status() == protocol.CommandStatusAccepted {
+			model.panelQuery.accepted = true
+		} else {
+			model.panelQuery.clear()
+		}
+	}
+	model.queue.pendingCancel = nil
+	model.queue.pending = nil
+	model.queue.pendingContext = ""
 	model.refreshState()
-	if model.interruptNext && model.activeCompactionID.Valid() {
+	if result.CommandKind() == protocol.CommandCompactContext && model.interruptNext && model.activeCompactionID.Valid() {
 		model.interruptNext = false
-		return model.requestCompactionCancellation()
+		next, cmd := model.requestCompactionCancellation()
+		return next, cmd, true
 	}
 	model.interruptNext = false
-	return model, nil
+	return model, nil, true
 }
 
 func (model Model) projectContextEvent(event protocol.Event) (tea.Model, tea.Cmd) {
@@ -153,11 +166,11 @@ func (model Model) projectContextEvent(event protocol.Event) (tea.Model, tea.Cmd
 			model.errorSummary = "stream_protocol_error: invalid context snapshot"
 			return model, nil
 		}
-		if !model.observeEffort(payload.Effort, true) {
+		if !model.effort.observe(payload.Effort, true) {
 			return model, nil
 		}
-		model.contextPanel = &payload
-		model.contextScroll = 0
+		model.inspection.close()
+		model.inspection.contextPanel = &payload
 	case protocol.EventCompactionStarted:
 		payload, err := protocol.DecodeCompactionStarted(event)
 		if err != nil {
@@ -171,7 +184,7 @@ func (model Model) projectContextEvent(event protocol.Event) (tea.Model, tea.Cmd
 		if !model.currentCompaction(event, payload.Scope) || model.compaction.sessionID.Valid() {
 			return model, nil
 		}
-		model.effortOperationGeneration++
+		model.effort.operationGeneration++
 		model.compaction.sessionID, model.compaction.threadID = event.SessionID, event.ThreadID
 	case protocol.EventCompactionCompleted:
 		if event.CompactionID != model.activeCompactionID {
@@ -192,7 +205,7 @@ func (model Model) projectContextEvent(event protocol.Event) (tea.Model, tea.Cmd
 		if sessionStart.present() && (sessionStart.pending() || payload.ContextRevision != sessionStart.payload.Target.CheckpointRevision) {
 			return model, nil
 		}
-		model.effortOperationGeneration++
+		model.effort.operationGeneration++
 		model.compactionStatus = fmt.Sprintf("Conversation compacted · estimated %s → %s tokens", formatContextEstimate(payload.Before), formatContextEstimate(payload.After))
 		if model.compaction.postResult != "" {
 			model.compactionStatus += " · " + model.compaction.postResult
@@ -203,9 +216,8 @@ func (model Model) projectContextEvent(event protocol.Event) (tea.Model, tea.Cmd
 		model.compactionStatus += " · Ctrl+O for history"
 		model.clearCompaction()
 		model.refreshState()
-		if model.browser.queries != nil {
-			model.main.generation++
-			return model, model.queryMainTranscript(model.main.generation, 0, model.submitContext)
+		if model.history.browser.queries != nil {
+			return model.replaceMain(0)
 		}
 	case protocol.EventCompactionFailed:
 		payload, err := protocol.DecodeCompactionFailed(event)
@@ -222,7 +234,7 @@ func (model Model) projectContextEvent(event protocol.Event) (tea.Model, tea.Cmd
 			}
 			model.lastAutomaticCompaction = payload.Scope
 		}
-		model.effortOperationGeneration++
+		model.effort.operationGeneration++
 		model.compactionStatus = "Compaction failed: " + string(payload.Code)
 		model.clearCompaction()
 	}
@@ -237,7 +249,7 @@ func formatContextEstimate(value protocol.ContextEstimatePayload) string {
 	return fmt.Sprintf("%d", *value.Tokens)
 }
 
-func (model Model) contextPanelLines() []string {
+func (model inspectionView) contextPanelLines(screenWidth int) []string {
 	payload := model.contextPanel
 	if payload == nil {
 		return nil
@@ -272,7 +284,7 @@ func (model Model) contextPanelLines() []string {
 		auto += fmt.Sprintf(" at %d tokens", *payload.AutoCompactionThreshold)
 	}
 	lines = append(lines, auto, "Budget: "+payload.BudgetState, fmt.Sprintf("Cache: %s · key %s · %s", payload.CachePolicy.Anthropic, payload.CachePolicy.Key, payload.CachePolicy.Transport))
-	width := max(1, model.widthOrDefault())
+	width := max(1, screenWidth)
 	rendered := make([]string, 0, len(lines))
 	for _, line := range lines {
 		for _, wrapped := range strings.Split(ansi.Hardwrap(line, width, true), "\n") {
@@ -282,16 +294,19 @@ func (model Model) contextPanelLines() []string {
 	return rendered
 }
 
-func (model Model) contextScrollLimit() int {
-	return max(0, len(model.contextPanelLines())-max(0, model.heightOrDefault()-1))
+func (model inspectionView) scrollLimit(screenWidth, screenHeight int) int {
+	if model.cachePanel != nil {
+		return max(0, len(model.cacheLines(screenWidth))-max(1, screenHeight-1))
+	}
+	return max(0, len(model.contextPanelLines(screenWidth))-max(0, screenHeight-1))
 }
 
-func (model Model) renderContextPanel() string {
-	lines := model.contextPanelLines()
+func (model inspectionView) renderContextPanel(screenWidth, screenHeight int) string {
+	lines := model.contextPanelLines(screenWidth)
 	if lines == nil {
 		return ""
 	}
-	width, height := max(1, model.widthOrDefault()), max(1, model.heightOrDefault())
+	width, height := max(1, screenWidth), max(1, screenHeight)
 	capacity := height - 1
 	start := min(model.contextScroll, max(0, len(lines)-capacity))
 	end := min(len(lines), start+capacity)
@@ -305,40 +320,53 @@ func (model Model) renderContextPanel() string {
 }
 
 func (model Model) handleContextPanelKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if model.cachePanel != nil {
-		switch key.Type {
-		case tea.KeyDown:
-			model.cacheScroll++
-		case tea.KeyUp:
-			model.cacheScroll = max(0, model.cacheScroll-1)
-		case tea.KeyPgDown:
-			model.cacheScroll += max(1, model.heightOrDefault()-2)
-		case tea.KeyPgUp:
-			model.cacheScroll = max(0, model.cacheScroll-max(1, model.heightOrDefault()-2))
-		}
-	} else {
-		switch key.Type {
-		case tea.KeyDown:
-			model.contextScroll = min(model.contextScroll+1, model.contextScrollLimit())
-		case tea.KeyUp:
-			model.contextScroll = max(0, model.contextScroll-1)
-		case tea.KeyPgDown:
-			model.contextScroll = min(model.contextScroll+min(model.contextScrollLimit(), max(1, model.heightOrDefault()-2)), model.contextScrollLimit())
-		case tea.KeyPgUp:
-			model.contextScroll = max(0, model.contextScroll-max(1, model.heightOrDefault()-2))
-		case tea.KeyHome:
-			model.contextScroll = 0
-		case tea.KeyEnd:
-			model.contextScroll = model.contextScrollLimit()
-		}
+	if key.Paste {
+		return model, nil
 	}
 	if key.Type == tea.KeyEsc || key.Type == tea.KeyCtrlC {
-		model.contextPanel = nil
-		model.cachePanel = nil
+		model.inspection.close()
 		model.panelQuery.clear()
 		if key.Type == tea.KeyCtrlC {
 			return model.handleCancelKey()
 		}
+	} else {
+		model.inspection.navigate(key.Type, model.widthOrDefault(), model.heightOrDefault())
 	}
 	return model, nil
+}
+func (p *inspectionView) close() {
+	*p = inspectionView{inference: p.inference}
+}
+func (p *inspectionView) navigate(key tea.KeyType, width, height int) {
+	offset := &p.contextScroll
+	if p.cachePanel != nil {
+		offset = &p.cacheScroll
+	} else if p.contextPanel == nil {
+		return
+	}
+	limit := p.scrollLimit(width, height)
+	switch key {
+	case tea.KeyUp:
+		*offset--
+	case tea.KeyDown:
+		*offset++
+	case tea.KeyPgUp:
+		*offset -= max(1, height-2)
+	case tea.KeyPgDown:
+		*offset += max(1, height-2)
+	case tea.KeyHome:
+		*offset = 0
+	case tea.KeyEnd:
+		*offset = limit
+	}
+	*offset = max(0, min(*offset, limit))
+}
+
+// inspectionView 保存互斥的缓存与上下文快照及其滚动位置。
+type inspectionView struct {
+	cachePanel    *protocol.CacheSnapshotPayload
+	cacheScroll   int
+	contextPanel  *protocol.ContextSnapshotPayload
+	inference     domain.InferenceSettings
+	contextScroll int
 }

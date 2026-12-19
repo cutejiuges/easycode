@@ -31,7 +31,7 @@ func (s *workModeFixture) SetWorkMode(ctx context.Context, id protocol.RequestID
 
 func workModeModel(thread domain.ThreadID) (Model, *workModeFixture) {
 	session := &workModeFixture{}
-	return NewModel(context.Background(), "test", session).WithTaskProgressScope(domain.SessionID(thread), thread), session
+	return NewModel(testOperations{context.Background()}, "test", session).WithTaskProgressScope(domain.SessionID(thread), thread), session
 }
 
 func workModeItem(t *testing.T, id protocol.RequestID, thread domain.ThreadID, mode domain.WorkMode) protocol.ControlItem {
@@ -51,13 +51,13 @@ func TestPlanCommandCompletionUsesOneLocalDecision(t *testing.T) {
 	model, session := workModeModel(resumeThreadA)
 	files := &fileQueryFixture{results: make(chan domain.FileSearchSnapshot, 1)}
 	model = model.WithSkills([]domain.SkillListEntry{completionSkillEntry(t, "plan", "Planning skill")}).WithFileQueries(files)
-	model.composer = composerWithText(t, "/pla")
+	model.editor.composer = composerWithText(t, "/pla")
 	model, cmd := updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyTab})
-	if cmd != nil || model.composer.text != "/plan " || model.workMode.pending != nil || model.skillInvocationText("plan") != "$plan " {
+	if cmd != nil || model.editor.composer.text != "/plan " || model.workMode.pending != nil || model.skillInvocationText("plan") != "$plan " {
 		t.Fatal("Tab changed mode or selected the colliding Skill")
 	}
 	model, cmd = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
-	if cmd == nil || model.workMode.mode != domain.WorkModeDefault || model.composer.text != "/plan " {
+	if cmd == nil || model.workMode.mode != domain.WorkModeDefault || model.editor.composer.text != "/plan " {
 		t.Fatal("submission cleared the draft or changed the mode ahead of confirmation")
 	}
 	if message := cmd(); message != nil || len(session.requests) != 1 || session.requests[0].WorkMode() != domain.WorkModePlan {
@@ -75,20 +75,20 @@ func TestPlanCommandCompletionUsesOneLocalDecision(t *testing.T) {
 		t.Fatal("another thread's confirmation took effect")
 	}
 	model = updateModel(t, model, workModeItem(t, id, resumeThreadA, domain.WorkModePlan))
-	if model.workMode.pending != nil || model.composer.text != "" || len(model.composer.history.entries) != 0 ||
+	if model.workMode.pending != nil || model.editor.composer.text != "" || len(model.editor.composer.history.entries) != 0 ||
 		len(session.submits) != 0 || !strings.Contains(model.View(), "Plan mode · read-only") {
 		t.Fatal("confirmation did not consume just the local command")
 	}
 
 	for _, draft := range []string{"/plan @src", "/plan\noff"} {
-		model.composer = composerWithText(t, draft)
+		model.editor.composer = composerWithText(t, draft)
 		model, cmd = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
 		if cmd != nil || len(files.queries) != 0 || model.workMode.pending != nil ||
-			model.composer.text != draft || !strings.HasPrefix(model.errorSummary, "invalid_command:") {
+			model.editor.composer.text != draft || !strings.HasPrefix(model.errorSummary, "invalid_command:") {
 			t.Fatalf("invalid Plan command was not local: %q", draft)
 		}
 	}
-	model.composer = composerWithText(t, "$plan @src")
+	model.editor.composer = composerWithText(t, "$plan @src")
 	model, cmd = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
 	if cmd == nil || len(files.queries) != 1 || model.workMode.pending != nil {
 		t.Fatal("same-name Skill did not retain file and submit routing")
@@ -103,10 +103,10 @@ func TestPlanPendingFreezesDraftAndCancelsOnlyMode(t *testing.T) {
 	model, session := workModeModel(resumeThreadA)
 	model.handoffEnabled = true
 	model.workMode.mode = domain.WorkModePlan
-	model.composer = composerWithText(t, "/pla off")
-	model.composer.history.add("previous user input")
-	model.composer.moveTo(len("/pla"))
-	before := model.composer
+	model.editor.composer = composerWithText(t, "/pla off")
+	model.editor.composer.history.add("previous user input")
+	model.editor.composer.moveTo(len("/pla"))
+	before := model.editor.composer
 	model, cmd := updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
 	if cmd == nil || model.workMode.pending == nil {
 		t.Fatal("completion did not send the local request")
@@ -120,14 +120,14 @@ func TestPlanPendingFreezesDraftAndCancelsOnlyMode(t *testing.T) {
 	}
 	model = updateModel(t, model, cmd())
 	if len(session.requests) != 0 || model.workMode.pending != nil ||
-		model.workMode.mode != domain.WorkModePlan || model.composer.text != before.text ||
-		model.composer.cursor != before.cursor || model.composer.width != 30 ||
-		!reflect.DeepEqual(model.composer.history, before.history) {
+		model.workMode.mode != domain.WorkModePlan || model.editor.composer.text != before.text ||
+		model.editor.composer.cursor != before.cursor || model.editor.composer.width != 30 ||
+		!reflect.DeepEqual(model.editor.composer.history, before.history) {
 		t.Fatal("early cancellation lost the pre-completion draft or changed mode")
 	}
 
 	model.restoreComposer(composerWithText(t, "/plan off"))
-	retry := model.composer
+	retry := model.editor.composer
 	model, cmd = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
 	if cmd == nil || cmd() != nil || len(session.requests) != 1 {
 		t.Fatal("busy operation fixture could not send a mode request")
@@ -136,12 +136,12 @@ func TestPlanPendingFreezesDraftAndCancelsOnlyMode(t *testing.T) {
 	item, _ := protocol.NewCommandResultItem(rejected)
 	model = updateModel(t, model, item)
 	if model.workMode.pending != nil || model.workMode.mode != domain.WorkModePlan ||
-		model.composer.text != retry.text || model.composer.cursor != retry.cursor || !strings.HasPrefix(model.errorSummary, "session_busy:") {
+		model.editor.composer.text != retry.text || model.editor.composer.cursor != retry.cursor || !strings.HasPrefix(model.errorSummary, "session_busy:") {
 		t.Fatal("owner rejection consumed the draft or replaced the mode")
 	}
 
-	model.composer = composerWithText(t, "new draft")
-	model.composer.moveTo(3)
+	model.editor.composer = composerWithText(t, "new draft")
+	model.editor.composer.moveTo(3)
 	model, cmd = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyShiftTab})
 	if cmd == nil || cmd() != nil || len(session.requests) != 2 {
 		t.Fatal("Shift+Tab did not send the target")
@@ -149,7 +149,7 @@ func TestPlanPendingFreezesDraftAndCancelsOnlyMode(t *testing.T) {
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyEsc})
 	model = updateModel(t, model, workModeItem(t, session.requests[1].RequestID(), resumeThreadA, domain.WorkModeDefault))
 	if model.workMode.mode != domain.WorkModeDefault || model.workMode.pending != nil || model.interruptNext || session.interrupts != 0 ||
-		model.composer.text != "new draft" || model.composer.cursor != 3 || !strings.Contains(model.View(), "Default") {
+		model.editor.composer.text != "new draft" || model.editor.composer.cursor != 3 || !strings.Contains(model.View(), "Default") {
 		t.Fatal("late confirmation did not keep the exact editable draft")
 	}
 	model, cmd = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
@@ -160,7 +160,7 @@ func TestPlanPendingFreezesDraftAndCancelsOnlyMode(t *testing.T) {
 	started := protocol.NewTurnStarted()
 	started.TurnID = "01900000-0000-7000-8000-000000000010"
 	model = updateModel(t, model, RuntimeEventMsg{Event: started})
-	if model.cancelling || model.interruptNext || session.interrupts != 0 || !reflect.DeepEqual(session.submits, []string{"new draft"}) {
+	if model.turnStop != nil || model.interruptNext || session.interrupts != 0 || !reflect.DeepEqual(session.submits, []string{"new draft"}) {
 		t.Fatal("the next turn inherited mode cancellation")
 	}
 }
@@ -177,7 +177,7 @@ func TestPlanFocusAndConversationGeneration(t *testing.T) {
 
 	old, _ := workModeModel(resumeThreadA)
 	old.workMode.mode = domain.WorkModePlan
-	old.browser.thread = resumeThreadA
+	old.history.browser.thread = resumeThreadA
 	shell, _ := resumeTestShell(old)
 	generation := shell.generation
 	shell = resumeDirect(shell, resumeThreadB)

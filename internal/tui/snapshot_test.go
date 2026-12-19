@@ -11,7 +11,7 @@ import (
 
 func snapshotIdleModel(t *testing.T) Model {
 	t.Helper()
-	return NewModel(context.Background(), "test", &fakeChatSession{})
+	return NewModel(testOperations{context.Background()}, "test", &fakeChatSession{})
 }
 
 func snapshotStreamingModel(t *testing.T) Model {

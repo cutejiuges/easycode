@@ -28,7 +28,7 @@ type compactionView struct {
 	trustIDs   [domain.MaxHookMatches]string
 	trustCount int
 	stage      compactionStage
-	cancelling bool
+	stop       *operationHandle
 	post       protocol.PostCompactInstalledPayload
 	postResult string
 
@@ -40,14 +40,20 @@ func (model *Model) prepareCompaction(id domain.CompactionID, scope domain.Compa
 	model.activeCompactionID = id
 	model.compaction = compactionView{scope: scope}
 	model.compactionStatus = "Preparing context compaction…"
+	if scope.Trigger == domain.CompactionAuto && model.turnStop != nil {
+		model.compaction.stop = model.turnStop
+	}
 }
 
 func (model *Model) clearCompaction() {
 	if model.hookTrust != nil {
 		id, _, ok := model.hookTrust.request.Target.Compaction()
 		if ok && id == model.activeCompactionID {
-			model.hookTrust = nil
+			model.dismissTrust()
 		}
+	}
+	if stop := model.compaction.stop; stop != nil && stop != model.turnStop {
+		stop.revoke()
 	}
 	model.activeCompactionID = ""
 	model.compaction = compactionView{}
@@ -64,27 +70,35 @@ func (model Model) currentCompaction(event protocol.Event, scope domain.Compacti
 }
 
 func (model Model) requestCompactionCancellation() (tea.Model, tea.Cmd) {
-	if model.compaction.cancelling {
+	if model.compaction.stop != nil {
 		return model, nil
 	}
-	model.compaction.cancelling = true
-	model.compactionStatus = "Cancelling compaction — waiting for cleanup"
-	if model.compaction.sessionStart.present() {
-		if model.compaction.sessionStart.pending() {
-			model.compactionStatus = "Conversation compacted · cancelling SessionStart — waiting for cleanup"
-		} else {
-			model.compactionStatus = "Conversation compacted · " + model.compaction.sessionStart.status()
-		}
-	} else if model.compaction.post.CheckpointSequence != 0 {
-		model.compactionStatus = "Conversation compacted · cancelling PostCompact — waiting for cleanup"
-		if model.compaction.postResult != "" {
-			model.compactionStatus = "Conversation compacted · " + model.compaction.postResult
-		}
+	model.revokeDecision()
+	if model.queue.pendingCancel != nil {
+		model.queue.pendingCancel()
 	}
+	model.compaction.stop = &operationHandle{}
 	if model.compaction.scope.Trigger == domain.CompactionAuto {
-		model.cancelling = true
+		model.turnStop = model.compaction.stop
 	}
 	return model, model.cancelActiveCompaction()
+}
+
+// compactionMessage 把等待停止的提示叠加到最后确认的阶段。交付失败只撤下提示。
+func (model *Model) compactionMessage() string {
+	view := &model.compaction
+	switch {
+	case view.stop == nil:
+		return model.compactionStatus
+	case view.sessionStart.pending():
+		return "Conversation compacted · cancelling SessionStart — waiting for cleanup"
+	case view.sessionStart.present() || view.postResult != "":
+		return model.compactionStatus
+	case view.post.CheckpointSequence != 0:
+		return "Conversation compacted · cancelling PostCompact — waiting for cleanup"
+	default:
+		return "Cancelling compaction — waiting for cleanup"
+	}
 }
 
 func (model Model) projectCompactionPresentation(event protocol.Event) (tea.Model, tea.Cmd) {
@@ -103,10 +117,10 @@ func (model Model) projectCompactionPresentation(event protocol.Event) (tea.Mode
 	case protocol.EventHookTrustRequested:
 		request, err := protocol.DecodeHookTrustRequested(event)
 		if err == nil && request.Declaration.Reference.Event == domain.HookSessionStart {
-			if view.cancelling || model.hookTrust != nil || !view.sessionStart.acceptReview(event, request) {
+			if view.stop != nil || model.hookTrust != nil || !view.sessionStart.acceptReview(event, request) {
 				return model, nil
 			}
-			model.clearEffortFeedback()
+			model.effort.clearFeedback()
 			return model.openHookTrust(event.TurnID, request)
 		}
 		if err != nil || !view.acceptsHook(request.Declaration.Reference.Event, request.PlanDigest, true) || model.hookTrust != nil ||
@@ -120,7 +134,7 @@ func (model Model) projectCompactionPresentation(event protocol.Event) (tea.Mode
 		view.trustIDs[view.trustCount] = request.RequestID
 		view.trustCount++
 		view.planDigest = request.PlanDigest
-		model.clearEffortFeedback()
+		model.effort.clearFeedback()
 		if request.Declaration.Reference.Event == domain.HookPostCompact {
 			model.compactionStatus = "Conversation compacted · waiting for PostCompact trust review…"
 		} else {
@@ -129,13 +143,13 @@ func (model Model) projectCompactionPresentation(event protocol.Event) (tea.Mode
 		}
 		return model.openHookTrust(event.TurnID, request)
 	case protocol.EventHookTrustResolved:
-		if !view.cancelling {
+		if view.stop == nil {
 			return model.projectHookTrustResolution(event)
 		}
 	case protocol.EventHookActivity:
 		payload, err := protocol.DecodeHookActivity(event)
 		if err == nil && payload.Reference.Event == domain.HookSessionStart {
-			if !view.cancelling && model.hookTrust == nil && view.sessionStart.acceptActivity(event, payload) {
+			if view.stop == nil && model.hookTrust == nil && view.sessionStart.acceptActivity(event, payload) {
 				model.compactionStatus = "Conversation compacted · " + view.sessionStart.status()
 			}
 			return model, nil
@@ -158,14 +172,14 @@ func (model Model) projectCompactionPresentation(event protocol.Event) (tea.Mode
 		}
 		if model.hookTrust != nil {
 			id, reviewScope, _ := model.hookTrust.request.Target.Compaction()
-			if !view.cancelling || id != event.CompactionID || reviewScope != scope {
+			if view.stop == nil || id != event.CompactionID || reviewScope != scope {
 				return model, nil
 			}
 			// 摘要准入已越过先前的审查，取消期间仍须接收可能先提交的安装事实。
-			model.hookTrust = nil
+			model.dismissTrust()
 		}
 		view.stage = compactionSummarizing
-		if !view.cancelling {
+		if view.stop == nil {
 			model.compactionStatus = "Compacting conversation…"
 		}
 	}
@@ -173,7 +187,7 @@ func (model Model) projectCompactionPresentation(event protocol.Event) (tea.Mode
 }
 
 func (view compactionView) acceptsHook(event domain.HookEvent, digest string, review bool) bool {
-	if view.cancelling || view.postResult != "" || view.planDigest != "" && view.planDigest != digest {
+	if view.stop != nil || view.postResult != "" || view.planDigest != "" && view.planDigest != digest {
 		return false
 	}
 	switch event {
@@ -196,13 +210,11 @@ func (model *Model) applyPostCompactInstalled(event protocol.Event) {
 	view.planDigest = payload.PlanDigest
 	view.trustIDs = [domain.MaxHookMatches]string{}
 	view.trustCount = 0
-	model.effortOperationGeneration++
+	model.effort.operationGeneration++
 	switch {
 	case payload.SkipCode != "":
 		view.postResult = "PostCompact skipped (" + string(payload.SkipCode) + ")"
 		model.compactionStatus = "Conversation compacted · " + view.postResult
-	case view.cancelling:
-		model.compactionStatus = "Conversation compacted · cancelling PostCompact — waiting for cleanup"
 	default:
 		model.compactionStatus = "Conversation compacted · preparing PostCompact checks…"
 	}
@@ -217,7 +229,7 @@ func (model *Model) applyPostCompactClosed(event protocol.Event) {
 		return
 	}
 	if model.hookTrust != nil && model.hookTrust.request.PlanDigest == payload.PlanDigest {
-		model.hookTrust = nil
+		model.dismissTrust()
 	}
 	outcome := string(payload.State)
 	if payload.State == protocol.PostCompactUncertain {

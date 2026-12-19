@@ -61,16 +61,16 @@ func TestPromptSubmitHookReviewAndReturnedInput(t *testing.T) {
 	acceptedItem, _ := protocol.NewCommandResultItem(accepted)
 	newModel := func() (Model, *fakeHookSession) {
 		host := &fakeHookSession{entries: []domain.HookListEntry{{Declaration: declaration, State: "untrusted", Code: domain.HookOK}}}
-		model := NewModel(context.Background(), "test", host).WithHooks(host.entries)
+		model := NewModel(testOperations{context.Background()}, "test", host).WithHooks(host.entries)
 		model = updateModel(t, model, tea.WindowSizeMsg{Width: 110, Height: 24})
 		pending := composerWithText(t, "original prompt")
-		model.pending = &pending
+		model.queue.pending = &pending
 		model = updateModel(t, model, acceptedItem)
 		model = updateModel(t, model, scope(protocol.NewTurnStarted()))
-		if err := model.composer.replace(0, 0, "another draft"); err != nil {
+		if err := model.editor.composer.replace(0, 0, "another draft"); err != nil {
 			t.Fatal(err)
 		}
-		model.composer.cursor = 3
+		model.editor.composer.cursor = 3
 		return model, host
 	}
 
@@ -111,15 +111,15 @@ func TestPromptSubmitHookReviewAndReturnedInput(t *testing.T) {
 		model = updateModel(t, model, rejectedItem)
 		model = updateModel(t, model, scope(activity))
 		model = updateModel(t, model, scope(reviewEvent))
-		if model.hookTrust != nil || model.promptHookActivity != nil || len(model.transcript) != 0 || model.composer.text != "another draft" || model.composer.cursor != 3 {
-			t.Fatalf("late activity changed the returned input or its draft: %+v", model.inputs)
+		if model.hookTrust != nil || model.promptHookActivity != nil || len(model.history.transcript) != 0 || model.editor.composer.text != "another draft" || model.editor.composer.cursor != 3 {
+			t.Fatalf("late activity changed the returned input or its draft: %+v", model.queue.inputs)
 		}
 		if !strings.Contains(model.View(), "project:prompt-policy · hook_denied · original prompt") {
 			t.Fatal("returned input omitted declaration or fixed diagnostic")
 		}
 		model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyCtrlR})
-		if len(model.inputs) != 0 || model.composer.text != "original prompt\nanother draft" || len(model.composer.history.entries) != 1 || model.composer.history.entries[0].text != "original prompt" {
-			t.Fatalf("recall lost either draft: %q", model.composer.text)
+		if len(model.queue.inputs) != 0 || model.editor.composer.text != "original prompt\nanother draft" || len(model.editor.composer.history.entries) != 1 || model.editor.composer.history.entries[0].text != "original prompt" {
+			t.Fatalf("recall lost either draft: %q", model.editor.composer.text)
 		}
 	})
 
@@ -128,21 +128,21 @@ func TestPromptSubmitHookReviewAndReturnedInput(t *testing.T) {
 		model = updateModel(t, model, claimedItem)
 		model = updateModel(t, model, scope(reviewEvent))
 		model, cancelCommand := updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyCtrlC})
-		if cancelCommand == nil || model.hookTrust != nil || !model.cancelling {
+		if cancelCommand == nil || model.hookTrust != nil || model.turnStop == nil {
 			t.Fatal("cancellation left the trust overlay active")
 		}
 		cancelCommand()
 		model = updateModel(t, model, scope(resolution))
 		model = updateModel(t, model, scope(activity))
 		model = updateModel(t, model, scope(reviewEvent))
-		if host.interrupts != 1 || model.hookTrust != nil || model.promptHookActivity != nil || model.hooks.entries[0].State != "untrusted" || model.composer.text != "another draft" {
+		if host.interrupts != 1 || model.hookTrust != nil || model.promptHookActivity != nil || model.hooks.entries[0].State != "untrusted" || model.editor.composer.text != "another draft" {
 			t.Fatal("cancelled review changed trust or draft")
 		}
 	})
 
 	t.Run("local hook browser skips submission", func(t *testing.T) {
 		model, host := newModel()
-		if err := model.composer.replace(0, len(model.composer.text), "/hooks"); err != nil {
+		if err := model.editor.composer.replace(0, len(model.editor.composer.text), "/hooks"); err != nil {
 			t.Fatal(err)
 		}
 		model, command := updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})

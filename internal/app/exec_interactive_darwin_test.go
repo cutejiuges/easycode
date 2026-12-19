@@ -82,7 +82,7 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 			var approvals []string
 			var commandStarted, commandTerminal, completed int
 			var completedUsage domain.SampleUsage
-			var ui tea.Model = tui.NewModel(context.Background(), "test", control).WithTranscriptQueries(resources.identity.ThreadID, resources.transcriptQueries)
+			var ui tea.Model = tui.NewModel(resources.startOperations(context.Background()), "test", control).WithTranscriptQueries(resources.identity.ThreadID, resources.transcriptQueries)
 			ui, _ = ui.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 			for event := range events {
 				var render tea.Cmd
@@ -122,7 +122,6 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 					t.Fatalf("turn failed: %s", event.Payload)
 				}
 			}
-			requireNoError(t, control.Shutdown(context.Background()))
 			if strings.Join(approvals, ",") != "fs.patch,process.exec" || commandStarted != 1 || commandTerminal != 1 || completed != 1 {
 				t.Fatalf("approval/lifecycle = %v %d/%d/%d", approvals, commandStarted, commandTerminal, completed)
 			}
@@ -160,6 +159,10 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 			}
 			if !strings.Contains(ui.View(), "command-environment") {
 				t.Fatal("TUI details lost full command")
+			}
+			requireNoError(t, control.Shutdown(context.Background()))
+			if resources.operations.RunOperation(func(context.Context, context.CancelFunc) { t.Error("new operation after control shutdown") }) == nil {
+				t.Fatal("closed session still active")
 			}
 			closeAppTestResources(t, resources)
 			for name, want := range map[string]string{"main.go": "new\n", "exec-marker": "verified"} {

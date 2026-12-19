@@ -25,10 +25,10 @@ func (m Model) WithPlugins(entries []domain.PluginListEntry) Model {
 		}
 		values = append(values, entry.Clone())
 	}
-	m.plugins = pluginBrowser{entries: values}
+	m.directory.plugins = pluginBrowser{entries: values}
 	return m
 }
-func (m Model) selectedPluginSkills() []domain.SkillListEntry {
+func (m directoryState) selectedPluginSkills() []domain.SkillListEntry {
 	if len(m.plugins.entries) == 0 {
 		return nil
 	}
@@ -43,11 +43,11 @@ func (m Model) selectedPluginSkills() []domain.SkillListEntry {
 }
 
 func (m Model) pluginDetailRows() int {
-	if len(m.plugins.entries) == 0 {
+	if len(m.directory.plugins.entries) == 0 {
 		return 0
 	}
-	entry := m.plugins.entries[m.plugins.selected]
-	rows := len(m.selectedPluginSkills()) + len(entry.Diagnostics) + len(m.pluginHookRows(entry.ID))
+	entry := m.directory.plugins.entries[m.directory.plugins.selected]
+	rows := len(m.directory.selectedPluginSkills()) + len(entry.Diagnostics) + len(m.pluginHookRows(entry.ID))
 	if entry.Omitted > 0 {
 		rows++
 	}
@@ -57,71 +57,83 @@ func (m Model) handlePluginsKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key.Paste {
 		return m, nil
 	}
-	switch key.Type {
-	case tea.KeyCtrlC:
-		m.plugins.open = false
+	if key.Type == tea.KeyCtrlC {
+		m.directory.plugins.open = false
 		return m.handleCancelKey()
-	case tea.KeyEsc:
-		if m.plugins.detail {
-			m.plugins.detail = false
-		} else {
-			m.plugins.open = false
-		}
-	case tea.KeyUp:
-		if m.plugins.detail {
-			m.plugins.skill = max(0, m.plugins.skill-1)
-		} else {
-			m.plugins.selected = max(0, m.plugins.selected-1)
-		}
-	case tea.KeyDown:
-		if m.plugins.detail {
-			m.plugins.skill = min(max(0, m.pluginDetailRows()-1), m.plugins.skill+1)
-		} else {
-			m.plugins.selected = min(max(0, len(m.plugins.entries)-1), m.plugins.selected+1)
-		}
-	case tea.KeyPgUp:
-		if m.plugins.detail {
-			m.plugins.skill = max(0, m.plugins.skill-max(1, m.heightOrDefault()-2))
-		}
-	case tea.KeyPgDown:
-		if m.plugins.detail {
-			m.plugins.skill = min(max(0, m.pluginDetailRows()-1), m.plugins.skill+max(1, m.heightOrDefault()-2))
-		}
-	case tea.KeyRunes:
-		if m.plugins.detail && len(m.plugins.entries) > 0 && string(key.Runes) == "h" {
-			e := m.plugins.entries[m.plugins.selected]
-			if e.Hooks > 0 {
-				m.hooks.plugin = e.ID
-				m.plugins.open = false
-				return m.openHooks()
-			}
-		}
-	case tea.KeyEnter:
-		if len(m.plugins.entries) == 0 {
-			return m, nil
-		}
-		if !m.plugins.detail {
-			m.plugins.detail, m.plugins.skill = true, 0
-			return m, nil
-		}
-		entries := m.selectedPluginSkills()
-		plugin := m.plugins.entries[m.plugins.selected]
-		if m.plugins.skill >= len(entries) || (plugin.Status != domain.PluginAvailable && plugin.Status != domain.PluginPartial) || !explicitSkillEntry(entries[m.plugins.skill]) {
-			return m, nil
-		}
-		text := m.skillInvocationText(entries[m.plugins.skill].Name)
-		if err := m.composer.replace(0, len(m.composer.text), text); err != nil {
-			m.errorSummary = "invalid_input: " + err.Error()
-			return m, nil
-		}
-		m.plugins.open = false
+	}
+	rows := 0
+	if m.directory.plugins.detail && (key.Type == tea.KeyDown || key.Type == tea.KeyPgDown) {
+		rows = m.pluginDetailRows()
+	}
+	skill, plugin := m.directory.navigatePlugins(key, rows, m.heightOrDefault())
+	if plugin != "" {
+		m.hooks.plugin = plugin
+		return m.openHooks()
+	}
+	if skill != "" {
+		m.insertSkill(skill)
 	}
 	return m, nil
 }
 
+func (d *directoryState) navigatePlugins(key tea.KeyMsg, rows, height int) (skill, pluginID string) {
+	switch key.Type {
+	case tea.KeyEsc:
+		if d.plugins.detail {
+			d.plugins.detail = false
+		} else {
+			d.plugins.open = false
+		}
+	case tea.KeyUp:
+		if d.plugins.detail {
+			d.plugins.skill = max(0, d.plugins.skill-1)
+		} else {
+			d.plugins.selected = max(0, d.plugins.selected-1)
+		}
+	case tea.KeyDown:
+		if d.plugins.detail {
+			d.plugins.skill = min(max(0, rows-1), d.plugins.skill+1)
+		} else {
+			d.plugins.selected = min(max(0, len(d.plugins.entries)-1), d.plugins.selected+1)
+		}
+	case tea.KeyPgUp:
+		if d.plugins.detail {
+			d.plugins.skill = max(0, d.plugins.skill-max(1, height-2))
+		}
+	case tea.KeyPgDown:
+		if d.plugins.detail {
+			d.plugins.skill = min(max(0, rows-1), d.plugins.skill+max(1, height-2))
+		}
+	case tea.KeyRunes:
+		if d.plugins.detail && len(d.plugins.entries) > 0 && string(key.Runes) == "h" {
+			e := d.plugins.entries[d.plugins.selected]
+			if e.Hooks > 0 {
+
+				d.plugins.open = false
+				return "", e.ID
+			}
+		}
+	case tea.KeyEnter:
+		if len(d.plugins.entries) == 0 {
+			return "", ""
+		}
+		if !d.plugins.detail {
+			d.plugins.detail, d.plugins.skill = true, 0
+			return "", ""
+		}
+		entries := d.selectedPluginSkills()
+		plugin := d.plugins.entries[d.plugins.selected]
+		if d.plugins.skill >= len(entries) || (plugin.Status != domain.PluginAvailable && plugin.Status != domain.PluginPartial) || !explicitSkillEntry(entries[d.plugins.skill]) {
+			return "", ""
+		}
+		return entries[d.plugins.skill].Name, ""
+	}
+	return "", ""
+}
+
 func (m Model) renderPlugins() string {
 	title := "Plugins · Skills only"
-	for _, entry := range m.plugins.entries {
+	for _, entry := range m.directory.plugins.entries {
 		if entry.HookBinding {
 			title = "Plugins · Local contributions"
 			break
@@ -130,10 +142,10 @@ func (m Model) renderPlugins() string {
 	controls := "Enter: details · Esc: back · Ctrl+C: stop"
 	var lines []string
 	selectedRow := 0
-	if len(m.plugins.entries) == 0 {
+	if len(m.directory.plugins.entries) == 0 {
 		lines = []string{"No local plugins configured.", "Restart with --plugin-dir PATH to load a local package."}
-	} else if m.plugins.detail {
-		entry := m.plugins.entries[m.plugins.selected]
+	} else if m.directory.plugins.detail {
+		entry := m.directory.plugins.entries[m.directory.plugins.selected]
 		title = "Plugin details · Skills only"
 		controls = "Enter: use in composer · Esc: back · Ctrl+C: stop"
 		lines = []string{pluginLabel(entry), entry.Description}
@@ -141,9 +153,9 @@ func (m Model) renderPlugins() string {
 			title = "Plugin details · " + entry.ID
 			controls = "Enter: use skill · h: view /hooks · Esc: back"
 		}
-		for i, skill := range m.selectedPluginSkills() {
+		for i, skill := range m.directory.selectedPluginSkills() {
 			marker := "  "
-			if i == m.plugins.skill {
+			if i == m.directory.plugins.skill {
 				marker, selectedRow = "> ", len(lines)
 			}
 			state := skill.Status
@@ -162,10 +174,10 @@ func (m Model) renderPlugins() string {
 				lines = append(lines, "  "+skill.Code)
 			}
 		}
-		base := len(m.selectedPluginSkills())
+		base := len(m.directory.selectedPluginSkills())
 		for i, text := range m.pluginHookRows(entry.ID) {
 			marker := "  "
-			if m.plugins.skill == base+i {
+			if m.directory.plugins.skill == base+i {
 				marker = "> "
 				selectedRow = len(lines)
 			}
@@ -173,21 +185,21 @@ func (m Model) renderPlugins() string {
 		}
 		base += len(m.pluginHookRows(entry.ID))
 		for i, diagnostic := range entry.Diagnostics {
-			if m.plugins.skill == base+i {
+			if m.directory.plugins.skill == base+i {
 				selectedRow = len(lines)
 			}
 			lines = append(lines, diagnostic.Skill+" "+diagnostic.Code)
 		}
 		if entry.Omitted > 0 {
-			if m.plugins.skill == base+len(entry.Diagnostics) {
+			if m.directory.plugins.skill == base+len(entry.Diagnostics) {
 				selectedRow = len(lines)
 			}
 			lines = append(lines, fmt.Sprintf("%d more diagnostics omitted", entry.Omitted))
 		}
 	} else {
-		for i, entry := range m.plugins.entries {
+		for i, entry := range m.directory.plugins.entries {
 			marker := "  "
-			if i == m.plugins.selected {
+			if i == m.directory.plugins.selected {
 				marker, selectedRow = "> ", len(lines)
 			}
 			lines = append(lines, marker+pluginLabel(entry))
@@ -235,9 +247,9 @@ func (m *Model) updatePluginHooks() {
 			counts[id]++
 		}
 	}
-	for i, p := range m.plugins.entries {
+	for i, p := range m.directory.plugins.entries {
 		if p.HookBinding && counts[p.ID] != p.Hooks {
-			m.plugins.entries[i] = p.WithHookCount(counts[p.ID])
+			m.directory.plugins.entries[i] = p.WithHookCount(counts[p.ID])
 		}
 	}
 }

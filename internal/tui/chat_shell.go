@@ -113,7 +113,7 @@ func (m StartupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if m.rewind.choice == rewindProceed && !m.rewind.confirmFits(m.width, m.height) {
 			m.rewind.choice = rewindBack
 		}
-		if m.chat != nil {
+		if m.chat != nil && m.phase != shellRetiring {
 			return m.updateChat(v)
 		}
 	case tea.KeyMsg:
@@ -243,14 +243,12 @@ func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
 			return m.stop(1, "Session host delivered an invalid conversation")
 		}
 		resumed := m.chat != nil && result.Request.Operation != PickerFresh
-		m.mount(*result.Chat, resumed)
-		if result.Request.BrowseID != 0 {
-			if err := m.chat.installRewindDraft(result.RewindDraft); err != nil {
-				return m.stop(1, "The historical draft could not be opened")
-			}
+		candidate := *result.Chat
+		if err := candidate.applyHandoff(result); err != nil {
+			return m.stop(1, "The historical draft could not be opened")
 		}
+		m.mount(candidate, resumed)
 		if result.Request.Operation.CreatesJournal() {
-			m.chat.showReturnPath(result)
 			m.reportedCreationRequestID = result.Request.ID
 		}
 		activate := m.activateChat()
@@ -275,27 +273,18 @@ func (r PickerResult) createdScope() chatScope {
 }
 
 func (m StartupModel) validPickerCandidate(result PickerResult) bool {
-	if result.Chat == nil || !result.Chat.main.initialReady {
+	if result.Chat == nil {
 		return false
 	}
-	target := result.Request.ThreadID
-	if result.Request.Operation.CreatesJournal() {
-		target = result.CreatedThreadID
-		if result.CreationPublication != CreationPublished || !target.Valid() || target == result.Request.Source ||
-			m.phase == shellRetiring && result.createdScope() != m.creationTarget {
-			return false
-		}
-		if result.Request.Operation == PickerFresh {
-			chat := result.Chat
-			return m.chat != nil && chat.scope.valid() && chat.scope == result.createdScope() &&
-				chat.scope.sessionID != m.chat.scope.sessionID && chat.browser.thread == target &&
-				chat.title.value == result.Request.Title && len(chat.main.items) == 0 && len(chat.transcript) == 0
-		}
-		if result.Chat.title.value.Validate() != nil {
-			return false
-		}
+	if result.Request.Operation.CreatesJournal() && (result.CreationPublication != CreationPublished || !result.CreatedThreadID.Valid() || result.CreatedThreadID == result.Request.Source || m.phase == shellRetiring && result.createdScope() != m.creationTarget) {
+		return false
 	}
-	return result.Chat.browser.thread == target
+	var source domain.SessionID
+	if m.chat != nil {
+		source = m.chat.scope.sessionID
+	}
+	return result.Chat.readyForActivation(result.Request, result.createdScope(), source)
+
 }
 
 func (m *StartupModel) applyPickerResult(result PickerResult) {
@@ -331,20 +320,9 @@ func (m *StartupModel) returnToChat(notice string, directoryMismatch bool) {
 }
 
 func (m *StartupModel) returnFromCreation(result PickerResult, notice string) {
-	summary, located := result.creationStatus()
-	if located {
-		if notice != "" {
-			summary += "\n" + pickerSafe(notice, 1024)
-		}
-		m.chat.creation.saved = summary
-		m.chat.creation.fresh = result.Request.Operation == PickerFresh || m.chat.creation.fresh
-		m.chat.creation.wrap(m.chat.widthOrDefault())
+	if m.chat.returnFromCreation(result, m.draft, notice) {
 		m.reportedCreationRequestID = result.Request.ID
-		summary = ""
-	} else if notice != "" {
-		summary += ". " + notice
 	}
-	m.chat.returnFromHandoff(m.draft, summary, false)
 	m.finishHandoff()
 }
 
@@ -360,9 +338,7 @@ func (m *StartupModel) finishHandoff() {
 func (m StartupModel) stop(code int, notice string) (tea.Model, tea.Cmd) {
 	m.exitCode, m.finalNotice, m.closing = code, notice, true
 	if code == 0 && m.chat != nil {
-		if host, ok := m.chat.session.(interface{ MarkHookExit() }); ok {
-			host.MarkHookExit()
-		}
+		m.chat.markNormalExit()
 	}
 	m.host.Stop()
 	return m, tea.Quit
@@ -389,24 +365,19 @@ func (m *StartupModel) activateChat() tea.Cmd {
 }
 
 func (m StartupModel) updateChat(message tea.Msg) (tea.Model, tea.Cmd) {
-	source := *m.chat
-	source.planReview.suspendAutomatic = m.phase != shellChat
-	next, cmd := source.Update(message)
-	chat := next.(Model)
-	intent := chat.handoffIntent
-	chat.handoffIntent = nil
+	chat, intent, cmd := m.chat.updateMounted(message, m.phase == shellChat)
 	m.chat = &chat
 	if chat.quitRequested {
 		return m.stop(0, "")
 	}
 	if intent != nil {
 		m.draft = intent.draft
-		m.picker = pickerModel{config: m.config, source: chat.browser.thread, width: m.width, height: m.height}
+		m.picker = pickerModel{config: m.config, source: intent.source, width: m.width, height: m.height}
 		m.phase = shellOpening
 		if intent.operation.CreatesJournal() || intent.target.Valid() {
 			m.phase = shellRecovering
 		}
-		if !m.submitPicker(PickerRequest{Operation: intent.operation, Source: chat.browser.thread, ThreadID: intent.target, Title: intent.title}) {
+		if !m.submitPicker(PickerRequest{Operation: intent.operation, Source: intent.source, ThreadID: intent.target, Title: intent.title}) {
 			if intent.operation.CreatesJournal() {
 				m.returnFromCreation(PickerResult{Request: m.request}, "Session host is closing")
 			} else {
@@ -451,10 +422,11 @@ func (m StartupModel) receiveChat(message scopedChatMessage) (tea.Model, tea.Cmd
 			return m.stop(0, "")
 		}
 	case eventStreamClosedMsg:
-		if m.phase == shellChat && (m.chat.title.request != nil || m.chat.title.closed || m.chat.workMode.pending != nil || m.chat.planReview.waiting()) {
+		if m.phase == shellChat && m.chat.hasPendingConfirmation() {
 			return m.updateChat(value)
 		}
-		m.chat.closeStatusPanel()
+		chat, _, _ := m.chat.updateMounted(value, false)
+		m.chat = &chat
 		return m.stop(1, "Conversation control closed unexpectedly")
 	default:
 		return m.updateChat(value)

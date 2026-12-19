@@ -73,7 +73,7 @@ func (h *composerHistory) record(text string, intent domain.InputSkillIntent) {
 
 // WithInputHistory 一次分离召回列表，批量载入时不为每条历史输入复制整个窗口。
 func (model Model) WithInputHistory(history domain.SemanticHistoryView) Model {
-	h := &model.composer.history
+	h := &model.editor.composer.history
 	h.entries = slices.Clone(h.entries)
 	for _, turn := range history.Turns {
 		for _, message := range turn.Messages {

@@ -12,12 +12,22 @@ import (
 	"easycode/internal/protocol"
 )
 
+type testOperations struct{ parent context.Context }
+
+func (s testOperations) RunOperation(call func(context.Context, context.CancelFunc)) error {
+	ctx, cancel := context.WithCancel(s.parent)
+	defer cancel()
+	call(ctx, cancel)
+	return nil
+}
+
 type fakeChatSession struct {
 	mu                  sync.Mutex
 	submits             []string
 	events              chan protocol.Event
 	outputs             chan protocol.ControlItem
 	submitErr           error
+	queued              bool
 	interrupts          int
 	lastInterruptedTurn domain.TurnID
 	contexts            []context.Context
@@ -48,7 +58,11 @@ func (session *fakeChatSession) Append(ctx context.Context, draft domain.InputDr
 		return protocol.CommandResult{}, err
 	}
 	command, _ := protocol.NewSubmitConversationalInputCommand("ui-input", text)
-	result, _ := protocol.NewAcceptedInputResult(command, protocol.CommandDispositionStarting, "01900000-0000-7000-8000-000000000001")
+	disposition := protocol.CommandDispositionStarting
+	if session.queued {
+		disposition = protocol.CommandDispositionQueued
+	}
+	result, _ := protocol.NewAcceptedInputResult(command, disposition, "01900000-0000-7000-8000-000000000001")
 	item, _ := protocol.NewCommandResultItem(result)
 	session.outputs <- item
 	if session.events != nil {
@@ -115,7 +129,7 @@ func (session *fakeChatSession) ResolveApproval(_ context.Context, turnID domain
 
 func TestApprovalFeedbackEscapeAndResolutionLifecycle(t *testing.T) {
 	session := &fakeChatSession{}
-	model := NewModel(context.Background(), "test", session)
+	model := NewModel(testOperations{context.Background()}, "test", session)
 	event := mustApprovalRequested(t)
 	model = updateModel(t, model, RuntimeEventMsg{Event: event})
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyTab})
@@ -138,13 +152,13 @@ func TestApprovalFeedbackEscapeAndResolutionLifecycle(t *testing.T) {
 
 func TestApprovalOwnsKeysOverSkillsUntilTurnCleanup(t *testing.T) {
 	session := &fakeChatSession{}
-	model := NewModel(context.Background(), "test", session).WithSkills([]domain.SkillListEntry{
+	model := NewModel(testOperations{context.Background()}, "test", session).WithSkills([]domain.SkillListEntry{
 		completionSkillEntry(t, "first", "First skill"),
 		completionSkillEntry(t, "second", "Second skill"),
 	})
-	model.skillsOpen = true
-	model.skillSelection = 1
-	model.composer = composerWithText(t, "keep draft")
+	model.directory.skillsOpen = true
+	model.directory.skillSelection = 1
+	model.editor.composer = composerWithText(t, "keep draft")
 	event := mustApprovalRequested(t)
 	model.activeTurnID = event.TurnID
 	model = updateModel(t, model, RuntimeEventMsg{Event: event})
@@ -152,7 +166,7 @@ func TestApprovalOwnsKeysOverSkillsUntilTurnCleanup(t *testing.T) {
 		t.Fatal("Skills hid the pending approval")
 	}
 	model, stop := updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyCtrlC})
-	if stop == nil || !model.approval.submitted {
+	if stop == nil || model.turnStop == nil || model.approval.submitted || !strings.Contains(model.View(), "Stopping") {
 		t.Fatal("approval did not enter cancellation")
 	}
 	stop()
@@ -168,17 +182,17 @@ func TestApprovalOwnsKeysOverSkillsUntilTurnCleanup(t *testing.T) {
 	completed := mustRuntimeCompleted(t)
 	completed.TurnID = event.TurnID
 	model = updateModel(t, model, RuntimeEventMsg{Event: completed})
-	if model.approval != nil || !strings.Contains(model.View(), "> /second") || model.composer.text != "keep draft" {
+	if model.approval != nil || !strings.Contains(model.View(), "> /second") || model.editor.composer.text != "keep draft" {
 		t.Fatal("turn cleanup lost the Skills position or draft")
 	}
 }
 
 func TestHelpYieldsToApprovalAndTargetsActiveWork(t *testing.T) {
 	s := &contextFixtureSession{}
-	m := NewModel(context.Background(), "test", s)
+	m := NewModel(testOperations{context.Background()}, "test", s)
 	event := mustApprovalRequested(t)
 	m.activeTurnID = event.TurnID
-	m.composer = composerWithText(t, "/help")
+	m.editor.composer = composerWithText(t, "/help")
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyTab})
 	m = updateModel(t, m, RuntimeEventMsg{Event: event})
@@ -192,7 +206,7 @@ func TestHelpYieldsToApprovalAndTargetsActiveWork(t *testing.T) {
 	}
 	stop := tea.KeyMsg{Type: tea.KeyCtrlC}
 	m, cmd := updateModelWithCommand(t, m, stop)
-	if cmd == nil || m.help.surface == helpPanel || !m.cancelling {
+	if cmd == nil || m.help.surface == helpPanel || m.turnStop == nil {
 		t.Fatal("help swallowed an active stop")
 	}
 	cmd()
@@ -200,7 +214,7 @@ func TestHelpYieldsToApprovalAndTargetsActiveWork(t *testing.T) {
 		t.Fatal("interrupted the wrong turn or delivered duplicate cancellation")
 	}
 
-	m = NewModel(context.Background(), "test", s)
+	m = NewModel(testOperations{context.Background()}, "test", s)
 	m.prepareCompaction("01900000-0000-7000-8000-000000000009", domain.ManualCompactionScope())
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
 	if m.help.surface != helpShortcuts {
@@ -221,22 +235,22 @@ func TestShortcutToggleOnlyInterceptsAnEmptySingleKey(t *testing.T) {
 	question := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")}
 	guide := updateModel(t, m, question)
 	closed := updateModel(t, guide, question)
-	if guide.help.surface != helpShortcuts || closed.help.surface == helpShortcuts || closed.composer.text != "" {
+	if guide.help.surface != helpShortcuts || closed.help.surface == helpShortcuts || closed.editor.composer.text != "" {
 		t.Fatal("toggling shortcuts should leave the composer empty")
 	}
 	paste := tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("?")}
 	for _, key := range []tea.KeyMsg{paste, {Type: tea.KeyRunes, Runes: []rune("?text")}} {
 		edited := updateModel(t, guide, key)
-		if edited.help.surface == helpShortcuts || edited.composer.text != string(key.Runes) {
+		if edited.help.surface == helpShortcuts || edited.editor.composer.text != string(key.Runes) {
 			t.Fatal("closing shortcuts lost literal text")
 		}
 	}
 	typed := updateModel(t, updateModel(t, m, paste), question)
-	if typed.composer.text != "??" {
+	if typed.editor.composer.text != "??" {
 		t.Fatal("literal or nonempty question mark was intercepted")
 	}
 	typed = updateModel(t, typed, tea.KeyMsg{Type: tea.KeyBackspace})
-	if typed.composer.text != "?" || typed.help.surface == helpShortcuts {
+	if typed.editor.composer.text != "?" || typed.help.surface == helpShortcuts {
 		t.Fatal("a deletion toggled shortcuts")
 	}
 }
@@ -282,11 +296,11 @@ func TestModelSubmitsAndProjectsOrderedDeltas(t *testing.T) {
 	session := &fakeChatSession{}
 	type contextKey struct{}
 	submitContext := context.WithValue(context.Background(), contextKey{}, "operation")
-	model := NewModel(submitContext, "test", session)
+	model := NewModel(testOperations{submitContext}, "test", session)
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("hello")})
 	updated, command := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	model = updated.(Model)
-	if command == nil || model.state != stateSubmitting || len(model.transcript) != 0 {
+	if command == nil || model.state != stateSubmitting || len(model.history.transcript) != 0 {
 		t.Fatalf("submit state: %#v", model)
 	}
 	ready := testAdmissionMessage(model, command)
@@ -305,8 +319,8 @@ func TestModelSubmitsAndProjectsOrderedDeltas(t *testing.T) {
 		t.Fatal("terminal closed the long-lived control consumer")
 	}
 
-	if len(model.transcript) != 2 || model.transcript[1].text != "hello" {
-		t.Fatalf("transcript: %#v", model.transcript)
+	if len(model.history.transcript) != 2 || model.history.transcript[1].text != "hello" {
+		t.Fatalf("transcript: %#v", model.history.transcript)
 	}
 	if len(session.submits) != 1 || session.submits[0] != "hello" {
 		t.Fatalf("submits: %#v", session.submits)
@@ -338,20 +352,24 @@ func mustRuntimeCompleted(t *testing.T) protocol.Event {
 func TestModelQueuesInterruptUntilSubmitIsReady(t *testing.T) {
 	session := &fakeChatSession{events: make(chan protocol.Event, 1)}
 	session.events <- protocol.NewTurnStarted()
-	model := NewModel(context.Background(), "test", session)
+	model := NewModel(testOperations{context.Background()}, "test", session)
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("hello")})
 	updated, submitCommand := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	model = updated.(Model)
 
+	admission := testAdmissionMessage(model, submitCommand)
 	updated, interruptCommand := model.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	model = updated.(Model)
 	if interruptCommand != nil || !model.interruptNext {
 		t.Fatalf("interrupt was not queued: %#v", model)
 	}
 
-	model = updateModel(t, model, testAdmissionMessage(model, submitCommand))
+	model = updateModel(t, model, admission)
+	if model.interruptNext || model.activeRequest != "ui-input" || model.turnStop == nil {
+		t.Fatal("unbound stop after admission")
+	}
 	item := <-model.outputs
-	next, interruptCommand := model.projectControlItem(item)
+	next, interruptCommand, _ := model.projectControlItem(item)
 	model = next.(Model)
 	if interruptCommand == nil {
 		t.Fatal("turn start did not deliver pending stop")
@@ -360,6 +378,32 @@ func TestModelQueuesInterruptUntilSubmitIsReady(t *testing.T) {
 
 	if session.interrupts != 1 || model.interruptNext {
 		t.Fatalf("queued interrupt result: interrupts=%d model=%#v", session.interrupts, model)
+	}
+}
+
+func TestStopBetweenAdmissionAndTurnStart(t *testing.T) {
+	session := &fakeChatSession{events: make(chan protocol.Event)}
+	m := NewModel(testOperations{context.Background()}, "test", session)
+	m.editor.composer = composerWithText(t, "hello")
+	m, submit := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = updateModel(t, m, testAdmissionMessage(m, submit))
+	if strings.Contains(m.View(), "edit queued") {
+		t.Error("starting input offered for retraction")
+	}
+	for _, key := range []tea.KeyType{tea.KeyCtrlC, tea.KeyEsc} {
+		stopped, cmd := updateModelWithCommand(t, m, tea.KeyMsg{Type: key})
+		if cmd != nil || stopped.quitRequested || stopped.queue.retracting != nil {
+			t.Errorf("%v quit or retracted a starting input", key)
+		}
+		m = stopped
+	}
+	next, interrupt, _ := m.projectControlItem(<-session.outputs)
+	if interrupt == nil {
+		t.Fatal("lost stop before the matching start")
+	}
+	interrupt()
+	if session.interrupts != 1 || session.lastInterruptedTurn != next.(Model).activeTurnID {
+		t.Fatal("stop did not target the accepted turn")
 	}
 }
 
@@ -377,7 +421,7 @@ func updateModelWithCommand(t *testing.T, model Model, message tea.Msg) (Model, 
 
 func testCommitAcceptedInput(t *testing.T, model Model) Model {
 	t.Helper()
-	input := model.inputs[0]
+	input := model.queue.inputs[0]
 	event := protocol.NewTurnStarted()
 	event.TurnID = "018f1d8a-7b5c-7def-8234-456789abcdef"
 	model = updateModel(t, model, RuntimeEventMsg{Event: event})
@@ -394,4 +438,53 @@ func testCommitAcceptedInput(t *testing.T, model Model) Model {
 	status, _ := protocol.NewInputStatus("ui-input", input.id, protocol.InputCommitted, model.activeTurnID, "")
 	item, _ := protocol.NewInputStatusItem(status)
 	return updateModel(t, model, item)
+}
+
+func TestOrderedTurnScopeAndSingleSubscription(t *testing.T) {
+	session := &fakeChatSession{}
+	ref := protocol.PlanReviewRef{SessionID: domain.SessionID(resumeThreadA), ThreadID: resumeThreadA, Sample: domain.AssistantSampleReference{TurnID: domain.TurnID(resumeThreadB)}}
+	m := NewModel(testOperations{context.Background()}, "test", session).WithTaskProgressScope(ref.SessionID, ref.ThreadID)
+	wait := m.Init()
+	deliver := func(item protocol.ControlItem) {
+		t.Helper()
+		session.outputs <- item
+		if wait == nil {
+			t.Fatal("lost ordered consumer")
+		}
+		next := wait()
+		if _, ok := next.(protocol.ControlItem); !ok {
+			t.Fatal("expected just one control wait")
+		}
+		m, wait = updateModelWithCommand(t, m, next)
+	}
+	failed, err := protocol.NewTurnFailed("turn_failed", "before start", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.activeRequest, m.turnStop = "start", &operationHandle{}
+	deliver(planReviewTurnItem(t, "start", ref, failed))
+	if m.turnStop != nil || m.activeRequest != "" || !strings.Contains(m.errorSummary, "before start") {
+		t.Fatal("lost failure before turn start")
+	}
+	deliver(planReviewTurnItem(t, "run", ref, protocol.NewTurnStarted()))
+	deliver(planReviewTurnItem(t, "run", ref, mustExecApproval(t)))
+	generation := m.effort.operationGeneration
+	stop := &operationHandle{}
+	m.planReview.starting, m.turnStop = "old", stop
+	foreign := ref
+	foreign.Sample.TurnID = domain.TurnID(resumeThreadA)
+	deliver(planReviewTurnItem(t, "old", foreign, failed))
+	if m.approval == nil || m.activeTurnID != ref.Sample.TurnID || m.effort.operationGeneration != generation || m.turnStop != stop || m.activeRequest != "run" || m.planReview.starting != "old" {
+		t.Fatal("foreign terminal cleared the current wait")
+	}
+	m.planReview.starting, m.turnStop = "", nil
+	deliver(planReviewTurnItem(t, "run", ref, mustRuntimeCompleted(t)))
+	if m.approval != nil || m.activeTurnID.Valid() {
+		t.Fatal("matching terminal did not release approval")
+	}
+	close(session.outputs)
+	m, wait = updateModelWithCommand(t, m, wait())
+	if m.outputs != nil || wait != nil {
+		t.Fatal("resubscribed to a closed stream")
+	}
 }

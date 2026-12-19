@@ -48,7 +48,7 @@ func (model Model) WithSessionTitle(title domain.SessionTitle) Model {
 	return model
 }
 
-func (model *Model) suppressSessionTitleCompletion() {
+func (model *editorState) suppressSessionTitleCompletion() {
 	model.completion.refreshTarget(model.composer)
 	model.completion.suppress(completionModal)
 }
@@ -59,7 +59,7 @@ func hasSessionTitleArgument(argument string) bool {
 }
 
 func (model Model) beginSessionTitle(arguments string) (tea.Model, tea.Cmd) {
-	model.clearEffortFeedback()
+	model.effort.clearFeedback()
 	if hasSessionTitleArgument(arguments) {
 		return model.saveSessionTitle(arguments)
 	}
@@ -67,7 +67,7 @@ func (model Model) beginSessionTitle(arguments string) (tea.Model, tea.Cmd) {
 		model.errorSummary = "invalid_command: session title control is unavailable"
 		return model, nil
 	}
-	if model.hasActiveOperation() || model.hasQueuedInput() {
+	if model.hasActiveOperation() || model.queue.hasQueuedInput() {
 		model.errorSummary = sessionTitleBusyMessage
 		return model, nil
 	}
@@ -77,7 +77,7 @@ func (model Model) beginSessionTitle(arguments string) (tea.Model, tea.Cmd) {
 	_ = editor.replace(0, 0, string(model.title.value))
 	model.title.editor = &editor
 	model.errorSummary = ""
-	model.suppressSessionTitleCompletion()
+	model.editor.suppressSessionTitleCompletion()
 	return model, nil
 }
 
@@ -98,93 +98,99 @@ func (model Model) saveSessionTitle(text string) (tea.Model, tea.Cmd) {
 	}
 	model.title.sequence++
 	id := protocol.RequestID(fmt.Sprintf("tui-rename-%d", model.title.sequence))
-	ctx, cancel := context.WithCancel(model.submitContext)
-	model.title.request = &sessionTitleRequest{id: id, value: title, cancel: cancel}
+	handle := &operationHandle{}
+	model.title.request = &sessionTitleRequest{id: id, value: title, cancel: handle.revoke}
 	model.errorSummary = ""
-	return model, func() tea.Msg {
+	return model, model.operation(handle, func(ctx context.Context) tea.Msg {
 		_, err := target.RenameSession(ctx, id, title)
 		if err != nil {
 			return sessionTitleDeliveryFailedMsg{id: id, err: err}
 		}
 		// 已交付命令只由有序 ControlItem 呈现确定结果。
 		return nil
-	}
+	}, sessionTitleDeliveryFailedMsg{id: id, err: context.Canceled})
 }
 
 func (model Model) handleSessionTitleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if pending := model.title.request; pending != nil {
+	submit, problem := model.title.edit(key)
+	if submit {
+		return model.saveSessionTitle(model.title.editor.text)
+	}
+	model.errorSummary = problem
+	return model, nil
+}
+func (title *sessionTitleView) edit(key tea.KeyMsg) (bool, string) {
+	if pending := title.request; pending != nil {
 		if !key.Paste && key.Type == tea.KeyCtrlC && !pending.quit {
 			request := *pending
 			request.quit = true
 			request.cancel()
-			model.title.request = &request
+			title.request = &request
 		}
-		return model, nil
+		return false, ""
 	}
 	if !key.Paste {
 		switch key.Type {
 		case tea.KeyEsc, tea.KeyCtrlC:
-			model.title.editor = nil
-			model.errorSummary = ""
-			return model, nil
+			title.editor = nil
+			return false, ""
 		case tea.KeyEnter:
 			if !key.Alt {
-				return model.saveSessionTitle(model.title.editor.text)
+				return true, ""
 			}
-			return model, nil
+			return false, ""
 		case tea.KeyCtrlJ:
-			return model, nil
+			return false, ""
 		}
 	}
-	editor := *model.title.editor
+	editor := *title.editor
 	if key.Paste || !key.Alt && (key.Type == tea.KeyRunes || key.Type == tea.KeySpace) {
 		inserted := string(key.Runes)
 		if key.Type == tea.KeySpace && !key.Paste {
 			inserted = " "
 		}
 		if len(inserted) > maxSessionTitleEditorBytes-len(editor.text) {
-			model.errorSummary = "invalid_input: session title editor is limited to 1024 bytes"
-			return model, nil
+			return false, "invalid_input: session title editor is limited to 1024 bytes"
 		}
 		if err := domain.ValidateSessionTitleText(inserted); err != nil {
-			model.errorSummary = "invalid_input: " + err.Error()
-			return model, nil
+			return false, "invalid_input: " + err.Error()
 		}
 	}
 	if _, err := editor.input(key); err != nil {
-		model.errorSummary = "invalid_input: session title edit is invalid"
-		return model, nil
+		return false, "invalid_input: session title edit is invalid"
 	}
-	model.errorSummary = ""
-	model.title.editor = &editor
-	return model, nil
+
+	title.editor = &editor
+	return false, ""
 }
 
-func (model *Model) resizeSessionTitleEditor() {
-	if model.title.editor != nil {
-		editor := *model.title.editor
-		editor.resize(model.widthOrDefault(), model.heightOrDefault())
-		model.title.editor = &editor
+func (title *sessionTitleView) resize(width, height int) {
+	if title.editor != nil {
+		editor := *title.editor
+		editor.resize(width, height)
+		title.editor = &editor
 	}
 }
 
-func (model Model) projectSessionTitleResult(result protocol.CommandResult) (tea.Model, tea.Cmd) {
+func (model Model) projectSessionTitleResult(result protocol.CommandResult) (tea.Model, tea.Cmd, bool) {
 	request := model.title.request
 	if request == nil || request.id != result.RequestID() {
-		return model, nil
+		return model, nil, false
 	}
 	if summary, rejected := result.Error(); rejected {
 		switch summary.Code() {
 		case protocol.ControlErrorSessionFailed, protocol.ControlErrorSessionClosing, protocol.ControlErrorSessionShutdown:
 			model.title.closed = true
 		}
-		return model.finishSessionTitleRequest(string(summary.Code()) + ": " + summary.Message())
+		next, cmd := model.finishSessionTitleRequest(string(summary.Code()) + ": " + summary.Message())
+		return next, cmd, true
 	}
 	model.title.value = request.value
 	model.title.saved = true
 	model.title.editor = nil
-	model.composer.clear()
-	return model.finishSessionTitleRequest("")
+	model.editor.composer.clear()
+	next, cmd := model.finishSessionTitleRequest("")
+	return next, cmd, true
 }
 
 func (model Model) finishSessionTitleRequest(failure string) (tea.Model, tea.Cmd) {

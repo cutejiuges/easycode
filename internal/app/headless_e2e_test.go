@@ -109,7 +109,7 @@ func TestHeadlessProvidersPreserveResumeRequestAndOutputBoundaries(t *testing.T)
 			}
 			uiResources := mustOpenChatResources(t, context.Background(), providerConfig, dataRoot, string(started.ThreadID), t.TempDir())
 			t.Cleanup(func() { uiResources.close(context.Background()) })
-			ui := tui.NewModel(context.Background(), "test", uiResources.session).WithTranscriptQueries(started.ThreadID, uiResources.transcriptQueries)
+			ui := tui.NewModel(uiResources.startOperations(context.Background()), "test", uiResources.session).WithTranscriptQueries(started.ThreadID, uiResources.transcriptQueries)
 			var restored tea.Model = ui
 			initial := ui.Init()()
 			if batch, ok := initial.(tea.BatchMsg); ok {

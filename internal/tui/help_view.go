@@ -68,7 +68,7 @@ func (m Model) helpEntries() ([]helpShortcut, []completionCandidate) {
 	if m.help.page == helpGeneral {
 		return m.chatShortcuts(), nil
 	}
-	catalog := m.completion.catalog
+	catalog := m.editor.completion.catalog
 	if catalog == nil {
 		return nil, nil
 	}
@@ -135,7 +135,7 @@ func (m Model) renderHelp() string {
 	if height >= 8 {
 		lines = append(lines, "")
 	}
-	if m.help.page != helpGeneral && m.completion.catalog == nil {
+	if m.help.page != helpGeneral && m.editor.completion.catalog == nil {
 		lines = append(lines, "List unavailable")
 	} else if count == 0 {
 		lines = append(lines, "No callable skills")

@@ -69,11 +69,17 @@ func (owner *chatShutdown) shutdownSession(ctx context.Context) error {
 
 func (owner *chatShutdown) finish(ctx context.Context, earlier error) error {
 	r := owner.resources
+	if r.operations != nil {
+		r.operations.stop()
+	}
 	if r.cancelLifetime != nil {
 		r.cancelLifetime()
 	}
 	r.stopPreparing()
 	result := errors.Join(earlier, owner.shutdownSession(ctx))
+	if r.operations != nil {
+		<-r.operations.done
+	}
 	if r.fileSource != nil {
 		result = errors.Join(result, waitForCleanup(ctx, r.fileSource.Close))
 	}

@@ -44,13 +44,13 @@ func deliverTitleResult(t *testing.T, model Model, command protocol.Command, rej
 	if err != nil {
 		t.Fatal(err)
 	}
-	updated, cmd := model.projectControlItem(item)
+	updated, cmd, _ := model.projectControlItem(item)
 	return updated.(Model), cmd
 }
 
 func setTitleCommandDraft(t *testing.T, model Model, text string) Model {
 	t.Helper()
-	if err := model.composer.replace(0, len(model.composer.text), text); err != nil {
+	if err := model.editor.composer.replace(0, len(model.editor.composer.text), text); err != nil {
 		t.Fatal(err)
 	}
 	return model
@@ -59,15 +59,15 @@ func setTitleCommandDraft(t *testing.T, model Model, text string) Model {
 func TestSessionTitleInlineUsesLiteralArgumentsAndWaitsForControl(t *testing.T) {
 	s := &sessionTitleFixture{}
 	f := &fileQueryFixture{results: make(chan domain.FileSearchSnapshot)}
-	model := NewModel(context.Background(), "test", s).WithFileQueries(f)
+	model := NewModel(testOperations{context.Background()}, "test", s).WithFileQueries(f)
 	model = setTitleCommandDraft(t, model, "/rename draft-only\\")
 	model, continuation := updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
-	if continuation != nil || model.composer.text != "/rename draft-only\n" || model.title.request != nil || len(s.commands) != 0 {
+	if continuation != nil || model.editor.composer.text != "/rename draft-only\n" || model.title.request != nil || len(s.commands) != 0 {
 		t.Fatal("composer continuation dispatched the title command")
 	}
 	model = setTitleCommandDraft(t, model, "/rename\u00a0 Parser 👩‍💻 @src/main.go \\")
 	// 光标不在反斜杠之后时，命令参数仍保留原始字符。
-	model.composer.moveTo(len(model.composer.text) - 1)
+	model.editor.composer.moveTo(len(model.editor.composer.text) - 1)
 	model, cmd := updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
 	if cmd == nil || model.title.request == nil || model.title.value != "" || !strings.Contains(model.View(), "Saving session title") {
 		t.Fatal("inline rename did not wait for authoritative confirmation")
@@ -80,23 +80,23 @@ func TestSessionTitleInlineUsesLiteralArgumentsAndWaitsForControl(t *testing.T) 
 		t.Fatalf("title changed or command triggered file discovery or a prompt: %q", s.commands[0].SessionTitle())
 	}
 	model, _ = deliverTitleResult(t, model, s.commands[0], "")
-	if model.title.value != want || model.title.request != nil || model.composer.text != "" || len(model.composer.history.entries) != 0 {
+	if model.title.value != want || model.title.request != nil || model.editor.composer.text != "" || len(model.editor.composer.history.entries) != 0 {
 		t.Fatal("successful rename did not consume the local command exclusively")
 	}
 	model = setTitleCommandDraft(t, model, "next prompt")
 	model, _ = deliverTitleResult(t, model, s.commands[0], "")
-	if model.composer.text != "next prompt" {
+	if model.editor.composer.text != "next prompt" {
 		t.Fatal("late duplicate confirmation consumed a later draft")
 	}
 }
 
 func TestSessionTitleEditorUsesCompletionAndPreservesFocus(t *testing.T) {
 	s := &sessionTitleFixture{}
-	model := NewModel(context.Background(), "test", s).WithSessionTitle("现名 👩‍💻")
+	model := NewModel(testOperations{context.Background()}, "test", s).WithSessionTitle("现名 👩‍💻")
 	model = setTitleCommandDraft(t, model, "/ren")
-	model.composer.moveTo(3)
+	model.editor.composer.moveTo(3)
 	model, cmd := updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
-	if cmd != nil || model.title.editor == nil || model.title.editor.text != "现名 👩‍💻" || model.composer.text != "/ren" || model.composer.cursor != 3 {
+	if cmd != nil || model.title.editor == nil || model.title.editor.text != "现名 👩‍💻" || model.editor.composer.text != "/ren" || model.editor.composer.cursor != 3 {
 		t.Fatal("completion Enter did not open the prefilled editor over the actual draft")
 	}
 	for _, key := range []tea.KeyMsg{
@@ -125,18 +125,18 @@ func TestSessionTitleEditorUsesCompletionAndPreservesFocus(t *testing.T) {
 	model = updateModel(t, model, approvalDeniedMsg(t, approval.TurnID))
 	model = updateModel(t, model, tea.WindowSizeMsg{Width: 27, Height: 7})
 	model, cmd = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyCtrlC})
-	if cmd != nil || model.title.editor != nil || model.composer.text != "/ren" || model.composer.cursor != 3 || model.completion.rows != 0 {
+	if cmd != nil || model.title.editor != nil || model.editor.composer.text != "/ren" || model.editor.composer.cursor != 3 || model.editor.completion.rows != 0 {
 		t.Fatal("cancelling after focus changes did not restore the original draft and suppress completion")
 	}
 }
 
 func TestSessionTitleRejectsInvalidDraftAndBusySaveWithoutConsumingInput(t *testing.T) {
 	s := &sessionTitleFixture{}
-	model := NewModel(context.Background(), "test", s)
+	model := NewModel(testOperations{context.Background()}, "test", s)
 	for _, text := range []string{"/rename\t", "/rename\nTitle", "/rename Title\n", "/rename Title \u202e", "/rename " + strings.Repeat("复", 86)} {
 		model = setTitleCommandDraft(t, model, text)
 		next, cmd := updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
-		if cmd != nil || next.title.editor != nil || next.composer.text != text || !strings.HasPrefix(next.errorSummary, "invalid_input:") {
+		if cmd != nil || next.title.editor != nil || next.editor.composer.text != text || !strings.HasPrefix(next.errorSummary, "invalid_input:") {
 			t.Fatalf("invalid local command escaped validation or lost its draft: %q", text)
 		}
 		model = next
@@ -144,7 +144,7 @@ func TestSessionTitleRejectsInvalidDraftAndBusySaveWithoutConsumingInput(t *test
 	model.activeTurnID = "01900000-0000-7000-8000-000000000001"
 	model = setTitleCommandDraft(t, model, "/rename")
 	model, cmd := updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
-	if cmd != nil || model.title.editor != nil || model.composer.text != "/rename" || !strings.HasPrefix(model.errorSummary, "session_busy:") {
+	if cmd != nil || model.title.editor != nil || model.editor.composer.text != "/rename" || !strings.HasPrefix(model.errorSummary, "session_busy:") {
 		t.Fatal("known busy operation did not reject the bare editor command")
 	}
 	model = setTitleCommandDraft(t, model, "/rename After review")
@@ -153,7 +153,7 @@ func TestSessionTitleRejectsInvalidDraftAndBusySaveWithoutConsumingInput(t *test
 		t.Fatal("explicit title did not reach the authoritative owner")
 	}
 	model, _ = deliverTitleResult(t, model, s.commands[0], protocol.ControlErrorSessionBusy)
-	if model.title.request != nil || model.title.closed || model.title.value != "" || model.composer.text != "/rename After review" || !strings.HasPrefix(model.errorSummary, "session_busy:") {
+	if model.title.request != nil || model.title.closed || model.title.value != "" || model.editor.composer.text != "/rename After review" || !strings.HasPrefix(model.errorSummary, "session_busy:") {
 		t.Fatal("busy rejection consumed the title draft or shut down the active session")
 	}
 }
@@ -162,7 +162,7 @@ func TestSessionTitleExitAndClosedControlDoNotLoseLastConfirmation(t *testing.T)
 	for _, stage := range []string{"before admission", "after admission", "uncertain", "control closed"} {
 		t.Run(stage, func(t *testing.T) {
 			s := &sessionTitleFixture{}
-			model := NewModel(context.Background(), "test", s).WithSessionTitle("Last confirmed")
+			model := NewModel(testOperations{context.Background()}, "test", s).WithSessionTitle("Last confirmed")
 			model = setTitleCommandDraft(t, model, "/rename next")
 			model, cmd := updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
 			if cmd == nil || model.title.request == nil {
@@ -198,7 +198,7 @@ func TestSessionTitleExitAndClosedControlDoNotLoseLastConfirmation(t *testing.T)
 			}
 			if stage == "uncertain" || stage == "control closed" {
 				model, cmd = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
-				if !model.title.closed || cmd != nil || model.composer.text != "/rename next" || !strings.Contains(model.View(), "Error:") {
+				if !model.title.closed || cmd != nil || model.editor.composer.text != "/rename next" || !strings.Contains(model.View(), "Error:") {
 					t.Fatal("failed control left the session writable or did not report a safe error")
 				}
 				model, cmd = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyCtrlC})
@@ -215,7 +215,7 @@ func TestSessionTitleExitAndClosedControlDoNotLoseLastConfirmation(t *testing.T)
 
 func TestMountedTitleStreamClosureKeepsTheLastConfirmation(t *testing.T) {
 	session := &sessionTitleFixture{}
-	chat := NewModel(context.Background(), "test", session).WithSessionTitle("Last confirmed")
+	chat := NewModel(testOperations{context.Background()}, "test", session).WithSessionTitle("Last confirmed")
 	model, host := resumeTestShell(chat)
 	model = pickerKey(resumeType(model, "/rename next"), tea.KeyEnter)
 	if model.chat.title.request == nil {

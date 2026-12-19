@@ -2,9 +2,10 @@ package tui
 
 import (
 	"context"
+	"strings"
+
 	"easycode/internal/protocol"
 	tea "github.com/charmbracelet/bubbletea"
-	"strings"
 )
 
 type hydrationState uint8
@@ -24,114 +25,47 @@ type transcriptHydration struct {
 	err        error
 }
 
-func (model Model) assistantBody(message transcriptMessage) (string, bool) {
+func (model transcriptState) assistantBody(message transcriptMessage) (string, bool) {
 	if !message.more {
 		return message.text, true
 	}
-	for _, page := range model.browser.cache {
-		if page.key.kind == transcriptBodyPage && page.key.cursor == message.cursor && page.key.source == protocol.TranscriptText && page.body.Offset == 0 && page.body.NextOffset == page.body.TotalBytes {
-			return page.body.Text, true
-		}
+	key := transcriptPageKey{kind: transcriptBodyPage, cursor: message.cursor, source: protocol.TranscriptText}
+	if page, ok := model.browser.cache.lookup(key); ok && page.body.NextOffset == page.body.TotalBytes {
+		return page.body.Text, true
 	}
 	return message.text, false
 }
 func (model *Model) scheduleHydration() tea.Cmd {
-	if model.browser.queries == nil || model.main.hydrating || model.detailOpen {
+	candidate, handle := model.history.nextHydration(model.widthOrDefault(), model.transcriptHeight())
+	if handle == nil {
 		return nil
 	}
-	visible := make(map[protocol.TranscriptCursor]bool)
-	height := model.transcriptHeight()
-	if model.main.awaitingProjection {
-		remaining := height
-		for i := len(model.main.items) - 1; i >= 0 && remaining > 0; i-- {
-			item := model.main.items[i]
-			visible[item.cursor] = true
-			body, _ := model.assistantBody(item)
-			for _, line := range strings.Split(body, "\n") {
-				remaining -= max(1, (len(line)+max(1, model.widthOrDefault()-2)-1)/max(1, model.widthOrDefault()-2))
-			}
-		}
-		if model.reading.detached {
-			visible[model.reading.anchor.key.cursor] = true
-		}
-	} else {
-		for _, anchor := range model.reading.visibleAnchors(height) {
-			visible[anchor.key.cursor] = true
-		}
-	}
-	candidate := protocol.TranscriptCursor{}
-	for i := len(model.main.items) - 1; i >= 0; i-- {
-		item := model.main.items[i]
-		if item.role != "Assistant" || !item.more || !visible[item.cursor] || model.main.attempted[item.cursor] != hydrationUnrequested {
-			continue
-		}
-		if _, complete := model.assistantBody(item); complete {
-			continue
-		}
-		if !candidate.Valid() {
-			candidate = item.cursor
-		}
-		if model.reading.anchor.key.cursor == item.cursor {
-			candidate = item.cursor
-			break
-		}
-	}
-	if !candidate.Valid() {
-		return nil
-	}
-	// 四页已满时仅回收离屏且未被详情持有的页，不在同一窗口来回加载。
-	if len(model.browser.cache) >= 4 {
-		victim := -1
-		for i, page := range model.browser.cache {
-			if model.browser.protected(page.key) || visible[page.key.cursor] {
-				continue
-			}
-			if model.browser.page != nil && model.browser.page.key == page.key {
-				continue
-			}
-			victim = i
-			break
-		}
-		if victim < 0 {
-			return nil
-		}
-		model.browser.cache = append(model.browser.cache[:victim:victim], model.browser.cache[victim+1:]...)
-	}
-	if model.main.attempted == nil {
-		model.main.attempted = make(map[protocol.TranscriptCursor]hydrationState)
-	}
-	model.main.attempted[candidate] = hydrationRequested
-	model.main.hydrating = true
-	ctx := model.submitContext
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	model.main.hydrationCancel = cancel
-	epoch := model.main.hydrationEpoch
-	generation, queries, thread := model.main.generation, model.browser.queries, model.browser.thread
-	return func() tea.Msg {
-		defer cancel()
+	epoch := model.history.main.hydrationEpoch
+	generation, queries, thread := model.history.main.generation, model.history.browser.queries, model.history.browser.thread
+	return model.operation(handle, func(ctx context.Context) tea.Msg {
 		page, err := queries.ReadTranscriptBody(ctx, protocol.TranscriptBodyQuery{ThreadID: thread, Cursor: candidate, Source: protocol.TranscriptText, Limit: 64 << 10})
 		return transcriptHydration{epoch, generation, candidate, page, err}
-	}
+	}, transcriptHydration{epoch: epoch, generation: generation, cursor: candidate, err: context.Canceled})
 }
-func (model Model) receiveHydration(reply transcriptHydration) (tea.Model, tea.Cmd) {
-	if reply.generation != model.main.generation || reply.epoch != model.main.hydrationEpoch || !model.main.hydrating {
-		return model, nil
+func (model *transcriptState) receiveHydration(reply transcriptHydration) bool {
+	if reply.generation != model.main.generation || reply.epoch != model.main.hydrationEpoch || !model.main.hydrating || model.main.attempted[reply.cursor] != hydrationRequested {
+		return false
 	}
 	model.main.hydrating = false
 	model.main.hydrationCancel = nil
-	if reply.err != nil || reply.page.Validate() != nil || reply.page.Offset != 0 {
+	page := cachedTranscriptPage{key: transcriptPageKey{kind: transcriptBodyPage, cursor: reply.cursor, source: protocol.TranscriptText}, body: reply.page}
+	if reply.err != nil || !page.validDetail() {
 		model.main.attempted[reply.cursor] = hydrationFailed
-		return model, nil
+		return true
 	}
 	if reply.page.NextOffset < reply.page.TotalBytes {
 		model.main.attempted[reply.cursor] = hydrationPaged
-		return model, nil
+		return true
 	}
-	model.browser.remember(cachedTranscriptPage{key: transcriptPageKey{kind: transcriptBodyPage, cursor: reply.cursor, source: protocol.TranscriptText}, body: reply.page})
-	return model, nil
+	if !model.browser.install(page, false) {
+		model.main.attempted[reply.cursor] = hydrationPaged
+	}
+	return true
 }
 
 func (main *mainTranscript) resetHydration() {
@@ -142,4 +76,63 @@ func (main *mainTranscript) resetHydration() {
 	main.hydrationEpoch++
 	main.attempted = nil
 	main.hydrating = false
+}
+
+func (h *transcriptState) nextHydration(width, height int) (protocol.TranscriptCursor, *operationHandle) {
+	if h.browser.queries == nil || h.main.request != nil || h.main.hydrating || h.detailOpen {
+		return protocol.TranscriptCursor{}, nil
+	}
+	visible := make(map[protocol.TranscriptCursor]bool)
+
+	if h.main.awaitingProjection {
+		remaining := height
+		for i := len(h.main.items) - 1; i >= 0 && remaining > 0; i-- {
+			item := h.main.items[i]
+			visible[item.cursor] = true
+			body, _ := h.assistantBody(item)
+			for _, line := range strings.Split(body, "\n") {
+				remaining -= max(1, (len(line)+max(1, width-2)-1)/max(1, width-2))
+			}
+		}
+		if h.reading.detached {
+			visible[h.reading.anchor.key.cursor] = true
+		}
+	} else {
+		for _, anchor := range h.reading.visibleAnchors(height) {
+			visible[anchor.key.cursor] = true
+		}
+	}
+	candidate := protocol.TranscriptCursor{}
+	for i := len(h.main.items) - 1; i >= 0; i-- {
+		item := h.main.items[i]
+		if item.role != "Assistant" || !item.more || !visible[item.cursor] || h.main.attempted[item.cursor] != hydrationUnrequested {
+			continue
+		}
+		if _, complete := h.assistantBody(item); complete {
+			continue
+		}
+		if !candidate.Valid() {
+			candidate = item.cursor
+		}
+		if h.reading.anchor.key.cursor == item.cursor {
+			candidate = item.cursor
+			break
+		}
+	}
+	if !candidate.Valid() {
+		return protocol.TranscriptCursor{}, nil
+	}
+	key := transcriptPageKey{kind: transcriptBodyPage, cursor: candidate, source: protocol.TranscriptText}
+	if h.browser.slot(key, false) < 0 {
+		return protocol.TranscriptCursor{}, nil
+	}
+	if h.main.attempted == nil {
+		h.main.attempted = make(map[protocol.TranscriptCursor]hydrationState)
+	}
+	h.main.attempted[candidate] = hydrationRequested
+	h.main.hydrating = true
+	handle := &operationHandle{}
+	h.main.hydrationCancel = handle.revoke
+	h.main.hydrationEpoch++
+	return candidate, handle
 }

@@ -38,7 +38,7 @@ type completionState struct {
 }
 
 func (m Model) completionBlocked() bool {
-	return !m.chatComposerEditable() || m.pendingContext != ""
+	return !m.chatComposerEditable() || m.queue.pendingContext != ""
 }
 
 func (s *completionState) current(c composer) bool {
@@ -123,14 +123,22 @@ func (s *completionState) suppressPastedInput(c composer) {
 	s.view, s.rows, s.layoutReady = "", 0, false
 }
 
-func (m *Model) prepareCompletion() {
+func (m *Model) prepareCompletion(allowQuery bool) {
+	m.editor.prepare(m.widthOrDefault(), m.completionSpace(), m.completionBlocked(), allowQuery)
+}
+
+func (m *editorState) prepare(width, space int, blocked, allowQuery bool) {
+
 	s := &m.completion
 	s.refreshTarget(m.composer)
 	if !s.valid {
 		s.view, s.rows = "", 0
 	}
-	m.prepareFiles()
-	if m.completionBlocked() {
+	if allowQuery {
+		m.prepareFiles(blocked)
+	}
+	m.layoutFiles(width, space)
+	if blocked {
 		s.suppress(completionModal)
 		return
 	}
@@ -138,50 +146,55 @@ func (m *Model) prepareCompletion() {
 		s.view, s.rows = "", 0
 		return
 	}
-	m.layoutCompletion()
+	s.layout(width, space)
+}
+
+func (m *editorState) chooseCandidate(key tea.KeyMsg) (handled, submit bool, err error) {
+	if hit, problem := m.handleFileKey(key); hit {
+		return true, false, problem
+	}
+	return m.handleCompletionKey(key)
 }
 
 // handleCompletionKey 只返回编辑结果或共享提交意图，不访问运行时。
-func (m *Model) handleCompletionKey(key tea.KeyMsg) (handled, submit bool) {
+func (m *editorState) handleCompletionKey(key tea.KeyMsg) (handled, submit bool, err error) {
 	s := &m.completion
 	if key.Paste || key.Alt || key.Type == tea.KeyCtrlJ {
-		return false, false
+		return false, false, nil
 	}
 	if key.Type == tea.KeyCtrlC {
 		s.suppress(completionCancelled)
-		return false, false
+		return false, false, nil
 	}
 	if key.Type == tea.KeyTab && s.valid && s.suppression != completionNotSuppressed &&
 		s.suppression != completionAccepted && s.suppression != completionCancelled {
 		s.suppression = completionNotSuppressed
-		m.prepareCompletion()
-		return s.rows > 0, false
+		return true, false, nil
 	}
 	if s.rows == 0 {
-		return false, false
+		return false, false, nil
 	}
 	switch key.Type {
 	case tea.KeyEsc:
 		s.suppress(completionDismissed)
-		return true, false
+		return true, false, nil
 	case tea.KeyUp:
 		s.selected = (s.selected + len(s.matches) - 1) % len(s.matches)
-		return true, false
+		return true, false, nil
 	case tea.KeyDown:
 		s.selected = (s.selected + 1) % len(s.matches)
-		return true, false
+		return true, false, nil
 	case tea.KeyTab, tea.KeyEnter:
 		candidate := s.selectedCandidate()
 		if err := m.composer.complete(s.target, candidate); err != nil {
-			m.errorSummary = "invalid_input: " + err.Error()
-			return true, false
+			return true, false, err
 		}
 		// 接受后的光标已位于分隔符之后；保留短名称身份防止移动时误重开。
 		s.suppressedToken = string(s.target.sigil) + candidate.id.name
 		s.suppressedStart = s.target.start
 		s.suppression = completionAccepted
 		s.view, s.rows, s.layoutReady = "", 0, false
-		return true, key.Type == tea.KeyEnter && candidate.id.kind == completionBuiltin
+		return true, key.Type == tea.KeyEnter && candidate.id.kind == completionBuiltin, nil
 	}
-	return false, false
+	return false, false, nil
 }

@@ -4,7 +4,8 @@
 
 ## 当前决策
 
-- 第一阶段 G08、G05 已通过 [PR #63](https://github.com/cutejiuges/easycode/pull/63) 合入 `main`。第二阶段 G10、G06 已归档并通过 [PR #64](https://github.com/cutejiuges/easycode/pull/64) 合入 `main`。第三阶段 G07、G15、G16 已完成联合验收、主规格同步与归档，并通过 [PR #65](https://github.com/cutejiuges/easycode/pull/65) 合入。[第四阶段](#第四阶段资源生命周期治理) G09、G11 已按顺序实施，通过独立自检、实现复核与联合回归，已同步两份主规格并归档。十九项治理事项中十三项已归档。下一阶段为 G13、G14 的 TUI 状态治理。
+- 第一阶段 G08、G05 已通过 [PR #63](https://github.com/cutejiuges/easycode/pull/63) 合入 `main`。第二阶段 G10、G06 已归档并通过 [PR #64](https://github.com/cutejiuges/easycode/pull/64) 合入 `main`。第三阶段 G07、G15、G16 已完成联合验收、主规格同步与归档，并通过 [PR #65](https://github.com/cutejiuges/easycode/pull/65) 合入。[第四阶段](#第四阶段资源生命周期治理) G09、G11 已按顺序实施，通过独立自检、实现复核与联合回归，已同步两份主规格、归档并通过 [PR #66](https://github.com/cutejiuges/easycode/pull/66) 合入。
+- 十九项治理事项中十五项已归档。[第五阶段 TUI 状态治理](#第五阶段-tui-状态治理) G13、G14 已通过独立验收、实现复核与联合回归，按顺序同步主规格并归档。下一阶段为 G12、G17 的历史与事件成本分析。
 - 一次集中解决一个所有权问题。保留单 writer、单回合提交者、双 Provider 原生历史和单向投影。每次拆分都要能说明谁接纳、谁写状态、谁处理失败、谁完成清理。仅移动文件、增加接口或改变包名不能作为完成依据。
 - 暂停期间只安排治理及其所需的正确性修复、验证和文档工作。新能力需求留在[产品路线图](product-roadmap.md)。第八阶段根据复审结论决定何时恢复功能迭代。遇到新问题，记录证据、责任边界与依赖，先修订计划和对应变更。
 
@@ -26,7 +27,7 @@
 | 二　Runtime 与 Provider（已归档） | G10、G06 | 先核对已启用路径的 Provider 操作，再分离会话依赖与临时回合状态 | 连续回合不串状态，样本只有一次终结，缺少必要能力时在相关副作用发生前失败 |
 | 三　工具组（已归档） | G07 → G15 → G16 | 一处决定有序提交，分开结果本身与调用关联验证，收敛静态限额 | 乱序完成仍按原序配对，预算只扣一次，无虚构调用，故障后不重复执行 |
 | 四　资源生命周期（已归档） | G09 → G11 | 区分建立流、使用和关闭，明确会话资源的取得、移交、回滚及超时后清理 | 无响应、取消和切换失败均可确认最终关闭，交接前保留源会话及单 writer |
-| 五　TUI 状态 | G13、G14 | 宿主掌握操作生命周期，子模型拥有局部状态，根模型保留焦点和事件仲裁 | 切换后迟到结果被丢弃，审批抢占、草稿恢复、取消和原生终端恢复通过 |
+| 五　TUI 状态（已归档） | G13 → G14 | 宿主掌握操作生命周期，子模型拥有局部状态，根模型保留焦点和事件仲裁 | 切换后迟到结果被丢弃，审批抢占、草稿恢复、取消和原生终端恢复通过 |
 | 六　历史与事件成本 | G12、G17 | 先测量，再决定是否减少历史复制和重复解码 | 对照规范请求、缓存指纹、用量、事件顺序和非法输入拒绝，记录测量结果和取舍 |
 | 七　职责与 API 清理 | G18、G19 | 复核领域策略消费者与依赖方向，清理无职责的 API | 跨平台引用和真实装配已核对，无反向依赖，权限、指令与工具声明保持一致 |
 | 八　全仓复审 | 汇总 G01–G19，核对新增发现 | 用同一口径复查全部生产包、关键链路与变更集中点，逐项列出已解决、保留理由或待处理风险 | 复核下文的完成标准和回归证据，明确剩余阻断项与恢复功能开发的决定 |
@@ -57,6 +58,25 @@ flowchart LR
   G08["G08 回放取消"]
   G12["G12 有效窗口复制"]
 ```
+
+## 第五阶段 TUI 状态治理
+
+2026-12-19 基于 `main@3261c7c` 创建两份变更并完成源码与设计交叉复核。共 8 条增量要求、45 个场景。G13 完成 24/24 项任务，G14 完成 29/29 项任务，[G13 独立验收](../../openspec/changes/archive/2026-12-19-move-ui-operation-contexts-to-host/verification.md)和 [G14 独立验收与联合回归](../../openspec/changes/archive/2026-12-19-separate-tui-interaction-models/verification.md)均通过。
+
+按 G13、G14 顺序完成主规格同步与归档。[聊天](../../openspec/specs/tui/basic-chat/spec.md)新增 5 条要求、29 个场景，[转录](../../openspec/specs/tui/tool-transcript/spec.md)新增 3 条要求、16 个场景。两份主规格逐段核对，原要求和场景均保留。严格校验归档前通过 82 份规格和 2 个变更，归档后通过 82 份规格，活动变更为 0。
+
+**验证成本**　设计时实测业务 Go 96,763 行、测试 Go 64,455 行，`2P - 3T = 161`。实现复核后分别为 97,730 行与 64,962 行，`2P - 3T = 574`。复用了接纳屏障、转录查询、切换和终端场景，测试脚本仍为 4,933 行，预算不变。
+
+| 变更与增量规格 | 负责的决定 | 交给下一项的边界 |
+|---|---|---|
+| [G13 设计](../../openspec/changes/archive/2026-12-19-move-ui-operation-contexts-to-host/design.md) · [聊天](../../openspec/changes/archive/2026-12-19-move-ui-operation-contexts-to-host/specs/tui/basic-chat/spec.md) · [转录](../../openspec/changes/archive/2026-12-19-move-ui-operation-contexts-to-host/specs/tui/tool-transcript/spec.md) | app 独占短操作的登记和归还。区分交付、接纳与快照，按真实目标停止。替换主线时同步撤销补读，接受候选时封闭来源入口 | 沿用 G11 的关闭顺序，保留 Runtime 接纳点。交付经独立验证的操作入口和身份规则，暂不搬迁界面状态 |
+| [G14 设计](../../openspec/changes/archive/2026-12-19-separate-tui-interaction-models/design.md) · [聊天](../../openspec/changes/archive/2026-12-19-separate-tui-interaction-models/specs/tui/basic-chat/spec.md) · [转录](../../openspec/changes/archive/2026-12-19-separate-tui-interaction-models/specs/tui/tool-transcript/spec.md) | 主线、详情和视口保留各自状态，共用四页预算。按内容变化使页面失效，隔离编辑与补全、审批与问卷及面板的局部写入。根模型仲裁焦点、草稿结算和控制事件 | 复用 G13，保持唯一控制消费者和宿主端口。记录仍需解码的事件边界，交给 G17 评估 |
+
+**实施与验收顺序**
+
+1. G13 先独立验收。对照交付前与接纳后取消、接纳与快照之间的关闭、压缩后读取最新页、来源退役时的延迟命令。检查控制流背压和最后一次操作结束前的资源所有权。G14 以该结果为实施基线。
+2. G14 按状态逐批迁移写入者。检查相同游标内容变化、反向翻页、缓存替换和补读预算。验证按键不穿透、恢复草稿不回滚新事实、缩放不发起查询。比较根字段、接收者分布及具体职责，保留必要的全局仲裁。
+3. 两项独立验收后复核并修正接纳与启动之间的停止、终态撤销、阻塞交互抢占与转录阅读。普通和全量 race 各 782 项通过，逐项核对其中 33 项联合场景。macOS 原生冒烟 61 项通过，真实双协议兼容端点完成续写和切换。
 
 ## 第四阶段资源生命周期治理
 
@@ -245,17 +265,21 @@ G10 和 G06 分别通过全仓质量门和 61 项原生冒烟。复核修正了�
 
 ### G13　`move-ui-operation-contexts-to-host`
 
-**前置**　可独立推进。核对 `runtime/chat-turn`、`runtime/input-control` 和 `tui/basic-chat`。
+**已归档，实施 24/24**　[验收](../../openspec/changes/archive/2026-12-19-move-ui-operation-contexts-to-host/verification.md) · [提案](../../openspec/changes/archive/2026-12-19-move-ui-operation-contexts-to-host/proposal.md) · [设计](../../openspec/changes/archive/2026-12-19-move-ui-operation-contexts-to-host/design.md) · [任务](../../openspec/changes/archive/2026-12-19-move-ui-operation-contexts-to-host/tasks.md)
 
-- 把 `tui.Model.submitContext` 的生命周期责任归还交互宿主。明确提交接纳、查询、定向取消和最终关闭各自的 Context，清除 `transcript_state.go` 等位置的静默兜底。UI 只保留必要的操作身份、撤销能力和结果代次。
-- **验收**　复用 `composer_model_test.go` 和 `transcript_state_test.go`。验证缺失必需 Context 时无副作用，接纳前取消返回草稿，接纳后取消不撤回排队输入，切换会话前的迟到查询不污染新会话。
+**前置**　可独立推进，沿用已归档 G11 的宿主装配与关闭边界。核对 `runtime/chat-turn`、`runtime/input-control`、`tui/basic-chat` 和 `tui/tool-transcript`。
+
+- [交互宿主](../../internal/app/chat_operations.go)在命令执行时登记短操作，退役时关闭入口，取消并等待在途调用。聊天模型已移除 `submitContext`，通过[操作句柄](../../internal/tui/operation.go)绑定撤销。接纳前后分别按草稿和真实请求身份结算。
+- **验收**　复用 `composer_model_test.go` 和 `transcript_state_test.go`。验证缺失必需 Context 时无副作用，接纳前取消返回草稿，接纳后取消不撤回排队输入，回合与手动压缩终态撤销尚未发出的停止命令，切换会话前的迟到查询不污染新会话。
 
 ### G14　`separate-tui-interaction-models`
 
-**前置**　G13。核对 `tui/basic-chat`、`tui/tool-transcript`、`tui/input-completion` 和 `tui/interactive-help`。
+**已归档，实施 29/29**　[验收](../../openspec/changes/archive/2026-12-19-separate-tui-interaction-models/verification.md) · [提案](../../openspec/changes/archive/2026-12-19-separate-tui-interaction-models/proposal.md) · [设计](../../openspec/changes/archive/2026-12-19-separate-tui-interaction-models/design.md) · [任务](../../openspec/changes/archive/2026-12-19-separate-tui-interaction-models/tasks.md)
 
-- 保留 Bubble Tea 根 Model 的焦点仲裁和顶层事件路由。先把 `transcript_browser.go` 的查询、分页、锚点及缓存交给同一会话内的子模型，再划分编辑与补全、审批与问卷、只读面板的转换职责。
-- 减少 `projectRuntimeEvent` 对多个子状态的直接赋值。焦点抢占、草稿恢复、会话切换和定向停止仍由一个明确入口决策。Markdown 布局和语法数据只有在需要改变相关行为时才调整。
+**前置**　已归档的 G13。核对 `tui/basic-chat`、`tui/tool-transcript`、`tui/input-completion` 和 `tui/interactive-help`。
+
+- [转录子模型](../../internal/tui/transcript_state.go)管理主线、详情、视口和[共享四页预算](../../internal/tui/transcript_pages.go)。同游标内容变化会使对应缓存和在途读取失效。从 G13 验收到 G14 复核完成，根模型从 83 个字段、269 个方法收敛到 50 个字段、205 个方法。
+- 编辑、候选、审批、问卷和面板各自处理局部变化。[根模型](../../internal/tui/model.go)保留唯一控制订阅、焦点仲裁、草稿结算、会话切换和定向停止。控制项校验及事件载荷解码的成本交给 G17 评估。
 - **验收**　复用 `model_test.go`、`help_view_test.go`、`transcript_browser_test.go` 和原生冒烟。检查审批抢占、Esc 与 Ctrl+C、草稿、迟到结果、窄屏和终端恢复。独立面板内部改动无需触碰工具或 Session 实现。
 
 ## P3　收敛重复规则和低价值抽象

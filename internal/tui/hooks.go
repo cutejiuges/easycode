@@ -14,6 +14,7 @@ type hookSession interface {
 	ResolveHookTrust(context.Context, domain.TurnID, protocol.HookTrustRequestedPayload, protocol.HookTrustDecision) error
 }
 type hookTrustOverlay struct {
+	delivery         *operationHandle
 	request          protocol.HookTrustRequestedPayload
 	turn             domain.TurnID
 	trust, submitted bool
@@ -45,25 +46,44 @@ func (m Model) handleHookTrustKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m.requestTurnCancellation(m.hookTrust.turn)
 	}
-	if m.hookTrust.submitted || m.compaction.cancelling || m.cancelling || (m.hookReviewUnavailable() && key.Type != tea.KeyEsc) {
+	if m.hookTrust.submitted || m.compaction.stop != nil || (m.hookReviewUnavailable() && key.Type != tea.KeyEsc) {
 		return m, nil
 	}
-	switch key.Type {
-	case tea.KeyTab, tea.KeyLeft, tea.KeyRight:
-		m.hookTrust.trust = !m.hookTrust.trust
-	case tea.KeyUp:
-		m.hookTrust.trust = true
-	case tea.KeyDown:
-		m.hookTrust.trust = false
-	case tea.KeyPgUp, tea.KeyPgDown:
-		m.hookTrust.scroll = scrollHookPage(key.Type, m.hookTrust.scroll, len(m.hookTrustLines()), m.heightOrDefault()-3)
-	case tea.KeyEsc:
-		m.hookTrust.trust = false
-		return m, m.submitHookTrust()
-	case tea.KeyEnter:
+	if m.hookTrust.choose(key, len(m.hookTrustLines()), m.heightOrDefault()) {
 		return m, m.submitHookTrust()
 	}
 	return m, nil
+}
+
+func (o *hookTrustOverlay) rejectDelivery(v hookTrustFailedMsg) bool {
+	if o == nil || o.request.RequestID != v.request || o.turn != v.turn || o.request.Target != v.target {
+		return false
+	}
+	o.submitted = false
+	return true
+}
+
+func (o *hookTrustOverlay) matches(p protocol.HookTrustResponse) bool {
+	return o != nil && p.RequestID == o.request.RequestID && p.Target == o.request.Target && p.PlanDigest == o.request.PlanDigest && p.Reference == o.request.Declaration.Reference
+}
+
+func (o *hookTrustOverlay) choose(key tea.KeyMsg, lines, height int) bool {
+	switch key.Type {
+	case tea.KeyTab, tea.KeyLeft, tea.KeyRight:
+		o.trust = !o.trust
+	case tea.KeyUp:
+		o.trust = true
+	case tea.KeyDown:
+		o.trust = false
+	case tea.KeyPgUp, tea.KeyPgDown:
+		o.scroll = scrollHookPage(key.Type, o.scroll, lines, height-3)
+	case tea.KeyEsc:
+		o.trust = false
+		return true
+	case tea.KeyEnter:
+		return true
+	}
+	return false
 }
 func (m *Model) submitHookTrust() tea.Cmd {
 	o := m.hookTrust
@@ -78,20 +98,21 @@ func (m *Model) submitHookTrust() tea.Cmd {
 	}
 	request, turn := o.request, o.turn
 	o.submitted = true
-	return func() tea.Msg {
-		err := target.ResolveHookTrust(context.Background(), turn, request, decision)
+	o.delivery = &operationHandle{}
+	return m.operation(o.delivery, func(ctx context.Context) tea.Msg {
+		err := target.ResolveHookTrust(ctx, turn, request, decision)
 		if err != nil {
 			return hookTrustFailedMsg{request: request.RequestID, turn: turn, target: request.Target, err: err}
 		}
 		return nil
-	}
+	}, hookTrustFailedMsg{request: request.RequestID, turn: turn, target: request.Target, err: context.Canceled})
 }
 func (m Model) renderHookTrust() string {
 	o := m.hookTrust
-	if m.compaction.cancelling {
-		return hookPanel([]string{m.compactionStatus}, m.widthOrDefault(), m.heightOrDefault(), 0)
+	if m.compaction.stop != nil {
+		return hookPanel([]string{m.compactionMessage()}, m.widthOrDefault(), m.heightOrDefault(), 0)
 	}
-	if m.cancelling {
+	if m.turnStop != nil {
 		return hookPanel([]string{"Cancelling — waiting for cleanup"}, m.widthOrDefault(), m.heightOrDefault(), 0)
 	}
 	if m.hookReviewUnavailable() {
@@ -202,15 +223,19 @@ func (m Model) projectHookEvent(e protocol.Event) (tea.Model, tea.Cmd) {
 	case protocol.EventStopHookCommitted:
 		return m.projectStopHookCommit(e)
 	case protocol.EventPostHookCommitted:
-		return m.projectPostHookCommit(e)
+		read, problem := m.history.projectPostHookCommit(e)
+		if problem != "" {
+			m.errorSummary = problem
+		}
+		return m, m.readDetail(read)
 	case protocol.EventHookTrustRequested:
-		if m.cancelling {
+		if m.turnStop != nil {
 			return m, nil
 		}
 		p, err := protocol.DecodeHookTrustRequested(e)
 		if err != nil {
 			m.errorSummary = "stream_protocol_error: invalid hook trust request"
-			return m, interruptSession(m.session, e.TurnID)
+			return m.requestTurnCancellation(e.TurnID)
 		}
 		if p.Declaration.Reference.Event == domain.HookSessionStart &&
 			(m.hookTrust != nil || !m.sessionStart.acceptReview(e, p)) {
@@ -221,7 +246,7 @@ func (m Model) projectHookEvent(e protocol.Event) (tea.Model, tea.Cmd) {
 		}
 		return m.openHookTrust(e.TurnID, p)
 	case protocol.EventHookTrustResolved:
-		if m.cancelling {
+		if m.turnStop != nil {
 			return m, nil
 		}
 		return m.projectHookTrustResolution(e)
@@ -232,7 +257,7 @@ func (m Model) projectHookEvent(e protocol.Event) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if p.Reference.Event == domain.HookSessionStart {
-			if !m.cancelling && m.hookTrust == nil && m.sessionStart.acceptActivity(e, p) {
+			if m.turnStop == nil && m.hookTrust == nil && m.sessionStart.acceptActivity(e, p) {
 				m.sessionStartStatus = m.sessionStart.status()
 			}
 			return m, nil
@@ -250,33 +275,37 @@ func (m Model) projectHookEvent(e protocol.Event) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if p.Reference.Event == domain.HookPreToolUse {
-			if m.toolClosed[p.InvocationID()] {
+			if m.history.toolClosed[p.InvocationID()] {
 				return m, nil
 			}
-			return m.projectPreInput(p)
+			read, problem := m.history.projectPreInput(p)
+			if problem != "" {
+				m.errorSummary = problem
+			}
+			return m, m.readDetail(read)
 		}
-		index, ok := m.toolItems[p.InvocationID()]
-		if !ok || index >= len(m.transcript) {
+		index, ok := m.history.toolItems[p.InvocationID()]
+		if !ok || index >= len(m.history.transcript) {
 			return m, nil
 		}
-		if m.toolClosed[p.InvocationID()] && p.Reference.Event == domain.HookPreToolUse {
+		if m.history.toolClosed[p.InvocationID()] && p.Reference.Event == domain.HookPreToolUse {
 			return m, nil
 		}
-		if p.State == "checking" && m.toolClosed[p.InvocationID()] {
-			post, ok := m.postHooks[p.InvocationID()]
+		if p.State == "checking" && m.history.toolClosed[p.InvocationID()] {
+			post, ok := m.history.postHooks[p.InvocationID()]
 			if !ok || post.Phase != protocol.PostHookStarted {
 				return m, nil
 			}
 		}
 		if p.Reference.Event.Post() {
-			post, exists := m.postHooks[p.InvocationID()]
+			post, exists := m.history.postHooks[p.InvocationID()]
 			if !exists || post.PlanDigest != p.PlanDigest {
 				return m, nil
 			}
-			if !m.toolClosed[p.InvocationID()] {
+			if !m.history.toolClosed[p.InvocationID()] {
 				return m, nil
 			}
-			activity := m.transcript[index].activity
+			activity := m.history.transcript[index].activity
 			if activity == nil {
 				return m, nil
 			}
@@ -284,7 +313,7 @@ func (m Model) projectHookEvent(e protocol.Event) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
-		m.transcript[index].hook = &p
+		m.history.transcript[index].hook = &p
 	}
 	return m, nil
 }
@@ -295,9 +324,9 @@ func (m Model) openHookTrust(turn domain.TurnID, request protocol.HookTrustReque
 		if _, _, ok := request.Target.Compaction(); ok {
 			return m.requestCompactionCancellation()
 		}
-		return m, interruptSession(m.session, turn)
+		return m.requestTurnCancellation(turn)
 	}
-	m.clearEffortFeedback()
+	m.effort.clearFeedback()
 	m.hookTrust = &hookTrustOverlay{request: request, turn: turn}
 	return m, nil
 }
@@ -308,7 +337,7 @@ func (m Model) projectHookTrustResolution(event protocol.Event) (tea.Model, tea.
 		m.errorSummary = "stream_protocol_error: invalid hook trust resolution"
 		return m, nil
 	}
-	if m.hookTrust == nil || p.RequestID != m.hookTrust.request.RequestID || p.Target != m.hookTrust.request.Target || p.PlanDigest != m.hookTrust.request.PlanDigest || p.Reference != m.hookTrust.request.Declaration.Reference {
+	if !m.hookTrust.matches(p) {
 		return m, nil
 	}
 	if target, ok := p.Target.UserPromptSubmit(); ok && !m.acceptPromptHookEvent(event, target) {
@@ -323,7 +352,7 @@ func (m Model) projectHookTrustResolution(event protocol.Event) (tea.Model, tea.
 			return m, nil
 		}
 	}
-	m.hookTrust = nil
+	m.dismissTrust()
 	for i := range m.hooks.entries {
 		if m.hooks.entries[i].Declaration.Reference == p.Reference {
 			m.hooks.entries[i].State = "denied"
@@ -363,4 +392,11 @@ func hookScopeLabel(d domain.HookDeclaration) string {
 		return label + " (sampling, compaction)"
 	}
 	return label
+}
+
+func (m *Model) dismissTrust() {
+	if m.hookTrust != nil && m.hookTrust.delivery != nil {
+		m.hookTrust.delivery.revoke()
+	}
+	m.hookTrust = nil
 }

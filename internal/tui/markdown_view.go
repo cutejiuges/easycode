@@ -105,7 +105,7 @@ func markdownLayoutLines(layout markdownLayout, source string, width int) []stri
 	}
 	return lines
 }
-func (model *Model) prepareMarkdownView() {
+func (model *transcriptState) prepareMarkdownView(screenWidth, viewportHeight int, planOpen, streaming bool) {
 	previousBytes := cap(model.markdown.lines)*16 + cap(model.reading.anchors)*int(unsafe.Sizeof(transcriptAnchor{}))
 	for _, line := range model.markdown.lines {
 		previousBytes += len(line)
@@ -127,10 +127,10 @@ func (model *Model) prepareMarkdownView() {
 	}
 	// 先固定本窗口的四份派生文档，避免逐项 LRU 使长历史每帧全部重解析。
 	selected := make(map[markdownViewKey]bool)
-	if model.planReview.open {
+	if planOpen {
 		selected[markdownViewKey{planReview: true}] = true
 	}
-	if model.detailOpen && model.browser.detail && model.browser.selected < len(model.browser.items) {
+	if model.detailOpen && model.browser.detail && model.browser.page != nil && model.browser.selected < len(model.browser.items) {
 		selected[markdownViewKey{cursor: model.browser.items[model.browser.selected].Cursor, reasoning: model.browser.items[model.browser.selected].temporary}] = true
 	}
 	keyFor := func(index int, message transcriptMessage) markdownViewKey {
@@ -148,7 +148,7 @@ func (model *Model) prepareMarkdownView() {
 		selected[model.reading.anchor.key] = true
 	}
 	visible := make(map[markdownViewKey]bool)
-	viewportHeight := model.transcriptHeight()
+
 	for _, anchor := range model.reading.visibleAnchors(viewportHeight) {
 		visible[anchor.key] = true
 	}
@@ -178,7 +178,7 @@ func (model *Model) prepareMarkdownView() {
 	}
 	var group []transcriptMessage
 	flush := func() {
-		rendered := renderTranscript(group, model.widthOrDefault())
+		rendered := renderTranscript(group, screenWidth)
 		lines = append(lines, rendered...)
 		key := markdownViewKey{}
 		if len(group) > 0 {
@@ -215,7 +215,7 @@ func (model *Model) prepareMarkdownView() {
 			case hydrationPaged:
 				notice = "Paged text excerpt · Ctrl+O for full text"
 			case hydrationUnrequested:
-				if message.more && len(model.browser.cache) == 4 {
+				if message.more && model.browser.cache.full() {
 					notice = "Text excerpt · display cache budget · Ctrl+O for full text"
 				}
 			}
@@ -240,13 +240,13 @@ func (model *Model) prepareMarkdownView() {
 					anchor = max(0, model.reading.anchor.source-message.sourceStart)
 				}
 				var first int
-				rawRows, first = markdownRawWindow(excerpt, max(1, model.widthOrDefault()-2), len(excerpt)*6+1, height, anchor)
+				rawRows, first = markdownRawWindow(excerpt, max(1, screenWidth-2), len(excerpt)*6+1, height, anchor)
 				if first > 0 {
 					notice = "Streaming excerpt · display budget · Ctrl+O after commit"
 				}
 				rawRows = append([]markdownRow{{text: notice}}, rawRows...)
 			} else {
-				rawRows = markdownRawRows(excerpt, max(1, model.widthOrDefault()-2), notice)
+				rawRows = markdownRawRows(excerpt, max(1, screenWidth-2), notice)
 				if !selected[key] && len(rawRows) > 4 {
 					rawRows = rawRows[:4]
 				}
@@ -256,7 +256,7 @@ func (model *Model) prepareMarkdownView() {
 				body[i] = row.text
 			}
 		} else {
-			body = model.markdown.prepare(key, text, max(1, model.widthOrDefault()-2), model.state != stateStreaming || message.cursor.Valid() || index != len(messages)-1)
+			body = model.markdown.prepare(key, text, max(1, screenWidth-2), !streaming || message.cursor.Valid() || index != len(messages)-1)
 		}
 		// 派生行已就绪，组合前另行预留主线字符串、锚点及两个数组可能增长的容量。
 		rowCount := len(body) + 1
@@ -322,8 +322,8 @@ func (model *Model) prepareMarkdownView() {
 
 // WithMarkdownColor 由宿主显式注入样式选择，不读取环境或探测终端。
 func (model Model) WithMarkdownColor(enabled bool) Model {
-	model.markdown.color = enabled
-	model.prepareMarkdownView()
+	model.history.markdown.color = enabled
+	model.history.prepareMarkdownView(model.widthOrDefault(), model.transcriptHeight(), model.planReview.open, model.state == stateStreaming)
 	return model
 }
 

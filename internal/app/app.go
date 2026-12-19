@@ -152,12 +152,15 @@ func resolveDataPaths(sessionRoot string, catalogPath string) (dataPaths, error)
 
 // assembleChatModel 复用活动聊天的控制会话和全部投影装配。
 func assembleChatModel(ctx context.Context, resources *chatResources) (tui.Model, error) {
+	if ctx == nil || ctx.Err() != nil {
+		return tui.Model{}, fmt.Errorf("interactive session lifetime unavailable")
+	}
 	control := resources.session
 	if err := control.StartInteractive(ctx); err != nil {
 		return tui.Model{}, err
 	}
 	color := markdownColorEnabled(os.Getenv("NO_COLOR"), os.Getenv("TERM"), term.IsTerminal(os.Stdout.Fd()))
-	return tui.NewModel(ctx, Version, control).
+	return tui.NewModel(resources.startOperations(ctx), Version, control).
 		WithSessionTitle(resources.title).
 		WithTaskProgressScope(resources.identity.SessionID, resources.identity.ThreadID).
 		WithInferenceSettings(resources.inference).

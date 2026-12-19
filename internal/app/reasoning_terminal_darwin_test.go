@@ -222,7 +222,7 @@ func TestReasoningTerminalHelper(t *testing.T) {
 	defer resources.close(context.Background())
 	control := mustStartTUIControlSession(t, ctx, resources)
 	defer control.Shutdown(context.Background())
-	inner := tui.NewModel(ctx, "reasoning-smoke", control).WithInferenceSettings(resources.inference).WithTranscriptQueries(resources.identity.ThreadID, reasoningTerminalQueries{resources.transcriptQueries, ack}).WithMarkdownColor(os.Getenv("NO_COLOR") == "")
+	inner := tui.NewModel(resources.startOperations(ctx), "reasoning-smoke", control).WithInferenceSettings(resources.inference).WithTranscriptQueries(resources.identity.ThreadID, reasoningTerminalQueries{resources.transcriptQueries, ack}).WithMarkdownColor(os.Getenv("NO_COLOR") == "")
 	program := tea.NewProgram(reasoningTerminalModel{inner: inner, ack: ack, release: release, once: once, source: source}, tea.WithContext(ctx), tea.WithoutSignalHandler())
 	fmt.Fprintln(ack, "READY")
 	if _, err := program.Run(); err != nil {

@@ -30,7 +30,7 @@ func (s *effortFixtureSession) SetEffort(_ context.Context, id protocol.RequestI
 
 func effortAck(t *testing.T, m Model) Model {
 	t.Helper()
-	f := m.effortFeedback
+	f := m.effort.feedback
 	var cmd protocol.Command
 	if f.kind == protocol.CommandQueryEffort {
 		cmd, _ = protocol.NewQueryEffortCommand(f.requestID)
@@ -43,7 +43,7 @@ func effortAck(t *testing.T, m Model) Model {
 	}
 	result, _ := protocol.NewAcceptedCommandResult(cmd, disposition)
 	item, _ := protocol.NewCommandResultItem(result)
-	next, _ := m.projectControlItem(item)
+	next, _, _ := m.projectControlItem(item)
 	return next.(Model)
 }
 func effortEvent(t *testing.T, m Model, id protocol.RequestID, p protocol.EffortSnapshotPayload) Model {
@@ -56,15 +56,15 @@ func effortEvent(t *testing.T, m Model, id protocol.RequestID, p protocol.Effort
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, _ := m.projectControlItem(item)
+	next, _, _ := m.projectControlItem(item)
 	return next.(Model)
 }
 
 func TestEffortSameRevisionOldOperationAndNewOverlayCannotRestoreFeedback(t *testing.T) {
-	m := NewModel(context.Background(), "test", &effortFixtureSession{})
-	m.composer.replace(0, 0, "/effort status")
+	m := NewModel(testOperations{context.Background()}, "test", &effortFixtureSession{})
+	m.editor.composer.replace(0, 0, "/effort status")
 	m, _ = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-	id := m.effortFeedback.requestID
+	id := m.effort.feedback.requestID
 	m = effortAck(t, m)
 	old := testEffortSnapshot("idle")
 	started := protocol.NewTurnStarted()
@@ -72,41 +72,41 @@ func TestEffortSameRevisionOldOperationAndNewOverlayCannotRestoreFeedback(t *tes
 	started.ThreadID = "01900000-0000-7000-8000-000000000002"
 	started.TurnID = "01900000-0000-7000-8000-000000000003"
 	m = updateModel(t, m, RuntimeEventMsg{Event: started})
-	draft := m.composer
+	draft := m.editor.composer
 	question := &questionOverlay{}
 	m.question = question
 	m = effortEvent(t, m, id, old)
-	if m.question != question || len(m.effortNotice) != 0 || !reflect.DeepEqual(draft, m.composer) {
+	if m.question != question || len(m.effort.notice) != 0 || !reflect.DeepEqual(draft, m.editor.composer) {
 		t.Fatal("same revision stale operation restored feedback")
 	}
 }
 
 func TestEffortDuplicateAndConflictingRevisionCannotChangeDraft(t *testing.T) {
-	m := NewModel(context.Background(), "test", &effortFixtureSession{})
-	m.composer.replace(0, 0, "/effort status")
+	m := NewModel(testOperations{context.Background()}, "test", &effortFixtureSession{})
+	m.editor.composer.replace(0, 0, "/effort status")
 	m, _ = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-	id := m.effortFeedback.requestID
+	id := m.effort.feedback.requestID
 	m = effortAck(t, m)
 	m = effortAck(t, m)
 	p := testEffortSnapshot("idle")
 	m = effortEvent(t, m, id, p)
-	if len(m.composer.history.entries) != 1 || len(m.effortNotice) != 2 {
+	if len(m.editor.composer.history.entries) != 1 || len(m.effort.notice) != 2 {
 		t.Fatal("duplicate receipt consumed feedback twice")
 	}
-	m.composer.replace(0, 0, "new draft")
-	draft := m.composer
+	m.editor.composer.replace(0, 0, "new draft")
+	draft := m.editor.composer
 	m = effortEvent(t, m, id, p)
-	if !reflect.DeepEqual(draft, m.composer) || len(m.composer.history.entries) != 1 {
+	if !reflect.DeepEqual(draft, m.editor.composer) || len(m.editor.composer.history.entries) != 1 {
 		t.Fatal("duplicate snapshot cleared a later draft")
 	}
-	selected := *m.effortSelection
+	selected := *m.effort.selection
 	p.Selected = protocol.EffortValuePayload{State: "explicit", Value: "low"}
 	p.Source = "runtime"
-	if m.observeEffort(p, true) || *m.effortSelection != selected {
+	if m.effort.observe(p, true) || *m.effort.selection != selected {
 		t.Fatal("contradictory same-revision selection replaced authority")
 	}
 	p.SelectionRevision++
-	if m.observeEffort(p, false) || m.effortSelection.selected.Value != "low" || !reflect.DeepEqual(draft, m.composer) {
+	if m.effort.observe(p, false) || m.effort.selection.selected.Value != "low" || !reflect.DeepEqual(draft, m.editor.composer) {
 		t.Fatal("newer non-local selection restored feedback or lost authority")
 	}
 }

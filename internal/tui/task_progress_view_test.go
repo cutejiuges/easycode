@@ -57,7 +57,7 @@ func TestTasksFixedSnapshotsAndSafeText(t *testing.T) {
 			}
 			if test.panel {
 				var complete strings.Builder
-				for _, row := range m.taskPanelRows() {
+				for _, row := range m.tasks.taskPanelRows(m.widthOrDefault()) {
 					complete.WriteString(row.text)
 				}
 				if !strings.Contains(complete.String(), `\u202e`) {
@@ -76,10 +76,10 @@ func TestTasksFixedSnapshotsAndSafeText(t *testing.T) {
 
 func TestTasksFocusPrioritiesAndActiveCancellation(t *testing.T) {
 	m := taskTestObserve(t, taskTestModel(t), taskTestState(t, 80, 20, 17, false))
-	m.composer = composerWithText(t, "kept draft")
+	m.editor.composer = composerWithText(t, "kept draft")
 	m, _ = taskTestQuery(t, m, true)
 	m.tasks.scroll = 8
-	draft := m.composer
+	draft := m.editor.composer
 	for name, set := range map[string]func(*Model){
 		"question": func(m *Model) {
 			payload, err := protocol.DecodeUserQuestionRequested(questionUIEvent(t, 1))
@@ -96,7 +96,7 @@ func TestTasksFocusPrioritiesAndActiveCancellation(t *testing.T) {
 			x := m
 			set(&x)
 			x = updateModel(t, x, tea.KeyMsg{Type: tea.KeyCtrlT})
-			if !x.tasks.open || x.tasks.scroll != 8 || !x.tasks.expanded || !reflect.DeepEqual(x.composer, draft) || x.completion.rows != 0 {
+			if !x.tasks.open || x.tasks.scroll != 8 || !x.tasks.expanded || !reflect.DeepEqual(x.editor.composer, draft) || x.editor.completion.rows != 0 {
 				t.Fatal("higher priority focus leaked Ctrl+T into task or composer")
 			}
 			x.question, x.approval, x.hookTrust = nil, nil, nil
@@ -108,7 +108,7 @@ func TestTasksFocusPrioritiesAndActiveCancellation(t *testing.T) {
 	}
 	m.activeTurnID, m.state = taskTestTurn, stateStreaming
 	m, command := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
-	if command == nil || m.tasks.open || !m.cancelling || !reflect.DeepEqual(m.composer, draft) {
+	if command == nil || m.tasks.open || m.turnStop == nil || !reflect.DeepEqual(m.editor.composer, draft) {
 		t.Fatal("panel Ctrl+C did not follow active-turn cancellation")
 	}
 	command()
@@ -137,47 +137,51 @@ func TestTasksAndFilesShareHeightAndModalFocus(t *testing.T) {
 	m := taskTestObserve(t, taskTestModel(t), taskTestState(t, 90, 20, 17, false))
 	files := &fileQueryFixture{results: make(chan domain.FileSearchSnapshot, 1)}
 	m = m.WithFileQueries(files)
-	m.composer = composerWithText(t, "inspect @sr\nnext draft row\n第三行草稿")
-	m.composer.moveTo(len("inspect @sr"))
-	m.inputs = []inputPreview{{id: "01900000-0000-7000-8000-000000000010", text: "queued input"}}
-	m.effortNotice = []string{"effort selection"}
+	m.editor.composer = composerWithText(t, "inspect @sr\nnext draft row\n第三行草稿")
+	m.editor.composer.moveTo(len("inspect @sr"))
+	m.queue.inputs = []inputPreview{{id: "01900000-0000-7000-8000-000000000010", text: "queued input"}}
+	m.effort.notice = []string{"effort selection"}
 	m = updateModel(t, m, tea.WindowSizeMsg{Width: 40, Height: 12})
-	identity := m.files.identity
+	if len(files.queries) != 0 {
+		t.Fatal("resize started a search")
+	}
+	m.prepareCompletion(true)
+	identity := m.editor.files.identity
 	m = fileReply(t, m, identity, 1, []string{"src/a.go", "src/b.go", "src/c.go", "src/d.go", "src/e.go"}, domain.FileSearchComplete, domain.FileDiscoveryReport{})
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyDown})
-	before := m.composer
+	before := m.editor.composer
 	for _, action := range []tea.Msg{tea.KeyMsg{Type: tea.KeyCtrlT}, RuntimeEventMsg{Event: taskTestEvent(t, taskTestState(t, 91, 20, 18, false))}} {
 		m = updateModel(t, m, action)
-		shared := m.auxiliaryLayout(m.candidateRows())
-		if m.files.rows == 0 || m.completion.rows != 0 || m.files.identity != identity || shared.effortRows+len(shared.taskLines)+m.candidateRows() > shared.space || len(shared.taskLines) > 1 {
+		shared := m.auxiliaryLayout(m.editor.candidateRows())
+		if m.editor.files.rows == 0 || m.editor.completion.rows != 0 || m.editor.files.identity != identity || shared.effortRows+len(shared.taskLines)+m.editor.candidateRows() > shared.space || len(shared.taskLines) > 1 {
 			t.Fatal("task update displaced the active file candidate")
 		}
-		if !reflect.DeepEqual(m.composer, before) || !strings.Contains(m.View(), "> @src/b.go [file]") {
+		if !reflect.DeepEqual(m.editor.composer, before) || !strings.Contains(m.View(), "> @src/b.go [file]") {
 			t.Fatal("file selection or draft was lost")
 		}
 		taskViewBounds(t, m.View(), 40, 12)
 	}
 	checkTaskSnapshot(t, "tasks_file_pressure_40x12", m.View())
 	m, _ = taskTestQuery(t, m, true)
-	m.prepareCompletion()
-	if m.files.active || m.files.rows != 0 || len(files.cancels) != 1 {
+	m.prepareCompletion(true)
+	if m.editor.files.active || m.editor.files.rows != 0 || len(files.cancels) != 1 {
 		t.Fatal("task panel did not cancel the file session")
 	}
 	m = fileReply(t, m, identity, 2, []string{"src/stale.go"}, domain.FileSearchComplete, domain.FileDiscoveryReport{})
-	if !m.tasks.open || m.files.rows != 0 || m.files.ready {
+	if !m.tasks.open || m.editor.files.rows != 0 || m.editor.files.ready {
 		t.Fatal("late file result stole task panel focus")
 	}
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
-	if m.tasks.open || !reflect.DeepEqual(m.composer, before) {
+	if m.tasks.open || !reflect.DeepEqual(m.editor.composer, before) || len(files.queries) != 1 {
 		t.Fatal("task panel lost the file draft on return")
 	}
 }
 
 func TestShortcutsShareSpaceWithQueueAndTasks(t *testing.T) {
 	m := taskTestObserve(t, taskTestModel(t), taskTestState(t, 90, 3, 1, false)).WithMarkdownColor(false)
-	m.inputs = []inputPreview{{text: "first"}}
-	m.effortNotice = []string{"effort selection"}
-	m.transcript = []transcriptMessage{{role: "Assistant", text: "reply"}}
+	m.queue.inputs = []inputPreview{{text: "first"}}
+	m.effort.notice = []string{"effort selection"}
+	m.history.transcript = []transcriptMessage{{role: "Assistant", text: "reply"}}
 	toggle := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}}
 	for _, size := range []tea.WindowSizeMsg{{Width: 80, Height: 24}, {Width: 24, Height: 9}} {
 		m = updateModel(t, m, size)
@@ -201,15 +205,15 @@ func TestShortcutsShareSpaceWithQueueAndTasks(t *testing.T) {
 		small := updateModel(t, updateModel(t, m, toggle), size)
 		restore := updateModel(t, small, tea.WindowSizeMsg{Width: 24, Height: 9})
 		if !strings.Contains(restore.View(), "? help | Ctrl+J newline") || strings.Contains(small.View(), "? help") ||
-			updateModel(t, small, toggle).composer.text != "?" {
+			updateModel(t, small, toggle).editor.composer.text != "?" {
 			t.Fatal("a hidden guide captured input or reopened on resize")
 		}
 	}
-	m.inputs[0].state = protocol.InputReturned
+	m.queue.inputs[0].state = protocol.InputReturned
 	if view := m.View(); strings.Contains(view, "edit") || !strings.Contains(view, "^R take") || !strings.Contains(view, "^D drop") {
 		t.Fatalf("returned input suggested an unavailable queue action: %s", view)
 	}
-	m.inputs[0].state = protocol.InputClaimed
+	m.queue.inputs[0].state = protocol.InputClaimed
 	if view := m.View(); strings.Contains(view, "edit") || strings.Contains(view, "^R") || strings.Contains(view, "^D") {
 		t.Fatalf("claimed input advertised editing or retrieval: %s", view)
 	}

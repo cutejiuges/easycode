@@ -31,11 +31,11 @@ func TestCompactSessionStartReviewWaitsForPostAndKeepsKnownSuccess(t *testing.T)
 		t.Fatal(err)
 	}
 	host := &fakeHookSession{}
-	model := NewModel(context.Background(), "test", host)
+	model := NewModel(testOperations{context.Background()}, "test", host)
 	model.activeTurnID = turn
 	model.refreshState()
 	model.width, model.height = 100, 24
-	model.composer = composerWithText(t, "draft to keep")
+	model.editor.composer = composerWithText(t, "draft to keep")
 	emit := func(event protocol.Event, err error) {
 		t.Helper()
 		if err != nil {
@@ -83,7 +83,7 @@ func TestCompactSessionStartReviewWaitsForPostAndKeepsKnownSuccess(t *testing.T)
 		t.Fatal("incomplete review accepted")
 	}
 	model, command = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyCtrlC})
-	if command == nil || !strings.Contains(model.compactionStatus, "Conversation compacted · cancelling SessionStart") {
+	if command == nil || !strings.Contains(model.compactionMessage(), "Conversation compacted · cancelling SessionStart") {
 		t.Fatal("current cancellation lost the installed checkpoint")
 	}
 	command()
@@ -103,19 +103,24 @@ func TestCompactSessionStartReviewWaitsForPostAndKeepsKnownSuccess(t *testing.T)
 		}
 	}
 	closed, command = updateModelWithCommand(t, closed, tea.KeyMsg{Type: tea.KeyEnter})
-	if command != nil || closed.hookTrust != nil || closed.composer.text != "draft to keep" {
+	if command != nil || closed.hookTrust != nil || closed.editor.composer.text != "draft to keep" {
 		t.Fatal("closed SessionStart accepted input or lost its draft")
 	}
 }
 
 type sessionStartBrowserQueries struct {
 	browserQueries
-	through uint64
+	last protocol.TranscriptListQuery
 }
 
 func (q *sessionStartBrowserQueries) ListTranscript(ctx context.Context, query protocol.TranscriptListQuery) (protocol.TranscriptListPage, error) {
 	page, err := q.browserQueries.ListTranscript(ctx, query)
-	q.through = query.Through
+	q.last = query
+	if query.Newer {
+		for i := range page.Items {
+			page.Items[i].Cursor.Sequence += query.Before.Sequence
+		}
+	}
 	if query.Through >= 9 {
 		item, itemErr := protocol.NewSessionStartTranscriptListItem(protocol.TranscriptCursor{Sequence: 9}, domain.SessionStartTarget{
 			Source: domain.SessionStartResume, TurnID: "018f1d8a-7b5c-7def-8123-456789abcdea",
@@ -131,27 +136,33 @@ func (q *sessionStartBrowserQueries) ListTranscript(ctx context.Context, query p
 func TestSessionStartSavedContextAdvancesOpenTranscriptWithoutMovingAnchor(t *testing.T) {
 	model, _, _ := browserModel(t)
 	queries := &sessionStartBrowserQueries{}
-	model.browser.queries = queries
-	model.main.sequence = 2
+	model.history.browser.queries = queries
+	model.history.main.sequence = 4
 	model, command := browserKey(t, model, tea.KeyCtrlO)
 	stale := command()
 	model = updateModel(t, model, stale)
-	anchor := model.browser.items[0].Cursor
-	next, command := model.refreshSessionStartTranscript(9)
-	model = next.(Model)
+	// 模拟已向前翻页并停在非首项，刷新只能推进上界。
+	key := transcriptPageKey{mode: protocol.TranscriptDetail, kind: transcriptListPage, backward: true, cursor: protocol.TranscriptCursor{Sequence: 2}, through: 4}
+	reverse := model.history.loadTranscriptPage(key)
+	model = updateModel(t, model, model.readDetail(reverse)())
+	model, _ = browserKey(t, model, tea.KeyDown)
+	anchor := model.history.browser.items[1].Cursor
+	read := model.history.refreshSessionStartTranscript(9)
+	command = model.readDetail(read)
 	model = updateModel(t, model, stale)
-	if command == nil || model.browser.items[0].Cursor != anchor {
+	if command == nil || model.history.browser.items[model.history.browser.selected].Cursor != anchor {
 		t.Fatal("kept page changed before refresh")
 	}
 	model = updateModel(t, model, command())
-	if queries.through != 9 || model.browser.items[model.browser.selected].Cursor != anchor || model.composer.text != "kept draft" ||
-		!strings.Contains(model.renderTranscriptBrowser(), "SessionStart (resume) · Saved model context") {
+	if queries.last.Through != 9 || queries.last.Before != key.cursor || !queries.last.Newer || model.history.browser.items[model.history.browser.selected].Cursor != anchor || model.editor.composer.text != "kept draft" ||
+		!strings.Contains(model.history.renderTranscriptBrowser(model.widthOrDefault(), model.heightOrDefault(), model.turnStop != nil), "SessionStart (resume) · Saved model context") {
 		t.Fatal("new transcript did not retain the current reading anchor and saved source")
 	}
 	model, _ = browserKey(t, model, tea.KeyUp)
+	model, _ = browserKey(t, model, tea.KeyUp)
 	model, command = browserKey(t, model, tea.KeyEnter)
 	model = updateModel(t, model, command())
-	if !strings.Contains(model.renderTranscriptBrowser(), "frozen new") || strings.Contains(model.renderTranscriptBrowser(), "input/result/saved") {
+	if !strings.Contains(model.history.renderTranscriptBrowser(model.widthOrDefault(), model.heightOrDefault(), model.turnStop != nil), "frozen new") || strings.Contains(model.history.renderTranscriptBrowser(model.widthOrDefault(), model.heightOrDefault(), model.turnStop != nil), "input/result/saved") {
 		t.Fatal("saved context did not use the standalone text detail")
 	}
 }

@@ -41,7 +41,7 @@ func questionUIEvent(t *testing.T, count int) protocol.Event {
 }
 func questionUIModel(t *testing.T, count int, s *questionChatFixture) Model {
 	t.Helper()
-	m := NewModel(context.Background(), "test", s)
+	m := NewModel(testOperations{context.Background()}, "test", s)
 	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	return updateModel(t, m, RuntimeEventMsg{Event: questionUIEvent(t, count)})
 }
@@ -52,8 +52,8 @@ func questionKey(t *testing.T, m Model, k tea.KeyType) Model {
 func TestQuestionChoosingNotesReviewAndSingleSubmission(t *testing.T) {
 	s := &questionChatFixture{}
 	m := questionUIModel(t, 4, s)
-	m.composer = composerWithText(t, "chat draft")
-	chat := m.composer
+	m.editor.composer = composerWithText(t, "chat draft")
+	chat := m.editor.composer
 	m = questionKey(t, m, tea.KeyDown)
 	m = questionKey(t, m, tea.KeyTab)
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" exact 说明\n"), Paste: true})
@@ -97,17 +97,37 @@ func TestQuestionChoosingNotesReviewAndSingleSubmission(t *testing.T) {
 		t.Fatal("admission closed question before durable resolution")
 	}
 	_, duplicate := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if duplicate != nil || !reflect.DeepEqual(chat, m.composer) {
+	if duplicate != nil || !reflect.DeepEqual(chat, m.editor.composer) {
 		t.Fatal("duplicate submit or changed chat draft")
 	}
 	p := m.question.request
 	resolved, _ := protocol.NewUserQuestionResolved(protocol.UserQuestionResolvedPayload{RequestID: p.RequestID, InvocationID: p.InvocationID, Fingerprint: p.Fingerprint, Resolution: protocol.QuestionAnswered})
 	resolved.TurnID = m.question.turnID
 	m = updateModel(t, m, RuntimeEventMsg{Event: resolved})
-	if m.question != nil || !reflect.DeepEqual(chat, m.composer) {
+	if m.question != nil || !reflect.DeepEqual(chat, m.editor.composer) {
 		t.Fatal("resolution lost chat state")
 	}
 }
+func TestStopPrecedesQuestionDelivery(t *testing.T) {
+	s := &questionChatFixture{}
+	m := NewModel(testOperations{context.Background()}, "test", s)
+	ref := protocol.PlanReviewRef{SessionID: domain.SessionID(resumeThreadA), ThreadID: resumeThreadA, Sample: domain.AssistantSampleReference{TurnID: domain.TurnID(resumeThreadB)}}
+	m = updateModel(t, m, planReviewTurnItem(t, "run", ref, protocol.NewTurnStarted()))
+	m, stop := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+	stop()
+	m = updateModel(t, m, planReviewTurnItem(t, "run", ref, questionUIEvent(t, 1)))
+	for _, key := range []tea.KeyType{tea.KeyEnter, tea.KeyEnter, tea.KeyCtrlC} {
+		var cmd tea.Cmd
+		m, cmd = updateModelWithCommand(t, m, tea.KeyMsg{Type: key})
+		if cmd != nil {
+			cmd()
+		}
+	}
+	if len(s.answers) != 0 || s.interrupts != 1 || m.turnStop == nil || m.question == nil || m.question.reviewing {
+		t.Fatal("question received after stop became actionable before cleanup")
+	}
+}
+
 func TestQuestionUnansweredSkipRejectionAndStaleMessages(t *testing.T) {
 	s := &questionChatFixture{err: fmt.Errorf("question_answer_invalid")}
 	m := questionUIModel(t, 1, s)

@@ -46,7 +46,7 @@ func TestInheritedCommandOutputDoesNotRequestForeignArtifactPages(t *testing.T) 
 		}
 	}
 	m, cmd = browserKey(t, m, tea.KeyTab)
-	if cmd != nil || m.browser.stream != "" || queries.reads != 0 {
+	if cmd != nil || m.history.browser.stream != "" || queries.reads != 0 {
 		t.Fatal("inherited output consumed raw artifact paging")
 	}
 	m, _ = browserKey(t, m, tea.KeyEsc)
@@ -77,9 +77,9 @@ func (q *browserQueries) ReadToolOutput(_ context.Context, query protocol.ToolOu
 func browserModel(t *testing.T) (Model, *browserQueries, *fakeChatSession) {
 	t.Helper()
 	queries, session := &browserQueries{}, &fakeChatSession{}
-	m := NewModel(context.Background(), "test", session).WithTranscriptQueries(domain.ThreadID("018f1d8a-7b5c-7def-8123-456789abcdef"), queries)
+	m := NewModel(testOperations{context.Background()}, "test", session).WithTranscriptQueries(domain.ThreadID("018f1d8a-7b5c-7def-8123-456789abcdef"), queries)
 	m.width, m.height = 80, 24
-	m.composer = composerWithText(t, "kept draft")
+	m.editor.composer = composerWithText(t, "kept draft")
 	return m, queries, session
 }
 
@@ -96,7 +96,88 @@ func TestCommandBrowserSessionChangeInvalidatesOldReplies(t *testing.T) {
 	m = m.WithTranscriptQueries(domain.ThreadID("018f1d8a-7b5c-7def-8123-456789abcdee"), queries)
 	m, _ = browserKey(t, m, tea.KeyCtrlO)
 	m = updateModel(t, m, old)
-	if len(m.browser.items) != 0 {
+	if len(m.history.browser.items) != 0 {
 		t.Fatal("old session history entered new session")
+	}
+}
+
+func TestTranscriptReadingPagePrecedesPrefetch(t *testing.T) {
+	m, q, _ := browserModel(t)
+	m, cmd := browserKey(t, m, tea.KeyCtrlO)
+	m = updateModel(t, m, cmd())
+	b := &m.history.browser
+	b.mainListPinned = true
+	b.mainListKey = transcriptPageKey{mode: protocol.TranscriptMain}
+	b.install(cachedTranscriptPage{key: b.mainListKey}, true)
+	anchor := transcriptPageKey{kind: transcriptBodyPage, cursor: protocol.TranscriptCursor{Sequence: 3}, source: protocol.TranscriptText}
+	b.install(cachedTranscriptPage{key: anchor}, true)
+	// 同一游标已经离屏的后续分页不能占用正文锚点的保护名额。
+	other := anchor
+	other.offset = 64 << 10
+	b.install(cachedTranscriptPage{key: other}, true)
+	read := m.history.handleTranscriptBrowserKey(tea.KeyMsg{Type: tea.KeyEnter})
+	reply := m.readDetail(read)().(transcriptReply)
+	b.anchorCursor = anchor.cursor
+	m.history.receiveTranscriptPage(reply)
+	if len(b.cache) != 4 || b.page == nil || b.page.body.Text != "frozen new" || !strings.Contains(b.detailNotice(), "budget") {
+		t.Fatal("preload displaced a protected page or hid its omission")
+	}
+	if _, ok := b.cache.lookup(anchor); !ok {
+		t.Fatal("lost reading anchor")
+	}
+	if m.history.loadTranscriptDetail() != nil || q.reads != 1 || !strings.Contains(b.detailNotice(), "budget") {
+		t.Fatal("cache hit lost omission or read extra output")
+	}
+	id := b.items[0].Activity.InvocationID
+	b.invalidateCall(id, protocol.TranscriptResult, false)
+	stale := m.history.handleTranscriptBrowserKey(tea.KeyMsg{Type: tea.KeyEsc})
+	first := m.readDetail(stale)()
+	b.invalidateCall(id, protocol.TranscriptResult, false)
+	fresh := m.history.refreshChangedList()
+	m = updateModel(t, m, first)
+	if !b.loading || !b.listDirty || fresh == nil {
+		t.Fatal("superseded list became selectable")
+	}
+	m = updateModel(t, m, m.readDetail(fresh)())
+	m.history.openTranscriptBrowser()
+	b.invalidateCall(id, protocol.TranscriptResult, false)
+	if m.history.refreshChangedList() != nil || m.history.openTranscriptBrowser() == nil {
+		t.Fatal("closed transcript re-used the stale list")
+	}
+}
+
+func TestPreHookReplacesOnlyUnboundInput(t *testing.T) {
+	m, _, _ := browserModel(t)
+	m, cmd := browserKey(t, m, tea.KeyCtrlO)
+	m = updateModel(t, m, cmd())
+	m, cmd = browserKey(t, m, tea.KeyEnter)
+	m = updateModel(t, m, cmd())
+	b := &m.history.browser
+	if m.history.handleTranscriptBrowserKey(tea.KeyMsg{Type: tea.KeyLeft}) != nil || b.page == nil {
+		t.Fatal("missing command input preload")
+	}
+	target, err := domain.NewToolHookTarget(b.items[0].Activity.InvocationID, domain.HookExec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := protocol.HookActivityPayload{Target: target, PlanDigest: strings.Repeat("a", 64)}
+	change.PreInput, err = protocol.NewPreInputProjection(protocol.PreInputCandidate, 3, change.PlanDigest, "updated")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, problem := m.history.projectPreInput(change)
+	if read == nil || problem != "" || b.page != nil {
+		t.Fatal("pre-hook retained obsolete input")
+	}
+	m = updateModel(t, m, m.readDetail(read)())
+	change.PreInput, err = protocol.NewPreInputProjection(protocol.PreInputSelected, 4, change.PlanDigest, "selected")
+	if read, problem = m.history.projectPreInput(change); err != nil || problem != "" || read != nil || b.page == nil {
+		t.Fatal("subsequent selection evicted original input")
+	}
+	// 从输入页切换流时，仍应命中该调用在结果页预取的同一份 stdout。
+	tab := tea.KeyMsg{Type: tea.KeyTab}
+	m.history.handleTranscriptBrowserKey(tab)
+	if read := m.history.handleTranscriptBrowserKey(tab); read != nil || b.page == nil || b.page.key.stream != protocol.ToolStdout {
+		t.Fatal("same saved stream depended on the source tab")
 	}
 }

@@ -69,13 +69,13 @@ func TestHookTrustDefaultDenyInputIsolationAndCancellation(t *testing.T) {
 func testHookTrustDefaultDenyInputIsolationAndCancellation(t *testing.T, event domain.HookEvent) {
 	for _, key := range []tea.KeyType{tea.KeyEnter, tea.KeyEsc} {
 		s := &fakeHookSession{entries: hookUIEntries(t)}
-		m := NewModel(context.Background(), "test", s)
+		m := NewModel(testOperations{context.Background()}, "test", s)
 		m.activeTurnID = "01900000-0000-7000-8000-000000000001"
-		m.composer.replace(0, 0, "keep draft")
+		m.editor.composer.replace(0, 0, "keep draft")
 		m = updateModel(t, m, RuntimeEventMsg{Event: hookUIRequestForEvent(t, m, event)})
 		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/hooks")})
 		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter, Paste: true})
-		if m.composer.text != "keep draft" || m.hookTrust.trust || m.hookTrust.submitted || m.hooks.open {
+		if m.editor.composer.text != "keep draft" || m.hookTrust.trust || m.hookTrust.submitted || m.hooks.open {
 			t.Fatal("overlay key escaped")
 		}
 		updated, cmd := m.Update(tea.KeyMsg{Type: key})
@@ -89,7 +89,7 @@ func testHookTrustDefaultDenyInputIsolationAndCancellation(t *testing.T, event d
 		}
 		updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
 		m = updated.(Model)
-		if cmd == nil || !m.cancelling {
+		if cmd == nil || m.turnStop == nil {
 			t.Fatal("submitted overlay swallowed cancel")
 		}
 		cmd()
@@ -112,9 +112,9 @@ func TestHookAndQuestionOverlaysRemainMutuallyExclusive(t *testing.T) {
 	for _, first := range []string{"question", "hook"} {
 		t.Run(first, func(t *testing.T) {
 			session := &fakeHookSession{entries: hookUIEntries(t)}
-			model := NewModel(context.Background(), "test", session)
+			model := NewModel(testOperations{context.Background()}, "test", session)
 			model.activeTurnID = "01900000-0000-7000-8000-000000000003"
-			model.composer.replace(0, 0, "preserve draft")
+			model.editor.composer.replace(0, 0, "preserve draft")
 			question := questionUIEvent(t, 1)
 			hook := hookUIRequest(t, model)
 			one, two := question, hook
@@ -124,7 +124,7 @@ func TestHookAndQuestionOverlaysRemainMutuallyExclusive(t *testing.T) {
 			model = updateModel(t, model, RuntimeEventMsg{Event: one})
 			updated, cmd := model.Update(RuntimeEventMsg{Event: two})
 			model = updated.(Model)
-			if cmd == nil || (model.question != nil) == (model.hookTrust != nil) || model.composer.text != "preserve draft" {
+			if cmd == nil || (model.question != nil) == (model.hookTrust != nil) || model.editor.composer.text != "preserve draft" {
 				t.Fatal("overlapping question and hook overlays accepted")
 			}
 		})
@@ -187,10 +187,10 @@ func TestNarrowReviewAndLateRunStayBoundToTheDeclaration(t *testing.T) {
 		}
 		h.entries = append(h.entries, domain.HookListEntry{Declaration: v, State: "untrusted", Code: domain.HookOK})
 	}
-	m := NewModel(context.Background(), "test", h)
+	m := NewModel(testOperations{context.Background()}, "test", h)
 	m = updateModel(t, m, tea.WindowSizeMsg{Width: 28, Height: 10})
-	m.composer.replace(0, 0, "/hooks")
-	m.composer.cursor = 3
+	m.editor.composer.replace(0, 0, "/hooks")
+	m.editor.composer.cursor = 3
 	next, _ := m.openHooks()
 	m = next.(Model)
 	key := func(k tea.KeyType) tea.Cmd {
@@ -271,7 +271,7 @@ func TestNarrowReviewAndLateRunStayBoundToTheDeclaration(t *testing.T) {
 	for range 3 {
 		key(tea.KeyEsc)
 	}
-	if m.hooks.open || m.composer.text != "/hooks" || m.composer.cursor != 3 || len(h.submits) != 0 {
+	if m.hooks.open || m.editor.composer.text != "/hooks" || m.editor.composer.cursor != 3 || len(h.submits) != 0 {
 		t.Fatal("navigation changed the draft or started a turn")
 	}
 }
@@ -289,14 +289,14 @@ func TestPluginHookSummaryAndBrokenSourceCannotActAsSkills(t *testing.T) {
 	}
 	h.entries = []domain.HookListEntry{entry, {State: "invalid", Code: domain.HookConfigInvalid, Declaration: domain.HookDeclaration{Reference: domain.HookReference{Source: domain.HookSourceUser}}}}
 	p := domain.PluginListEntry{ID: "checks", Argument: 1, Format: "easycode", HookBinding: true, Hooks: 1, Status: domain.PluginAvailable}
-	m := NewModel(context.Background(), "test", h).WithPlugins([]domain.PluginListEntry{p}).WithHooks(h.entries)
-	m.plugins.open = true
-	m.composer.replace(0, 0, "keep")
+	m := NewModel(testOperations{context.Background()}, "test", h).WithPlugins([]domain.PluginListEntry{p}).WithHooks(h.entries)
+	m.directory.plugins.open = true
+	m.editor.composer.replace(0, 0, "keep")
 	key := func(k tea.KeyType) { m = updateModel(t, m, tea.KeyMsg{Type: k}) }
 	typeKey := func(s string) { m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}) }
 	key(tea.KeyEnter)
 	key(tea.KeyEnter)
-	if v := m.View(); !strings.Contains(v, "PreToolUse") || !strings.Contains(v, "/hooks") || strings.Contains(v, "private-command") || m.composer.text != "keep" {
+	if v := m.View(); !strings.Contains(v, "PreToolUse") || !strings.Contains(v, "/hooks") || strings.Contains(v, "private-command") || m.editor.composer.text != "keep" {
 		t.Fatal(v)
 	}
 	typeKey("h")
@@ -306,7 +306,7 @@ func TestPluginHookSummaryAndBrokenSourceCannotActAsSkills(t *testing.T) {
 	}
 	key(tea.KeyEsc)
 	key(tea.KeyEsc)
-	if !m.plugins.detail || !m.plugins.open {
+	if !m.directory.plugins.detail || !m.directory.plugins.open {
 		t.Fatal("plugin navigation lost")
 	}
 	key(tea.KeyEsc)

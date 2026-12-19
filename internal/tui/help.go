@@ -32,7 +32,7 @@ type helpState struct {
 }
 
 func (m Model) helpEligible() bool {
-	return m.chatComposerEditable() && !m.planReview.waiting() && !m.compaction.cancelling
+	return m.chatComposerEditable() && !m.planReview.waiting() && m.compaction.stop == nil
 }
 
 // consumeHelpKey 只在帮助独占本次按键时返回 true。速查后的首键和活动中断仍交给原处理者。
@@ -47,7 +47,8 @@ func (m *Model) consumeHelpKey(focus chatFocus, key tea.KeyMsg) bool {
 			m.help = helpState{}
 			return key.Type == tea.KeyEsc || !m.hasActiveOperation()
 		default:
-			m.navigateHelp(key)
+			keys, items := m.helpEntries()
+			m.help.navigate(key, m.helpPageSize(), len(keys)+len(items))
 			return true
 		}
 	case focusComposer:
@@ -67,8 +68,7 @@ func (m *Model) consumeHelpKey(focus chatFocus, key tea.KeyMsg) bool {
 	return false
 }
 
-func (m *Model) navigateHelp(key tea.KeyMsg) {
-	h := &m.help
+func (h *helpState) navigate(key tea.KeyMsg, step, count int) {
 	switch key.Type {
 	case tea.KeyTab, tea.KeyRight:
 		h.page = (h.page + 1) % helpPageCount
@@ -77,9 +77,7 @@ func (m *Model) navigateHelp(key tea.KeyMsg) {
 		h.page = (h.page + helpPageCount - 1) % helpPageCount
 		return
 	}
-	step := m.helpPageSize()
-	keys, items := m.helpEntries()
-	last := len(keys) + len(items) - 1
+	last := count - 1
 	if step == 0 || last < 0 {
 		return
 	}
@@ -103,11 +101,14 @@ func (m *Model) navigateHelp(key tea.KeyMsg) {
 
 // submitHelp 只补全名称，参数沿用提交前的完整后缀。
 func (m *Model) submitHelp(key tea.KeyMsg, remainder string) {
-	original := m.composer
-	if m.completion.rows > 0 {
-		if _, submit := m.handleCompletionKey(key); !submit {
+	original := m.editor.composer
+	if m.editor.completion.rows > 0 {
+		if _, submit, err := m.editor.handleCompletionKey(key); !submit {
+			if err != nil {
+				m.errorSummary = "invalid_input: " + err.Error()
+			}
 			// 替换超限会新增错误行，按当前预算重排候选，不调度文件或正文读取。
-			m.layoutCompletion()
+			m.editor.completion.layout(m.widthOrDefault(), m.completionSpace())
 			return
 		}
 	}
@@ -118,13 +119,13 @@ func (m *Model) submitHelp(key tea.KeyMsg, remainder string) {
 		m.errorSummary = "invalid_command: /help does not accept arguments"
 	default:
 		m.errorSummary = ""
-		m.composer.clear()
-		m.completion = completionState{catalog: m.completion.catalog}
+		m.editor.composer.clear()
+		m.editor.completion = completionState{catalog: m.editor.completion.catalog}
 		m.help = helpState{surface: helpPanel}
 		return
 	}
-	if original.revision != m.composer.revision {
+	if original.revision != m.editor.composer.revision {
 		m.restoreComposer(original)
 	}
-	m.completion.suppress(completionDismissed)
+	m.editor.completion.suppress(completionDismissed)
 }

@@ -39,8 +39,8 @@ type workModeDeliveryFailedMsg struct {
 func (model Model) submitPlanCommand(remainder string) (tea.Model, tea.Cmd) {
 	target := domain.WorkModePlan
 	argument := strings.TrimSpace(remainder)
-	if strings.Contains(model.composer.text, "\n") || (argument != "" && argument != "off") {
-		if !strings.Contains(model.composer.text, "\n") && argument == "review" {
+	if strings.Contains(model.editor.composer.text, "\n") || (argument != "" && argument != "off") {
+		if !strings.Contains(model.editor.composer.text, "\n") && argument == "review" {
 			return model.openPlanReviewCommand(), nil
 		}
 		model.errorSummary = "invalid_command: use /plan, /plan off or /plan review on one line"
@@ -61,7 +61,7 @@ func (model Model) switchWorkMode() (tea.Model, tea.Cmd) {
 }
 
 func (model Model) requestWorkMode(mode domain.WorkMode, consumeDraft bool) (tea.Model, tea.Cmd) {
-	if model.hasActiveOperation() || model.pendingContext != "" || model.hasQueuedInput() {
+	if model.hasActiveOperation() || model.queue.pendingContext != "" || model.queue.hasQueuedInput() {
 		model.errorSummary = "session_busy: finish the current work or handle pending inputs, then retry"
 		return model, nil
 	}
@@ -72,53 +72,67 @@ func (model Model) requestWorkMode(mode domain.WorkMode, consumeDraft bool) (tea
 	}
 	model.workMode.sequence++
 	id := protocol.RequestID(fmt.Sprintf("tui-work-mode-%d", model.workMode.sequence))
-	ctx, cancel := context.WithCancel(model.submitContext)
-	model.workMode.pending = &workModeRequest{id: id, cancel: cancel, consumeDraft: consumeDraft}
-	model.clearEffortFeedback()
+	handle := &operationHandle{}
+	model.workMode.pending = &workModeRequest{id: id, cancel: handle.revoke, consumeDraft: consumeDraft}
+	model.effort.clearFeedback()
 	model.errorSummary = ""
-	return model, func() tea.Msg {
+	return model, model.operation(handle, func(ctx context.Context) tea.Msg {
 		if _, err := target.SetWorkMode(ctx, id, mode); err != nil {
 			return workModeDeliveryFailedMsg{id: id, err: err}
 		}
 		// 有序控制流承载唯一权威确认。
 		return nil
-	}
+	}, workModeDeliveryFailedMsg{id: id, err: context.Canceled})
 }
 
 func (model *Model) finishWorkModeRequest(failure string) {
-	model.workMode.pending.cancel()
-	model.workMode.pending = nil
+	model.workMode.finish()
 	model.errorSummary = failure
 }
+func (w *workModeView) finish() {
+	w.pending.cancel()
+	w.pending = nil
+}
 
-func (model Model) projectWorkModeResult(result protocol.CommandResult) (tea.Model, tea.Cmd) {
-	if request := model.workMode.pending; request != nil && request.id == result.RequestID() {
-		if summary, rejected := result.Error(); rejected {
-			model.finishWorkModeRequest(string(summary.Code()) + ": " + summary.Message())
-		}
+func (model *Model) projectWorkModeResult(result protocol.CommandResult) bool {
+	if request := model.workMode.pending; request == nil || request.id != result.RequestID() {
+		return false
 	}
-	return model, nil
+	if summary, rejected := result.Error(); rejected {
+		model.finishWorkModeRequest(string(summary.Code()) + ": " + summary.Message())
+	}
+	return true
 }
 
 func (model Model) projectWorkModeSnapshot(id protocol.RequestID, event protocol.Event) (tea.Model, tea.Cmd) {
+	if !model.matchesChatScope(event) {
+		return model, nil
+	}
 	request := model.workMode.pending
-	if request == nil || request.id != id || !model.matchesChatScope(event) {
+	if request == nil || request.id != id {
 		return model, nil
 	}
-	snapshot, err := protocol.DecodeWorkModeSnapshot(event)
-	if err != nil {
-		model.finishWorkModeRequest("stream_protocol_error: invalid work mode snapshot")
+	if !model.workMode.install(event) {
+		model.errorSummary = "stream_protocol_error: invalid work mode snapshot"
 		return model, nil
 	}
-	model.workMode.mode = snapshot.Mode
-	if snapshot.Mode == domain.WorkModeDefault {
-		model.clearPlanReviewOffer()
+	if model.workMode.mode == domain.WorkModeDefault {
+		model.planReview.clearOffer()
 	}
 	if request.consumeDraft {
-		model.composer.clear()
+		model.editor.composer.clear()
 	}
-	model.finishWorkModeRequest("")
+	model.errorSummary = ""
 	return model, nil
+}
+func (w *workModeView) install(event protocol.Event) bool {
+	snapshot, err := protocol.DecodeWorkModeSnapshot(event)
+	w.finish()
+	if err != nil {
+		return false
+	}
+	w.mode = snapshot.Mode
+	return true
 }
 
 func (model Model) workModeLine(hint bool) string {

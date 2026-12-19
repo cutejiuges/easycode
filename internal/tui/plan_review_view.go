@@ -68,8 +68,8 @@ func (model *Model) preparePlanReview() {
 		viewport.markdownRows, viewport.page = nil, nil
 		if !useRaw {
 			key := markdownViewKey{planReview: true}
-			model.markdown.prepare(key, model.planReview.offer.Markdown, width, true)
-			for _, entry := range model.markdown.entries {
+			model.history.markdown.prepare(key, model.planReview.offer.Markdown, width, true)
+			for _, entry := range model.history.markdown.entries {
 				if entry.key == key && !entry.layout.failure {
 					viewport.markdownRows = entry.layout.rows
 					break

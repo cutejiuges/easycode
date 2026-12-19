@@ -49,7 +49,7 @@ type sessionStatusPanel struct {
 }
 
 func (model Model) openStatusPanel(head string) (tea.Model, tea.Cmd) {
-	if model.compaction.cancelling {
+	if model.compaction.stop != nil {
 		model.errorSummary = "session_busy: waiting for compaction cleanup"
 		return model, nil
 	}
@@ -58,10 +58,10 @@ func (model Model) openStatusPanel(head string) (tea.Model, tea.Cmd) {
 		model.errorSummary = "invalid_command: session status is unavailable"
 		return model, nil
 	}
-	if original, _ := domain.SplitInputHead(model.composer.text); original == head {
-		model.composer.clear()
+	if original, _ := domain.SplitInputHead(model.editor.composer.text); original == head {
+		model.editor.composer.clear()
 	}
-	model.statusPanel = sessionStatusPanel{phase: statusWaiting, title: string(model.title.value), anchor: model.reading.anchor}
+	model.statusPanel = sessionStatusPanel{phase: statusWaiting, title: string(model.title.value), anchor: model.history.reading.anchor}
 	if head == "/"+usageCommandName {
 		model.statusPanel.page = usagePage
 	}
@@ -77,21 +77,19 @@ func (model *Model) failStatusQuery(id protocol.RequestID) {
 	}
 }
 
-func (model *Model) projectStatusResult(result protocol.CommandResult) {
+func (model *Model) projectStatusResult(result protocol.CommandResult) bool {
 	if model.statusPanel.phase != statusWaiting || result.RequestID() != model.panelQuery.id {
-		return
+		return false
 	}
 	if result.Status() == protocol.CommandStatusRejected {
 		model.failStatusQuery(result.RequestID())
-		return
+		return true
 	}
 	model.statusPanel.phase = statusAccepted
+	return true
 }
 
-func (model *Model) projectStatusSnapshot(id protocol.RequestID, event protocol.Event) {
-	if model.statusPanel.phase != statusAccepted || id != model.panelQuery.id || !model.matchesChatScope(event) {
-		return
-	}
+func (model *Model) projectStatusSnapshot(event protocol.Event) {
 	payload, err := protocol.DecodeStatusSnapshot(event)
 	model.panelQuery.clear()
 	if err != nil {
@@ -99,42 +97,46 @@ func (model *Model) projectStatusSnapshot(id protocol.RequestID, event protocol.
 		return
 	}
 	model.statusPanel.phase, model.statusPanel.snapshot = statusReady, &payload
-	model.resizeStatusPanel()
+	model.statusPanel.resize(model.version, model.scope, model.widthOrDefault(), model.heightOrDefault())
 }
 
 func (model *Model) closeStatusPanel() {
 	if model.statusPanel.phase == statusClosed {
 		return
 	}
-	if model.reading.detached {
-		model.reading.anchor = model.statusPanel.anchor
-		model.reading.restore(model.reading.anchors)
+	if model.history.reading.detached {
+		model.history.reading.anchor = model.statusPanel.anchor
+		model.history.reading.restore(model.history.reading.anchors)
 	}
 	model.statusPanel = sessionStatusPanel{}
 	model.panelQuery.clear()
 }
 
 func (model Model) statusCanCancel() bool {
-	return !model.cancelling && !model.compaction.cancelling && model.hasActiveOperation()
+	return model.turnStop == nil && model.compaction.stop == nil && model.hasActiveOperation()
 }
 
 func (model Model) handleStatusKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key.Paste || key.Alt {
 		return model, nil
 	}
-	panel := &model.statusPanel
-	page := panel.page
-	offset := panel.scroll[page]
-	step := model.statusBodyRows()
-	limit := max(0, len(panel.rows[page])-step)
-	switch key.Type {
-	case tea.KeyEsc, tea.KeyCtrlC:
+	if key.Type == tea.KeyEsc || key.Type == tea.KeyCtrlC {
 		model.closeStatusPanel()
 		// 只取消此刻已发布的操作。无目标时不能触发退出或延迟中断。
 		if key.Type == tea.KeyCtrlC && model.statusCanCancel() {
 			return model.handleCancelKey()
 		}
 		return model, nil
+	}
+	model.statusPanel.navigate(key, model.statusPanel.bodyRows(model.heightOrDefault()))
+	return model, nil
+}
+func (panel *sessionStatusPanel) navigate(key tea.KeyMsg, step int) {
+	page := panel.page
+	offset := panel.scroll[page]
+
+	limit := max(0, len(panel.rows[page])-step)
+	switch key.Type {
 	case tea.KeyTab, tea.KeyShiftTab, tea.KeyLeft, tea.KeyRight:
 		panel.page = (page + 1) % statusPageCount
 	case tea.KeyUp:
@@ -151,5 +153,5 @@ func (model Model) handleStatusKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		offset = limit
 	}
 	panel.scroll[page] = min(limit, max(0, offset))
-	return model, nil
+
 }

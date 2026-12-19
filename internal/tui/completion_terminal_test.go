@@ -28,7 +28,7 @@ func (m completionObserver) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.model = next.(Model)
 	switch msg.(type) {
 	case tea.KeyMsg, protocol.ControlItem:
-		m.observed <- completionObservation{m.model.composer.text, m.model.completion.rows, m.model.state}
+		m.observed <- completionObservation{m.model.editor.composer.text, m.model.editor.completion.rows, m.model.state}
 	}
 	return m, cmd
 }

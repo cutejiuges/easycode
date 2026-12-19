@@ -43,23 +43,23 @@ func (model Model) focus() chatFocus {
 		return focusStatus
 	case model.hooks.open:
 		return focusHooks
-	case model.skillsOpen:
+	case model.directory.skillsOpen:
 		return focusSkills
-	case model.cachePanel != nil:
+	case model.inspection.cachePanel != nil:
 		return focusCache
-	case model.contextPanel != nil:
+	case model.inspection.contextPanel != nil:
 		return focusContext
-	case model.plugins.open:
+	case model.directory.plugins.open:
 		return focusPlugins
 	case model.tasks.open:
 		return focusTasks
-	case model.detailOpen:
+	case model.history.detailOpen:
 		return focusTranscript
 	case model.title.editor != nil || model.title.request != nil:
 		return focusTitle
 	case model.planReview.open:
 		return focusPlanReview
-	case model.recalledSend != rewindBrowsing:
+	case model.editor.recalledSend != rewindBrowsing:
 		return focusRecalledSend
 	default:
 		return focusComposer
@@ -67,11 +67,20 @@ func (model Model) focus() chatFocus {
 }
 
 func (model Model) chatComposerEditable() bool {
-	return model.focus() == focusComposer && model.pending == nil && model.workMode.pending == nil && model.retracting == nil && !model.cancelling
+	return model.focus() == focusComposer && model.queue.pending == nil && model.workMode.pending == nil && model.queue.retracting == nil && model.turnStop == nil
 }
 
 func (m Model) controlBusy() bool {
-	return m.hooks.busy || m.hasActiveOperation() || m.pending != nil ||
-		m.retracting != nil || m.cancelling || m.pendingContext == protocol.CommandCompactContext ||
+	return m.hooks.busy || m.activeRequest != "" || m.hasActiveOperation() || m.queue.pending != nil ||
+		m.queue.retracting != nil || m.turnStop != nil || m.queue.pendingContext == protocol.CommandCompactContext ||
 		m.handoffIntent != nil || m.workMode.pending != nil || m.planReview.waiting()
 }
+
+// decisionAction 只传递按键是否需要根发起提交或停止，不承载审批或问卷协议。
+type decisionAction uint8
+
+const (
+	decisionEdited decisionAction = iota
+	decisionSubmit
+	decisionStop
+)

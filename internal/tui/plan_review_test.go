@@ -36,8 +36,8 @@ func readyPlanReview(t *testing.T, markdown string) (Model, *planReviewFixture, 
 		SessionID: domain.SessionID(resumeThreadA), ThreadID: resumeThreadA,
 		Sample: domain.AssistantSampleReference{TurnID: "01900000-0000-7000-8000-000000000010"},
 	}
-	model := NewModel(context.Background(), "test", session).WithTaskProgressScope(ref.SessionID, ref.ThreadID)
-	model.browser.thread = ref.ThreadID
+	model := NewModel(testOperations{context.Background()}, "test", session).WithTaskProgressScope(ref.SessionID, ref.ThreadID)
+	model.history.browser.thread = ref.ThreadID
 	model.workMode.mode = domain.WorkModePlan
 	model = updateModel(t, model, planReviewTurnItem(t, "plan-turn", ref, protocol.NewTurnStarted()))
 	model = updateModel(t, model, planReviewTurnItem(t, "plan-turn", ref, mustRuntimeCompleted(t)))
@@ -62,14 +62,14 @@ func TestPlanReviewPreservesFocusAndHandoffGeneration(t *testing.T) {
 	model, session, ref, offer := readyPlanReview(t, "## Plan\n- First\n")
 	draft := composerWithText(t, "first draft\nsecond line")
 	draft.moveTo(2)
-	model.composer = draft
+	model.editor.composer = draft
 	model = updateModel(t, model, offer)
-	if model.planReview.open || model.composer.text != draft.text || model.composer.cursor != 2 || !strings.Contains(model.View(), "/plan review") {
+	if model.planReview.open || model.editor.composer.text != draft.text || model.editor.composer.cursor != 2 || !strings.Contains(model.View(), "/plan review") {
 		t.Fatal("offer displaced an editable draft or did not provide the local entry point")
 	}
-	model.composer = composerWithText(t, "/plan review")
+	model.editor.composer = composerWithText(t, "/plan review")
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyEnter})
-	if !model.planReview.open || model.composer.text != "" || len(model.composer.history.entries) != 0 {
+	if !model.planReview.open || model.editor.composer.text != "" || len(model.editor.composer.history.entries) != 0 {
 		t.Fatal("manual review did not consume just its local command")
 	}
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyEnter})
@@ -84,7 +84,7 @@ func TestPlanReviewPreservesFocusAndHandoffGeneration(t *testing.T) {
 		t.Fatal("accepted revision left the previous review eligible")
 	}
 	model, _, _, offer = readyPlanReview(t, "## Plan\n- Scope\n")
-	model.reading.detached = true
+	model.history.reading.detached = true
 	model = updateModel(t, model, offer)
 	if model.planReview.open || model.planReview.offer.Ref != ref {
 		t.Fatal("offer displaced detached transcript reading")
@@ -99,7 +99,7 @@ func TestPlanReviewPreservesFocusAndHandoffGeneration(t *testing.T) {
 	if shell.chat.planReview.open || shell.chat.planReview.offer.Ref != ref {
 		t.Fatal("picker did not preserve the source candidate without opening it")
 	}
-	shell.chat.composer = composerWithText(t, "/plan review")
+	shell.chat.editor.composer = composerWithText(t, "/plan review")
 	shell = pickerKey(shell, tea.KeyEnter)
 	if !shell.chat.planReview.open {
 		t.Fatal("cancelled handoff prevented a manual review")
@@ -145,7 +145,7 @@ func TestPlanReviewConfirmationOwnsOnlyItsRequest(t *testing.T) {
 		t.Fatal("paste or a view without controls started approval")
 	}
 	model = updateModel(t, model, tea.WindowSizeMsg{Width: 65, Height: 12})
-	if model.planReview.implement || model.composer.text != "" {
+	if model.planReview.implement || model.editor.composer.text != "" {
 		t.Fatal("resizing back preserved the implementation selection or inserted pasted text")
 	}
 
@@ -171,7 +171,7 @@ func TestPlanReviewConfirmationOwnsOnlyItsRequest(t *testing.T) {
 	}
 	result, _ := protocol.NewCommandResultItem(accepted)
 	model = updateModel(t, model, result)
-	if len(model.inputs) != 1 || model.inputs[0].text != domain.PlanImplementationInput(markdown) || len(model.composer.history.entries) != 0 {
+	if len(model.queue.inputs) != 1 || model.queue.inputs[0].text != domain.PlanImplementationInput(markdown) || len(model.editor.composer.history.entries) != 0 {
 		t.Fatal("admission lost exact input or entered recall ahead of Sync")
 	}
 	shell, _ := resumeTestShell(model)
@@ -187,12 +187,12 @@ func TestPlanReviewConfirmationOwnsOnlyItsRequest(t *testing.T) {
 		t.Fatal("Ctrl+C was routed ahead of the admitted turn's actual start")
 	}
 	editing := updateModel(t, model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
-	if editing.help.surface == helpShortcuts || editing.composer.text != "?" {
+	if editing.help.surface == helpShortcuts || editing.editor.composer.text != "?" {
 		t.Fatal("shortcuts captured input during implementation startup")
 	}
 	editing = updateModel(t, model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/hel")})
 	editing, cmd = updateModelWithCommand(t, editing, tea.KeyMsg{Type: tea.KeyEnter})
-	if cmd != nil || editing.help.surface == helpPanel || editing.composer.text != "/hel" || !strings.Contains(editing.errorSummary, "session_busy") {
+	if cmd != nil || editing.help.surface == helpPanel || editing.editor.composer.text != "/hel" || !strings.Contains(editing.errorSummary, "session_busy") {
 		t.Fatal("help escaped the implementation startup guard")
 	}
 	ref.Sample.TurnID = domain.TurnID(implementationEntry)
@@ -207,7 +207,7 @@ func TestPlanReviewConfirmationOwnsOnlyItsRequest(t *testing.T) {
 	committed, _ := protocol.NewUserInputCommitted(input)
 	model = updateModel(t, model, planReviewTurnItem(t, request, ref, committed))
 	model, cmd = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyCtrlC})
-	if cmd == nil || model.planReview.waiting() || len(model.composer.history.entries) != 1 || model.composer.history.entries[0].text != normalizeComposerText(input.Text()) || model.transcript[len(model.transcript)-1].text != input.Text() {
+	if cmd == nil || model.planReview.waiting() || len(model.editor.composer.history.entries) != 1 || model.editor.composer.history.entries[0].text != normalizeComposerText(input.Text()) || model.history.transcript[len(model.history.transcript)-1].text != input.Text() {
 		t.Fatal("committed input or active interrupt did not follow the normal path")
 	}
 	cmd()
@@ -229,10 +229,10 @@ func TestPlanReviewViewportKeepsExactSourceReachable(t *testing.T) {
 	}
 	model, _, _, offer = readyPlanReview(t, "# Title\n\nReview `@file`.\n")
 	model = updateModel(t, model, offer)
-	parses := model.markdown.parser.parses
+	parses := model.history.markdown.parser.parses
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyPgDown})
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyDown})
-	if parses == 0 || model.markdown.parser.parses != parses || !strings.Contains(model.View(), "Review plan · Markdown") {
+	if parses == 0 || model.history.markdown.parser.parses != parses || !strings.Contains(model.View(), "Review plan · Markdown") {
 		t.Fatal("the modal did not reuse its prepared Markdown across scroll and selection")
 	}
 	raw := newPlanReviewViewport("LF\nCRLF\r\n\t\x1b\\u{001B}").source

@@ -8,12 +8,12 @@ import (
 // WithInferenceSettings 由应用装配同一冻结值，不读取配置或改变请求。
 func (model Model) WithInferenceSettings(settings domain.InferenceSettings) Model {
 	if settings.Validate() == nil {
-		model.inference = settings
+		model.inspection.inference = settings
 	}
 	return model
 }
 
-func (model Model) inferenceLines() []string {
+func (model inspectionView) inferenceLines() []string {
 	s := model.inference
 	if s.Validate() != nil {
 		return []string{"Inference: unavailable"}

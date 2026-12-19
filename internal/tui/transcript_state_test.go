@@ -22,11 +22,49 @@ func (q *mainTestQueries) ReadToolOutput(context.Context, protocol.ToolOutputQue
 	return protocol.ToolOutputPage{}, nil
 }
 
+func TestOpenTranscriptFollowsConfirmedRangeWithoutLosingReader(t *testing.T) {
+	turn := domain.TurnID(resumeThreadA)
+	item := func(seq uint64) protocol.TranscriptListItem {
+		return protocol.TranscriptListItem{Cursor: protocol.TranscriptCursor{Sequence: seq}, Kind: domain.TranscriptAssistant, TurnID: turn, Text: "answer"}
+	}
+	q := &markdownHydrationQueries{page: protocol.TranscriptListPage{Items: []protocol.TranscriptListItem{item(4), item(3)}}, text: "reading"}
+	m := NewModel(testOperations{context.Background()}, "test", nil).WithTranscriptQueries(resumeThreadA, q)
+	m = updateModel(t, m, m.initialTranscriptQuery()())
+	m.history.reading.detached = true
+	m.history.reading.anchor.key.cursor = item(3).Cursor
+	m, cmd := browserKey(t, m, tea.KeyCtrlO)
+	m = updateModel(t, m, cmd())
+	if m.history.browser.selected != 1 {
+		t.Error("opened at the newest row instead of the detached anchor")
+	}
+	m, cmd = browserKey(t, m, tea.KeyEnter)
+	m = updateModel(t, m, cmd())
+	start := protocol.NewTurnStarted()
+	start.TurnID = turn
+	m = updateModel(t, m, RuntimeEventMsg{Event: start})
+	if !strings.Contains(m.View(), "reading") {
+		t.Error("new turn discarded the durable detail")
+	}
+	q.page.Items = append([]protocol.TranscriptListItem{item(5)}, q.page.Items...)
+	commit, _ := protocol.NewInputTranscriptCommitted(5)
+	commit.TurnID = turn
+	m, cmd = updateModelWithCommand(t, m, RuntimeEventMsg{Event: commit})
+	m = updateModel(t, m, cmd())
+	m, cmd = browserKey(t, m, tea.KeyEsc)
+	if cmd == nil {
+		t.Fatal("return to list did not advance to the committed range")
+	}
+	m = updateModel(t, m, cmd())
+	if b := m.history.browser; b.listKey.through != 5 || b.selected != 2 || b.items[b.selected].Cursor != item(3).Cursor {
+		t.Fatal("list refresh did not preserve the selected cursor")
+	}
+}
+
 func TestMainTranscriptReplacesProvisionalExactlyOnceAndRejectsLateReplies(t *testing.T) {
 	turn := domain.TurnID("018f1d8a-7b5c-7def-8123-456789abcdef")
 	thread := domain.ThreadID(turn)
 	q := &mainTestQueries{page: protocol.TranscriptListPage{Items: []protocol.TranscriptListItem{{Cursor: protocol.TranscriptCursor{Sequence: 3}, Kind: domain.TranscriptAssistant, TurnID: turn, Text: "committed answer"}}}}
-	model := NewModel(context.Background(), "test", &fakeChatSession{}).WithTranscriptQueries(thread, q)
+	model := NewModel(testOperations{context.Background()}, "test", &fakeChatSession{}).WithTranscriptQueries(thread, q)
 	model = updateModel(t, model, tea.WindowSizeMsg{Width: 80, Height: 24})
 	model.activeTurnID = turn
 	model.state = stateStreaming
@@ -49,10 +87,23 @@ func TestMainTranscriptReplacesProvisionalExactlyOnceAndRejectsLateReplies(t *te
 	if strings.Count(view, "committed answer") != 1 || strings.Count(view, "next provisional") != 1 {
 		t.Fatalf("sample replacement: %s", view)
 	}
-	stale := mainTranscriptReply{generation: model.main.generation - 1, page: protocol.TranscriptListPage{}}
+	stale := mainTranscriptReply{generation: model.history.main.generation - 1, page: protocol.TranscriptListPage{}}
 	model = updateModel(t, model, stale)
 	if model.View() != view {
 		t.Fatal("late reply replaced snapshot")
+	}
+	refresh, read := model.replaceMain(4)
+	broken := refresh.(Model)
+	broken.history.transcript = []transcriptMessage{{role: "Assistant", text: "after failure"}}
+	q.page.Items = append([]protocol.TranscriptListItem(nil), q.page.Items...)
+	q.page.Items[0].Cursor.Sequence = 5
+	broken = updateModel(t, broken, read())
+	if broken.history.main.handoff != nil || broken.errorSummary == "" || !strings.Contains(broken.View(), "after failure") {
+		t.Fatal("invalid refresh obscured new text")
+	}
+	refresh, read = broken.replaceMain(5)
+	if recovered := updateModel(t, refresh.(Model), read()); recovered.history.browser.mainListKey.through != 5 {
+		t.Fatal("refresh did not recover")
 	}
 	failed, _ := protocol.NewTurnFailed("turn_failed", "failed", false)
 	failed.TurnID = turn
@@ -60,7 +111,7 @@ func TestMainTranscriptReplacesProvisionalExactlyOnceAndRejectsLateReplies(t *te
 	if !strings.Contains(model.View(), "Assistant (unfinished)") || !strings.Contains(model.View(), "next provisional") {
 		t.Fatal("unfinished text claimed committed")
 	}
-	restored := NewModel(context.Background(), "test", &fakeChatSession{}).WithTranscriptQueries(thread, q)
+	restored := NewModel(testOperations{context.Background()}, "test", &fakeChatSession{}).WithTranscriptQueries(thread, q)
 	restored = updateModel(t, restored, restored.initialTranscriptQuery()())
 	if strings.Contains(restored.View(), "next provisional") || !strings.Contains(restored.View(), "committed answer") {
 		t.Fatal("restore included uncommitted text")

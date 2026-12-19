@@ -166,3 +166,95 @@ Ctrl+O SHALL 切换当前会话详细 transcript，包含用户、assistant 与�
 #### Scenario: Keep history browsing bounded under a newer update
 - **WHEN** 用户停留在旧任务调用详情时较新任务更新成功持久化，或者旧详情查询迟到
 - **THEN** 当前任务区域可以更新而旧调用详情保持其冻结事实，过期回复丢弃，主线与详情合计不超过既有四页缓存
+
+### Requirement: Transcript reads retire independently when their source is replaced
+
+宿主 SHALL 控制读取的实际执行期。UI SHALL 分别关联主线、详情与可见正文的请求。替换、重绑、关闭或撤销时 MUST 立即使受影响的请求失效并请求取消，独立读取保持有效。迟到的成功、错误、补读和预取页不得改变内容、缓存、等待状态或阅读位置。最新页查询与指定提交边界的查询必须按各自请求验证。候选首屏受本次交接操作控制。
+
+#### Scenario: A candidate cannot load its first page
+
+- **WHEN** 显式加载候选首屏时上下文缺失、已经取消或在读取期间被取消
+- **THEN** 无效调用不得开始读取，在途读取收到取消，取消先于候选交付时不得提供可接管的半成品。仍处于交接前且可用的来源保持可用
+
+#### Scenario: A commit overtakes the initial read
+
+- **WHEN** 启动读取未结束时收到新的有效提交，旧查询在刷新之后返回
+- **THEN** 只展示新边界的主线结果，旧响应不会解除新查询的等待或覆盖其错误，已提交与临时展示不会重复
+
+#### Scenario: Compaction replaces a page during hydration
+
+- **WHEN** 主线正文补读尚在进行时压缩完成触发刷新，旧页迟到或取消
+- **THEN** 旧补读与被替代的主线读取退出，新主线能继续加载符合条件的可见正文，无需用户滚动或重开详情
+
+#### Scenario: The latest compaction page is newer than a previous sample
+
+- **WHEN** 上一次普通提交已有确定序号，压缩完成后最新页包含更晚的压缩边界
+- **THEN** 不以旧提交上限拒绝该页，详情能够读取已确认的新边界。迟到的旧提交不能使边界回退，下一次有效提交仍可正常交接
+
+#### Scenario: A refresh fails during display handoff
+
+- **WHEN** 已确认提交而新主线查询失败，或先前可见正文交接中又发生刷新失败
+- **THEN** 结束本次等待并明确提示历史刷新失败，保留尚可展示的有界内容和随后到达的增量。不得将旧页当作新提交、永久遮蔽新内容或自动重复请求。下一次有效刷新可恢复正常展示
+
+#### Scenario: Detail navigation changes during prefetch
+
+- **WHEN** 详情读取中切页、退出或重新绑定同一线程，旧正文、命令输出或附加页随后到达
+- **THEN** 旧读取不再启动后续补查，已有迟到结果全部丢弃，新选择和独立的主线刷新不受影响
+
+### Requirement: A transcript selection remains coherent across page sources
+
+主线、详情、已保存输出和可见正文补读 SHALL 按同一挂载内的有效内容身份展示。缓存命中、实时投影和异步查询 MUST 遵守同样的选择、可见范围、来源和内容校验。已失效的内容不得因再打开、预取或页面替换重新出现。分页选择与阅读锚点分开保存，正文更新不应以同一个数组下标代替原有条目身份。
+
+#### Scenario: The same item is reached by cache hit and by reading
+
+- **WHEN** 用户先后通过缓存和重新读取浏览带有多种正文、方向或输出流的同一条目
+- **THEN** 展示与所选来源、页边界和权限一致的内容，缓存命中不重复读取，切换流或折返不复用另一内容，继承条目不读取来源线程的输出
+
+#### Scenario: A refreshed list was reached in the reverse direction
+
+- **WHEN** 用户向较新方向翻页，选择非首项，随后刷新当前列表
+- **THEN** 除明确推进的边界外保留原方向、范围与游标。新结果按条目身份恢复选择，读取未完成时旧行不能用于操作新目标，失败不得把旧结果标成已刷新
+
+#### Scenario: A Stop Hook detail is read backwards
+
+- **WHEN** 从非零位置反向读取 Stop Hook 详情且已没有可回退的本地偏移记录
+- **THEN** 使用与正向相同的关联序号、目标和计划摘要，按反向边界获取相邻内容。任何身份不匹配的页面均不能显示或缓存
+
+#### Scenario: A committed update supersedes the selected content
+
+- **WHEN** 新提交、Hook 更新或 SessionStart 完成改变可读范围或详情内容，用户正在回看
+- **THEN** 相关页面按新边界失效或刷新，仍有效的条目按身份保持选中，已提交内容只显示一次，其他阅读位置按既有锚点规则保留或明确降级
+
+#### Scenario: A tool changes without changing the list cursor
+
+- **WHEN** 详情已关闭或正在阅读其他内容，某工具状态在原游标更新，旧列表也可能仍在读取
+- **THEN** 相关缓存和已过期的在途结果不能恢复旧状态。重新打开时呈现当前有效内容，无关有效正文和锚点保留。不可见时不为每个进度更新发起查询
+
+#### Scenario: The first pre-check changes the original input display
+
+- **WHEN** 同一调用的原输入已缓存或随命令结果预取，首次前置检查提交改变了原输入的展示形式
+- **THEN** 旧输入页及迟到的旧预取不再可用，正在阅读的输入从新表示首屏展示。后续只改变检查内容时不驱逐仍有效的原输入，不混淆原始请求和最终生效参数
+
+#### Scenario: Committed reasoning is already available
+
+- **WHEN** 选中的实时推理转为已提交，所需页面已在缓存或必须异步读取
+- **THEN** 命中时立即采用已确认页，不再用旧预览覆盖它。未命中时只在等待期间允许保留既有交接画面，结束后按真实结果展示或明确降级
+
+### Requirement: Reading and prefetch share a single bounded page budget
+
+主线列表、详情列表、正文、命令附加内容、已保存输出与可见补读 SHALL 共享最多四个查询页的预算。自动补读不得驱逐阅读所需的受保护页或反复替换仍可见的正文。用户明确请求的页面优先于可选预取。空间不足时 MUST 按已有规则保留阅读位置并说明缺失内容，不通过额外展示副本突破预算。
+
+#### Scenario: The last slot is contested
+
+- **WHEN** 主线、阅读锚点和详情已占用缓存，命令正文与可选输入或输出一起返回
+- **THEN** 有效主页面和受保护页优先，附加内容放不下时明确显示折叠或不可用，缓存不超过四页
+
+#### Scenario: Replacing a protected page fails
+
+- **WHEN** 预算已满，显式替换或自动补读在返回前被取消、校验失败或已无可用空位
+- **THEN** 未成功安装的内容不占用展示页或淘汰仍有效的阅读页，保持一致的选择或明确降级，不得另挂第五份页面。后续命中仍能区分预算不足、不可用和存储截断，不额外读取以重建提示
+
+#### Scenario: No replaceable page is available for hydration
+
+- **WHEN** 仍有可见长正文但当前页面都受保护或正在使用，随后用户改变阅读位置
+- **THEN** 自动补读不会在原窗口重复请求或挤出受保护页，新的有效位置可在取得预算后按锚点优先补读

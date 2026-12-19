@@ -16,7 +16,7 @@ func stopSnapshotModel(t *testing.T, width, height int, screen string) Model {
 		t.Fatal(err)
 	}
 	s := &fakeHookSession{entries: []domain.HookListEntry{{Declaration: d, State: "untrusted", Code: domain.HookOK}}}
-	m := NewModel(context.Background(), "test", s).WithHooks(s.entries)
+	m := NewModel(testOperations{context.Background()}, "test", s).WithHooks(s.entries)
 	m = updateModel(t, m, tea.WindowSizeMsg{Width: width, Height: height})
 	if screen == "list" || screen == "details" {
 		m.hooks.open = true
