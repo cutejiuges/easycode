@@ -54,6 +54,15 @@ type creationReport struct {
 	notice    CreationNotice
 }
 
+func (report creationReport) applyTo(result *tui.PickerResult) {
+	if report.requestID != result.Request.ID {
+		return
+	}
+	result.CreatedSessionID = report.notice.target.SessionID
+	result.CreatedThreadID = report.notice.target.ThreadID
+	result.CreationPublication = report.notice.publication
+}
+
 type pickerCandidate struct {
 	execution pickerExecution
 	cancel    context.CancelFunc
@@ -140,7 +149,8 @@ func (o *pickerOwner) Results() <-chan tui.PickerResult { return o.results }
 // CancelPending 只废弃当前列表或预览请求，保留聊天内恢复许可。
 func (o *pickerOwner) CancelPending() {
 	o.mu.Lock()
-	if o.offered != nil || o.accepted || o.creationActiveLocked() || o.cancelResume != nil {
+	op := o.latest.Operation
+	if o.cancelResume != nil || (op != tui.PickerList && op != tui.PickerRefresh && op != tui.PickerPreview) {
 		o.mu.Unlock()
 		return
 	}
@@ -482,7 +492,7 @@ func (s *pickerRun) executeCreation(
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		sameSession := target.SessionID == source.identity.SessionID
-		if !o.currentOperation(generation) || o.latest != request || pickerCancelled(o.parentDone) ||
+		if !o.currentOperation(generation) || o.latest != request ||
 			!permit.Matches(source.session, intent) || admitted.ThreadID != "" ||
 			!target.ThreadID.Valid() || !target.SessionID.Valid() || target.ThreadID == request.Source ||
 			sameSession != (intent == chatRuntime.HandoffBranch) {
@@ -500,11 +510,8 @@ func (s *pickerRun) executeCreation(
 		}
 		o.lastCreation = creationReport{
 			requestID: request.ID,
-			notice:    CreationNotice{threadID: admitted.ThreadID, publication: publication, operation: request.Operation},
+			notice:    CreationNotice{target: admitted, publication: publication, operation: request.Operation},
 		}
-		result.CreatedSessionID = admitted.SessionID
-		result.CreatedThreadID = admitted.ThreadID
-		result.CreationPublication = publication
 	}
 	target := execution.resources
 	if result.Request != request || (execution.publication != session.NotPublished && !admitted.ThreadID.Valid()) ||
@@ -512,6 +519,7 @@ func (s *pickerRun) executeCreation(
 			intent == chatRuntime.HandoffFresh && (target.title != request.Title || target.resumed || len(target.history.Turns) != 0))) {
 		*result = tui.PickerResult{Request: request, Error: "Created session did not match its request", Fatal: result.Fatal}
 	}
+	o.lastCreation.applyTo(result)
 	return execution
 }
 
@@ -565,10 +573,7 @@ func (s *pickerRun) returnToSource(ctx context.Context, result tui.PickerResult)
 	o.finishRequestLocked(result.Request.ID)
 	o.mu.Unlock()
 	if result.Request.Operation.CreatesJournal() {
-		if retained := o.lastCreation; retained.requestID == result.Request.ID {
-			result.CreatedThreadID = retained.notice.threadID
-			result.CreationPublication = retained.notice.publication
-		}
+		o.lastCreation.applyTo(&result)
 	} else if s.recovery != nil {
 		if s.recovery.uncertain {
 			result.Error += ". Target recovery durability is uncertain."
@@ -632,7 +637,8 @@ func (s *pickerRun) publish(ctx context.Context, result tui.PickerResult) {
 }
 
 func (o *pickerOwner) currentOperation(generation uint64) bool {
-	return !o.stopping && o.pending == nil && generation == o.generation && !pickerCancelled(o.activeDone)
+	return !o.stopping && o.pending == nil && generation == o.generation &&
+		!pickerCancelled(o.parentDone) && !pickerCancelled(o.activeDone)
 }
 
 // admit 将取消函数的所有权交给 owner；run 的唯一退出清理会调用 Stop。
@@ -640,7 +646,8 @@ func (o *pickerOwner) admit(ctx context.Context, generation uint64) (context.Con
 	opCtx, cancel := context.WithCancel(ctx)
 	done := opCtx.Done()
 	o.mu.Lock()
-	admitted := !o.stopping && o.pending == nil && generation == o.generation && !pickerCancelled(done)
+	admitted := !o.stopping && o.pending == nil && generation == o.generation &&
+		!pickerCancelled(o.parentDone) && !pickerCancelled(done)
 	if admitted {
 		o.activeCancel = cancel
 		o.activeDone = done
@@ -663,6 +670,6 @@ func pickerCancelled(done <-chan struct{}) bool {
 }
 
 func pickerFailure(err error) string {
-	failure := fault.Project(err)
+	failure := fault.Project(primaryFailure(err))
 	return string(failure.Code) + ": " + failure.Message
 }

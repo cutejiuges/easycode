@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 
 	"easycode/internal/domain"
 	"easycode/internal/fault"
@@ -53,37 +54,31 @@ type streamReaderResult struct {
 	protocolFailure bool
 }
 
-type streamTransportRequest struct {
-	closeInput  bool
-	closeOutput bool
-	done        chan struct{}
-}
-
 type streamRunnerRunState struct {
-	runner                   *StreamRunner
-	ctx                      context.Context
-	encoder                  *StreamEncoder
-	projector                *StreamProjector
-	transportRequests        chan<- streamTransportRequest
-	transportDone            <-chan struct{}
-	outputs                  <-chan protocol.ControlItem
-	readerDone               <-chan streamReaderResult
-	loopDone                 <-chan error
-	stopDone                 <-chan error
-	pendingFailure           *fault.Summary
-	loopFinished             bool
-	readerFinished           bool
-	stopStarted              bool
-	outputUnavailable        bool
-	transportContextObserved bool
+	runner            *StreamRunner
+	ctx               context.Context
+	encoder           *StreamEncoder
+	projector         *StreamProjector
+	closeInput        func()
+	closeOutput       func()
+	cancelReader      context.CancelFunc
+	outputs           <-chan protocol.ControlItem
+	readerDone        <-chan streamReaderResult
+	loopDone          <-chan error
+	stopDone          <-chan error
+	pendingFailure    *fault.Summary
+	loopFinished      bool
+	readerFinished    bool
+	stopStarted       bool
+	outputUnavailable bool
 }
 
-func (state *streamRunnerRunState) requestTransport(closeInput bool, closeOutput bool) {
-	request := streamTransportRequest{closeInput: closeInput, closeOutput: closeOutput, done: make(chan struct{})}
-	select {
-	case state.transportRequests <- request:
-		<-request.done
-	case <-state.transportDone:
+func (state *streamRunnerRunState) stopAfterFailure() {
+	state.cancelReader()
+	state.requestStop()
+	state.closeInput()
+	if state.outputUnavailable {
+		state.closeOutput()
 	}
 }
 
@@ -115,8 +110,7 @@ func (state *streamRunnerRunState) handleOutput(item protocol.ControlItem, open 
 	wire, err := state.projector.Project(item)
 	if err != nil {
 		state.setFailure(fault.Summary{Code: fault.CodeStreamProtocol, Message: "stream control output is invalid"})
-		state.requestTransport(true, false)
-		state.requestStop()
+		state.stopAfterFailure()
 		return
 	}
 	if wire == nil {
@@ -125,15 +119,14 @@ func (state *streamRunnerRunState) handleOutput(item protocol.ControlItem, open 
 	if err := state.encoder.Write(wire); err != nil {
 		state.outputUnavailable = true
 		state.setFailure(fault.Summary{Code: fault.CodeOutput, Message: "write headless output failed"})
-		state.requestTransport(true, true)
-		state.requestStop()
+		state.stopAfterFailure()
 	}
 }
 
 func (state *streamRunnerRunState) handleReader(result streamReaderResult) {
 	state.readerDone = nil
 	state.readerFinished = true
-	if result.err == nil {
+	if result.err == nil || state.loopFinished && errors.Is(result.err, context.Canceled) {
 		return
 	}
 	if state.ctx.Err() != nil {
@@ -143,14 +136,14 @@ func (state *streamRunnerRunState) handleReader(result streamReaderResult) {
 	} else {
 		state.setFailure(fault.Project(result.err))
 	}
-	state.requestTransport(true, false)
-	state.requestStop()
+	state.stopAfterFailure()
 }
 
 func (state *streamRunnerRunState) handleLoop(err error) {
 	state.loopDone = nil
 	state.loopFinished = true
-	state.requestTransport(true, false)
+	state.cancelReader()
+	state.closeInput()
 	if err == nil || state.pendingFailure != nil {
 		return
 	}
@@ -168,12 +161,9 @@ func (state *streamRunnerRunState) handleStop(err error) {
 	}
 }
 
-func (state *streamRunnerRunState) handleTransportCancelled() {
-	if state.transportContextObserved {
-		return
-	}
-	state.transportContextObserved = true
+func (state *streamRunnerRunState) handleCancellation() {
 	state.setFailure(fault.Summary{Code: fault.CodeUserCancelled, Message: "stream control was cancelled", Cancelled: true})
+	state.cancelReader()
 	state.requestStop()
 }
 
@@ -182,7 +172,7 @@ func (state *streamRunnerRunState) running() bool {
 }
 
 // Run 在当前 goroutine 中成为 stdout 的唯一 writer，并等待全部角色清理完成。
-func (runner *StreamRunner) Run(ctx context.Context) Result {
+func (runner *StreamRunner) Run(ctx context.Context) (result Result) {
 	if ctx == nil {
 		return failedResult(fault.New(fault.CodeTurnFailed, "stream runner context is required"))
 	}
@@ -197,18 +187,18 @@ func (runner *StreamRunner) Run(ctx context.Context) Result {
 	}
 	runContext, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
-	transportRequests := make(chan streamTransportRequest)
-	stopTransport := make(chan struct{})
-	transportDone := make(chan struct{})
-	transportCancelled := make(chan struct{}, 1)
-	go runner.ownTransport(ctx, transportRequests, stopTransport, transportDone, transportCancelled)
-	stopTransportOwner := func() {
-		close(stopTransport)
-		<-transportDone
-	}
-	defer stopTransportOwner()
+	readerContext, cancelReader := context.WithCancel(runContext)
+	defer cancelReader()
+	closeInput, waitInput := ownTransport(ctx, runner.config.Input)
+	closeOutput, waitOutput := ownTransport(ctx, runner.config.OutputCloser)
+	defer func() {
+		inputErr, outputErr := waitInput(), waitOutput()
+		result.TransportCloseFailed = inputErr != nil || outputErr != nil
+	}()
 	encoder := NewStreamEncoder(runner.config.Output)
 	if err := encoder.Write(threadStarted); err != nil {
+		closeInput()
+		closeOutput()
 		return outputFailure()
 	}
 	projectorValue, err := NewStreamProjector(runner.config.SessionID, runner.config.ThreadID)
@@ -220,41 +210,40 @@ func (runner *StreamRunner) Run(ctx context.Context) Result {
 	go func() { loopDone <- runner.loop.Run(runContext) }()
 
 	loopFinished := false
-	transportWasCancelled := false
+	cancelled := ctx.Done()
 	var loopErr error
 	select {
 	case <-runner.loop.Ready():
 	case loopErr = <-loopDone:
 		loopFinished = true
 		loopDone = nil
-	case <-transportCancelled:
-		loopErr = ctx.Err()
-		transportWasCancelled = true
+	case <-cancelled:
 	}
 
 	// 未取得启动确认就收到宿主取消时，不能再读取命令或准备附件。
-	readerFinished := loopFinished || transportWasCancelled || runContext.Err() != nil
+	cancelledAtStart := ctx.Err() != nil
+	readerFinished := loopFinished || cancelledAtStart
 	var readerDone chan streamReaderResult
 	if !readerFinished {
 		readerDone = make(chan streamReaderResult, 1)
 		go func() {
-			readerDone <- readStreamCommands(runContext, runner.config.Input, runner.loop)
+			readerDone <- readStreamCommands(readerContext, runner.config.Input, runner.loop)
 		}()
 	}
 
 	state := &streamRunnerRunState{
 		runner: runner, ctx: ctx, encoder: encoder, projector: projectorValue,
-		transportRequests: transportRequests, transportDone: transportDone,
+		closeInput: closeInput, closeOutput: closeOutput, cancelReader: cancelReader,
 		outputs: runner.loop.Outputs(), readerDone: readerDone, loopDone: loopDone,
 		loopFinished: loopFinished, readerFinished: readerFinished,
 	}
 
-	if loopFinished && loopErr != nil {
-		state.setFailure(fault.Project(loopErr))
-		state.requestTransport(true, false)
+	if loopFinished {
+		state.handleLoop(loopErr)
 	}
-	if transportWasCancelled {
-		state.handleTransportCancelled()
+	if cancelledAtStart {
+		cancelled = nil
+		state.handleCancellation()
 	}
 
 	for state.running() {
@@ -271,12 +260,13 @@ func (runner *StreamRunner) Run(ctx context.Context) Result {
 		case stopErr := <-state.stopDone:
 			state.handleStop(stopErr)
 
-		case <-transportCancelled:
-			state.handleTransportCancelled()
+		case <-cancelled:
+			cancelled = nil
+			state.handleCancellation()
 		}
 	}
 
-	// 角色可能先于 transport 的取消通知全部退出，收口时仍须报告宿主取消。
+	// 角色退出与父取消可能同时就绪，收口时仍须核对宿主信号。
 	if ctx.Err() != nil {
 		state.setFailure(fault.Summary{Code: fault.CodeUserCancelled, Message: "stream control was cancelled", Cancelled: true})
 	}
@@ -288,7 +278,8 @@ func (runner *StreamRunner) Run(ctx context.Context) Result {
 	}
 	terminal, err := NewStreamErrorEvent(*state.pendingFailure)
 	if err != nil || encoder.Write(terminal) != nil {
-		state.requestTransport(true, true)
+		state.closeInput()
+		state.closeOutput()
 		return outputFailure()
 	}
 	return Result{Failure: *state.pendingFailure, Reported: true}
@@ -299,8 +290,12 @@ func readStreamCommands(ctx context.Context, input io.Reader, loop StreamControl
 	if err != nil {
 		return streamReaderResult{err: err}
 	}
-	for {
+	// 已接纳的命令必须等确定回执，取消后不再发起下一次读取。
+	for ctx.Err() == nil {
 		command, err := reader.ReadCommand()
+		if ctx.Err() != nil {
+			return streamReaderResult{err: ctx.Err()}
+		}
 		if err == io.EOF {
 			return streamReaderResult{err: loop.CloseInput(ctx)}
 		}
@@ -315,43 +310,29 @@ func readStreamCommands(ctx context.Context, input io.Reader, loop StreamControl
 			return streamReaderResult{}
 		}
 	}
+	return streamReaderResult{err: ctx.Err()}
 }
 
-func (runner *StreamRunner) ownTransport(
-	ctx context.Context,
-	requests <-chan streamTransportRequest,
-	stop <-chan struct{},
-	done chan<- struct{},
-	cancelled chan<- struct{},
-) {
-	defer close(done)
-	inputClosed := false
-	outputClosed := false
-	contextDone := ctx.Done()
-	closeRequested := func(closeInput bool, closeOutput bool) {
-		if closeOutput && !outputClosed {
-			_ = runner.config.OutputCloser.Close()
-			outputClosed = true
-		}
-		if closeInput && !inputClosed {
-			_ = runner.config.Input.Close()
-			inputClosed = true
-		}
-	}
-	for {
+// 每个描述符只有一个关闭者。输入关闭可能阻塞，输出仍须独立响应父取消。
+// 请求与结束共用一个队列，关闭队列后仍会兑现已发出的请求。
+func ownTransport(ctx context.Context, endpoint io.Closer) (requestClose func(), wait func() error) {
+	requests := make(chan struct{}, 1)
+	done := make(chan struct{})
+	var err error
+	go func() {
+		defer close(done)
 		select {
-		case request := <-requests:
-			closeRequested(request.closeInput, request.closeOutput)
-			close(request.done)
-		case <-contextDone:
-			contextDone = nil
-			closeRequested(true, true)
-			select {
-			case cancelled <- struct{}{}:
-			default:
+		case _, requested := <-requests:
+			if !requested && ctx.Err() == nil {
+				return
 			}
-		case <-stop:
-			return
+		case <-ctx.Done():
 		}
+		err = endpoint.Close()
+	}()
+	return sync.OnceFunc(func() { requests <- struct{}{} }), func() error {
+		close(requests)
+		<-done
+		return err
 	}
 }

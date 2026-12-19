@@ -420,7 +420,7 @@ token 估算当前使用版本化本地 `byte_heuristic_v1`，明确标记 `esti
 
 完整逻辑请求总是可独立编译。WebSocket 的 response.create 省略 stream，只有同一连接上已经 durable finalize 的响应、完全相同的非 input 属性和精确原生前缀才可使用 previous_response_id + suffix。首次、恢复、失败、外层取消、换连接与压缩后发送 full；摘要独立 full 连接，不成为普通基线。写生成请求前仅对明确不可用或握手 404/405/426 固定回退 HTTP；写入后失败不自动重发。thinking/encrypted/phase 与未知字段参与字节比较。
 
-每个连接一个活动读写 owner；空闲无 reader，实例登记持有唯一完成信号。握手/写期限 30 秒、事件 4 MiB、请求 16 MiB、读空闲复用既有配置。关闭先 join Session、取消并等待 Provider 所有连接，再关闭 writer lease。详见 [ADR-0009](adr/0009-provider-cache-and-transient-continuation.md)。
+每个连接一个活动读写 owner；空闲无 reader，实例登记持有唯一完成信号。握手/写期限 30 秒、事件 4 MiB、请求 16 MiB、读空闲复用既有配置。常规关闭先等控制退出，再关闭 Provider 和 writer。等待控制超时可提前关闭 Provider，随后仍须等控制退出和 writer 最终清理，保持独占租约。详见 [ADR-0009](adr/0009-provider-cache-and-transient-continuation.md)。
 
 ### 6.6 缓存失效矩阵
 
@@ -496,6 +496,12 @@ Anthropic input_tokens 是 uncached 输入；OpenAI total 包含 cached 子集�
 
 流式命令的外部 v1 名称和内部类型由同一份映射绑定。编码 control.response 前核对该命令允许的 disposition、关联身份和稳定错误文案。已解码输入的可预期准备失败沿同一 owner 返回关联的 `rejected/invalid_input`，后续命令仍可处理。坏帧与 transport 读取失败按各自的流终态收口。流式 transport owner 保持到末帧写入结束。macOS/Linux 的 CLI 用可取消的描述符承接继承的管道，取消时解除阻塞写入，等待 Runtime、journal writer 和 lease 清理。一次输出失败停止重试终态。EOF drain、显式 shutdown 和一次性 JSON 继续遵循既有顺序。
 
+[会话装配](../../internal/app/chat_assembly.go)先读取指令与配置快照，取得或借用已校验的根，选择目标，由会话服务持有租约直到移交 writer。独占期内维护 artifact，绑定工具、历史查询与 Runtime，再按日志计划恢复并收尾异步 Hook。文件输入启动和扩展安装通过后同时核对准备操作与会话生命周期，二者仍有效才交付资源和发布扩展。失败按获得顺序逆序回滚，共用独立等待期限。交付前已确认的日志和维护事实继续有效。首次浏览只持有临时资源，终端共享的工作区和插件源等最后一位借用者退出后才释放。
+
+[无终端宿主](../../internal/app/chat_headless.go)为单次输出启动 ChatSession，流式输出只启动一个 AgentLoop。流式输入准备与控制循环各自可取消。故障先停止准备和控制，再通知输入和输出各自的关闭者。即使输入关闭阻塞，父取消仍能解除末帧的写入阻塞。运行器排空并等确定回执，等两侧关闭者退出后，独立报告描述符清理失败。单次中断、父取消、流式停止或已接纳的整会话关闭，从首次观察起共享五秒等待。普通 EOF、单轮中断与压缩取消不会启动会话退役。控制已退出而输出尚未交付时，继续等待运行器。
+
+[最终清理](../../internal/app/chat_shutdown.go)由唯一持有者执行。超时仍有控制在运行时提前关闭一次 Provider，保留超时及最终错误，继续等原控制和运行器。输入与私有插件使用者退出后停查询、关存储、收回尚未关闭的 Provider，最后结束 writer 并释放私有根。交互切换先确认候选再退役源。列表或预览取消不影响恢复。创建操作的发布结论、SessionID 和 ThreadID 绑定原请求，撤销接管或候选不匹配时仍保留。未接受时先关候选并核对源与许可，接受后不回切。已报告的机器流失败及损坏输出保持原交付状态。
+
 ### 7.3 AgentLoop 输入控制
 
 [Runtime 接管](../../internal/runtime/runtime_ownership.go)串行化启动前安装和恢复。启动和恢复先取得独占权，再核对日志与会话是否可继续。恢复失败导致写入或投影状态不可信时，后续启动不能发布就绪。控制循环在空闲期间仍持有独占权，完成 Hook、文件证据和授权清理后永久退出。另一循环接管失败只关闭自己的输出和完成信号，不能准备输入、管理 Hook 或登记退出原因。同一循环重复运行直接返回错误。
@@ -530,6 +536,8 @@ Anthropic reducer 负责处理：
 - stop reason、usage、异常 block 顺序和中断恢复
 
 OpenAI reducer 负责处理 `response.created`、文本 delta、function call item/arguments delta/done、完成 output item，以及 identity 匹配的 completed/failed/incomplete；Anthropic reducer相应归并 `tool_use` 与 `input_json_delta`。两家都只在参数完整、strict decode 和调用身份一致后产出有序 typed ready calls。completed usage 会在活动 response identity 校验后严格解析并保留 raw/normalized 两层表示。每条 stream 使用独立状态机，约束成功起始、已知输出身份和唯一终态。Responses 的 `type:"error"` 可在 created 前报告 Provider 失败。推理通过 Started、Delta、Completed 语义事件提供有界宿主投影。
+
+HTTP SSE 从接纳到交给读取方共用五分钟建立期限，覆盖发送、等待响应头及 gzip 初始化。客户端私有持有 Resty，HTTP 只尝试一次，拒绝自动重定向。接纳、发送和响应交接直接观察调用者的取消信号，派生请求负责中止网络操作。到期取消实际请求，向上报告建立失败。交接后撤销建立计时，仅保留调用方期限及活动空闲计时。关闭时先封闭接纳和交接，再发出取消。OpenAI 在等待 WebSocket 前已封闭 HTTP。每个请求由建立方或读取方唯一收回，先取消网络再关闭响应体。读取退出、末次发送及注销完成后关闭单流输出，客户端等所有输出关闭后释放空闲连接池和 Resty。关闭期间可见的响应体关闭错误只汇总安全摘要。
 
 共享 `provider.StreamEvent` 使用私有字段和 semantic、completed、failed、cancelled 四类 typed constructor。零值、冲突 payload、nil terminal error 与失效 prepared sample 均不能进入正常路径。两家 Provider 在私有 reducer 内保留原生条目，经 prepared sample 与 durable commit 保持条目顺序和 opaque 内容。`StreamEvents` 按序迭代语义事件并归还队列容量，生产者专用槽位保证停读时仍能发布唯一终态。生产者排空 transport 并完成清理后发布终态，释放 active 所有权并关闭内部队列。迭代结束表示生产者已清理，业务提交结果由独立的 durable 流程决定。
 

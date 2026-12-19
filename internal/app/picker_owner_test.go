@@ -4,6 +4,7 @@ import (
 	"context"
 	"easycode/internal/domain"
 	"easycode/internal/extension/plugin"
+	"easycode/internal/headless"
 	"easycode/internal/protocol"
 	chatRuntime "easycode/internal/runtime"
 	"easycode/internal/session"
@@ -122,6 +123,27 @@ func TestPickerStopReleasesOwnerWhenTerminalStopsReading(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("stop blocked on a terminal that no longer reads results")
 	}
+}
+
+func TestEndedLifetimeRollsBackBeforeExtensionHandoff(t *testing.T) {
+	ctx := context.Background()
+	paths, cwd, cfg := pickerFixture(t)
+	id := newPickerFixtureThread(t, ctx, paths, cwd)
+	env := &chatEnvironment{}
+	defer env.close()
+	lifetime, end := context.WithCancel(ctx)
+	defer end()
+	r, err := openChatResourcesWithHooks(ctx, lifetime, headless.ModeInteractive, cfg, paths, string(id), false, cwd, chatResourceHooks{
+		environment: env, interactiveApprovals: true,
+		newHookRunner: func(*builtin.Workspace, builtin.CommandEnvironment, builtin.HookOutputParser) (chatRuntime.HookRunner, error) {
+			end()
+			return &blockingAppHook{}, nil
+		},
+	})
+	if r != nil || !errors.Is(err, context.Canceled) || env.extensions != nil || env.roots == nil {
+		t.Fatalf("invalid handoff after lifetime ended: resources=%t, extensions=%t, err=%v", r != nil, env.extensions != nil, err)
+	}
+	assertSessionLeaseAvailable(t, newSessionService(env.roots.repository), id)
 }
 
 func TestHookReloadKeepsFrozenPluginsAndPublishesOnAdoption(t *testing.T) {

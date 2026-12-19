@@ -15,6 +15,7 @@ import (
 
 	"easycode/internal/config"
 	"easycode/internal/domain"
+	"easycode/internal/headless"
 	"easycode/internal/protocol"
 	"easycode/internal/secret"
 )
@@ -116,7 +117,7 @@ func TestRuntimeEffortInputRewriteKeepsCapturedPolicy(t *testing.T) {
 			appEffortIdle(t, r)
 			thread := r.identity.ThreadID
 			closeAppTestResources(t, r)
-			r, err = openChatResourcesWithHooks(context.Background(), cfg, paths, string(thread), false, workspace, hooks)
+			r, err = openChatResourcesWithHooks(context.Background(), context.Background(), headless.ModeInteractive, cfg, paths, string(thread), false, workspace, hooks)
 			if err != nil {
 				t.Fatal(err)
 			}

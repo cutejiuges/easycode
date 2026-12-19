@@ -4,7 +4,7 @@
 
 ## 当前决策
 
-- 第一阶段 G08、G05 已通过 [PR #63](https://github.com/cutejiuges/easycode/pull/63) 合入 `main`。第二阶段 G10、G06 已归档并通过 [PR #64](https://github.com/cutejiuges/easycode/pull/64) 合入 `main`。第三阶段 G07、G15、G16 已完成联合验收、主规格同步与归档。十九项治理事项中十一项已归档，余下八项从第四阶段 G09、G11 的资源生命周期治理开始。
+- 第一阶段 G08、G05 已通过 [PR #63](https://github.com/cutejiuges/easycode/pull/63) 合入 `main`。第二阶段 G10、G06 已归档并通过 [PR #64](https://github.com/cutejiuges/easycode/pull/64) 合入 `main`。第三阶段 G07、G15、G16 已完成联合验收、主规格同步与归档，并通过 [PR #65](https://github.com/cutejiuges/easycode/pull/65) 合入。[第四阶段](#第四阶段资源生命周期治理) G09、G11 已按顺序实施，通过独立自检、实现复核与联合回归，已同步两份主规格并归档。十九项治理事项中十三项已归档。下一阶段为 G13、G14 的 TUI 状态治理。
 - 一次集中解决一个所有权问题。保留单 writer、单回合提交者、双 Provider 原生历史和单向投影。每次拆分都要能说明谁接纳、谁写状态、谁处理失败、谁完成清理。仅移动文件、增加接口或改变包名不能作为完成依据。
 - 暂停期间只安排治理及其所需的正确性修复、验证和文档工作。新能力需求留在[产品路线图](product-roadmap.md)。第八阶段根据复审结论决定何时恢复功能迭代。遇到新问题，记录证据、责任边界与依赖，先修订计划和对应变更。
 
@@ -25,7 +25,7 @@
 | 一　Session 回放（已归档） | G08、G05 | 先贯通回放取消，再分离批次验证、回合迁移、投影与恢复决策 | 取消可释放租约且不发布半成品。完整和元数据回放对合法性结论一致，重开只补缺失事实 |
 | 二　Runtime 与 Provider（已归档） | G10、G06 | 先核对已启用路径的 Provider 操作，再分离会话依赖与临时回合状态 | 连续回合不串状态，样本只有一次终结，缺少必要能力时在相关副作用发生前失败 |
 | 三　工具组（已归档） | G07 → G15 → G16 | 一处决定有序提交，分开结果本身与调用关联验证，收敛静态限额 | 乱序完成仍按原序配对，预算只扣一次，无虚构调用，故障后不重复执行 |
-| 四　资源生命周期 | G09、G11 | 区分建立流、使用和关闭，明确会话资源的取得、移交、回滚及超时后清理 | 无响应、取消和切换失败均可确认最终关闭，交接前保留源会话及单 writer |
+| 四　资源生命周期（已归档） | G09 → G11 | 区分建立流、使用和关闭，明确会话资源的取得、移交、回滚及超时后清理 | 无响应、取消和切换失败均可确认最终关闭，交接前保留源会话及单 writer |
 | 五　TUI 状态 | G13、G14 | 宿主掌握操作生命周期，子模型拥有局部状态，根模型保留焦点和事件仲裁 | 切换后迟到结果被丢弃，审批抢占、草稿恢复、取消和原生终端恢复通过 |
 | 六　历史与事件成本 | G12、G17 | 先测量，再决定是否减少历史复制和重复解码 | 对照规范请求、缓存指纹、用量、事件顺序和非法输入拒绝，记录测量结果和取舍 |
 | 七　职责与 API 清理 | G18、G19 | 复核领域策略消费者与依赖方向，清理无职责的 API | 跨平台引用和真实装配已核对，无反向依赖，权限、指令与工具声明保持一致 |
@@ -57,6 +57,26 @@ flowchart LR
   G08["G08 回放取消"]
   G12["G12 有效窗口复制"]
 ```
+
+## 第四阶段资源生命周期治理
+
+2026-12-19 基于 `main` 合并提交 `2913635` 创建两个 OpenSpec 变更并完成设计复核。共 6 条增量要求、23 个场景，含实现复核在内，G09 完成 17/17，G11 完成 26/26。两次独立自检通过，复核后完成 773 项普通测试、72 项重点 race、773 项全量 race 与 61 项 smoke。G11 同时依赖已归档的 G10，沿用 G05 的恢复决策。
+
+第四阶段按 G09、G11 顺序完成主规格同步与归档。[HTTP 流传输](../../openspec/specs/provider/http-stream-transport/spec.md)新增 3 条要求和 10 个场景，[宿主输入控制](../../openspec/specs/runtime/input-control/spec.md)新增 3 条要求和 13 个场景。OpenSpec 严格校验归档前通过 82 份规格和 2 个变更，归档后通过 82 份规格，活动变更为 0。
+
+| 变更与增量规格 | 治理前的缺口 | 交付边界 |
+|---|---|---|
+| [G09 设计](../../openspec/changes/archive/2026-12-19-bound-stream-opening-and-close/design.md) · [HTTP 流传输](../../openspec/changes/archive/2026-12-19-bound-stream-opening-and-close/specs/provider/http-stream-transport/spec.md) | Resty 返回前可能等不到响应头或卡在压缩头初始化。原先关闭返回时无法确认全部读写退出及空闲连接池释放 | HTTP 建立有独立的五分钟预算，交接后撤销。单流排空时该登记已解除，客户端关闭还要等输出关闭并释放自有池，不等待 Runtime、宿主或 writer |
+| [G11 设计](../../openspec/changes/archive/2026-12-19-separate-chat-resource-lifecycles/design.md) · [宿主输入控制](../../openspec/changes/archive/2026-12-19-separate-chat-resource-lifecycles/specs/runtime/input-control/spec.md) | 单次输出可能在进入应用关闭流程前等待终态，流式宿主内部也可能先于父取消发起停止。装配、候选与已运行会话的清理责任需要分开 | 同一会话从宿主观察到终止开始共享五秒等待预算。先停止准备与接纳，继续排空，必要时关闭 Provider。最终释放 writer、租约和自有根 |
+
+**设计复核结论**
+
+- G09 在已接纳请求上保留同一份取消登记，直接核对调用方取消，避免子请求稍后才取消时交付失效响应。单流排空和客户端等待各有独立的完成条件。建立到期为解阻发出的取消不能把采样错误或 Hook 观测改成用户取消。
+- **已确认的行为变化**　G09 禁止 HTTP SSE 自动重定向。使用跳转地址的网关需要改用最终 API 前缀。本地 307 对照中，零重试仍会发出两次 POST，治理后原端一次、目标端零次。
+- G11 将流式故障停止提前到可能阻塞的描述符关闭之前，取消未接纳的附件准备。输入输出分别响应取消，关闭失败独立结算。由同一清理方执行升级和最终释放，保留原始错误与清理证据，机器流已报告失败后不再重复写出。
+- G11 区分首次浏览的自有资源、终端共享资源和候选私有资源。交付前复核操作与会话两个生命周期。预览取消不能打断恢复。创建候选被撤销时仍保留发布结论和两个真实 ID，发布不确定的目标不能激活。
+
+**联合验收**　[G09 验收记录](../../openspec/changes/archive/2026-12-19-bound-stream-opening-and-close/verification.md)提供建立到期、交接及关闭的对照。[G11 验收记录](../../openspec/changes/archive/2026-12-19-separate-chat-resource-lifecycles/verification.md)覆盖宿主升级、真实 HTTP 取消和跨进程租约。四项本地联测均只有一次请求、一个失败终态，正常和故障退出都能收回资源。DeepSeek 两种兼容协议均验证了新进程续写、首个增量后关闭会话，以及中断后的再次恢复。
 
 ## 第三阶段工具组治理
 
@@ -187,11 +207,13 @@ G10 和 G06 分别通过全仓质量门和 61 项原生冒烟。复核修正了�
 
 ### G09　`bound-stream-opening-and-close`
 
+**已归档，实施 17/17**　[验收](../../openspec/changes/archive/2026-12-19-bound-stream-opening-and-close/verification.md) ·　[提案](../../openspec/changes/archive/2026-12-19-bound-stream-opening-and-close/proposal.md) · [设计](../../openspec/changes/archive/2026-12-19-bound-stream-opening-and-close/design.md) · [增量规格](../../openspec/changes/archive/2026-12-19-bound-stream-opening-and-close/specs/provider/http-stream-transport/spec.md) · [任务](../../openspec/changes/archive/2026-12-19-bound-stream-opening-and-close/tasks.md)
+
 **前置**　可独立推进。核对 `provider/http-stream-transport` 和 `provider/stream-lifecycle`。
 
-- 在 `internal/provider/transport` 明确请求建立、等待响应头、压缩解码初始化、SSE 活动和关闭五个阶段。提案时结合现有 idle、调用方 deadline 与长推理场景确定建立超时预算，交接后停止建立计时，不给正常长流附加固定总期限。
+- 在 `internal/provider/transport` 明确请求建立、等待响应头、压缩解码初始化、SSE 活动和关闭五个阶段。前三阶段共享一次五分钟的建立预算，保留更早的调用方期限。交接后停止建立计时，不给正常长流附加固定总期限。
 - 明确停止请求、实际 body 关闭、活跃登记归零、空闲连接释放与最终完成信号。结合固定 Resty 版本验证实际连接池释放。关闭等待不得阻塞负责取消或注销的同一个执行者。
-- **验收**　扩展 `transport/close_test.go`，以可控时钟、阻塞读取和明确释放信号覆盖无响应头、gzip 初始化停滞、活跃流与重复关闭。检查底层读取退出、空闲连接释放、无二次请求及长流正常工作。先确认缺口，不能把静态风险当作已证实的永久泄漏。
+- **验收**　[建立与活动计时](../../internal/provider/transport/client_test.go)覆盖无响应头、gzip 初始化停滞和禁止跳转。[关闭回归](../../internal/provider/transport/close_test.go)覆盖阻塞读取、响应体关闭错误及多个关闭者。HTTP/1.1 同一连接已观察到从空闲转为关闭。
 
 ### G10　`validate-provider-operation-bindings`
 
@@ -205,10 +227,12 @@ G10 和 G06 分别通过全仓质量门和 61 项原生冒烟。复核修正了�
 
 ### G11　`separate-chat-resource-lifecycles`
 
-**前置**　G09、G10。核对 `runtime/input-control`、`session/resume`、`session/branch`。
+**已归档，实施 26/26**　[验收](../../openspec/changes/archive/2026-12-19-separate-chat-resource-lifecycles/verification.md) ·　[提案](../../openspec/changes/archive/2026-12-19-separate-chat-resource-lifecycles/proposal.md) · [设计](../../openspec/changes/archive/2026-12-19-separate-chat-resource-lifecycles/design.md) · [增量规格](../../openspec/changes/archive/2026-12-19-separate-chat-resource-lifecycles/specs/runtime/input-control/spec.md) · [任务](../../openspec/changes/archive/2026-12-19-separate-chat-resource-lifecycles/tasks.md)
 
-- 拆解 `app/app.go` 的 `openChatResourcesWithSnapshot`。把纯内存依赖绑定、根会话创建或恢复、资源启动、成功接管与失败回滚分开。`session_service.go` 继续负责租约、元数据和恢复证据，`picker_owner.go` 明确候选、源和交接接受点。
-- 对每个真实资源说明取得、转交、取消、最终关闭及升级路径。复用既有清理责任，禁止在构造器打开资源或在超时后丢弃 owner。
+**前置**　G09、已归档的 G10。核对 `runtime/input-control`、`session/resume`、`session/branch`、`session/fresh-session` 和 headless 两类输出契约。
+
+- 原 `openChatResourcesWithSnapshot` 已移除。[装配入口](../../internal/app/chat_assembly.go)分开[依赖绑定](../../internal/app/chat_binding.go)、根会话创建或恢复、资源启动、成功接管与[失败回滚](../../internal/app/chat_cleanup.go)。`session_service.go` 继续负责租约、元数据和恢复证据，`picker_owner.go` 明确候选、源和交接接受点。
+- 对每个真实资源说明取得、转交、取消、最终关闭及升级路径。区分终端共享与会话私有资源，区分目标发布和宿主接管。单次输出与流式输出在运行器返回前也能触发升级，普通 EOF 和单回合中断不触发整会话退役。
 - **验收**　复用 `file_shutdown_test.go`、`picker_handoff_test.go` 和 `session_service_test.go`，在启动失败、接管前取消及超时后最终清理处核对关闭次数、源会话可用性与 writer lease 释放顺序。
 
 ### G12　`limit-active-native-history-copies`

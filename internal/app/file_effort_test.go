@@ -70,7 +70,7 @@ func TestFilePreparationAndRetractionKeepContentSeparateFromStrictNextEffort(t *
 			cfg := reasoningFixtureConfig(t, config.Config{Provider: config.Provider{Family: family, BaseURL: server.URL, Model: "fixture-model", APIKey: secret.New("fixture-key")}})
 			r := mustOpenChatResources(t, ctx, cfg, filepath.Join(privateAppTempDir(t), "sessions"), "", workspace)
 			defer r.close(context.Background())
-			gate := &freezeGateBoundary{workspaceFileBoundary: r.workspace, entered: make(chan struct{}), release: make(chan struct{})}
+			gate := &freezeGateBoundary{workspaceFileBoundary: r.roots.workspace, entered: make(chan struct{}), release: make(chan struct{})}
 			r.fileSource.workspace = gate
 			if err := r.session.StartInteractive(ctx); err != nil {
 				t.Fatal(err)

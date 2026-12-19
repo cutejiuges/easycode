@@ -17,6 +17,7 @@ import (
 	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
 	"easycode/internal/extension/hook"
+	"easycode/internal/headless"
 	"easycode/internal/protocol"
 	chatRuntime "easycode/internal/runtime"
 	"easycode/internal/secret"
@@ -373,7 +374,7 @@ func TestManualCompactionProvidersResumeEquivalent(t *testing.T) {
 					closeAppTestResources(t, resources)
 					journal := readAppTestFile(t, journalPath)
 					writeJournalPrefix(t, journalPath, journal, checkpointSequence+1)
-					resources, err = openChatResourcesWithHooks(context.Background(), cfg, paths, string(thread), false, cwd, compactionFixtureHooks(t, runner, scenario.matcher))
+					resources, err = openChatResourcesWithHooks(context.Background(), context.Background(), headless.ModeInteractive, cfg, paths, string(thread), false, cwd, compactionFixtureHooks(t, runner, scenario.matcher))
 					if err != nil {
 						t.Fatal(err)
 					}

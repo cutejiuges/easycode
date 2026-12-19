@@ -89,7 +89,7 @@ func TestFileMentionsDualProviderFrozenSteeringReadAuthorityAndOfflineRestore(t 
 			cfg := reasoningFixtureConfig(t, config.Config{Provider: config.Provider{Family: family, BaseURL: server.URL, Model: "fixture-model", APIKey: secret.New("fixture-key")}})
 			r := mustOpenChatResources(t, ctx, cfg, root, "", workspace)
 			defer r.close(context.Background())
-			boundary := &countingFileBoundary{workspaceFileBoundary: r.workspace}
+			boundary := &countingFileBoundary{workspaceFileBoundary: r.roots.workspace}
 			r.fileSource.workspace = boundary
 			journalPath, _ := r.service.repository.JournalPath(r.identity.ThreadID)
 			before, _ := os.ReadFile(journalPath)

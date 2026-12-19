@@ -125,6 +125,7 @@ func (instance *Provider) RestoreConversation(ctx context.Context, threadID doma
 
 // Close 释放 HTTP transport 资源。
 func (instance *Provider) Close() error {
+	instance.transport.BeginClose()
 	return errors.Join(instance.websocket.Close(), instance.transport.Close())
 }
 

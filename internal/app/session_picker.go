@@ -11,6 +11,7 @@ import (
 	"easycode/internal/config"
 	"easycode/internal/extension/plugin"
 	"easycode/internal/fault"
+	"easycode/internal/headless"
 	"easycode/internal/session"
 	"easycode/internal/tui"
 	tea "github.com/charmbracelet/bubbletea"
@@ -86,17 +87,17 @@ func runInteractiveProgram(ctx context.Context, options Options, cfg config.Conf
 		model = tui.NewStartupModel(owner, pickerConfig)
 	} else {
 		lifetime, closeLifetime := context.WithCancel(runCtx)
-		resources, err := openChatResourcesWithHooks(runCtx, cfg, paths, options.ResumeThreadID, options.ContinueSession, cwd, chatResourceHooks{
-			interactiveApprovals: true, pluginDirs: options.PluginDirs, pluginCWD: cwd, environment: environment, lifetime: lifetime,
+		resources, err := openChatResourcesWithHooks(runCtx, lifetime, headless.ModeInteractive, cfg, paths, options.ResumeThreadID, options.ContinueSession, cwd, chatResourceHooks{
+			interactiveApprovals: true, pluginDirs: options.PluginDirs, pluginCWD: cwd, environment: environment,
 		})
 		if err != nil {
 			closeLifetime()
-			return runtimeFailure(errors.Join(err, environment.close()))
+			return runtimeFailure(withCleanup(err, environment.close()))
 		}
 		resources.cancelLifetime = closeLifetime
 		chat, err := assembleChatModel(lifetime, resources)
 		if err != nil {
-			return runtimeFailure(errors.Join(err, closePickerResources(resources), environment.close()))
+			return runtimeFailure(withCleanup(err, errors.Join(closePickerResources(resources), environment.close())))
 		}
 		owner.initial = resources
 		model = tui.NewChatShell(owner, pickerConfig, chat)

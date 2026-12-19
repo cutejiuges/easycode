@@ -16,14 +16,15 @@ import (
 )
 
 type scriptedStreamLoop struct {
-	mu       sync.Mutex
-	closed   bool
-	ready    chan struct{}
-	done     chan struct{}
-	outputs  chan protocol.ControlItem
-	finish   chan struct{}
-	once     sync.Once
-	failTurn bool
+	mu                   sync.Mutex
+	closed               bool
+	ready                chan struct{}
+	done                 chan struct{}
+	outputs              chan protocol.ControlItem
+	finish               chan struct{}
+	once                 sync.Once
+	failTurn             bool
+	preparing, cancelled chan struct{}
 }
 
 func newScriptedStreamLoop(failTurn bool) *scriptedStreamLoop {
@@ -53,7 +54,13 @@ func (loop *scriptedStreamLoop) Outputs() <-chan protocol.ControlItem {
 	return loop.outputs
 }
 
-func (loop *scriptedStreamLoop) Submit(_ context.Context, command protocol.Command) (protocol.CommandResult, error) {
+func (loop *scriptedStreamLoop) Submit(ctx context.Context, command protocol.Command) (protocol.CommandResult, error) {
+	if loop.preparing != nil && command.RequestID() == "next" {
+		close(loop.preparing)
+		<-ctx.Done()
+		close(loop.cancelled)
+		return protocol.CommandResult{}, ctx.Err()
+	}
 	loop.mu.Lock()
 	defer loop.mu.Unlock()
 	if loop.closed {
@@ -137,15 +144,19 @@ func (writer *bufferWriteCloser) Close() error {
 
 type failAfterWriter struct {
 	bytes.Buffer
-	writes  int
-	allowed int
-	closed  chan struct{}
-	once    sync.Once
+	writes        int
+	allowed       int
+	beforeFailure <-chan struct{}
+	closed        chan struct{}
+	once          sync.Once
 }
 
 func (writer *failAfterWriter) Write(content []byte) (int, error) {
 	writer.writes++
 	if writer.writes > writer.allowed {
+		if writer.beforeFailure != nil {
+			<-writer.beforeFailure
+		}
 		return 0, io.ErrClosedPipe
 	}
 	return writer.Buffer.Write(content)
@@ -260,6 +271,7 @@ func TestStreamRunnerMalformedInputReportsTerminalErrorAndCleansUp(t *testing.T)
 type finalErrorPipe struct {
 	*io.PipeWriter
 	accepted chan struct{}
+	returned chan struct{}
 	writes   int
 }
 
@@ -267,6 +279,7 @@ func (writer *finalErrorPipe) Write(content []byte) (int, error) {
 	writer.writes++
 	if bytes.Contains(content, []byte(`"type":"error"`)) {
 		close(writer.accepted)
+		defer close(writer.returned)
 	}
 	return writer.PipeWriter.Write(content)
 }
@@ -274,9 +287,10 @@ func (writer *finalErrorPipe) Write(content []byte) (int, error) {
 func TestStreamRunnerCancellationUnblocksFinalError(t *testing.T) {
 	stdout, writer := io.Pipe()
 	defer stdout.Close()
-	output := &finalErrorPipe{PipeWriter: writer, accepted: make(chan struct{})}
+	output := &finalErrorPipe{PipeWriter: writer, accepted: make(chan struct{}), returned: make(chan struct{})}
 	loop := newScriptedStreamLoop(false)
-	runner := newTestStreamRunner(t, loop, io.NopCloser(strings.NewReader("{malformed}\n")), output, output)
+	input := &heldStreamInput{io.NopCloser(strings.NewReader("{malformed}\n")), make(chan struct{}), make(chan struct{})}
+	runner := newTestStreamRunner(t, loop, input, output, output)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	resultDone := make(chan Result, 1)
@@ -285,12 +299,22 @@ func TestStreamRunnerCancellationUnblocksFinalError(t *testing.T) {
 	if initial, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || !strings.Contains(initial, `"type":"thread.started"`) {
 		t.Fatalf("initial frame = %q, %v", initial, err)
 	}
-	select {
-	case <-output.accepted:
-	case <-ctx.Done():
-		t.Fatal("writer never received the terminal error frame")
+	for _, barrier := range []<-chan struct{}{output.accepted, input.closing} {
+		select {
+		case <-barrier:
+		case <-ctx.Done():
+			close(input.release)
+			t.Fatal("terminal error write and input close did not overlap")
+		}
 	}
 	cancel()
+	select {
+	case <-output.returned:
+		close(input.release)
+	case <-time.After(3 * time.Second):
+		close(input.release)
+		t.Fatal("input close blocked cancellation of the final error write")
+	}
 	select {
 	case result := <-resultDone:
 		if result.Failure.Code != fault.CodeOutput || !result.OutputUnavailable || result.Reported || output.writes != 2 {
@@ -306,23 +330,54 @@ func TestStreamRunnerCancellationUnblocksFinalError(t *testing.T) {
 	}
 }
 
+type heldStreamInput struct {
+	io.ReadCloser
+	closing, release chan struct{}
+}
+
+func (input *heldStreamInput) Close() error {
+	close(input.closing)
+	<-input.release
+	return input.ReadCloser.Close()
+}
+
 func TestStreamRunnerBrokenOutputStopsWithoutAppendingError(t *testing.T) {
-	inputReader, inputWriter := io.Pipe()
-	output := &failAfterWriter{allowed: 1, closed: make(chan struct{})}
+	reader, writer := io.Pipe()
+	input := &heldStreamInput{reader, make(chan struct{}), make(chan struct{})}
 	loop := newScriptedStreamLoop(false)
-	runner := newTestStreamRunner(t, loop, inputReader, output, output)
+	loop.preparing, loop.cancelled = make(chan struct{}), make(chan struct{})
+	output := &failAfterWriter{allowed: 1, closed: make(chan struct{}), beforeFailure: loop.preparing}
+	runner := newTestStreamRunner(t, loop, input, output, output)
 	writerDone := make(chan error, 1)
 	go func() {
-		_, err := io.WriteString(inputWriter, `{"version":1,"type":"input.submit","request_id":"input-1","text":"hello"}`+"\n")
-		// 持续写入直到 transport 关闭，避免有限数据被 reader 提前读完造成调度相关误报。
-		for err == nil {
-			_, err = io.WriteString(inputWriter, strings.Repeat(" \n", 1<<19))
+		// 第二条准备开始说明第一条已取得接纳回执。第三次写入等待真实输入关闭。
+		for _, id := range []string{"accepted", "next", "blocked"} {
+			if _, err := io.WriteString(writer, `{"version":1,"type":"input.submit","request_id":"`+id+`","text":"hello"}`+"\n"); err != nil {
+				writerDone <- err
+				return
+			}
 		}
-		writerDone <- err
+		writerDone <- nil
 	}()
-	result := runner.Run(context.Background())
-	if !result.OutputUnavailable || result.Failure.Code != fault.CodeOutput {
-		t.Fatalf("Run() result = %#v", result)
+	done := make(chan Result, 1)
+	go func() { done <- runner.Run(context.Background()) }()
+	for _, ch := range []<-chan struct{}{input.closing, loop.cancelled, loop.Done(), output.closed} {
+		select {
+		case <-ch:
+		case <-time.After(3 * time.Second):
+			close(input.release)
+			t.Fatal("blocked input close stalled preparation cancellation or stop")
+		}
+	}
+	select {
+	case <-done:
+		t.Fatal("returned before input closed")
+	default:
+	}
+	close(input.release)
+	result := <-done
+	if !result.OutputUnavailable || result.Failure.Code != fault.CodeOutput || len(loop.outputs) != 0 {
+		t.Fatalf("Run() result = %#v, pending output = %d", result, len(loop.outputs))
 	}
 	if err := <-writerDone; err == nil {
 		t.Fatal("input writer was not unblocked by transport close")
@@ -330,7 +385,6 @@ func TestStreamRunnerBrokenOutputStopsWithoutAppendingError(t *testing.T) {
 	if output.writes != 2 {
 		t.Fatalf("writer calls = %d, runner appended after failure", output.writes)
 	}
-	<-loop.Done()
 }
 
 func TestStreamRunnerCancellationUnblocksInitialOutputAndStdin(t *testing.T) {

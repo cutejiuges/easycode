@@ -28,13 +28,16 @@ const (
 
 // Client 统一持有 Resty HTTP 客户端和经过校验的 base URL。
 type Client struct {
-	baseURL   *url.URL
-	http      *resty.Client
-	mu        sync.Mutex
-	active    map[*streamLifetime]context.CancelFunc
-	closed    bool
-	closeDone chan struct{}
-	closeErr  error
+	baseURL         *url.URL
+	http            *resty.Client
+	mu              sync.Mutex
+	active          map[*streamLifetime]struct{}
+	closed          bool
+	work            sync.WaitGroup
+	bodyCloseFailed bool
+	afterFunc       func(time.Duration, func()) *time.Timer
+	closeDone       chan struct{}
+	closeErr        error
 }
 
 // SSERequest 描述一条返回 SSE 流的 HTTP 请求。
@@ -59,61 +62,12 @@ func NewClient(baseURL string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	httpClient := resty.New().SetRetryCount(0)
+	httpClient := resty.New().SetRetryCount(0).SetRedirectPolicy(resty.RedirectNoPolicy())
 	return &Client{
-		baseURL: parsedBaseURL,
-		http:    httpClient,
-		active:  make(map[*streamLifetime]context.CancelFunc), closeDone: make(chan struct{}),
-	}, nil
-}
-
-// HTTP 返回只供 provider transport 边界使用的 Resty 客户端。
-func (client *Client) HTTP() *resty.Client {
-	return client.http
-}
-
-// streamLifetime 用实例身份登记活动请求，不保存长期 Context。
-type streamLifetime struct{ active bool }
-
-// Close 取消全部活动请求，使 SSE owner 关闭实际 body，再关闭空闲连接。
-func (client *Client) Close() error {
-	client.mu.Lock()
-	if client.closed {
-		done := client.closeDone
-		client.mu.Unlock()
-		<-done
-		return client.closeErr
-	}
-	client.closed = true
-	cancels := make([]context.CancelFunc, 0, len(client.active))
-	for _, cancel := range client.active {
-		cancels = append(cancels, cancel)
-	}
-	client.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel()
-	}
-	client.closeErr = client.http.Close()
-	close(client.closeDone)
-	return client.closeErr
-}
-
-func (client *Client) track(ctx context.Context) (context.Context, func(), error) {
-	ctx, cancel := context.WithCancel(ctx)
-	lifetime := &streamLifetime{active: true}
-	client.mu.Lock()
-	if client.closed {
-		client.mu.Unlock()
-		cancel()
-		return nil, nil, fmt.Errorf("transport is closed")
-	}
-	client.active[lifetime] = cancel
-	client.mu.Unlock()
-	return ctx, func() {
-		cancel()
-		client.mu.Lock()
-		delete(client.active, lifetime)
-		client.mu.Unlock()
+		baseURL:   parsedBaseURL,
+		http:      httpClient,
+		active:    make(map[*streamLifetime]struct{}),
+		afterFunc: time.AfterFunc,
 	}, nil
 }
 
@@ -137,22 +91,11 @@ func (client *Client) StreamSSE(
 	}
 	body := request.Body.Bytes()
 
-	ctx, finished, err := client.track(ctx)
+	streamCtx, life, err := client.track(ctx)
 	if err != nil {
 		return nil, err
 	}
-	requestContext, cancelRequest := context.WithCancel(ctx)
-	handedOff := false
-	var response *resty.Response
-	defer func() {
-		if !handedOff {
-			cancelRequest()
-			if response != nil && response.Body != nil {
-				_ = response.Body.Close()
-			}
-			finished()
-		}
-	}()
+	requestContext, cancelRequest := context.WithCancel(streamCtx)
 	restyRequest := client.http.R().
 		SetContext(requestContext).
 		SetResponseDoNotParse(true).
@@ -174,19 +117,18 @@ func (client *Client) StreamSSE(
 		restyRequest.SetHeader("Accept", "text/event-stream")
 	}
 
-	response, err = restyRequest.Execute(method, resolvedURL)
+	response, err := life.open(ctx, cancelRequest, restyRequest, method, resolvedURL)
 	if err != nil {
-		return nil, fmt.Errorf("open streaming request: %w", err)
+		cancelRequest()
+		var closeErr error
+		if response != nil && response.Body != nil {
+			closeErr = response.Body.Close()
+		}
+		life.unregister(closeErr)
+		client.work.Done()
+		return nil, err
 	}
-	if response == nil || response.Body == nil {
-		return nil, fmt.Errorf("open streaming request: response body is unavailable")
-	}
-	if response.StatusCode() < http.StatusOK || response.StatusCode() >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("streaming request failed with HTTP status %d", response.StatusCode())
-	}
-
-	handedOff = true
-	return superviseSSE(ctx, response.Body, normalizeOptions(options), cancelRequest, finished), nil
+	return superviseSSE(streamCtx, response.Body, normalizeOptions(options), cancelRequest, life), nil
 }
 
 func parseBaseURL(rawURL string) (*url.URL, error) {

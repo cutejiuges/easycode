@@ -33,7 +33,7 @@ func TestFilePreparationShutdownKeepsWorkspaceWriterAndRealLeaseUntilDone(t *tes
 	writeAppTestFile(t, filepath.Join(workspace, "file"), []byte("inside"), 0600)
 	cfg := config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, BaseURL: "https://example.invalid", Model: "fixture-model", APIKey: secret.New("fixture-key")}}
 	r := mustOpenChatResources(t, context.Background(), cfg, root, "", workspace)
-	b := &blockingFileBoundary{workspaceFileBoundary: r.workspace, entered: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan struct{})}
+	b := &blockingFileBoundary{workspaceFileBoundary: r.roots.workspace, entered: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan struct{})}
 	r.fileSource.workspace = b
 	draft, _ := domain.NewInteractiveInputDraft("inspect @file")
 	command, _ := protocol.NewSubmitConversationalInputDraftCommand("prepare-before-shutdown", draft)
@@ -55,7 +55,7 @@ func TestFilePreparationShutdownKeepsWorkspaceWriterAndRealLeaseUntilDone(t *tes
 		t.Fatal("source pretended completion")
 	default:
 	}
-	if text, _, err := r.workspace.ReadWorkspaceFile(context.Background(), "file", domain.MaxFileSourceBytes); err != nil || text != "inside" {
+	if text, _, err := r.roots.workspace.ReadWorkspaceFile(context.Background(), "file", domain.MaxFileSourceBytes); err != nil || text != "inside" {
 		t.Fatal("workspace closed before preparation completed", err)
 	}
 	probe := func(expect string) {
@@ -80,7 +80,7 @@ func TestFilePreparationShutdownKeepsWorkspaceWriterAndRealLeaseUntilDone(t *tes
 		t.Fatal("source completion not published")
 	}
 	probe("free")
-	if _, _, err := r.workspace.ReadWorkspaceFile(context.Background(), "file", domain.MaxFileSourceBytes); err == nil {
+	if _, _, err := r.roots.workspace.ReadWorkspaceFile(context.Background(), "file", domain.MaxFileSourceBytes); err == nil {
 		t.Fatal("workspace remained open after final cleanup")
 	}
 	if err := r.close(context.Background()); !errors.Is(err, context.Canceled) {

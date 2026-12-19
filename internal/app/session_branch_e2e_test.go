@@ -310,7 +310,7 @@ func startBranchFixtureWithHooks(t *testing.T, ctx context.Context, cfg config.C
 			t.Error(err)
 		}
 	})
-	hooks.interactiveApprovals, hooks.environment, hooks.lifetime = true, environment, ctx
+	hooks.interactiveApprovals, hooks.environment = true, environment
 	source := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, workspace, hooks)
 	if _, err := assembleChatModel(ctx, source); err != nil {
 		closeResumeTestResources(t, source)

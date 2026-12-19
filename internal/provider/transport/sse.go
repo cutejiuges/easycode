@@ -50,7 +50,7 @@ func superviseSSE(
 	body io.ReadCloser,
 	options StreamOptions,
 	cancelRequest context.CancelFunc,
-	finished func(),
+	life *streamLifetime,
 ) <-chan SSEMessage {
 	output := make(chan SSEMessage, 1)
 	readerContext, stopReader := context.WithCancel(ctx)
@@ -68,8 +68,8 @@ func superviseSSE(
 	}()
 
 	go func() {
+		defer life.client.work.Done()
 		defer close(output)
-		defer finished()
 
 		timer := time.NewTimer(options.IdleTimeout)
 		defer timer.Stop()
@@ -123,7 +123,7 @@ func superviseSSE(
 		// 解压器可能在持锁读取，必须先取消实际 HTTP 请求，再关闭响应体。
 		stopReader()
 		cancelRequest()
-		_ = body.Close()
+		closeErr := body.Close()
 		<-readerDone
 		if finalErr != nil {
 			select {
@@ -131,6 +131,7 @@ func superviseSSE(
 			case <-ctx.Done():
 			}
 		}
+		life.unregister(closeErr)
 	}()
 
 	return output

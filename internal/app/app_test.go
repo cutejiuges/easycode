@@ -10,13 +10,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"easycode/internal/config"
 	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/headless"
-	"easycode/internal/protocol"
 	"easycode/internal/provider"
 	"easycode/internal/provider/openai"
 	chatRuntime "easycode/internal/runtime"
@@ -37,19 +37,7 @@ func TestChatResourcesShutdownTimeoutEscalatesAndClosesDependencies(t *testing.T
 	release := make(chan struct{})
 	conversation := &orderedConversation{release: release, started: streamStarted}
 	journal := &orderedManagedJournal{}
-	runtimeInstance, err := chatRuntime.New(bindOrderedConversation(t, conversation), chatRuntime.Config{
-		SessionID: runtimeSessionIDForApp, ThreadID: runtimeThreadIDForApp, Journal: journal,
-		ProviderWire:        domain.ProviderOpenAI.Wire(),
-		InitialTaskProgress: domain.NewNoTaskProgress(),
-		GenerateTurnID:      func() (domain.TurnID, error) { return runtimeTurnIDForApp, nil },
-		ContextProfile:      mustAppContextProfile(t), ProjectInstructions: mustEmptyAppProjectInstructions(t),
-		ToolBinding:    mustAppToolBinding(t),
-		ContextBudget:  contextplan.DisabledBudget(),
-		ContextPlanner: contextplan.NewPlanner(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtimeInstance := orderedAppRuntime(t, journal, conversation)
 	chat := chatRuntime.NewChatSession(runtimeInstance)
 	if err := chat.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -82,106 +70,127 @@ func TestChatResourcesShutdownTimeoutEscalatesAndClosesDependencies(t *testing.T
 }
 
 func TestStreamEscalationClosesProviderBeforeLoopAndJournal(t *testing.T) {
-	var mu sync.Mutex
-	var timeline []string
-	add := func(value string) {
-		mu.Lock()
-		timeline = append(timeline, value)
-		mu.Unlock()
-	}
-	release := make(chan struct{})
-	loop := newEscalationStreamLoop(release, add)
-	inputReader, inputWriter := io.Pipe()
-	defer inputWriter.Close()
-	output := &appWriteCloser{}
-	runner, err := headless.NewStreamRunner(loop, headless.StreamRunConfig{
-		SessionID: runtimeSessionIDForApp, ThreadID: runtimeThreadIDForApp,
-		Input: inputReader, Output: output, OutputCloser: output,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	providerResource := &orderedProviderResource{
-		Provider: fixtureProvider(t),
-		force: func() {
-			add("provider:close")
-			close(release)
-		},
-	}
-	journal := &orderedManagedJournal{add: add}
-	resources := &chatResources{
-		provider: providerResource, writer: journal,
-		session: chatRuntime.NewChatSession(mustIdleAppRuntime(t, journal)),
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	resultDone := make(chan struct {
-		result headless.Result
-		err    error
-	}, 1)
-	go func() {
-		result, runErr := runStreamWithEscalation(ctx, runner, resources, 0)
-		resultDone <- struct {
-			result headless.Result
-			err    error
-		}{result: result, err: runErr}
-	}()
-	<-loop.ready
-	cancel()
-	response := <-resultDone
-	if !errors.Is(response.err, context.DeadlineExceeded) || response.result.Failure.Code == "" {
-		t.Fatalf("stream escalation result=%#v error=%v", response.result, response.err)
-	}
-	closeAppTestResources(t, resources)
-	mu.Lock()
-	got := strings.Join(timeline, ",")
-	mu.Unlock()
-	if got != "provider:close,loop:done,journal:close" {
-		t.Fatalf("stream escalation timeline = %q", got)
-	}
-	if providerResource.closeCalls.Load() != 1 || journal.closeCalls.Load() != 1 {
-		t.Fatalf("close calls provider=%d journal=%d", providerResource.closeCalls.Load(), journal.closeCalls.Load())
-	}
-}
-
-type escalationStreamLoop struct {
-	ready   chan struct{}
-	done    chan struct{}
-	outputs chan protocol.ControlItem
-	release <-chan struct{}
-	add     func(string)
-}
-
-func newEscalationStreamLoop(release <-chan struct{}, add func(string)) *escalationStreamLoop {
-	return &escalationStreamLoop{
-		ready: make(chan struct{}), done: make(chan struct{}), outputs: make(chan protocol.ControlItem),
-		release: release, add: add,
+	for _, mode := range []string{"parent", "shutdown", "broken single output"} {
+		t.Run(mode, func(t *testing.T) {
+			started, release := make(chan struct{}), make(chan struct{})
+			closing, finish := make(chan struct{}), make(chan struct{})
+			provider := &orderedProviderResource{Provider: fixtureProvider(t), force: func() {
+				close(closing)
+				<-finish
+				close(release)
+			}}
+			finalErr := errors.New("final journal failure")
+			journal := &orderedManagedJournal{closeErr: finalErr, writing: make(chan struct{}), persist: make(chan struct{})}
+			chat := orderedAppRuntime(t, journal, &orderedConversation{started: started, release: release})
+			r := &chatResources{provider: provider, writer: journal, runtime: chat, identity: session.Identity{
+				SessionID: runtimeSessionIDForApp, ThreadID: runtimeThreadIDForApp,
+			}}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			result := make(chan Outcome, 1)
+			output := &appWriteCloser{}
+			if mode == "broken single output" {
+				r.session = chatRuntime.NewChatSession(chat)
+				go func() {
+					result <- runSingle(ctx, Options{Mode: headless.ModeJSON, Prompt: "hello", Output: &failStartedOutput{started: started}}, r, 0)
+				}()
+			} else {
+				input, writer := io.Pipe()
+				defer writer.Close()
+				go func() { result <- runStreamJSON(ctx, Options{Input: input, Output: output}, r, 0) }()
+				_, err := io.WriteString(writer, `{"version":1,"type":"input.submit","request_id":"one","text":"hello"}`+"\n")
+				requireNoError(t, err)
+				<-started
+				if mode == "parent" {
+					cancel()
+				} else {
+					_, err = io.WriteString(writer, `{"version":1,"type":"session.shutdown","request_id":"end"}`+"\n")
+					requireNoError(t, err)
+				}
+			}
+			select {
+			case <-closing:
+			case <-time.After(3 * time.Second):
+				t.Fatal("no escalation while runner blocked")
+			}
+			other := make(chan error, 1)
+			go func() { other <- r.close(context.Background()) }()
+			if journal.closeCalls.Load() != 0 || mode != "parent" && ctx.Err() != nil {
+				t.Fatal("lost journal ownership or relied on parent cancellation")
+			}
+			close(finish)
+			select {
+			case <-journal.writing:
+			case <-time.After(3 * time.Second):
+				t.Fatal("missing failure terminal")
+			}
+			select {
+			case <-other:
+				t.Fatal("released journal before final write")
+			default:
+			}
+			close(journal.persist)
+			out := <-result
+			err := <-other
+			if out.Class != ExitRuntimeFailure || !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, finalErr) || err != r.close(context.Background()) ||
+				provider.closeCalls.Load() != 1 || journal.closeCalls.Load() != 1 {
+				t.Fatalf("shutdown: %#v, %v", out, err)
+			}
+			if mode == "broken single output" && out.Report != ReportOutputUnavailable || mode == "shutdown" && strings.Count(output.String(), `"type":"control.response"`) != 2 {
+				t.Fatalf("lost delivery state: %#v %s", out, output)
+			}
+		})
 	}
 }
 
-func (loop *escalationStreamLoop) Run(ctx context.Context) error {
-	close(loop.ready)
-	<-loop.release
-	if loop.add != nil {
-		loop.add("loop:done")
+func TestHeadlessFailureSurvivesCleanupCancellation(t *testing.T) {
+	journal := &orderedManagedJournal{closeErr: context.Canceled}
+	r := &chatResources{writer: journal}
+	out := r.startupFailed(fault.New(fault.CodeInvalidConfiguration, "installation failed"))
+	if out.Failure.Code != fault.CodeInvalidConfiguration || out.Report != ReportPending || !errors.Is(r.closeErr, context.Canceled) {
+		t.Fatalf("startup cause or cleanup lost: %#v, %v", out, r.closeErr)
 	}
-	close(loop.outputs)
-	close(loop.done)
-	// 强制关闭已取消的循环必须返回取消结果，不能依赖 transport 通知的调度次序。
-	return ctx.Err()
+	failure := fault.Summary{Code: fault.CodeProviderRequest, Message: "provider request failed"}
+	reported := outcomeFromHeadless(headless.Result{Reported: true, Failure: failure}, r.closeErr)
+	if reported.Report != ReportComplete || reported.Failure != failure || reported.ExitCode() != 1 {
+		t.Fatalf("reported failure replaced: %#v", reported)
+	}
 }
 
-func (loop *escalationStreamLoop) Ready() <-chan struct{} { return loop.ready }
-func (loop *escalationStreamLoop) Done() <-chan struct{}  { return loop.done }
-func (loop *escalationStreamLoop) Outputs() <-chan protocol.ControlItem {
-	return loop.outputs
+type failedCloseInput struct{ io.Reader }
+
+func (failedCloseInput) Close() error { return errors.New("private detail") }
+
+func TestStreamCleanupPreservesDeliveryOnInputCloseFailure(t *testing.T) {
+	for _, input := range []string{"", "{malformed}\n"} {
+		journal := &orderedManagedJournal{}
+		r := &chatResources{writer: journal, runtime: orderedAppRuntime(t, journal, &orderedConversation{}),
+			identity: session.Identity{SessionID: runtimeSessionIDForApp, ThreadID: runtimeThreadIDForApp}}
+		output := &appWriteCloser{}
+		out := runStreamJSON(context.Background(), Options{
+			Input: failedCloseInput{strings.NewReader(input)}, Output: output,
+		}, r, shutdownTimeout)
+		if out.Class != ExitRuntimeFailure || r.closeErr == nil || strings.Contains(r.closeErr.Error(), "private") {
+			t.Fatalf("unsafe or missing cleanup failure: %#v, %v", out, r.closeErr)
+		}
+		frames := strings.Count(output.String(), `"type":"error"`)
+		if input == "" && (out.Report != ReportPending || frames != 0) ||
+			input != "" && (out.Report != ReportComplete || frames != 1 || out.Failure.Code != fault.CodeStreamProtocol) {
+			t.Fatalf("delivery changed: %#v, frames=%d", out, frames)
+		}
+	}
 }
-func (*escalationStreamLoop) Submit(context.Context, protocol.Command) (protocol.CommandResult, error) {
-	return protocol.CommandResult{}, fault.New(fault.CodeTurnFailed, "stream loop is closing")
+
+type failStartedOutput struct {
+	started <-chan struct{}
 }
-func (*escalationStreamLoop) CloseInput(context.Context) error { return nil }
-func (loop *escalationStreamLoop) Stop(context.Context) error {
-	<-loop.done
-	return nil
+
+func (output *failStartedOutput) Write(data []byte) (int, error) {
+	if strings.Contains(string(data), "turn.started") {
+		<-output.started
+		return 0, io.ErrClosedPipe
+	}
+	return len(data), nil
 }
 
 const (
@@ -191,14 +200,15 @@ const (
 )
 
 type orderedManagedJournal struct {
-	add        func(string)
-	closeErr   error
-	closeCalls atomic.Int32
+	writing, persist chan struct{}
+	closeErr         error
+	closeCalls       atomic.Int32
 }
 
 func (journal *orderedManagedJournal) AppendBatch(_ context.Context, drafts []session.RecordDraft) ([]session.Record, error) {
-	if journal.add != nil {
-		journal.add("append:" + string(drafts[0].EventKind()))
+	if journal.writing != nil && drafts[0].EventKind() == session.EventTurnFailed {
+		close(journal.writing)
+		<-journal.persist
 	}
 	return make([]session.Record, len(drafts)), nil
 }
@@ -207,9 +217,6 @@ func (*orderedManagedJournal) Poisoned() bool { return false }
 
 func (journal *orderedManagedJournal) Close(context.Context) error {
 	journal.closeCalls.Add(1)
-	if journal.add != nil {
-		journal.add("journal:close")
-	}
 	return journal.closeErr
 }
 
@@ -264,7 +271,6 @@ func (conversation *orderedConversation) Stream(ctx context.Context, _ provider.
 
 type orderedProviderResource struct {
 	*openai.Provider
-	add        func(string)
 	force      func()
 	closeCalls atomic.Int32
 }
@@ -274,15 +280,17 @@ func (resource *orderedProviderResource) Close() error {
 	if resource.force != nil {
 		resource.force()
 	}
-	if resource.add != nil {
-		resource.add("provider:close")
-	}
 	return nil
 }
 
 func mustIdleAppRuntime(t *testing.T, journal chatRuntime.Journal) *chatRuntime.Runtime {
 	t.Helper()
-	runtimeInstance, err := chatRuntime.New(bindOrderedConversation(t, &orderedConversation{}), chatRuntime.Config{
+	return orderedAppRuntime(t, journal, &orderedConversation{})
+}
+
+func orderedAppRuntime(t *testing.T, journal chatRuntime.Journal, conversation *orderedConversation) *chatRuntime.Runtime {
+	t.Helper()
+	runtimeInstance, err := chatRuntime.New(bindOrderedConversation(t, conversation), chatRuntime.Config{
 		SessionID: runtimeSessionIDForApp, ThreadID: runtimeThreadIDForApp, Journal: journal,
 		ProviderWire:        domain.ProviderOpenAI.Wire(),
 		InitialTaskProgress: domain.NewNoTaskProgress(),
@@ -435,7 +443,7 @@ func openChatResourcesWithSelection(
 	creationCWD string,
 ) (*chatResources, error) {
 	return openChatResourcesWithHooks(
-		ctx, applicationConfig, paths, resumeThreadID, continueSession, creationCWD, chatResourceHooks{},
+		ctx, ctx, headless.ModeInteractive, applicationConfig, paths, resumeThreadID, continueSession, creationCWD, chatResourceHooks{},
 	)
 }
 
@@ -445,4 +453,12 @@ func openSessionService(dataRoot string) (*sessionService, error) {
 		return nil, err
 	}
 	return newSessionService(repository), nil
+}
+
+// 只有测试中独立打开的服务直接持有仓库。
+func (service *sessionService) close() error {
+	if service == nil || service.repository == nil {
+		return nil
+	}
+	return service.repository.Close()
 }

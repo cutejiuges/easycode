@@ -112,28 +112,30 @@ func TestStreamSSEDecodesGzipIncrementally(t *testing.T) {
 }
 
 func TestStreamSSEHTTPErrorDoesNotLeakSecret(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		calls.Add(1)
+		if request.URL.Path == "/redirect" {
+			writer.Header().Set("Location", "/top-secret")
+			writer.WriteHeader(http.StatusTemporaryRedirect)
+			return
+		}
 		writer.WriteHeader(http.StatusUnauthorized)
 		_, _ = writer.Write([]byte(`{"error":"top-secret"}`))
 	}))
 	t.Cleanup(server.Close)
-
 	client := newTestClient(t, server.URL)
-
 	body := mustCanonical(t, map[string]string{"secret": "top-secret"}, DefaultMaxRequestBytes)
-	_, err := client.StreamSSE(context.Background(), SSERequest{
-		Path:    "responses",
-		Headers: map[string]string{"Authorization": "Bearer top-secret"},
-		Body:    body,
-	}, StreamOptions{})
-	if err == nil {
-		t.Fatal("expected HTTP error")
+	for path, status := range map[string]string{"responses": "401", "redirect": "307"} {
+		_, err := client.StreamSSE(context.Background(), SSERequest{
+			Path: path, Headers: map[string]string{"Authorization": "Bearer top-secret"}, Body: body,
+		}, StreamOptions{})
+		if err == nil || strings.Contains(err.Error(), "top-secret") || !strings.Contains(err.Error(), status) {
+			t.Fatalf("expected safe status %s, got %v", status, err)
+		}
 	}
-	if strings.Contains(err.Error(), "top-secret") {
-		t.Fatalf("error leaked secret: %v", err)
-	}
-	if !strings.Contains(err.Error(), "401") {
-		t.Fatalf("error omitted status: %v", err)
+	if calls.Load() != 2 {
+		t.Fatal("transport followed a redirect or retried")
 	}
 }
 
@@ -189,7 +191,71 @@ func TestStreamSSECanBeCancelled(t *testing.T) {
 	}
 }
 
+type gzipOpeningProbe struct {
+	http.RoundTripper
+	armed <-chan *time.Timer
+}
+
+func (probe gzipOpeningProbe) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := probe.RoundTripper.RoundTrip(r)
+	if err == nil {
+		resp.Body = &partialHeader{ReadCloser: resp.Body, timer: <-probe.armed}
+	}
+	return resp, err
+}
+
+type partialHeader struct {
+	io.ReadCloser
+	timer *time.Timer
+	read  bool
+}
+
+func (body *partialHeader) Read(p []byte) (int, error) {
+	if body.read {
+		body.timer.Reset(0)
+	}
+	n, err := body.ReadCloser.Read(p)
+	body.read = n > 0
+	return n, err
+}
+
+func checkOpeningTimeout(t *testing.T, compressed bool) {
+	armed := make(chan *time.Timer, 1)
+	ended := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(ended)
+		_, _ = io.Copy(io.Discard, r.Body)
+		if compressed {
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write([]byte{31})
+			w.(http.Flusher).Flush()
+		} else {
+			(<-armed).Reset(0)
+		}
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	client := newTestClient(t, server.URL)
+	client.afterFunc = func(d time.Duration, expire func()) *time.Timer {
+		timer := time.AfterFunc(d, expire)
+		armed <- timer
+		return timer
+	}
+	if compressed {
+		client.http.SetTransport(gzipOpeningProbe{client.http.Client().Transport, armed})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	stream, err := client.StreamSSE(ctx, SSERequest{Path: "responses", Body: mustCanonical(t, struct{}{}, 1024)}, StreamOptions{})
+	if stream != nil || !errors.Is(err, errOpeningTimeout) || errors.Is(err, context.Canceled) || ctx.Err() != nil || len(client.active) != 0 {
+		t.Fatalf("unexpected opening result: %v", err)
+	}
+	<-ended
+}
+
 func TestStreamSSEIdleTimeout(t *testing.T) {
+	t.Run("headers", func(t *testing.T) { checkOpeningTimeout(t, false) })
+	t.Run("gzip-header", func(t *testing.T) { checkOpeningTimeout(t, true) })
 	for _, name := range []string{"identity", "gzip"} {
 		t.Run(name, func(t *testing.T) {
 			compressed := name == "gzip"

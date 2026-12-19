@@ -16,6 +16,7 @@ import (
 	"easycode/internal/config"
 	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
+	"easycode/internal/headless"
 	"easycode/internal/protocol"
 	"easycode/internal/secret"
 	"easycode/internal/session"
@@ -65,10 +66,11 @@ func TestStreamJSONMatchedPreCompactRequiresLocalTrust(t *testing.T) {
 			runner := &compactionFixtureRunner{t: t}
 			hooks := compactionFixtureHooks(t, runner, string(trigger))
 			hooks.interactiveApprovals = false
-			resources := mustOpenChatResourcesWithHooks(t, ctx, cfg, dataPaths{sessionRoot: root}, string(thread), false, workspace, hooks)
+			resources, err := openChatResourcesWithHooks(ctx, ctx, headless.ModeStreamJSON, cfg, dataPaths{sessionRoot: root}, string(thread), false, workspace, hooks)
+			requireNoError(t, err)
 			defer resources.close(context.Background())
 			output := &appWriteCloser{}
-			outcome := runStreamJSON(ctx, Options{Input: io.NopCloser(strings.NewReader(input + "\n")), Output: output}, resources)
+			outcome := runStreamJSON(ctx, Options{Input: io.NopCloser(strings.NewReader(input + "\n")), Output: output}, resources, shutdownTimeout)
 			if outcome.ExitCode() != 0 {
 				t.Fatalf("stream failed: %#v, output=%s", outcome, output)
 			}

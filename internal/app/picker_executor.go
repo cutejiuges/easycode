@@ -7,6 +7,7 @@ import (
 	"easycode/internal/config"
 	"easycode/internal/domain"
 	"easycode/internal/fault"
+	"easycode/internal/headless"
 	"easycode/internal/session"
 	"easycode/internal/tui"
 )
@@ -116,12 +117,12 @@ func (p *pickerOperations) finishPickerCandidate(ctx, lifetime context.Context, 
 	execution.recovery = attempt
 	hooks := chatResourceHooks{
 		interactiveApprovals: true, recovery: attempt, pluginDirs: p.pluginDirs, pluginCWD: cwd,
-		environment: p.environment, lifetime: lifetime, creation: creation,
+		environment: p.environment, creation: creation,
 	}
 	if request.Source.Valid() && request.Operation != tui.PickerFresh {
 		hooks.expectedResumeCWD = cwd
 	}
-	resources, err := openChatResourcesWithHooks(ctx, p.config, p.discovery.paths, string(request.ThreadID), false, cwd, hooks)
+	resources, err := openChatResourcesWithHooks(ctx, lifetime, headless.ModeInteractive, p.config, p.discovery.paths, string(request.ThreadID), false, cwd, hooks)
 	if creation != nil {
 		execution.publication = creation.publication
 	}

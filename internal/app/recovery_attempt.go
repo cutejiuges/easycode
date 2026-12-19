@@ -49,17 +49,19 @@ func (a *recoveryAttempt) fatal() bool {
 	return a != nil && (a.startupMutation || a.committed || a.uncertain || a.cleanupErr != nil)
 }
 
-func (a *recoveryAttempt) closeJournal(writer managedJournal) error {
+func (a *recoveryAttempt) finishStartupWriter(ctx context.Context, writer managedJournal) error {
+	outcome := finishManagedJournal(ctx, writer)
 	if a == nil {
-		return finishManagedJournal(context.Background(), writer).err()
+		return outcome.err()
 	}
+	return outcome.cleanupError()
+}
+
+// 仅会话服务在 writer 移交前自行记录。移交后由装配栈汇总一次。
+func (a *recoveryAttempt) closeJournal(writer managedJournal) error {
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	outcome := finishManagedJournal(ctx, writer)
-	err := outcome.cleanupError()
-	if ctx.Err() == context.DeadlineExceeded && !errors.Is(err, context.DeadlineExceeded) {
-		err = errors.Join(err, context.DeadlineExceeded)
-	}
+	err := includeDeadline(ctx, a.finishStartupWriter(ctx, writer))
 	a.cleanup(err)
 	return err
 }

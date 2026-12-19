@@ -32,6 +32,8 @@ type Result struct {
 	Failure           fault.Summary
 	Reported          bool
 	OutputUnavailable bool
+	// 描述符关闭失败独立交由宿主结算，不改写已交付的结果。
+	TransportCloseFailed bool
 }
 
 // Run 提交一个 turn，并等待 RuntimeEvent 流形成唯一终态。

@@ -173,7 +173,7 @@ func TestFileMentionsTerminalHelper(t *testing.T) {
 	cfg := reasoningFixtureConfig(t, config.Config{Provider: config.Provider{Family: family, BaseURL: os.Getenv("EASYCODE_FILE_TERMINAL_URL"), APIKey: secret.New("fixture-key"), Model: "fixture-model"}})
 	r := mustOpenChatResources(t, ctx, cfg, filepath.Join(privateAppTempDir(t), "sessions"), "", os.Getenv("EASYCODE_FILE_TERMINAL_WORKSPACE"))
 	defer r.close(context.Background())
-	f := &fileTerminalBoundary{workspaceFileBoundary: r.workspace, discovery: make(chan struct{}), preparation: make(chan struct{})}
+	f := &fileTerminalBoundary{workspaceFileBoundary: r.roots.workspace, discovery: make(chan struct{}), preparation: make(chan struct{})}
 	r.fileSource.workspace = f
 	model, err := assembleChatModel(ctx, r)
 	if err != nil {

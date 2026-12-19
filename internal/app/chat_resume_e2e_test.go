@@ -104,7 +104,7 @@ func TestInChatResumePreservesCanonicalProviderContinuation(t *testing.T) {
 				}
 			}()
 			source := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, workspace, chatResourceHooks{
-				interactiveApprovals: true, environment: environment, lifetime: ctx, pluginDirs: []string{checks},
+				interactiveApprovals: true, environment: environment, pluginDirs: []string{checks},
 			})
 			defer closeResumeTestResources(t, source)
 			if _, err := assembleChatModel(ctx, source); err != nil {

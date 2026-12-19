@@ -17,6 +17,7 @@ import (
 
 	"easycode/internal/domain"
 	"easycode/internal/fault"
+	"easycode/internal/headless"
 	"easycode/internal/provider/openai"
 	"easycode/internal/secret"
 	"easycode/internal/session"
@@ -29,7 +30,7 @@ func startBranchGateSource(t *testing.T, ctx context.Context) (*chatResources, t
 	environment := &chatEnvironment{}
 	t.Cleanup(func() { _ = environment.close() })
 	source := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, cwd, chatResourceHooks{
-		interactiveApprovals: true, environment: environment, lifetime: ctx,
+		interactiveApprovals: true, environment: environment,
 	})
 	t.Cleanup(func() { _ = source.close(context.Background()) })
 	model, err := assembleChatModel(ctx, source)
@@ -347,7 +348,7 @@ func TestFreshPublicationSurvivesMismatchedCandidate(t *testing.T) {
 	request := tui.PickerRequest{ID: 1, Operation: tui.PickerFresh, Source: source.identity.ThreadID}
 	submitPickerRequest(t, owner, request)
 	result := awaitPickerStage(t, ctx, owner, tui.PickerCancelled)
-	if result.CreatedThreadID != id.ThreadID || result.CreationPublication != tui.CreationPublished || owner.Accept(1) || candidate.closes.Load() != 1 {
+	if result.CreatedSessionID != id.SessionID || result.CreatedThreadID != id.ThreadID || result.CreationPublication != tui.CreationPublished || owner.Accept(1) || candidate.closes.Load() != 1 {
 		t.Fatal("candidate mismatch lost the publication or leaked resources")
 	}
 	// 失败回执在途时按下 Esc，不得二次结算或抢占下一次请求。
@@ -393,7 +394,7 @@ func TestContinueRevalidatesSelectedWorkspaceBeforeRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	replacement := append(append(append(changed, '\n'), rest...), '{')
-	resources, err := openChatResourcesWithHooks(ctx, cfg, paths, "", true, cwd, chatResourceHooks{
+	resources, err := openChatResourcesWithHooks(ctx, ctx, headless.ModeInteractive, cfg, paths, "", true, cwd, chatResourceHooks{
 		afterContinueSelection: func(selected domain.ThreadID) {
 			if selected != target {
 				t.Fatalf("continue selected %s instead of %s", selected, target)
