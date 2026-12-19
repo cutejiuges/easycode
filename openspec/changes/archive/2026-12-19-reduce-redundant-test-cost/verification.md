@@ -32,3 +32,5 @@
 ## 归档
 
 2026-12-19 已完成 19/19 项任务并归档。[测试执行](../../../specs/engineering/test-execution/spec.md)新增 2 条需求和 6 个场景，保留全部 22 个原有场景。
+
+归档后在 [Linux 联合复验](../2026-12-19-cancel-single-headless-io/verification.md#linux-联合复验)中核对了双 Provider 压缩取消、恢复对照及 App 联合用例。独立快照的行数与执行集合仍使用同平台的 macOS 对照。

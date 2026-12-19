@@ -40,3 +40,9 @@
 ## 归档
 
 2026-12-19 已完成 18/18 项任务并归档。[单次 Headless 输出](../../../specs/headless/text-output/spec.md)新增 1 条需求、修订 4 条，保留 35 个原有场景并新增 13 个。
+
+## Linux 联合复验
+
+[PR #70 首轮 CI](https://github.com/cutejiuges/easycode/actions/runs/50504190131) 对提交 `e95cc9fc` 在 Linux amd64、Go 1.24.13 上执行 `make verify`，普通 760、重点 race 72 个入口通过。逐条核对[真实子进程回归](../../../../cmd/easycode/single_pipes_unix_test.go)，确认 stdin、JSON 增量、最终文本在对端保持打开时均可被信号中止。两条输出路径均在进程退出前释放租约。FIFO 方向与 EOF、清理诊断、管道归还及其 race 检查通过。
+
+同次运行也通过双 Provider 压缩取消、Post 恢复、Headless 续写、缓存请求与工具崩溃恢复。Linux 验证使用本地服务和 CLI 测试子进程。独立 CLI 与真实兼容端点、原生终端冒烟仅在 macOS 执行，Windows 仅做交叉编译。
