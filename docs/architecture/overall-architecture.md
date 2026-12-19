@@ -97,6 +97,7 @@ Runtime 负责 turn 生命周期、工具调度、权限、Hooks、Session 提�
 ### 3.4 事件驱动，副作用集中
 
 - Agent Runtime 通过显式 command 接收输入，通过 RuntimeEvent 输出状态。
+- [普通正文](../../internal/protocol/payload.go)只在标准构造成功且输入为合法 UTF-8 时携带私有值。解码时核对种类和全部编码字节，独立构造或改写后按当前字节严格读取。Provider 语义事件和[回合控制项](../../internal/protocol/control.go)接纳与交付正文时通过 [Event.Clone](../../internal/protocol/event.go) 隔离可写载荷，副本只保留与当前种类和字节匹配的私有值。每层继续验证身份、时序和归属，推理、终态、原生提交与外部 JSONL 保持独立。
 - 文件、进程、网络、session、日志等副作用由边界模块执行。
 - Context 规划、权限判断、事件归并和缓存指纹计算尽量保持纯函数。
 
@@ -817,6 +818,10 @@ Catalog 从最后合法标题事实投影快照条目的 `title`，空字符串�
 私有暂存通过完整回放和原生验证、文件 Sync、排他发布、目录 Sync 与规范路径复核后确认创建。目标 lease 从暂存持续到活动 writer 关闭。接受交接后，等待源所有者实际关闭才激活分支。发布状态和目标 ID 独立于界面结果保存，终端退出时由既有 CLI 输出安全诊断。分支继续使用有效原生窗口和任务状态，权限与连接状态由新实例建立。 [分支规格](../../openspec/specs/session/branch/spec.md)
 
 ### 10.5 自动压缩与活动回合
+
+两家适配器的[活动窗口](../../internal/provider/native_window.go)在同一次读取中取得最近一次已确认的摘要、修订和原生后缀。普通采样、输入与续轮、单项工具预检和整组提交各自从真实前驱继续检查。归档内的输入、回合与异步交付身份只读共享，本次候选单独记账。摘要在交给请求编译器时复制，补充上下文不替代真实前驱。原生序号只计普通提交，上下文修订另计已安装的 checkpoint。投影与序列校验共用分界规则。压缩预检可以投影保留绝对偏移的完整窗口，活动序列只接收相对偏移为零的后缀。
+
+[压缩预检和实际运行](../../internal/provider/compaction_workflow.go)仍分别重验完整序列，仅实际运行保留校验结果，完成记录确认后与对应摘要一次发布。[恢复](../../internal/provider/native_replay.go)从起点按原顺序核对来源、配对及任务证据，只在成功 checkpoint 处合入新身份。回放使用私有状态，末尾时序及取消检查通过后才一次发布条目、修订、摘要和分界。校验状态不持久化，完整历史、历史样本和转录查询保留原范围。
 
 `internal/context/auto_compaction.go` 是纯值策略，`internal/runtime/auto_compaction.go` 在既有 turn worker 内协调输入候选、一次摘要尝试与普通请求重新预检；不存在并行摘要 owner。策略只使用显式窗口及 byte_heuristic_v1，不猜服务商容量，未配置、禁用、小窗口和 unknown 明确呈现。失败来源与连续三次熔断状态由 Runtime 实例持有，不写 Session。
 

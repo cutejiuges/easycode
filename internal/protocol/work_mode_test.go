@@ -38,6 +38,9 @@ func TestPlanReviewControlPreservesProposalAndRejectsUnrelatedPayload(t *testing
 	if !ok || offer.Ref != ref || offer.Markdown != body {
 		t.Fatal("proposal identity or exact text was lost")
 	}
+	if turn, ok := item.TurnEvent(); ok || turn.Payload != nil {
+		t.Fatal("turn accessor exposed a context payload")
+	}
 	event, _ := item.ContextEvent()
 	if _, err := NewCorrelatedTurnItem(testRequestID, event); err == nil {
 		t.Fatal("review leaked into the live turn stream")

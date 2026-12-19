@@ -132,7 +132,7 @@ func (conversation *Conversation) Capabilities() provider.Capabilities {
 
 // Stream 发起一次 Messages 文本 turn。
 func (conversation *Conversation) Stream(ctx context.Context, input provider.TurnInput) (provider.StreamEvents, error) {
-	return provider.StartSample(ctx, input, &conversation.operations, provider.SamplingStrategy[nativeWindowSnapshot]{
+	return provider.StartSample(ctx, input, &conversation.operations, provider.SamplingStrategy[provider.SamplingHistory[nativeHistoryEntry]]{
 		History: conversation.samplingHistory,
 		Plan:    conversation.openSamplingPlan,
 		Errors:  samplingErrors(),
@@ -146,21 +146,12 @@ func samplingErrors() provider.SampleStreamErrors {
 	}
 }
 
-func (conversation *Conversation) samplingHistory() (nativeWindowSnapshot, bool) {
-	window := conversation.history.Snapshot()
-	if len(window.Entries) == 0 || validateNativeHistory(window.Entries) != nil {
-		return nativeWindowSnapshot{}, false
-	}
-	last, ok := provider.LastNativeConversationEntry(window.Entries)
-	return window, ok && (last.Kind == nativeHistoryUserInputs || last.Kind == nativeHistoryToolOutputs || last.Kind == nativeHistoryHookFeedback || last.Kind == nativeHistoryAsyncContext)
+func (conversation *Conversation) samplingHistory() (provider.SamplingHistory[nativeHistoryEntry], bool) {
+	return provider.ReadSamplingHistory(conversation.history.ActiveSnapshot(), nativeSequenceRules())
 }
 
-func (conversation *Conversation) openSamplingPlan(window nativeWindowSnapshot, input provider.TurnInput, catalog tool.CatalogSnapshot) (func(context.Context) (provider.SampleStream, error), error) {
-	last, ok := provider.LastNativeConversationEntry(window.Entries)
-	if !ok {
-		return nil, fmt.Errorf("sampling requires a committed conversation predecessor")
-	}
-	plan, err := conversation.planSamplingRequest(window, input)
+func (conversation *Conversation) openSamplingPlan(history provider.SamplingHistory[nativeHistoryEntry], input provider.TurnInput, catalog tool.CatalogSnapshot) (func(context.Context) (provider.SampleStream, error), error) {
+	plan, err := conversation.planSamplingRequest(history.Window, input)
 	if err != nil {
 		return nil, err
 	}
@@ -172,12 +163,13 @@ func (conversation *Conversation) openSamplingPlan(window nativeWindowSnapshot, 
 	if err != nil {
 		return nil, err
 	}
+	turn := history.TurnID
 	return func(ctx context.Context) (provider.SampleStream, error) {
 		stream, err := conversation.startRequest(ctx, request.body)
 		if err != nil {
 			return provider.SampleStream{}, err
 		}
-		return conversation.sampleStream(last.TurnID, catalog, stream, request, evidence), nil
+		return conversation.sampleStream(turn, catalog, stream, request, evidence), nil
 	}, nil
 }
 
@@ -249,5 +241,5 @@ func (conversation *Conversation) PrepareToolOutputs(results []tool.ModelOutput)
 	}
 	return provider.PrepareNativeToolOutputs(&conversation.history, &conversation.operations,
 		"anthropic conversation cannot prepare tool outputs while active", "anthropic conversation has an unfinalized native entry",
-		results, prepareToolOutputsEntry, encodeNativeCommit)
+		results, prepareToolOutputs, encodeNativeCommit)
 }

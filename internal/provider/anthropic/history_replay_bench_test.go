@@ -50,9 +50,13 @@ func TestIncrementalReplayPreservesNativeValidationPrecedence(t *testing.T) {
 		{"malformed next record", []provider.RestoreRecord{prefix, malformedRecord}, "restore Anthropic native commit 2: " + decodeErr.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := restoreNativeHistory(context.Background(), "fixture-model", tc.records, &nativeHistory{})
+			var target nativeHistory
+			_, err := restoreNativeHistory(context.Background(), "fixture-model", tc.records, &target)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("restore error = %v; want %q", err, tc.want)
+			}
+			if len(target.Entries()) != 0 {
+				t.Fatal("failed replay published a partial history")
 			}
 		})
 	}

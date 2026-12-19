@@ -23,7 +23,7 @@ func TestOpenAICacheRequestGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := conversation.compileSamplingRequest(conversation.history.Entries(), input)
+	got, err := conversation.TestRequest(input)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -120,11 +120,11 @@ func assertCompactionAfterToolSteering(t *testing.T, instance *Provider, convers
 		t.Fatal(err)
 	}
 	restored := restoredValue.(*Conversation)
-	live, err := conversation.compileSamplingRequest(conversation.history.Entries(), sampling)
+	live, err := conversation.TestRequest(sampling)
 	if err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := restored.compileSamplingRequest(restored.history.Entries(), sampling)
+	recovered, err := restored.TestRequest(sampling)
 	if err != nil {
 		t.Fatal(err)
 	}

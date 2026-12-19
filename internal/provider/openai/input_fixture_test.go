@@ -140,7 +140,7 @@ func testConsumeStream(t *testing.T, conversation *Conversation, ctx context.Con
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := conversation.compileSamplingRequest(conversation.history.Entries(), input)
+	request, err := conversation.TestRequest(input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func testSampleRestoreSequence(t *testing.T, envelopes ...provider.NativeCommitE
 }
 
 func (conversation *Conversation) TestEvidence(input provider.TurnInput) (provider.RequestEvidence, error) {
-	plan, err := conversation.planSamplingRequest(conversation.history.Snapshot(), input)
+	plan, err := conversation.planSamplingRequest(conversation.history.ActiveSnapshot(), input)
 	if err != nil {
 		return provider.RequestEvidence{}, err
 	}
@@ -193,11 +193,9 @@ func (conversation *Conversation) historySnapshot() []nativeHistoryEntry {
 	return conversation.history.Entries()
 }
 
-// compileSamplingRequest 用生产请求计划生成用于比较的字节。
-func (conversation *Conversation) compileSamplingRequest(history []nativeHistoryEntry, input provider.TurnInput) (codec.CanonicalJSON, error) {
-	window := conversation.history.Snapshot()
-	window.Entries = history
-	plan, err := conversation.planSamplingRequest(window, input)
+// TestRequest 用生产采样窗口编译请求，也允许单独验证尚未取得采样资格的摘要内容。
+func (conversation *Conversation) TestRequest(input provider.TurnInput) (codec.CanonicalJSON, error) {
+	plan, err := conversation.planSamplingRequest(conversation.history.ActiveSnapshot(), input)
 	if err != nil {
 		return codec.CanonicalJSON{}, err
 	}
@@ -251,9 +249,4 @@ func websocketBody(request codec.CanonicalJSON, responseID string, offset int) (
 		Input: logical.Input[offset:], Tools: logical.Tools, Store: logical.Store, Include: logical.Include,
 	}
 	return codec.MarshalCanonical(expected, maxResponsesRequestBytes)
-}
-
-// TestRequest 仅为共享契约测试提供真实生产编译结果。
-func (conversation *Conversation) TestRequest(input provider.TurnInput) (codec.CanonicalJSON, error) {
-	return conversation.compileSamplingRequest(conversation.history.Entries(), input)
 }

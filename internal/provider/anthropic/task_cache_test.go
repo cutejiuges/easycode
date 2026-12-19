@@ -97,11 +97,11 @@ func taskCacheFixture(t *testing.T, instance *Provider) (*Conversation, []provid
 
 func assertTaskCacheEquivalent(t *testing.T, left, right *Conversation, input provider.TurnInput) codec.CanonicalJSON {
 	t.Helper()
-	a, err := left.compileSamplingRequest(left.history.Entries(), input)
+	a, err := left.TestRequest(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := right.compileSamplingRequest(right.history.Entries(), input)
+	b, err := right.TestRequest(input)
 	if err != nil || !bytes.Equal(a.Bytes(), b.Bytes()) {
 		t.Fatal("task cache restore changed complete canonical request", err)
 	}
@@ -198,7 +198,7 @@ func TestTaskCacheTTLNativeCheckpointAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	generation := compactionTestGeneration("goal; next action", "task-summary-opaque")
-	prepared, err := live.prepareCheckpoint(domain.ManualCompactionScope(), "01900000-0000-7000-8000-000000000099", preview.Source(), generation, syntheticRequestReceipt(domain.RequestSummary), state)
+	prepared, err := live.testPrepareCheckpoint(domain.ManualCompactionScope(), "01900000-0000-7000-8000-000000000099", preview.Source(), generation, syntheticRequestReceipt(domain.RequestSummary), state)
 	if err != nil {
 		t.Fatal(err)
 	}

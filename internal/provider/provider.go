@@ -151,7 +151,7 @@ func NewSemanticStreamEvent(event protocol.Event) (StreamEvent, error) {
 	if err := streamEvent.Validate(); err != nil {
 		return StreamEvent{}, err
 	}
-	streamEvent.semantic = cloneProtocolEvent(event)
+	streamEvent.semantic = event.Clone()
 	return streamEvent, nil
 }
 
@@ -192,7 +192,7 @@ func (event StreamEvent) Semantic() protocol.Event {
 	if event.kind != StreamEventSemantic {
 		return protocol.Event{}
 	}
-	return cloneProtocolEvent(event.semantic)
+	return event.semantic.Clone()
 }
 
 // PreparedSample 返回成功终态携带的待提交 sample，其他 kind 返回 nil。
@@ -263,11 +263,6 @@ func protocolEventEmpty(event protocol.Event) bool {
 	return event.Kind == "" && event.Timestamp.IsZero() &&
 		event.SessionID == "" && event.ThreadID == "" && event.TurnID == "" &&
 		event.ItemID == "" && event.CallID == "" && event.CompactionID == "" && len(event.Payload) == 0
-}
-
-func cloneProtocolEvent(event protocol.Event) protocol.Event {
-	event.Payload = append(json.RawMessage(nil), event.Payload...)
-	return event
 }
 
 func streamErrorNil(err error) bool {

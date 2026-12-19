@@ -24,6 +24,10 @@ func (conversation *Conversation) compactionSource(window nativeWindowSnapshot) 
 	return nativeCompactionSource(window, conversation.provider.config.Model)
 }
 
+func (conversation *Conversation) verifiedCompactionSource(window nativeWindowSnapshot) (provider.VerifiedCompactionSource, error) {
+	return provider.VerifyCompactionSource(window, conversation.provider.config.Model, nativeSequenceRules(), nativeCompactionSourceChecked)
+}
+
 func nativeCompactionSource(snapshot nativeWindowSnapshot, model string) (provider.CompactionSource, error) {
 	return nativeCompactionSourceChecked(snapshot, model, func() error { return validateNativeHistory(snapshot.Entries) })
 }
@@ -93,7 +97,7 @@ func (conversation *Conversation) PreflightCompaction(input provider.CompactionI
 
 // RunCompaction 独立消费摘要流，不发普通 turn 事件，也不调用工具调度器。
 func (conversation *Conversation) RunCompaction(ctx context.Context, id domain.CompactionID, preview provider.CompactionPreview) (*provider.PreparedCompaction, error) {
-	return provider.RunCompaction(ctx, id, preview, &conversation.operations, conversation.history.Snapshot, conversation.compactionSource, conversation.openCompaction)
+	return provider.RunCompaction(ctx, id, preview, &conversation.operations, conversation.history.Snapshot, conversation.verifiedCompactionSource, conversation.openCompaction)
 }
 
 func (conversation *Conversation) openCompaction(ctx context.Context, window nativeWindowSnapshot, input provider.CompactionInput) (provider.CompactionStream, error) {
@@ -127,7 +131,7 @@ func (conversation *Conversation) openCompaction(ctx context.Context, window nat
 			}
 			return result.complete, nil
 		},
-		Checkpoint: func(id domain.CompactionID, source provider.CompactionSource) (*provider.PreparedCompaction, error) {
+		Checkpoint: func(id domain.CompactionID, source provider.VerifiedCompactionSource) (*provider.PreparedCompaction, error) {
 			generation := nativeHistoryEntry{Kind: nativeHistorySample, Assistant: reducer.assistantMessage(), Metadata: reducer.messageMetadata()}
 			receipt, err := conversation.describeRequest(request, evidence, plan.purpose)
 			if err != nil {
@@ -159,7 +163,7 @@ func compactionSummary(generation nativeHistoryEntry) (domain.ContextSummary, er
 	return summary, nil
 }
 
-func (conversation *Conversation) prepareCheckpoint(scope domain.CompactionScope, id domain.CompactionID, source provider.CompactionSource, generation nativeHistoryEntry, receipt domain.RequestReceipt, tasks domain.TaskProgressState) (*provider.PreparedCompaction, error) {
+func (conversation *Conversation) prepareCheckpoint(scope domain.CompactionScope, id domain.CompactionID, source provider.VerifiedCompactionSource, generation nativeHistoryEntry, receipt domain.RequestReceipt, tasks domain.TaskProgressState) (*provider.PreparedCompaction, error) {
 	summary, err := compactionSummary(generation)
 	if err != nil {
 		return nil, err
@@ -185,7 +189,7 @@ func (conversation *Conversation) prepareCheckpoint(scope domain.CompactionScope
 			return historyFootprint([]nativeHistoryEntry{summaryEntry}, revision)
 		},
 		EncodeUsage: func() ([]byte, error) { return codec.MarshalStable(encodeMetadata(generation.Metadata).Usage) },
-		Install: func(checkpoint provider.CheckpointEnvelope) {
+		Install: func(checkpoint provider.NativeCheckpoint) {
 			conversation.baseline = provider.RequestBaseline{}
 			conversation.nextReason = domain.ResetCompacted
 			conversation.history.InstallCheckpoint(checkpoint, summaryEntry, summary)

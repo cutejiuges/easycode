@@ -15,7 +15,7 @@ type CompactionStream struct {
 	Cancel     context.CancelFunc
 	Cleanup    func()
 	Reduce     func(transport.SSEEvent) (bool, error)
-	Checkpoint func(domain.CompactionID, CompactionSource) (*PreparedCompaction, error)
+	Checkpoint func(domain.CompactionID, VerifiedCompactionSource) (*PreparedCompaction, error)
 }
 
 // PreflightCompaction 以当前已提交窗口编译并估算摘要请求。
@@ -53,7 +53,7 @@ func PreflightCompaction[E nativeClone[E]](
 }
 
 // RunCompaction 只消费摘要流，并在排空及释放传输资源后归还拥有权。
-func RunCompaction[E nativeClone[E]](ctx context.Context, id domain.CompactionID, preview CompactionPreview, operations *ConversationOperations, snapshot func() NativeWindow[E], sourceFor func(NativeWindow[E]) (CompactionSource, error), open func(context.Context, NativeWindow[E], CompactionInput) (CompactionStream, error)) (*PreparedCompaction, error) {
+func RunCompaction[E nativeClone[E]](ctx context.Context, id domain.CompactionID, preview CompactionPreview, operations *ConversationOperations, snapshot func() NativeWindow[E], sourceFor func(NativeWindow[E]) (VerifiedCompactionSource, error), open func(context.Context, NativeWindow[E], CompactionInput) (CompactionStream, error)) (*PreparedCompaction, error) {
 	if !id.Valid() || preview.Validate() != nil {
 		return nil, NewCompactionError(CompactionInvalidResponse)
 	}
@@ -63,7 +63,7 @@ func RunCompaction[E nativeClone[E]](ctx context.Context, id domain.CompactionID
 	defer operations.End()
 	window := snapshot()
 	source, err := sourceFor(window)
-	if err != nil || source != preview.Source() {
+	if err != nil || source.Source() != preview.Source() {
 		return nil, NewCompactionError(CompactionSourceChanged)
 	}
 	stream, err := open(ctx, window, preview.Input())
@@ -117,11 +117,12 @@ type CheckpointCandidate struct {
 	Usage       func() (domain.SampleUsage, error)
 	Footprint   func(uint64) (domain.NativeHistoryFootprint, error)
 	EncodeUsage func() ([]byte, error)
-	Install     func(CheckpointEnvelope)
+	Install     func(NativeCheckpoint)
 }
 
 // PrepareCheckpoint 核对窗口和计量证据后暂存摘要，等待 durable 结果。
-func PrepareCheckpoint(scope domain.CompactionScope, id domain.CompactionID, source CompactionSource, receipt domain.RequestReceipt, operations *ConversationOperations, candidate CheckpointCandidate) (*PreparedCompaction, error) {
+func PrepareCheckpoint(scope domain.CompactionScope, id domain.CompactionID, verified VerifiedCompactionSource, receipt domain.RequestReceipt, operations *ConversationOperations, candidate CheckpointCandidate) (*PreparedCompaction, error) {
+	source := verified.Source()
 	checkpoint, err := NewCheckpointEnvelope(scope, id, source, candidate.Payload)
 	if err != nil {
 		return nil, err
@@ -146,8 +147,9 @@ func PrepareCheckpoint(scope domain.CompactionScope, id domain.CompactionID, sou
 	if err != nil {
 		return nil, err
 	}
+	installed := NativeCheckpoint{envelope: checkpoint, prefix: verified.prefix}
 	prepared, err := NewPreparedCompaction(checkpoint, view, footprint, usage, provenance, receipt, func() {
-		candidate.Install(checkpoint)
+		candidate.Install(installed)
 		operations.ResolvePrepared()
 	}, operations.ResolvePrepared)
 	if err == nil {

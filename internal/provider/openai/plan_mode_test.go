@@ -35,7 +35,7 @@ func assertPlanExecRestore(t *testing.T, live, restored *Conversation) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := live.compileSamplingRequest(live.history.Entries(), base)
+	plain, err := live.TestRequest(base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,11 +44,11 @@ func assertPlanExecRestore(t *testing.T, live, restored *Conversation) {
 		t.Fatal("default request changed planning instructions or ordinary tool catalog", err)
 	}
 	input := testPlanModeInput(t, base)
-	before, err := live.compileSamplingRequest(live.history.Entries(), input)
+	before, err := live.TestRequest(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, err := restored.compileSamplingRequest(restored.history.Entries(), input)
+	after, err := restored.TestRequest(input)
 	if err != nil || !before.Equal(after) || before.SHA256() != after.SHA256() {
 		t.Fatal("restored planning request bytes or fingerprint differ", err)
 	}

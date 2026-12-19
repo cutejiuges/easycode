@@ -57,9 +57,17 @@ type Event struct {
 	ThreadID     domain.ThreadID     `json:"thread_id,omitempty"`
 	TurnID       domain.TurnID       `json:"turn_id,omitempty"`
 	// TODO(P3): ItemID 与 CallID 仅为工具调用及结果配对保留；由后续 OpenSpec 同时提供真实消费者、验证与测试时启用，否则删除。
-	ItemID  domain.ItemID   `json:"item_id,omitempty"`
-	CallID  domain.CallID   `json:"call_id,omitempty"`
-	Payload json.RawMessage `json:"payload,omitempty"`
+	ItemID    domain.ItemID   `json:"item_id,omitempty"`
+	CallID    domain.CallID   `json:"call_id,omitempty"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
+	textDelta *encodedTextDelta
+}
+
+// Clone 独立复制可写载荷。交接时只保留与当前事件匹配的正文，避免旧内容随队列滞留。
+func (event Event) Clone() Event {
+	event.textDelta = event.currentTextDelta()
+	event.Payload = append(json.RawMessage(nil), event.Payload...)
+	return event
 }
 
 // Validate 按当前协议版本校验事件 kind 与强类型 payload。

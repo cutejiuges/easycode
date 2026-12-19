@@ -34,7 +34,7 @@ func assertPlanExecRestore(t *testing.T, live, restored *Conversation) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := live.compileSamplingRequest(live.history.Entries(), ordinaryInput)
+	plain, err := live.TestRequest(ordinaryInput)
 	if err != nil {
 		t.Fatal(err)
 	}

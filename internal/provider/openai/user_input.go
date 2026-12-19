@@ -21,7 +21,10 @@ func (conversation *Conversation) inputPreparation() provider.NativeInputPrepara
 	return provider.NativeInputPreparation[nativeHistoryEntry]{
 		History: &conversation.history, Operations: &conversation.operations,
 		UserEntry: userInputEntry, Async: asyncHookEntry, Feedback: stopFeedbackEntry, SessionStart: sessionStartEntry, Encode: encodeNativeCommit,
-		Validate: validateNativeHistory, Footprint: historyFootprint, Project: projectHistory,
+		Validate: func(window nativeWindowSnapshot) error {
+			return provider.ValidateNativeWindow(window, nativeSequenceRules())
+		},
+		Footprint: historyFootprint, Project: projectHistory,
 		CheckRequest: func(entries []nativeHistoryEntry, input provider.TurnInput) error {
 			_, err := conversation.compileSamplingWindow(entries, input)
 			return err

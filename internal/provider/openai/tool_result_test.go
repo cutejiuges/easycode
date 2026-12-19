@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"easycode/internal/domain"
+	"easycode/internal/provider/testsupport"
 	"easycode/internal/tool"
 )
 
@@ -34,13 +36,32 @@ func TestPrepareToolOutputsPairsResultsInModelOrder(t *testing.T) {
 		Kind: nativeHistorySample,
 		Outputs: []NativeItem{{
 			Type: "function_call", ID: "fc-1", CallID: "call-1", Name: "Read", Arguments: arguments,
-		}},
+		}, {Type: "function_call", ID: "fc-2", CallID: "call-2", Name: "Read", Arguments: arguments}},
 	}})
-	entry, err := prepareToolOutputsEntry(history, testModelOutputs(t, history, result))
+	c, _, _ := stopTestConversation(t)
+	source, err := nativeCompactionSource(c.history.Snapshot(), "model")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if entry.Kind != nativeHistoryToolOutputs || len(entry.ToolOutputs) != 1 ||
+	cp, err := c.TestCheckpoint(domain.ManualCompactionScope(), domain.CompactionID(testInputID("cp")), source, "summary", "opaque", domain.NewNoTaskProgress())
+	if err != nil || cp.Finalize() != nil {
+		t.Fatal("install checkpoint", err)
+	}
+	c.history.AppendBatch(history)
+	if _, ok := c.samplingHistory(); ok {
+		t.Fatal("sampled over pending calls")
+	}
+	if _, err := nativeCompactionSource(c.history.Snapshot(), "model"); err == nil {
+		t.Fatal("compacted pending calls")
+	}
+	first := testModelOutputs(t, history, result)[0]
+	inv, err := tool.NewInvocation(invocationID, ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testsupport.CheckOrderedReadOutputs(t, c, inv, first)
+	entry := c.history.ActiveSnapshot().Entries[2]
+	if entry.Kind != nativeHistoryToolOutputs || len(entry.ToolOutputs) != 2 || entry.ToolOutputs[1].CallID != "call-2" ||
 		entry.ToolOutputs[0].CallID != "call-1" || !strings.Contains(entry.ToolOutputs[0].Output, `"status":"error"`) {
 		t.Fatalf("tool output entry = %#v", entry)
 	}

@@ -17,7 +17,7 @@ type NativeInputPreparation[E nativeClone[E]] struct {
 	SessionStart func(domain.SessionStartContext) (E, error)
 	Async        func(domain.AsyncHookContext) E
 	Encode       func(E) (NativeCommitEnvelope, error)
-	Validate     func([]E) error
+	Validate     func(NativeWindow[E]) error
 	Footprint    func([]E, uint64) (domain.NativeHistoryFootprint, error)
 	Project      func([]E) domain.SemanticHistoryView
 	CheckRequest func([]E, TurnInput) error
@@ -49,7 +49,7 @@ func (p NativeInputPreparation[E]) PrepareInputs(association domain.InputAssocia
 		if err != nil {
 			return nil, err
 		}
-		window := p.History.Snapshot()
+		window := p.History.ActiveSnapshot()
 		entries := []E{entry}
 		if err := p.appendCandidate(&window, entries); err != nil {
 			return nil, err
@@ -81,7 +81,7 @@ func (p NativeInputPreparation[E]) PrepareInputs(association domain.InputAssocia
 // PrepareStop 准备单独反馈或反馈加用户纠正的一次性原生交付。
 func (p NativeInputPreparation[E]) PrepareStop(input domain.StopContinuationInput) (*PreparedStopContinuation, error) {
 	return prepareNativeCommit(p.Operations, "conversation is active", "conversation has an unresolved commit", func() (*PreparedStopContinuation, error) {
-		window := p.History.Snapshot()
+		window := p.History.ActiveSnapshot()
 		feedback, err := p.Feedback(input.Feedback())
 		if err != nil {
 			return nil, err
@@ -126,7 +126,7 @@ func (p NativeInputPreparation[E]) appendCandidate(window *NativeWindow[E], entr
 	}
 	window.Entries = append(window.Entries, entries...)
 	window.Revision += uint64(len(entries))
-	return p.Validate(window.Entries)
+	return p.Validate(*window)
 }
 
 func (p NativeInputPreparation[E]) publish(entries []E) {
@@ -153,10 +153,9 @@ func (p NativeInputPreparation[E]) preview(window NativeWindow[E]) (InputPreview
 }
 
 // PrepareNativeToolOutputs 在已有活动与待提交边界内准备工具输出。
-func PrepareNativeToolOutputs[E nativeClone[E]](history *NativeHistory[E], operations *ConversationOperations, activeMessage, pendingMessage string, results []tool.ModelOutput, prepare func([]E, []tool.ModelOutput) (E, error), encode func(E) (NativeCommitEnvelope, error)) (*PreparedToolOutputs, error) {
+func PrepareNativeToolOutputs[E nativeClone[E]](history *NativeHistory[E], operations *ConversationOperations, activeMessage, pendingMessage string, results []tool.ModelOutput, prepare func(NativeWindow[E], []tool.ModelOutput) (E, error), encode func(E) (NativeCommitEnvelope, error)) (*PreparedToolOutputs, error) {
 	return prepareNativeCommit(operations, activeMessage, pendingMessage, func() (*PreparedToolOutputs, error) {
-		entries := history.Entries()
-		entry, err := prepare(entries, results)
+		entry, err := prepare(history.ActiveSnapshot(), results)
 		if err != nil {
 			return nil, err
 		}

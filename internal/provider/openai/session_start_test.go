@@ -79,7 +79,7 @@ func TestSessionStartNativeContextRetainsToolContinuationAndCache(t *testing.T) 
 	id := domain.CompactionID("01900000-0000-7000-8000-000000000003")
 	generation := stopTestSample(stopTestTurn, "fresh checkpoint summary")
 
-	checkpoint, err := c.prepareCheckpoint(scope, id, source, generation, syntheticRequestReceipt(domain.RequestSummary), domain.NewNoTaskProgress())
+	checkpoint, err := c.testPrepareCheckpoint(scope, id, source, generation, syntheticRequestReceipt(domain.RequestSummary), domain.NewNoTaskProgress())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +87,10 @@ func TestSessionStartNativeContextRetainsToolContinuationAndCache(t *testing.T) 
 	checkpointRecord, _ := provider.NewCheckpointRestoreRecord(checkpointEnvelope, domain.NewNoTaskProgress())
 	if err := checkpoint.Finalize(); err != nil {
 		t.Fatal(err)
+	}
+	empty, ok := c.samplingHistory()
+	if !ok || empty.TurnID != stopTestTurn || len(empty.Window.Entries) != 0 || len(empty.Window.RequestEntries()) != 1 {
+		t.Fatal("lost the archived tool predecessor")
 	}
 	value, compactEnvelope, compactRecord := testsupport.SessionStartSupplement(t, c, scope, id, source)
 	if _, err := nativeCompactionSource(c.history.Snapshot(), "model"); err == nil {

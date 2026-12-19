@@ -54,6 +54,12 @@ type AssistantTextDeltaPayload struct {
 	Text string `json:"text"`
 }
 
+// encodedTextDelta 仅由正文构造器创建，编码和文本都不引用外部可写缓冲。
+type encodedTextDelta struct {
+	encoded string
+	value   AssistantTextDeltaPayload
+}
+
 // TurnFailedPayload 保存可供宿主安全展示的 turn 失败摘要。
 type TurnFailedPayload struct {
 	Resolution *SampleResolution `json:"sample_resolution,omitempty"`
@@ -92,13 +98,31 @@ func NewAssistantTextDelta(text string) (Event, error) {
 	if text == "" {
 		return Event{}, fmt.Errorf("assistant text delta is required")
 	}
-	return newEventWithPayload(EventAssistantTextDelta, AssistantTextDeltaPayload{Text: text})
+	payload := AssistantTextDeltaPayload{Text: text}
+	event, err := newEventWithPayload(EventAssistantTextDelta, payload)
+	if err == nil && utf8.ValidString(text) {
+		// 增量可能是较大原生帧的子串，排队期间仅保留当前片段。
+		payload.Text = strings.Clone(text)
+		event.textDelta = &encodedTextDelta{encoded: string(event.Payload), value: payload}
+	}
+	return event, err
+}
+
+// Payload 可被替换或原地改写，只有种类和全部当前字节相符时才能沿用构造结果。
+func (event Event) currentTextDelta() *encodedTextDelta {
+	if event.Kind == EventAssistantTextDelta && event.textDelta != nil && string(event.Payload) == event.textDelta.encoded {
+		return event.textDelta
+	}
+	return nil
 }
 
 // DecodeAssistantTextDelta 解码并校验 assistant 文本增量。
 func DecodeAssistantTextDelta(event Event) (AssistantTextDeltaPayload, error) {
 	if event.Kind != EventAssistantTextDelta {
 		return AssistantTextDeltaPayload{}, fmt.Errorf("event kind is not assistant_text_delta")
+	}
+	if delta := event.currentTextDelta(); delta != nil {
+		return delta.value, nil
 	}
 	var payload AssistantTextDeltaPayload
 	if err := codec.UnmarshalRecord(event.Payload, &payload); err != nil {

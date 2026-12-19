@@ -5,7 +5,7 @@
 ## 当前决策
 
 - 第一阶段 G08、G05 已通过 [PR #63](https://github.com/cutejiuges/easycode/pull/63) 合入 `main`。第二阶段 G10、G06 已归档并通过 [PR #64](https://github.com/cutejiuges/easycode/pull/64) 合入 `main`。第三阶段 G07、G15、G16 已完成联合验收、主规格同步与归档，并通过 [PR #65](https://github.com/cutejiuges/easycode/pull/65) 合入。[第四阶段](#第四阶段资源生命周期治理) G09、G11 已按顺序实施，通过独立自检、实现复核与联合回归，已同步两份主规格、归档并通过 [PR #66](https://github.com/cutejiuges/easycode/pull/66) 合入。
-- 十九项治理事项中十五项已归档。[第五阶段 TUI 状态治理](#第五阶段-tui-状态治理) G13、G14 已通过独立验收、实现复核与联合回归，按顺序同步主规格并归档。下一阶段为 G12、G17 的历史与事件成本分析。
+- 十九项治理事项中十七项已归档。[第五阶段 TUI 状态治理](#第五阶段-tui-状态治理) G13、G14 已通过独立验收、实现复核与联合回归，按顺序同步主规格、归档并通过 [PR #67](https://github.com/cutejiuges/easycode/pull/67) 合入。[第六阶段历史与事件成本](#第六阶段历史与事件成本) G12、G17 已通过独立验收、实现复核和联合回归，两份主规格已同步，两个变更已归档。
 - 一次集中解决一个所有权问题。保留单 writer、单回合提交者、双 Provider 原生历史和单向投影。每次拆分都要能说明谁接纳、谁写状态、谁处理失败、谁完成清理。仅移动文件、增加接口或改变包名不能作为完成依据。
 - 暂停期间只安排治理及其所需的正确性修复、验证和文档工作。新能力需求留在[产品路线图](product-roadmap.md)。第八阶段根据复审结论决定何时恢复功能迭代。遇到新问题，记录证据、责任边界与依赖，先修订计划和对应变更。
 
@@ -17,7 +17,7 @@
 | 回放与恢复 | `session.replay` 357 行，`activeReplayTurn` 24 个字段。完整与元数据路径共用校验，预览与目录各有一处调用丢失上游取消信号 | 同一日志前缀在不同入口做相同的语义判定。追踪批次、主回合状态与独立收尾事实各自的修改者 |
 | 回合与交互 | Runtime 56 个字段、205 个方法，`runTurn` 248 行。TUI Model 82 个字段、264 个方法。两类接收者的方法各分布在 49 个生产文件 | 对照具体改动需要理解和修改的状态。复查回合退出时需要手动重置的字段，以及面板内部变化能否限制在相应子模型 |
 | 验证成本 | P1 验收为普通 753 项、重点 race 70 项、macOS 冒烟 61 个场景。业务 Go 95,621 行、测试 Go 63,424 行、脚本 4,933 行 | 记录每次变更的实际执行集合、运行时间及净增减。按 `2P >= 3T`，按该起点且测试行数不变时最多可净减业务 485 行。优先合并重复准备与同风险矩阵，保留独立断言，不放宽策略 |
-| 性能 | 采样仍复制完整历史，流式事件在多个边界编解码。尚未量化成本 | 第六阶段固定有效后缀、分包和环境比较分配、复制及解码次数。没有可测收益时记录保留原实现的理由 |
+| 性能 | 两家日常读取的归档复制与重验为零，标准未改写正文不再重复严格解析 | 固定有效后缀及分包对比分配、复制和解析次数，单列身份表和队列成本 |
 
 ## 八阶段交付顺序
 
@@ -28,7 +28,7 @@
 | 三　工具组（已归档） | G07 → G15 → G16 | 一处决定有序提交，分开结果本身与调用关联验证，收敛静态限额 | 乱序完成仍按原序配对，预算只扣一次，无虚构调用，故障后不重复执行 |
 | 四　资源生命周期（已归档） | G09 → G11 | 区分建立流、使用和关闭，明确会话资源的取得、移交、回滚及超时后清理 | 无响应、取消和切换失败均可确认最终关闭，交接前保留源会话及单 writer |
 | 五　TUI 状态（已归档） | G13 → G14 | 宿主掌握操作生命周期，子模型拥有局部状态，根模型保留焦点和事件仲裁 | 切换后迟到结果被丢弃，审批抢占、草稿恢复、取消和原生终端恢复通过 |
-| 六　历史与事件成本 | G12、G17 | 先测量，再决定是否减少历史复制和重复解码 | 对照规范请求、缓存指纹、用量、事件顺序和非法输入拒绝，记录测量结果和取舍 |
+| 六　历史与事件成本（已归档） | G12、G17 独立 | 限制原生历史复制范围，复用与当前正文绑定的强类型值 | 对照规范请求、缓存指纹、用量、事件顺序和非法输入拒绝，记录测量结果和取舍 |
 | 七　职责与 API 清理 | G18、G19 | 复核领域策略消费者与依赖方向，清理无职责的 API | 跨平台引用和真实装配已核对，无反向依赖，权限、指令与工具声明保持一致 |
 | 八　全仓复审 | 汇总 G01–G19，核对新增发现 | 用同一口径复查全部生产包、关键链路与变更集中点，逐项列出已解决、保留理由或待处理风险 | 复核下文的完成标准和回归证据，明确剩余阻断项与恢复功能开发的决定 |
 
@@ -58,6 +58,27 @@ flowchart LR
   G08["G08 回放取消"]
   G12["G12 有效窗口复制"]
 ```
+
+## 第六阶段历史与事件成本
+
+2026-12-19 基于 `main@7599be2b` 创建两个独立变更。G12 完成 18/18 项任务，G17 完成 16/16 项任务。两项均通过独立自检、实现复核和联合回归。
+
+按 G12、G17 顺序同步主规格并归档。[原生历史持久化](../../openspec/specs/provider/native-history-persistence/spec.md)新增 3 条要求、15 个场景，[回合事件](../../openspec/specs/runtime/chat-turn/spec.md)新增 3 条要求、11 个场景。原有要求和场景均保留。严格校验归档前通过 82 份规格和 2 个变更，归档后通过 82 份规格，活动变更为 0。
+
+**实现复核**　G12 把恢复条目与分界留在私有状态，拒绝用错配分界投影，确保失败或末尾取消后能干净重试。G17 在复制时释放过期正文引用，避免从错误的控制项分支取得可写载荷。满队列下分别验证推理和正文的取消处理。
+
+**独立验收**　[原生窗口](../../openspec/changes/archive/2026-12-19-limit-active-native-history-copies/verification.md)在双协议自动压缩与恢复用例中把完整快照从 26 次降到 8 次，保留 6 次预检、2 次实际压缩。在 256 组归档前缀下，Responses 与 Messages 采样分配字节中位数复测分别下降 91.1% 和 90.4%。[正文事件](../../openspec/changes/archive/2026-12-19-reduce-stream-event-decoding/verification.md)在隔离控制项的可写字节后，标准未改写正文的严格解析从单次 4 次、流式与 TUI 5 次降至 0 次。保留原有信封校验及输出次数。
+
+| 变更与增量规格 | 负责的决定 | 固定的对照 |
+|---|---|---|
+| [G12 设计](../../openspec/changes/archive/2026-12-19-limit-active-native-history-copies/design.md) · [原生历史](../../openspec/changes/archive/2026-12-19-limit-active-native-history-copies/specs/provider/native-history-persistence/spec.md) | 普通读取只复制活动窗口，保留真实采样前驱、跨分界身份和工具配对。单列压缩预检、实际压缩、恢复及常驻状态的成本 | 固定摘要、有效后缀和事件分包，改变归档长度。按同一历史核对持续与恢复请求、体量、用量和缓存 |
+| [G17 设计](../../openspec/changes/archive/2026-12-19-reduce-stream-event-decoding/design.md) · [回合事件](../../openspec/changes/archive/2026-12-19-reduce-stream-event-decoding/specs/runtime/chat-turn/spec.md) | 只复用与当前字节严格绑定的正文，隔离可写副本。保留身份、时序、推理和清理校验 | 固定历史、提交与正文，改变分包。分别核对 TUI、流式和单次 headless 的解码、分配、存活内存和输出 |
+
+**采纳依据**　先测量两组原始基线，完成 G12 后固定相同历史复测 G17。两家四条历史路径与三个宿主正文路径的分配均五对下降。保留按唯一身份数增长的前缀表、正文的不可变副本和控制项隔离成本。完整历史查询、压缩和恢复仍有全量工作。
+
+**[联合回归](../../openspec/changes/archive/2026-12-19-reduce-stream-event-decoding/verification.md#联合回归)**　全量 race 785 项通过，两家真实兼容协议均完成工具续轮、压缩、恢复、流式中断与重开。另复用[自动压缩](../../internal/app/auto_compaction_test.go)、[缓存与续写](../../internal/app/cache_e2e_test.go)、[会话内恢复](../../internal/app/chat_resume_e2e_test.go)和[单次与流式输出](../../internal/app/headless_e2e_test.go)的本地协议服务。固定相同提交与工具结果，比较持续运行和中断恢复，再单独改变正文分包。请求、指纹和用量按同一历史对照，展示按同一分包对照。确认取消后能重开、没有残留事件或重复提交。两项性能分别按独立测量记录。
+
+**验证成本**　提案时业务 Go 97,730 行、测试 Go 64,962 行，`2P - 3T = 574`。业务行数不变时两项合计最多净增 191 行测试 Go。脚本已用 4,933/4,933 行。优先复用现有样本与应用链，计数和计时分开，原始基准和剖析留在忽略目录。
 
 ## 第五阶段 TUI 状态治理
 
@@ -257,11 +278,13 @@ G10 和 G06 分别通过全仓质量门和 61 项原生冒烟。复核修正了�
 
 ### G12　`limit-active-native-history-copies`
 
+**已归档，实施 18/18**　[验收](../../openspec/changes/archive/2026-12-19-limit-active-native-history-copies/verification.md) ·　[提案](../../openspec/changes/archive/2026-12-19-limit-active-native-history-copies/proposal.md) · [设计](../../openspec/changes/archive/2026-12-19-limit-active-native-history-copies/design.md) · [任务](../../openspec/changes/archive/2026-12-19-limit-active-native-history-copies/tasks.md)
+
 **前置**　可独立测量和设计。核对 `provider/native-history-persistence`、`provider/prompt-caching`、`context/planning` 与 `context/compaction`。
 
 - 基准固定摘要和有效后缀，只扩大已归档前缀。分别测普通请求、准备工具输出和窗口规划的复制量、分配及耗时。定位 `native_history.go`、两家 `samplingHistory`、候选准备和 `context/planning.go` 的实际成本。
-- 保留一次捕获的 checkpoint、revision 和活动条目，明确跨 checkpoint 的上一合法位置及配对证明。只在已验证的前缀上减少重复复制和扫描，恢复与完整历史查询继续严格验证全部原生事实。
-- **验收**　固定活动窗口时普通规划复制条目数不随归档长度增加。复用两家 `compaction_test.go`、`restore_test.go` 和缓存对照，要求规范请求、opaque 内容、原生顺序、估算口径、usage 和 fingerprint 一致。不得直接丢掉前缀验证。
+- 保留一次捕获的 checkpoint、revision 和活动条目，明确跨 checkpoint 的上一合法位置及配对证明。只在已验证的前缀上减少重复复制和扫描，在线恢复与离线预览继续严格验证全部原生事实。完整历史和按序号查询保持原有可见范围。
+- **验收**　固定活动窗口时，普通采样、候选准备、工具预检及整组准备不复制或逐条重验归档条目。已有活动窗口投影与规划作为不退化对照。复用两家 `compaction_test.go`、`restore_test.go` 和缓存对照，要求规范请求、opaque 内容、原生顺序、估算口径、usage 和 fingerprint 一致。不得直接丢掉前缀验证。
 
 ### G13　`move-ui-operation-contexts-to-host`
 
@@ -279,7 +302,7 @@ G10 和 G06 分别通过全仓质量门和 61 项原生冒烟。复核修正了�
 **前置**　已归档的 G13。核对 `tui/basic-chat`、`tui/tool-transcript`、`tui/input-completion` 和 `tui/interactive-help`。
 
 - [转录子模型](../../internal/tui/transcript_state.go)管理主线、详情、视口和[共享四页预算](../../internal/tui/transcript_pages.go)。同游标内容变化会使对应缓存和在途读取失效。从 G13 验收到 G14 复核完成，根模型从 83 个字段、269 个方法收敛到 50 个字段、205 个方法。
-- 编辑、候选、审批、问卷和面板各自处理局部变化。[根模型](../../internal/tui/model.go)保留唯一控制订阅、焦点仲裁、草稿结算、会话切换和定向停止。控制项校验及事件载荷解码的成本交给 G17 评估。
+- 编辑、候选、审批、问卷和面板各自处理局部变化。[根模型](../../internal/tui/model.go)保留唯一控制订阅、焦点仲裁、草稿结算、会话切换和定向停止。正文的控制项交接、解码与验证成本见 G17 验收。
 - **验收**　复用 `model_test.go`、`help_view_test.go`、`transcript_browser_test.go` 和原生冒烟。检查审批抢占、Esc 与 Ctrl+C、草稿、迟到结果、窄屏和终端恢复。独立面板内部改动无需触碰工具或 Session 实现。
 
 ## P3　收敛重复规则和低价值抽象
@@ -304,11 +327,13 @@ G10 和 G06 分别通过全仓质量门和 61 项原生冒烟。复核修正了�
 
 ### G17　`reduce-stream-event-decoding`
 
-**前置**　G04、G06、G14。核对 `runtime/chat-turn`、`provider/stream-lifecycle`、`headless/stream-control` 与 `tui/basic-chat`。
+**已归档，实施 16/16**　[验收](../../openspec/changes/archive/2026-12-19-reduce-stream-event-decoding/verification.md) ·　[提案](../../openspec/changes/archive/2026-12-19-reduce-stream-event-decoding/proposal.md) · [设计](../../openspec/changes/archive/2026-12-19-reduce-stream-event-decoding/design.md) · [任务](../../openspec/changes/archive/2026-12-19-reduce-stream-event-decoding/tasks.md)
+
+**前置**　已归档的 G04、G06、G14。核对 `runtime/chat-turn`、`provider/stream-lifecycle`、`provider/reasoning-display`、`headless/stream-control`、`headless/text-output` 与 `tui/basic-chat`。
 
 - 沿 `protocol/payload.go`、`provider/provider.go`、`runtime/sample_stream.go`、`protocol/control.go` 和 TUI 消费点统计同一文本增量的编解码与分配。以同一分包的短增量、长回复和取消作为对照。
-- 只针对测得的热点评估不可变强类型载荷和一次边界解码，保留每层新增的身份、时序、归属和终态校验。禁止在仍可修改的原始字节旁缓存未经绑定的已验证标记。
-- **验收**　相同输入下解码次数与分配下降，既有非法事件仍被拒绝，headless 外部 JSONL、TUI 展示、推理隐藏和取消顺序保持。若收益不足以抵消所有权复杂度，保留现状并记录测量结论。
+- 仅标准正文及其完全相同的编码可复用强类型值。独立或变更后的载荷仍严格解码，各层保留身份、时序、归属和终态校验。禁止在仍可修改的原始字节旁缓存未经绑定的已验证标记。
+- **验收**　相同输入下解码次数与分配下降，既有非法事件仍被拒绝，headless 外部 JSONL、TUI 展示、推理隐藏和取消顺序保持。分别对照原始实现、仅隔离字节和隔离加复用三个阶段。收益不足时记录依据，单独处理交接隔离。
 
 ### G18　`clarify-domain-policy-ownership`
 
