@@ -2,10 +2,10 @@ package runtime
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 	"testing"
 
-	"easycode/internal/codec"
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
 	"easycode/internal/session"
@@ -180,14 +180,12 @@ func TestTaskResultAdmissionCancellationAndSyncProjection(t *testing.T) {
 
 func TestTaskResultFailuresRetainPriorStateAndStopAdmission(t *testing.T) {
 	for _, failAt := range []int{1, 2} {
-		j := &fakeJournal{failAt: failAt}
+		j := &fakeJournal{sequence: 10, failAt: failAt}
 		r := taskRuntimeFixture(t, j)
 		tg := &toolGroup{session: r, resultBudget: tool.NewResultBudget()}
 		requireNoError(t, tg.resultBudget.BeginSample(1))
 		old := taskRuntimeInvocation(t, "原清单", domain.TaskCompleted, "old")
-		previous, _ := old.Task()
-		result, _ := tool.NewTaskInvocationResult(previous)
-		requireNoError(t, tg.installTaskProgress(runtimeTurnID, result, 10))
+		requireNoError(t, tg.installTaskProgress(runtimeTurnID, sessionTaskCandidateForBoundary(t, old), 10))
 		inv := taskRuntimeInvocation(t, "候选清单", domain.TaskPending, "new")
 		seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 0, 0)
 		_, _, err := tg.executeExclusiveCall(context.Background(), tg.emit, runtimeTurnID, inv)
@@ -202,33 +200,34 @@ func TestTaskResultFailuresRetainPriorStateAndStopAdmission(t *testing.T) {
 	}
 }
 
+// taskJournalFacts 按零起点夹具的实际提交顺序定位记录，保留跨批次序号。
+func taskJournalFacts(batches [][]session.RecordDraft) map[session.EventKind][]session.Record {
+	facts := make(map[session.EventKind][]session.Record)
+	for i, d := range slices.Concat(batches...) {
+		kind := d.EventKind()
+		facts[kind] = append(facts[kind], session.Record{Sequence: uint64(i + 1), TurnID: d.TurnID(), EventKind: kind, Payload: d.PayloadBytes()})
+	}
+	return facts
+}
+
 func TestTaskReplacementRegressionClearAndOrderedReadBarrier(t *testing.T) {
 	j := &fakeJournal{}
 	r := taskRuntimeFixture(t, j)
 	tg := &toolGroup{session: r, resultBudget: tool.NewResultBudget()}
-	readInput, _ := tool.NewReadInput("a.go", 1, 10)
-	readCall, _ := tool.NewReadReadyCall("read-before", readInput)
-	id, _ := tool.GenerateInvocationID()
-	read, _ := tool.NewInvocation(id, readCall)
+	reads := testRuntimeInvocations(t, 2)
+	read, after := reads[0], reads[1]
 	task := taskRuntimeInvocation(t, "检查代码", domain.TaskCompleted, "task-complete")
-	afterCall, _ := tool.NewReadReadyCall("read-after", readInput)
-	id, _ = tool.GenerateInvocationID()
-	after, _ := tool.NewInvocation(id, afterCall)
 	results, err := executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{read, task, after})
 	if err != nil || len(results) != 3 {
 		t.Fatal("ordered sample failed", err)
 	}
 	var resultsOrder []tool.InvocationID
-	for _, batch := range j.snapshot() {
-		for _, d := range batch {
-			if d.EventKind() == session.EventToolCallResult {
-				var payload session.ToolCallResultPayload
-				requireNoError(t, codec.UnmarshalRecord(d.PayloadBytes(), &payload))
-				resultsOrder = append(resultsOrder, payload.InvocationID)
-			}
-		}
+	for _, record := range taskJournalFacts(j.snapshot())[session.EventToolCallResult] {
+		payload, err := session.DecodeToolCallResultPayload(record)
+		requireNoError(t, err)
+		resultsOrder = append(resultsOrder, payload.InvocationID)
 	}
-	if len(resultsOrder) != 3 || resultsOrder[0] != read.InvocationID() || resultsOrder[1] != task.InvocationID() || resultsOrder[2] != after.InvocationID() {
+	if !slices.Equal(resultsOrder, []tool.InvocationID{read.InvocationID(), task.InvocationID(), after.InvocationID()}) {
 		t.Fatal("exclusive task crossed read barrier", resultsOrder)
 	}
 	if r.TaskProgress().Kind() != domain.TaskProgressSnapshot {
@@ -330,42 +329,86 @@ func TestTaskSuccessRemainsAppliedAfterNativeOutputSyncFailure(t *testing.T) {
 func TestTaskIsExclusiveWithoutApprovalHookOrGrantAuthority(t *testing.T) {
 	j := &fakeJournal{}
 	r, _, runner, _ := hookRuntimeFixture(t, j, 1)
-	tg := &toolGroup{session: r}
-	// 现有 mutation Hook 故意未信任；任务仍不得触发它或普通批准。
-	inv := taskRuntimeInvocation(t, "仅报告进度", domain.TaskCompleted, "task")
-	var unexpected int
-	results, err := executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{inv}, func(e protocol.Event) {
-		if e.Kind == protocol.EventToolApprovalRequested || e.Kind == protocol.EventHookTrustRequested || e.Kind == protocol.EventHookActivity {
-			unexpected++
+	// 次项在采样时没有明确拒绝，但任务执行只接受明确允许，不能转交人审。
+	first, _ := taskRuntimeInvocation(t, "仅报告进度", domain.TaskCompleted, "task").ReadyCall()
+	second, _ := taskRuntimeInvocation(t, "拒绝候选", domain.TaskPending, "denied").ReadyCall()
+	r.tools.Policy = callPolicyOverride{second.ProviderCallID(), tool.PolicyAsk}
+	executor := &taskCountingExecutor{}
+	r.tools.Task = executor
+	c := r.conversation.(*fakeConversation)
+	c.stream = fixedStream(completedProviderEventWithSample(t, newPreparedSampleWithReady(t, first, second)))
+	c.onFinalize = func() {
+		c.stream = fixedStream(completedProviderEventWithSample(t, newPreparedSample(t, func() {})))
+	}
+	var saved domain.TaskProgressState
+	updates := 0
+	err := r.runFixtureTurn(t.Context(), runtimeInputs("progress"), func(e protocol.Event) {
+		switch e.Kind {
+		case protocol.EventToolApprovalRequested, protocol.EventHookTrustRequested, protocol.EventHookActivity:
+			t.Error("task requested mutation authority", e.Kind)
+		case protocol.EventTaskProgressUpdated:
+			payload, err := protocol.DecodeTaskProgressUpdated(e)
+			requireNoError(t, err)
+			saved = payload.Progress
+			updates++
 		}
 	})
-	if err != nil || len(results) != 1 || results[0].Status() != tool.ResultSuccess || runner.runs != 0 || runner.preflights != 0 || unexpected != 0 || r.approvals.patchGrant.Load() || r.approvals.writeGrant.Load() {
-		t.Fatal("task acquired mutation authority", err)
+	requireNoError(t, err)
+	if runner.runs != 0 || runner.preflights != 0 || r.approvals.patchGrant.Load() || r.approvals.writeGrant.Load() {
+		t.Fatal("task acquired mutation authority")
 	}
-	if r.TaskProgress().Counts().Completed != 1 {
-		t.Fatal("task not committed")
+	contents, _ := saved.Update()
+	if updates != 1 || saved.Counts().Completed != 1 || !contents.Equal(first.TaskInput().Update()) ||
+		!saved.Equal(r.TaskProgress()) || executor.calls.Load() != 1 {
+		t.Fatal("denied task executed or replaced the first result")
 	}
-	denied := taskRuntimeInvocation(t, "拒绝候选", domain.TaskPending, "denied")
-	before := r.TaskProgress()
-	r.tools.Policy = taskDenyPolicy{}
-	results, err = executeReadyFixtureCalls(t, &toolGroup{session: r, resultBudget: tg.resultBudget}, context.Background(), runtimeTurnID, []tool.Invocation{denied})
-	if err != nil || len(results) != 1 || results[0].Status() != tool.ResultDenied || !r.TaskProgress().Equal(before) {
-		t.Fatal("denied candidate applied", err)
+	batches := j.snapshot()
+	facts := taskJournalFacts(batches)
+	starts, results := facts[session.EventToolExecutionStarted], facts[session.EventToolCallResult]
+	if len(c.results) != 2 || len(batches) < 3 || c.prepareCalls.Load() != 1 || c.finalized.Load() != 1 ||
+		len(facts[session.EventToolApprovalDecided]) != 0 || len(starts) != 1 || len(results) != 2 {
+		t.Fatal("unexpected admission or output accounting")
 	}
-	started := 0
-	for _, batch := range j.snapshot() {
-		for _, draft := range batch {
-			if draft.EventKind() == session.EventToolExecutionStarted {
-				started++
-			}
+	started, err := session.DecodeToolExecutionStartedPayload(starts[0])
+	requireNoError(t, err)
+	source, ok := saved.Source()
+	if !ok || started.InvocationID != c.results[0].InvocationID() || source.InvocationID() != string(started.InvocationID) ||
+		source.ResultSequence() != results[0].Sequence || source.TurnID() != results[0].TurnID {
+		t.Fatal("task admission or projection did not identify the first committed update")
+	}
+	batch := batches[2]
+	if _, applied := c.results[1].TaskUpdate(); applied || len(batch) != 4 || c.results[0].Status() != tool.ResultSuccess ||
+		c.results[1].Status() != tool.ResultDenied || c.results[1].Code() != "permission_denied" {
+		t.Fatal("invalid paired task results")
+	}
+	for i, call := range []tool.ReadyCall{first, second} {
+		draft := batch[i+2]
+		ready, err := session.DecodeToolCallReadyPayload(session.Record{EventKind: draft.EventKind(), Payload: draft.PayloadBytes()})
+		requireNoError(t, err)
+		inv, err := ready.Domain()
+		requireNoError(t, err)
+		stored, err := session.DecodeToolCallResultPayload(results[i])
+		requireNoError(t, err)
+		frozen, err := stored.Domain(inv)
+		requireNoError(t, err)
+		result := c.results[i]
+		if ready.ProviderCallID != call.ProviderCallID() || result.InvocationID() != ready.InvocationID || result.ProviderCallID() != ready.ProviderCallID ||
+			!result.TaskInput().Equal(call.TaskInput()) || !frozen.TaskInput().Equal(result.TaskInput()) ||
+			frozen.Status() != result.Status() || frozen.Code() != result.Code() || frozen.Preview() != result.Preview() {
+			t.Fatal("task output differs from its ready call or durable result", i)
 		}
-	}
-	if started != 1 {
-		t.Fatal("denied task crossed execution admission")
 	}
 }
 
-// taskDenyPolicy 只为任务拒绝路径提供明确策略。
-type taskDenyPolicy struct{}
+// callPolicyOverride 只替换指定调用的策略分类，其他调用仍走生产默认策略。
+type callPolicyOverride struct {
+	call     tool.ProviderCallID
+	decision tool.PolicyDecision
+}
 
-func (taskDenyPolicy) Decide(tool.ReadyCall) tool.PolicyDecision { return tool.PolicyDeny }
+func (p callPolicyOverride) Decide(call tool.ReadyCall) tool.PolicyDecision {
+	if call.ProviderCallID() == p.call {
+		return p.decision
+	}
+	return tool.NewApprovalPolicy().Decide(call)
+}

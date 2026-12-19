@@ -24,7 +24,7 @@ type hookBrowser struct {
 	epoch, serial                  uint64
 	busy, open, detail, activity   bool
 	event                          domain.HookEvent
-	matcher                        string
+	scope                          domain.HookScope
 	plugin                         string
 	selected, scroll, reviewScroll int
 	action                         protocol.HookAction
@@ -70,7 +70,7 @@ func (b *hookBrowser) install(view protocol.HookView) {
 		return
 	}
 	if view.Version != b.version || view.Busy {
-		b.action, b.choice = "", 0
+		b.clearConfirmation()
 	}
 	var key hookRow
 	if b.detail && b.selected < len(b.entries) {
@@ -86,6 +86,8 @@ func (b *hookBrowser) install(view protocol.HookView) {
 				return
 			}
 		}
+		// 回退到列表前撤销原声明的确认，不能让新选中的行接收旧操作。
+		b.clearConfirmation()
 		b.detail, b.activity, b.selected, b.scroll = false, false, 0, 0
 	}
 	for {
@@ -107,20 +109,24 @@ func (b *hookBrowser) install(view protocol.HookView) {
 	}
 }
 
+func (b *hookBrowser) clearConfirmation() {
+	b.action, b.choice, b.reviewScroll = "", 0, 0
+}
+
 // hookRow 的选择身份不含状态、计数和显示文本，刷新时不复用已失效的行号。
 type hookRow struct {
-	label   string
-	event   domain.HookEvent
-	matcher string
-	ref     domain.HookReference
+	label string
+	event domain.HookEvent
+	scope domain.HookScope
+	ref   domain.HookReference
 }
 
 func (r hookRow) same(other hookRow) bool {
-	return r.event == other.event && r.matcher == other.matcher && r.ref == other.ref
+	return r.event == other.event && r.scope == other.scope && r.ref == other.ref
 }
 
 func (b hookBrowser) matches(d domain.HookDeclaration) bool {
-	return (b.plugin == "" || d.Reference.PluginID == b.plugin) && (b.event == "" || b.event == d.Reference.Event) && (b.matcher == "" || b.matcher == d.Scope.String())
+	return (b.plugin == "" || d.Reference.PluginID == b.plugin) && (b.event == "" || b.event == d.Reference.Event) && (b.scope == (domain.HookScope{}) || b.scope == d.Scope)
 }
 
 func (b hookBrowser) rows() []hookRow {
@@ -162,16 +168,16 @@ func (b hookBrowser) rows() []hookRow {
 		}
 		return rows
 	}
-	scopes := make(map[string]int)
+	scopes := make(map[domain.HookScope]int)
 	for _, e := range b.entries {
 		d, r := e.Declaration, e.Declaration.Reference
 		if !b.matches(d) {
 			continue
 		}
-		if b.matcher == "" && b.event != domain.HookStop && b.event != domain.HookUserPromptSubmit {
-			scope := d.Scope.String()
+		if b.scope == (domain.HookScope{}) && b.event != domain.HookStop && b.event != domain.HookUserPromptSubmit {
+			scope := d.Scope
 			if _, ok := scopes[scope]; !ok {
-				rows = append(rows, hookRow{matcher: scope})
+				rows = append(rows, hookRow{scope: scope})
 			}
 			scopes[scope]++
 			continue
@@ -179,8 +185,8 @@ func (b hookBrowser) rows() []hookRow {
 		rows = append(rows, hookRow{ref: r, label: fmt.Sprintf("%s · %s [%s] · %s", r.SourceID(), r.ID, e.State, hookMode(r))})
 	}
 	for i, r := range rows {
-		if r.matcher != "" {
-			rows[i].label = fmt.Sprintf("%s (%d)", r.matcher, scopes[r.matcher])
+		if r.scope != (domain.HookScope{}) {
+			rows[i].label = fmt.Sprintf("%s (%d)", hookMatcherLabel(r.scope), scopes[r.scope])
 		}
 	}
 	return rows
@@ -216,8 +222,8 @@ func (b *hookBrowser) enter() {
 		if count > 0 {
 			b.event, b.selected = row.event, 0
 		}
-	case row.matcher != "":
-		b.matcher, b.selected = row.matcher, 0
+	case row.scope != (domain.HookScope{}):
+		b.scope, b.selected = row.scope, 0
 	default:
 		for i, e := range b.entries {
 			if e.Declaration.Reference == row.ref {
@@ -242,8 +248,8 @@ func (b *hookBrowser) ascend() bool {
 			previous = hookRow{event: r.Event}
 		}
 		b.detail = false
-	case b.matcher != "":
-		previous.matcher, b.matcher = b.matcher, ""
+	case b.scope != (domain.HookScope{}):
+		previous.scope, b.scope = b.scope, domain.HookScope{}
 	case b.event != "":
 		previous.event, b.event = b.event, ""
 	default:
@@ -282,7 +288,7 @@ func (m Model) handleHooksKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if key.Type == tea.KeyEsc || key.Type == tea.KeyCtrlC {
 		if b.action != "" {
-			b.action, b.choice = "", 0
+			b.clearConfirmation()
 			return m, nil
 		}
 		if key.Type == tea.KeyEsc && b.ascend() {
@@ -382,8 +388,8 @@ func (m Model) renderHooks() string {
 	}
 	if b.event != "" {
 		title = "Hooks · " + string(b.event)
-		if b.matcher != "" {
-			title += " · " + b.matcher
+		if b.scope != (domain.HookScope{}) {
+			title += " · " + hookMatcherLabel(b.scope)
 		}
 	}
 	help := "Enter: inspect · Esc: back"

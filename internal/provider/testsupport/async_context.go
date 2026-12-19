@@ -12,7 +12,7 @@ import (
 
 func promptRun(t *testing.T, ordinal int) domain.AsyncHookItem {
 	t.Helper()
-	scope, _ := domain.ParseHookScope(domain.HookUserPromptSubmit, "")
+	scope := domain.NewUserPromptSubmitHookScope()
 	d, err := domain.NewHookCommand(domain.HookReference{Source: domain.HookSourceUser, Event: domain.HookUserPromptSubmit, ID: "background-" + strconv.Itoa(ordinal), Async: true, Revision: domain.HookDigest(nil), Feedback: domain.HookFeedbackModel, TimeoutSeconds: 5}, scope, "true")
 	if err != nil {
 		t.Fatal(err)

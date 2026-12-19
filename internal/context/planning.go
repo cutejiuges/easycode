@@ -168,7 +168,7 @@ func (profile ProviderProfile) canonical() (codec.CanonicalJSON, string, error) 
 		return codec.CanonicalJSON{}, "", err
 	}
 	instructionsDigest := ""
-	if instructions := profile.workMode.Instructions(); instructions != "" {
+	if instructions := WorkModeInstructions(profile.workMode); instructions != "" {
 		instructionsDigest = domain.ContentFingerprint([]byte(instructions))
 	}
 	value, err := codec.MarshalCanonical(struct {
@@ -427,7 +427,7 @@ func (*Planner) Plan(input PlanningInput) (ContextPlan, error) {
 	if err != nil {
 		return ContextPlan{}, err
 	}
-	profileEstimate := estimate.String(input.profile.workMode.Instructions())
+	profileEstimate := estimate.String(WorkModeInstructions(input.profile.workMode))
 	toolView, err := input.toolCatalog.View(input.profile.family)
 	if err != nil {
 		return ContextPlan{}, err

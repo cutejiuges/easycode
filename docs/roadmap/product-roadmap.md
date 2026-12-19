@@ -4,7 +4,9 @@
 
 [第五阶段 TUI 状态治理](architecture-governance.md#第五阶段-tui-状态治理)已按 G13、G14 顺序完成宿主操作生命周期与交互子模型治理。两项完成实现复核，全仓检查、全量 race、原生 macOS 冒烟，以及两种真实兼容协议的跨进程续写、主动停止与会话切换均通过。两份主规格已同步，G13、G14 均已归档并通过 [PR #67](https://github.com/cutejiuges/easycode/pull/67) 合入。
 
-[第六阶段历史与事件成本](architecture-governance.md#第六阶段历史与事件成本)按 G12、G17 顺序完成原生历史窗口和进程内正文治理。实现复核修复了恢复失败时的部分发布、分界错配投影、过期正文驻留与控制项载荷隔离问题。两项均通过性能对照、独立自检和[联合回归](../../openspec/changes/archive/2026-12-19-reduce-stream-event-decoding/verification.md#联合回归)。全量 race、原生 macOS 冒烟和真实双协议兼容端点的工具续轮、压缩、恢复与中断均已验证。两份主规格已同步，两个变更已归档。下一阶段按 G18、G19 计划复核职责边界并清理无消费者的 API。继续暂停新功能开发，下文保留产品目标和原阶段编号，待全仓复审后再决定恢复功能迭代的时间。
+[第六阶段历史与事件成本](architecture-governance.md#第六阶段历史与事件成本)按 G12、G17 顺序完成原生历史窗口和进程内正文治理。实现复核修复了恢复失败时的部分发布、分界错配投影、过期正文驻留与控制项载荷隔离问题。两项均通过性能对照、独立自检和[联合回归](../../openspec/changes/archive/2026-12-19-reduce-stream-event-decoding/verification.md#联合回归)。全量 race、原生 macOS 冒烟和真实双协议兼容端点的工具续轮、压缩、恢复与中断均已验证。两份主规格已同步，两个变更已归档并通过 [PR #68](https://github.com/cutejiuges/easycode/pull/68) 合入。
+
+[第七阶段职责与 API 清理](architecture-governance.md#第七阶段职责与-api-清理)的 G18 和 G19 已按顺序实施。G18 明确 Hook 规则和 Plan 指令归属，G19 清理无生产调用方的工具 API。两项已通过实现复核、全局自检、联合回归和真实双协议兼容端点的跨进程恢复，两份主规格已同步，G01–G19 均已归档。继续暂停新功能开发，下文保留产品目标和原阶段编号，待第八阶段全仓复审后再决定恢复功能迭代的时间。
 
 2026-12-16 新增 `/clear [标题]` 和 `/new [标题]`。可在当前工作区开始独立根会话，保留原会话供恢复。空会话随创建保存，沿用现有最近会话排序。新会话的首次真实对话按 `startup` 处理。 [主规格](../../openspec/specs/session/fresh-session/spec.md) · [操作说明](../../README.md#在当前工作区开始新会话)
 

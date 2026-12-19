@@ -132,7 +132,7 @@ func TestStopRuntimeContinuesTwiceWithoutCompletingEarly(t *testing.T) {
 			Instructions string            `json:"instructions"`
 			Tools        []json.RawMessage `json:"tools"`
 		}
-		if err := json.Unmarshal(body, &request); err != nil || request.Instructions != domain.WorkModePlan.Instructions() || len(request.Tools) != 7 {
+		if err := json.Unmarshal(body, &request); err != nil || request.Instructions != contextplan.WorkModeInstructions(domain.WorkModePlan) || len(request.Tools) != 7 {
 			t.Errorf("sampling request %d lost Plan guidance or declarations: %v", index, err)
 		}
 		wantSteering := 0

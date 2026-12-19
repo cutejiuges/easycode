@@ -96,6 +96,9 @@ func TestHookGateKeepsTrustSeparateAndCachesDurableDenial(t *testing.T) {
 	if err != nil || !blocked || result.Code() != string(domain.HookDenied) || result.Status() != tool.ResultDenied || runner.runs != 1 || requests != 1 {
 		t.Fatalf("gate failed: %v %v %s", err, blocked, result.Code())
 	}
+	if result.Preview().Text() != "Hook project:check-a stopped fs.patch: hook_denied. Detailed hook output was not recorded." {
+		t.Fatal("unexpected blocker preview")
+	}
 	batches := journal.snapshot()
 	last := batches[len(batches)-1]
 	if len(last) != 3 || last[0].EventKind() != session.EventHookExecutionFinished || last[1].EventKind() != session.EventToolHookGateDecided || last[2].EventKind() != session.EventToolCallResult {

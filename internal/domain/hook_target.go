@@ -300,9 +300,10 @@ func NewStopHookScope() HookScope { return HookScope{kind: HookTargetTurnStop} }
 // NewUserPromptSubmitHookScope 构造不按输入内容匹配的检查范围。
 func NewUserPromptSubmitHookScope() HookScope { return HookScope{kind: HookTargetUserPromptSubmit} }
 
-// ParsePreCompactHookScope 只接受当前三种规范触发 matcher。
-func ParsePreCompactHookScope(matcher string) (HookScope, error) {
-	return ParseCompactionHookScope(matcher)
+// NewObservationHookScope 将过滤值绑定到实际观察事件，配置与规范解码共用同一校验。
+func NewObservationHookScope(event HookEvent, filter string) (HookScope, error) {
+	v := HookScope{kind: HookTargetObservation, observer: event, filter: filter}
+	return v, v.Validate()
 }
 
 // ParseCompactionHookScope 读取两类压缩检查共用的字面触发 matcher。
@@ -371,22 +372,11 @@ func (v HookScope) MatchesSessionStart(source SessionStartSource) bool {
 	return v.kind == HookTargetSessionStart && source.Valid() && (v.sessionStartMatcher == source || v.sessionStartMatcher == anySessionStartSource)
 }
 
-func (v HookScope) String() string {
-	switch v.kind {
-	case HookTargetObservation:
-		return v.filter
-	case HookTargetTurnStop:
-		return "Turn completion"
-	case HookTargetUserPromptSubmit:
-		return "Prompt submission"
-	case HookTargetCompaction:
-		return string(v.compactionMatcher)
-	case HookTargetSessionStart:
-		return string(v.sessionStartMatcher)
-	default:
-		return v.matcher.String()
-	}
+// ObservationMatcher 只返回观察声明的规范过滤值，不执行匹配。
+func (v HookScope) ObservationMatcher() (string, bool) {
+	return v.filter, v.kind == HookTargetObservation && v.Validate() == nil
 }
+
 func (v HookScope) MarshalJSON() ([]byte, error) {
 	if v.Validate() != nil {
 		return nil, HookConfigInvalid
@@ -427,10 +417,10 @@ func DecodeHookScope(b []byte) (HookScope, error) {
 	switch kind {
 	case HookTargetObservation:
 		var w observationScopeWire
-		if codec.UnmarshalRecord(b, &w) != nil || !w.Event.Observer() {
+		if codec.UnmarshalRecord(b, &w) != nil {
 			return HookScope{}, HookConfigInvalid
 		}
-		return ParseHookScope(w.Event, w.Matcher)
+		return NewObservationHookScope(w.Event, w.Matcher)
 	case HookTargetTurnStop, HookTargetUserPromptSubmit:
 		var w struct {
 			Kind HookTargetKind `json:"kind"`

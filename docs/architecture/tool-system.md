@@ -259,11 +259,17 @@ Facade 不执行工具，也不自行放宽 Capability 的安全约束。
 
 ### 5.5 ToolPolicy 与 Approval
 
-Policy 输入是不可变调用描述和当前安全上下文，输出强类型决策：
+[工作区装配](../../internal/app/tool_binding.go)为完整目录绑定 `ApprovalPolicy`。默认模式可声明全部十项，Plan 通过 `ForPlanMode` 选择七项。恢复已有调用使用完整目录，切回 Plan 后新采样仍受七项限制。模式选择不产生授权。
 
-- `allow`：无需交互即可继续。
-- `ask`：生成权限请求，等待宿主答复。
-- `deny`：生成稳定的机器错误码和 Provider-native 拒绝结果。
+| 能力 | Plan 可见 | 合法调用的默认分类 | 调度方式 |
+|---|---|---|---|
+| Read、Glob、Grep、ReadArtifact、Skill | 是 | `allow` | 连续读取段 |
+| Question、TaskProgress | 是 | `allow` | 独占，分别检查交互条件与任务预算 |
+| Patch、Write、Exec | 否 | `ask` | 独占，候选和批准分别校验 |
+
+[`Policy.Decide`](../../internal/tool/tool.go) 只接收完整调用。无效调用返回 `deny`。[采样提交](../../internal/runtime/sample_commit.go)先对整组核对 Plan 能力，越界即按协议错误终止。随后预检只消费明确的策略拒绝。即使先前调用已经生成内存身份与草稿，后项拒绝仍丢弃整组采样，不追加部分就绪事实、审批或工具结果。已提交的用户输入保留。
+
+预检返回的 `ask` 只表示内部分类。变更调用必须先持久化就绪事实并生成合法候选，才进入正式审批。是否需要人工交互取决于前置检查、强制人审、授权、委托和宿主能力。已就绪的 TaskProgress 在预算充足时仍须明确获准。自定义策略返回 `ask` 时，该项按原身份提交 `denied / permission_denied`，不启动执行器、不请求审批、不触发工具 Hook，保留上一次成功任务及其来源序号。
 
 当前 Patch/Write 支持单次或本 Runtime 的各自 session grant（受托命令只可批准单次），Exec 只有单次批准；不写配置，不跨恢复。持久规则与批准时改写命令/路径/patch 均未实现，未来需要独立 OpenSpec；改写候选不能继承旧批准。
 
@@ -277,12 +283,7 @@ SandboxPlanner 的目标是把验证后的调用转换为实际执行能力计�
 
 ### 5.7 ToolScheduler
 
-首版只定义两类可证明的调度语义：
-
-- `parallel_read`：无外部写入且声明并验证为并发安全。
-- `exclusive`：文件写、patch、进程和任何不明确安全的工具。
-
-Scheduler 可以并发执行同一连续批次中的 `parallel_read`，遇到 `exclusive` 时建立屏障。完成和进度可以即时投影给 UI，但交给 Provider 的 outputs 必须按原始 call index 排序。
+调度器可并发执行同一连续段内的五类 `parallel_read` 调用。Patch、Write、Exec、Question 和 TaskProgress 属于 `exclusive`。前序结果提交并结清预算后才能接纳独占调用，独占结果提交后才放行后序调用。只有前三项需要变更批准。工具组按原始调用顺序一次提交全部 Provider 输出，成功与拒绝可在同组配对。
 
 ### 5.8 ToolExecutor
 
@@ -504,7 +505,7 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 
 ### 13.1 P3 核心能力
 
-- Read、Glob、Grep：已实现强类型输入/结果、双 Provider facade、Unix 安全 executor、固定只读策略和最多 8 路有序并行。
+- Read、Glob、Grep 已实现强类型输入与结果、双 Provider facade、Unix 文件执行边界和最多 8 路有序并行。三项沿用工作区默认策略，完整合法调用归为允许。
 - Edit/structured patch 与 OpenAI `apply_patch` freeform facade：已实现单文件 Patch、批准及 Unix 原子替换。
 - Write：已实现新文件/空文件/缺失父目录链创建、完整 Read 后覆盖、独立批准与强类型 create/overwrite 结果。
 - Exec：已实现 Darwin 前台执行、单次批准、sandbox、取消/timeout、输出预算、进度与详情；非 Darwin 失败关闭。

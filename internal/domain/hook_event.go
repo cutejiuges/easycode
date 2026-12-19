@@ -84,30 +84,6 @@ func (p HookFeedbackPolicy) ValidMode(e HookEvent, async bool) bool {
 	}
 }
 
-// ParseHookScope 根据真实事件选择封闭的匹配语法。
-func ParseHookScope(e HookEvent, matcher string) (HookScope, error) {
-	switch e.targetKind() {
-	case HookTargetToolCall:
-		m, err := ParseHookMatcher(matcher)
-		if err != nil {
-			return HookScope{}, err
-		}
-		return NewToolHookScope(m)
-	case HookTargetCompaction:
-		return ParseCompactionHookScope(matcher)
-	case HookTargetSessionStart:
-		return ParseSessionStartHookScope(matcher)
-	case HookTargetTurnStop, HookTargetUserPromptSubmit:
-		if matcher == "" {
-			return HookScope{kind: e.targetKind()}, nil
-		}
-	case HookTargetObservation:
-		v := HookScope{kind: HookTargetObservation, observer: e, filter: matcher}
-		return v, v.Validate()
-	}
-	return HookScope{}, HookConfigInvalid
-}
-
 func (e HookEvent) validFilter(v string) bool {
 	switch e {
 	case HookNotification:

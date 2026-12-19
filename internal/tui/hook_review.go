@@ -307,7 +307,7 @@ func (m Model) handleHookConfirmation(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyEnter:
 		action := b.action
 		if b.choice == 0 {
-			b.action = ""
+			b.clearConfirmation()
 			return m, nil
 		}
 		if action == protocol.HookReviewTrust && b.choice == 2 {
@@ -335,7 +335,8 @@ func (m Model) submitHookAction(action protocol.HookAction) (tea.Model, tea.Cmd)
 		return m, nil
 	}
 	handle := &operationHandle{}
-	b.pending, b.cancel, b.action, b.choice, b.notice = command.RequestID(), handle.revoke, "", 0, ""
+	b.clearConfirmation()
+	b.pending, b.cancel, b.notice = command.RequestID(), handle.revoke, ""
 	b.scroll = 0
 	failed := protocol.HookReceipt{RequestID: command.RequestID(), Expected: b.version}
 	return m, m.operation(handle, func(ctx context.Context) tea.Msg {

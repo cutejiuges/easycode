@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"easycode/internal/codec"
+	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
 	"easycode/internal/tool"
 )
@@ -114,10 +115,15 @@ func (e RequestEvidence) Receipt(body codec.CanonicalJSON, comparison RequestCom
 type SamplingSources[E any] struct {
 	History      []E
 	Instructions *domain.ProjectInstructionsSnapshot
-	WorkMode     domain.WorkMode
+	workMode     domain.WorkMode
 	Tools        tool.FacadeView
 	Inference    domain.InferenceSettings
 	Skills       domain.SkillCatalog
+}
+
+// ModeInstructions 从冻结模式派生普通请求的指令，与项目指令快照分开。
+func (s SamplingSources[E]) ModeInstructions() string {
+	return contextplan.WorkModeInstructions(s.workMode)
 }
 
 // ReadSamplingSources 按现有顺序验证输入并选取原生窗口、项目指令和工具视图。
@@ -146,5 +152,5 @@ func ReadSamplingSources[E any](input TurnInput, family domain.ProviderFamily, a
 	if err != nil {
 		return SamplingSources[E]{}, err
 	}
-	return SamplingSources[E]{History: history, Instructions: instructions, WorkMode: input.WorkMode(), Tools: view, Inference: inference, Skills: input.SkillCatalog()}, nil
+	return SamplingSources[E]{History: history, Instructions: instructions, workMode: input.WorkMode(), Tools: view, Inference: inference, Skills: input.SkillCatalog()}, nil
 }

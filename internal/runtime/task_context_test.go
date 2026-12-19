@@ -49,42 +49,38 @@ func TestTaskStampBindsOrdinaryInputCandidateQueryFailureAndRestoredPlanning(t *
 	tg := &toolGroup{session: r, resultBudget: tool.NewResultBudget()}
 	recorder := &taskRecordingPlanner{}
 	r.planner = recorder
-	if _, err := r.contextPlanFor(r.profile); err != nil {
-		t.Fatal(err)
+	plan := func(r *Runtime) {
+		t.Helper()
+		_, err := r.contextPlanFor(r.profile)
+		requireNoError(t, err)
 	}
+	plan(r)
 	recorder.requireAll(t, "", 1)
 	a := taskRuntimeInvocation(t, "稳定内容 A", domain.TaskInProgress, "task-a")
-	if _, err := executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{a}); err != nil {
-		t.Fatal(err)
-	}
+	_, err := executeReadyFixtureCalls(t, tg, t.Context(), runtimeTurnID, []tool.Invocation{a})
+	requireNoError(t, err)
 	saved := r.TaskProgress()
 	stamp := saved.ContentStamp()
 	recorder.stamps = nil
-	if _, err := r.contextPlanFor(r.profile); err != nil {
-		t.Fatal(err)
-	}
+	plan(r)
 	committed := fixtureTurn(r, nil, func(protocol.Event) {}).commitInputs(context.Background(), runtimeInputs("新的用户输入"))
 	if committed.err != nil || !committed.committed {
 		t.Fatal("input candidate path not exercised", committed.err)
 	}
-	if _, err := r.contextPlanFor(r.profile); err != nil {
-		t.Fatal(err)
-	}
-	r.tools.Policy = taskDenyPolicy{}
+	plan(r)
 	b := taskRuntimeInvocation(t, "失败内容 B", domain.TaskPending, "task-b")
-	if results, err := executeReadyFixtureCalls(t, &toolGroup{session: r, resultBudget: tg.resultBudget}, context.Background(), runtimeTurnID, []tool.Invocation{b}); err != nil || results[0].Status() != tool.ResultDenied {
+	r.tools.Policy = callPolicyOverride{b.ProviderCallID(), tool.PolicyDeny}
+	results, err := executeReadyFixtureCalls(t, &toolGroup{session: r, resultBudget: tg.resultBudget}, t.Context(), runtimeTurnID, []tool.Invocation{b})
+	if err != nil || len(results) != 1 || results[0].Status() != tool.ResultDenied || results[0].Code() != "permission_denied" {
 		t.Fatal("failure path not exercised", err)
 	}
-	if _, err := r.contextSnapshotFor(r.profile); err != nil {
-		t.Fatal(err)
-	}
+	_, err = r.contextSnapshotFor(r.profile)
+	requireNoError(t, err)
 	// 读取不会推进内容身份，失败更新仍保留 A。
 	if !r.TaskProgress().Equal(saved) {
 		t.Fatal("failed update changed task state")
 	}
-	if _, err := r.contextPlanFor(r.profile); err != nil {
-		t.Fatal(err)
-	}
+	plan(r)
 	recorder.requireAll(t, stamp, 5)
 	config := testRuntimeConfig(t, &fakeJournal{})
 	config.InitialTaskProgress = saved
@@ -92,9 +88,7 @@ func TestTaskStampBindsOrdinaryInputCandidateQueryFailureAndRestoredPlanning(t *
 	config.ContextPlanner = restoredRecorder
 	restored, err := newFixtureRuntime(&fakeConversation{}, config)
 	requireNoError(t, err)
-	if _, err := restored.contextPlanFor(restored.profile); err != nil {
-		t.Fatal(err)
-	}
+	plan(restored)
 	restoredRecorder.requireAll(t, stamp, 1)
 }
 
@@ -135,9 +129,8 @@ func TestTaskStampIsPreservedByManualAndAutomaticCompactionPlans(t *testing.T) {
 			if !c.installed.Load() || !r.TaskProgress().Equal(saved) {
 				t.Fatal("summary reset task state")
 			}
-			if _, err := r.contextPlanFor(r.profile); err != nil {
-				t.Fatal(err)
-			}
+			_, err = r.contextPlanFor(r.profile)
+			requireNoError(t, err)
 			recorder.requireAll(t, saved.ContentStamp(), 3)
 		})
 	}

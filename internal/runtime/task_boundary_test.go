@@ -1,27 +1,21 @@
 package runtime
 
 import (
-	"context"
 	"errors"
-
 	"testing"
 
 	"easycode/internal/domain"
-
 	"easycode/internal/provider"
 	"easycode/internal/session"
 	"easycode/internal/tool"
 )
 
 func TestTaskTurnBudgetExhaustionPairsFailureWithoutApplyingOrExecuting(t *testing.T) {
-	j := &fakeJournal{}
+	j := &fakeJournal{sequence: 10}
 	r := taskRuntimeFixture(t, j)
 	tg := &toolGroup{session: r, resultBudget: tool.NewResultBudget()}
 	executor := &taskCountingExecutor{}
 	r.tools.Task = executor
-	prior := taskRuntimeInvocation(t, "此前成功清单", domain.TaskCompleted, "prior")
-	requireNoError(t, tg.installTaskProgress(runtimeTurnID, sessionTaskCandidateForBoundary(t, prior), 10))
-	saved := r.TaskProgress()
 	// 使用真实 turn 账本扣满正文额度，不伪造 exhausted 标志。
 	for !tg.resultBudget.BodyExhausted() {
 		requireNoError(t, tg.resultBudget.BeginSample(1))
@@ -30,31 +24,34 @@ func TestTaskTurnBudgetExhaustionPairsFailureWithoutApplyingOrExecuting(t *testi
 		metadata, _ := tool.NewResultBudgetMetadata(allowance, allowance, tool.BudgetPreserved)
 		requireNoError(t, tg.resultBudget.Commit(tool.CapabilityRead, metadata))
 	}
-	used := tg.resultBudget.TurnUsed()
 	inv := taskRuntimeInvocation(t, "不得应用的候选", domain.TaskPending, "exhausted-task")
-	results, err := executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{inv})
+	checkTaskBudgetFailure(t, tg, inv, r.conversation.(*fakeConversation))
+	if executor.calls.Load() != 0 || countRewriteFact(t, j, session.EventToolExecutionStarted) != 0 || !tg.resultBudget.BodyExhausted() {
+		t.Fatal("exhausted task crossed execution admission or reset the budget")
+	}
+}
+
+// checkTaskBudgetFailure 对照执行前额度耗尽和执行后输出预检失败共用的提交契约。
+func checkTaskBudgetFailure(t *testing.T, tg *toolGroup, inv tool.Invocation, conversation *fakeConversation) {
+	t.Helper()
+	prior := taskRuntimeInvocation(t, "先前成功清单", domain.TaskCompleted, "prior")
+	requireNoError(t, tg.installTaskProgress(runtimeTurnID, sessionTaskCandidateForBoundary(t, prior), 10))
+	saved, used := tg.session.TaskProgress(), tg.resultBudget.TurnUsed()
+	results, err := executeReadyFixtureCalls(t, tg, t.Context(), runtimeTurnID, []tool.Invocation{inv})
 	if err != nil || len(results) != 1 || results[0].Status() != tool.ResultError || results[0].Code() != "result_budget_exceeded" {
-		t.Fatal("exhausted task did not produce a paired budget failure", err)
+		t.Fatal("task did not produce a paired budget failure", err)
 	}
-	if _, applied := results[0].TaskUpdate(); applied || !r.TaskProgress().Equal(saved) || executor.calls.Load() != 0 || r.poisoned.Load() {
-		t.Fatal("exhausted task executed or applied its candidate")
+	result := results[0]
+	if _, applied := result.TaskUpdate(); applied || result.TaskInput().IsZero() || !tg.session.TaskProgress().Equal(saved) || tg.session.poisoned.Load() {
+		t.Fatal("budget failure changed task state or lost input")
 	}
-	if tg.ordered[0].ticket != nil || tg.resultBudget.TurnUsed() != used+results[0].Budget().ActualBytes() || !tg.resultBudget.BodyExhausted() {
-		t.Fatal("exhausted task was rebudgeted or charged more than once")
+	if tg.ordered[0].ticket != nil || tg.resultBudget.TurnUsed() != used+result.Budget().ActualBytes() {
+		t.Fatal("task budget was not committed exactly once")
 	}
-	if err := tg.commitToolOutputs(context.Background(), runtimeTurnID); err != nil {
-		t.Fatal("exhausted task output lost its pairing", err)
-	}
-	conversation := r.conversation.(*fakeConversation)
-	if len(conversation.results) != 1 || conversation.results[0].ProviderCallID() != inv.ProviderCallID() || conversation.results[0].Preview() != results[0].Preview() {
-		t.Fatal("budget failure native output changed identity or frozen text")
-	}
-	for _, batch := range j.snapshot() {
-		for _, draft := range batch {
-			if draft.EventKind() == session.EventToolExecutionStarted {
-				t.Fatal("exhausted task crossed execution admission")
-			}
-		}
+	requireNoError(t, tg.commitToolOutputs(t.Context(), runtimeTurnID))
+	if len(conversation.results) != 1 || conversation.results[0].ProviderCallID() != inv.ProviderCallID() ||
+		conversation.results[0].Preview() != result.Preview() || conversation.results[0].Code() != result.Code() {
+		t.Fatal("budget failure native output changed identity or frozen result")
 	}
 }
 
@@ -72,15 +69,11 @@ type taskRejectingOutputConversation struct {
 	checks int
 }
 
-type taskRejectingOutputPreflight struct {
-	owner *taskRejectingOutputConversation
-}
-
-func (p taskRejectingOutputPreflight) Validate(output tool.ModelOutput) error {
-	p.owner.checks++
+func (c *taskRejectingOutputConversation) Validate(output tool.ModelOutput) error {
 	if output.Validate() != nil || output.Result().Status() != tool.ResultSuccess {
 		return errors.New("invalid task preflight candidate")
 	}
+	c.checks++
 	return errors.New("injected encoded output limit")
 }
 
@@ -88,54 +81,31 @@ func (c *taskRejectingOutputConversation) PrepareToolOutputPreflight(inv tool.In
 	if inv.Validate() != nil || inv.Capability() != tool.CapabilityTaskProgress {
 		return nil, errors.New("invalid task preflight invocation")
 	}
-	return taskRejectingOutputPreflight{c}, nil
+	return c, nil
 }
 
 func TestTaskOutputPreflightRejectionPairsBudgetFailureAndKeepsPriorState(t *testing.T) {
-	j := &fakeJournal{}
+	j := &fakeJournal{sequence: 10}
 	conversation := &taskRejectingOutputConversation{fakeConversation: &fakeConversation{}}
 	executor := &taskCountingExecutor{}
 	config := testRuntimeConfig(t, j)
 	config.ToolBinding = testRuntimeToolBinding(t, func(tools *tool.Components) { tools.Task = executor })
 	r, err := newFixtureRuntime(conversation, config)
-	tg := &toolGroup{session: r}
 	requireNoError(t, err)
-	prior := taskRuntimeInvocation(t, "先前成功清单", domain.TaskCompleted, "prior")
-	requireNoError(t, tg.installTaskProgress(runtimeTurnID, sessionTaskCandidateForBoundary(t, prior), 10))
-	saved := r.TaskProgress()
+	tg := &toolGroup{session: r, resultBudget: tool.NewResultBudget()}
 	inv := taskRuntimeInvocation(t, "候选不能部分成功", domain.TaskInProgress, "rejected-output")
-	results, err := executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{inv})
-	if err != nil || len(results) != 1 || results[0].Status() != tool.ResultError || results[0].Code() != "result_budget_exceeded" || !r.TaskProgress().Equal(saved) {
-		t.Fatal("output encoding failure applied a partial success", err)
+	checkTaskBudgetFailure(t, tg, inv, conversation.fakeConversation)
+	if conversation.checks != 1 || executor.calls.Load() != 1 {
+		t.Fatal("output preflight or execution was skipped or repeated")
 	}
-	if conversation.checks != 1 || executor.calls.Load() != 1 || r.poisoned.Load() || tg.ordered[0].ticket != nil || tg.resultBudget.TurnUsed() != results[0].Budget().ActualBytes() {
-		t.Fatal("preflight failure repeated execution or budget commitment")
+	batches := j.snapshot()
+	if len(batches) != 3 || len(batches[0]) != 1 || batches[0][0].EventKind() != session.EventToolExecutionStarted ||
+		len(batches[1]) != 1 || len(batches[2]) != 1 || batches[2][0].EventKind() != session.EventProviderNativeCommit {
+		t.Fatal("preflight rejection changed the admission, result or output order")
 	}
-	if _, applied := results[0].TaskUpdate(); applied || results[0].TaskInput().IsZero() {
-		t.Fatal("preflight failure lost input or retained success metadata")
-	}
-	if err := tg.commitToolOutputs(context.Background(), runtimeTurnID); err != nil {
-		t.Fatal("preflight failure could not be paired", err)
-	}
-	if len(conversation.results) != 1 || conversation.results[0].Code() != "result_budget_exceeded" || conversation.results[0].ProviderCallID() != inv.ProviderCallID() {
-		t.Fatal("preflight failure native pair changed")
-	}
-	started, terminals := 0, 0
-	for _, batch := range j.snapshot() {
-		for _, draft := range batch {
-			switch draft.EventKind() {
-			case session.EventToolExecutionStarted:
-				started++
-			case session.EventToolCallResult:
-				terminals++
-				payload, err := session.DecodeToolCallResultPayload(session.Record{EventKind: draft.EventKind(), Payload: draft.PayloadBytes()})
-				if err != nil || payload.Status != tool.ResultError || payload.TaskMetadata.Update != nil {
-					t.Fatal("encoded failure contains applied task metadata", err)
-				}
-			}
-		}
-	}
-	if started != 1 || terminals != 1 {
-		t.Fatal("preflight rejection duplicated admission or result")
+	draft := batches[1][0]
+	payload, err := session.DecodeToolCallResultPayload(session.Record{EventKind: draft.EventKind(), Payload: draft.PayloadBytes()})
+	if err != nil || payload.Status != tool.ResultError || payload.TaskMetadata == nil || payload.TaskMetadata.Update != nil {
+		t.Fatal("encoded failure contains applied task metadata", err)
 	}
 }

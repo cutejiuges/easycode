@@ -17,7 +17,7 @@ func TestPreCompactPresentationIgnoresStaleReviewAndStageEvents(t *testing.T) {
 	id := domain.CompactionID("01900000-0000-7000-8000-000000000023")
 	scope := domain.ManualCompactionScope()
 	target, _ := domain.NewPreCompactHookTarget(id, scope)
-	matcher, _ := domain.ParsePreCompactHookScope("manual")
+	matcher, _ := domain.ParseCompactionHookScope("manual")
 	declaration, err := domain.NewPreCompactHookDeclaration(domain.HookSourceProject, domain.HookFeedbackModel, strings.Repeat("a", 64), "verify", matcher, "printf '{}'", 5)
 	if err != nil {
 		t.Fatal(err)

@@ -20,7 +20,7 @@ func TestCompactionTrustAndPresentationUseExactScope(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			matcher, _ := domain.ParsePreCompactHookScope(string(scope.Trigger))
+			matcher, _ := domain.ParseCompactionHookScope(string(scope.Trigger))
 			command := strings.Repeat("\x01", domain.MaxHookCommandBytes)
 			declaration, err := domain.NewPreCompactHookDeclaration(domain.HookSourceProject, domain.HookFeedbackModel, strings.Repeat("a", 64), "verify", matcher, command, 5)
 			if err != nil {

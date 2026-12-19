@@ -2,7 +2,6 @@ package tool
 
 import (
 	"bytes"
-
 	"fmt"
 	"strings"
 	"testing"
@@ -10,24 +9,11 @@ import (
 	"easycode/internal/domain"
 )
 
-func taskTestInput(t *testing.T, profile TaskProfile) TaskInput {
+func taskTestInvocation(t *testing.T) Invocation {
 	t.Helper()
-	active := ""
-	if profile == TaskProfileTodoWrite {
-		active = "Implementing the unique task"
-	}
-	step, err := domain.NewTaskStep("Implement the unique task", active, domain.TaskInProgress)
+	input, err := DecodeUpdatePlanInput([]byte(`{"plan":[{"step":"Implement the unique task","status":"in_progress"}]}`))
 	requireNoError(t, err)
-	update, err := domain.NewTaskUpdate([]domain.TaskStep{step}, "")
-	requireNoError(t, err)
-	input, err := NewTaskInput(profile, update)
-	requireNoError(t, err)
-	return input
-}
-
-func taskTestInvocation(t *testing.T, profile TaskProfile) Invocation {
-	t.Helper()
-	call, err := NewTaskReadyCall("task-call", taskTestInput(t, profile))
+	call, err := NewTaskReadyCall("task-call", input)
 	requireNoError(t, err)
 	inv, err := NewInvocation("018f1d8a-7b5c-7def-8123-456789abcdef", call)
 	requireNoError(t, err)
@@ -38,27 +24,32 @@ func TestTaskFacadeInputsStrictAndBounded(t *testing.T) {
 	t.Parallel()
 	valid := []struct {
 		profile TaskProfile
+		decode  func([]byte) (TaskInput, error)
 		raw     string
 	}{
-		{TaskProfileTodoWrite, `{"todos":[{"content":"检查实现","activeForm":"正在检查实现","status":"in_progress"}]}`},
-		{TaskProfileTodoWrite, `{"todos":[]}`},
-		{TaskProfileUpdatePlan, `{"plan":[{"step":"Check implementation","status":"pending"}]}`},
-		{TaskProfileUpdatePlan, `{"plan":[],"explanation":"Changed\n\tplan"}`},
+		{TaskProfileTodoWrite, DecodeTodoWriteInput, `{"todos":[{"content":"检查实现","activeForm":"正在检查实现","status":"in_progress"}]}`},
+		{TaskProfileTodoWrite, DecodeTodoWriteInput, `{"todos":[]}`},
+		{TaskProfileUpdatePlan, DecodeUpdatePlanInput, `{"plan":[{"step":"Check implementation","status":"pending"}]}`},
+		{TaskProfileUpdatePlan, DecodeUpdatePlanInput, `{"plan":[],"explanation":"Changed\n\tplan"}`},
 	}
 	for _, tc := range valid {
-		decode := DecodeUpdatePlanInput
-		if tc.profile == TaskProfileTodoWrite {
-			decode = DecodeTodoWriteInput
-		}
-		v, err := decode([]byte(tc.raw))
+		v, err := tc.decode([]byte(tc.raw))
 		if err != nil || v.Profile() != tc.profile || v.Validate() != nil {
 			t.Fatalf("valid input rejected: %v", err)
 		}
-		if tc.profile == TaskProfileUpdatePlan {
-			for _, item := range v.Update().Items() {
-				if item.ActiveForm() != "" {
-					t.Fatal("OpenAI active form was synthesized")
-				}
+		items := v.Update().Items()
+		if len(items) == 0 {
+			if _, err := tc.decode(append([]byte(tc.raw), bytes.Repeat([]byte(" "), MaxTaskInputBytes)...)); err == nil {
+				t.Fatal("raw whitespace bypassed the input limit", tc.profile)
+			}
+			continue
+		}
+		for _, item := range items {
+			if tc.profile == TaskProfileUpdatePlan && item.ActiveForm() != "" {
+				t.Fatal("OpenAI active form was synthesized")
+			}
+			if _, err := tc.decode(bytes.Replace([]byte(tc.raw), []byte(item.Content()), []byte{0xff}, 1)); err == nil {
+				t.Fatal("invalid UTF-8 in task content accepted", tc.profile)
 			}
 		}
 	}
@@ -89,14 +80,6 @@ func TestTaskFacadeInputsStrictAndBounded(t *testing.T) {
 			t.Fatalf("update_plan accepted invalid input: %q", raw)
 		}
 	}
-	for _, decode := range []func([]byte) (TaskInput, error){DecodeTodoWriteInput, DecodeUpdatePlanInput} {
-		if _, err := decode(append([]byte(`{"plan":[]}`), bytes.Repeat([]byte(" "), MaxTaskInputBytes)...)); err == nil {
-			t.Fatal("raw whitespace bypassed the input limit")
-		}
-		if _, err := decode([]byte{'{', '"', 'x', '"', ':', '"', 0xff, '"', '}'}); err == nil {
-			t.Fatal("invalid UTF-8 accepted")
-		}
-	}
 }
 
 func TestTaskFacadeEnforcesCompleteListLimit(t *testing.T) {
@@ -115,7 +98,7 @@ func TestTaskFacadeEnforcesCompleteListLimit(t *testing.T) {
 
 func TestTaskResultsAreCompleteBoundedAndRequireAdmission(t *testing.T) {
 	t.Parallel()
-	inv := taskTestInvocation(t, TaskProfileUpdatePlan)
+	inv := taskTestInvocation(t)
 	task, _ := inv.Task()
 	r, err := NewTaskInvocationResult(task)
 	if err != nil || ValidateFrozenResult(r) != nil || r.Preview().Text() != "Task progress updated: 0/1 completed" || strings.Contains(r.Preview().Text(), "unique") {
@@ -155,7 +138,7 @@ func TestTaskResultsAreCompleteBoundedAndRequireAdmission(t *testing.T) {
 		t.Fatal("task entered readonly or approval execution")
 	}
 	call, _ := inv.ReadyCall()
-	if NewApprovalPolicy().Decide(call) != PolicyAllow || NewReadOnlyPolicy().Decide(call) != PolicyDeny {
+	if policy := NewApprovalPolicy(); policy.Decide(call) != PolicyAllow || !PlanModeAllows(call.Capability()) || policy.Decide(ReadyCall{}) != PolicyDeny {
 		t.Fatal("task policy changed safety boundaries")
 	}
 	if !inv.Equal(inv.Clone()) || !call.TaskInput().Equal(task.Input()) {
@@ -167,7 +150,7 @@ func TestTaskCapDoesNotExhaustFollowingRead(t *testing.T) {
 	t.Parallel()
 	budget := NewResultBudget()
 	requireNoError(t, budget.BeginSample(2))
-	inv, _ := taskTestInvocation(t, TaskProfileUpdatePlan).Task()
+	inv, _ := taskTestInvocation(t).Task()
 	result, _ := NewTaskInvocationResult(inv)
 	allowance, err := budget.Allowance(CapabilityTaskProgress)
 	if err != nil || allowance != SafetyResultBytes {

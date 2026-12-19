@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"easycode/internal/domain"
 	"easycode/internal/fault"
@@ -57,6 +58,14 @@ func (r *Runtime) emitHookActivity(emitter Emitter, turn domain.TurnID, p protoc
 	}
 }
 
+// hookGatePreview 仅由已验证标识生成不含脚本正文的模型反馈。
+func hookGatePreview(ref domain.HookReference, cap domain.HookCapability, code domain.HookCode) string {
+	if ref.Validate() != nil || !cap.Valid() || !code.Valid() {
+		return "Hook stopped: hook_config_invalid"
+	}
+	return fmt.Sprintf("Hook %s:%s stopped %s: %s. Detailed hook output was not recorded.", ref.SourceID(), ref.ID, cap, code)
+}
+
 func (tg *toolGroup) writeHookGateResult(ctx context.Context, turn domain.TurnID, inv tool.Invocation, p domain.HookPlan, status domain.HookOutcome, code domain.HookCode, completed, blocking int, prefix []session.RecordDraft) (tool.InvocationResult, error) {
 	state, err := tg.executionCall(turn, inv)
 	if err != nil {
@@ -101,7 +110,7 @@ func (tg *toolGroup) writeHookGateResult(ctx context.Context, turn domain.TurnID
 	case domain.HookCancel, domain.HookUncertain:
 		toolStatus = tool.ResultCancelled
 	}
-	result := tool.NewInvocationErrorResult(inv, toolStatus, string(code), domain.HookSummary(p.Hooks[blocking], p.Capability, code))
+	result := tool.NewInvocationErrorResult(inv, toolStatus, string(code), hookGatePreview(p.Hooks[blocking], p.Capability, code))
 	if tg.recovery {
 		result, err = tool.FreezeInputRewriteResult(result, evidence, tool.SafetyResultBytes, tool.BudgetRecovery)
 	} else {

@@ -194,34 +194,51 @@ func TestPlanModeRejectsPreparedMutationBeforeAnyCallIsRecorded(t *testing.T) {
 	read := testRuntimeReadyCall(t, "call-read")
 	writeInput, _ := tool.NewWriteInput("new-file", "content")
 	write, _ := tool.NewWriteReadyCall("call-write", writeInput)
-	sample := newPreparedSampleWithReady(t, read, write)
-	executor := &recordingReadExecutor{}
-	journal := &fakeJournal{}
-	config := testRuntimeConfig(t, journal)
-	config.ToolBinding = testRuntimeToolBinding(t, func(components *tool.Components) { components.Read = executor })
-	conversation := &fakeConversation{
-		stream: fixedStream(completedProviderEventWithSample(t, sample)),
-	}
-	value, err := newFixtureRuntime(conversation, config)
-	requireNoError(t, err)
-	value.approvals.writeGrant.Store(true)
-	profile, err := value.profile.WithWorkMode(domain.WorkModePlan)
-	requireNoError(t, err)
-	var events []protocol.Event
-	err = value.runTestTurn(context.Background(), runtimeInputs("Plan the change"), profile, nil, func(event protocol.Event) {
-		events = append(events, event)
-	})
-	if fault.Project(err).Code != fault.CodeStreamProtocol {
-		t.Fatalf("prepared mutation failed with unexpected error: %v", err)
-	}
-	assertEventKinds(t, events, protocol.EventTurnStarted, protocol.EventUserInputCommitted, protocol.EventTurnFailed)
-	if _, err := sample.Envelope(); err == nil || sample.Finalized() {
-		t.Fatal("rejected sample staging was not discarded")
-	}
-	batches := journal.snapshot()
-	if executor.calls.Load() != 0 || conversation.prepareCalls.Load() != 0 || len(batches) != 3 ||
-		len(batches[1]) != 2 || batches[1][0].EventKind() != session.EventTurnInputsCommitted ||
-		len(batches[2]) != 1 || batches[2][0].EventKind() != session.EventTurnFailed {
-		t.Fatalf("rejected sample had side effects: reads=%d outputs=%d batches=%+v", executor.calls.Load(), conversation.prepareCalls.Load(), batches)
+	for _, mode := range []domain.WorkMode{domain.WorkModePlan, domain.WorkModeDefault} {
+		t.Run(string(mode), func(t *testing.T) {
+			sample := newPreparedSampleWithReady(t, read, write)
+			executor := &recordingReadExecutor{}
+			journal := &fakeJournal{}
+			config := testRuntimeConfig(t, journal)
+			generated := 0
+			config.GenerateInvocationID = func() (tool.InvocationID, error) {
+				generated++
+				return tool.GenerateInvocationID()
+			}
+			wantCode, wantIDs := fault.CodeStreamProtocol, 0
+			config.ToolBinding = testRuntimeToolBinding(t, func(components *tool.Components) {
+				components.Read = executor
+				if mode == domain.WorkModeDefault {
+					components.Policy = callPolicyOverride{write.ProviderCallID(), tool.PolicyDeny}
+					wantCode, wantIDs = fault.CodeTurnFailed, 1
+				}
+			})
+			conversation := &fakeConversation{
+				stream: fixedStream(completedProviderEventWithSample(t, sample)),
+			}
+			value, err := newFixtureRuntime(conversation, config)
+			requireNoError(t, err)
+			value.approvals.writeGrant.Store(true)
+			profile, err := value.profile.WithWorkMode(mode)
+			requireNoError(t, err)
+			var events []protocol.Event
+			err = value.runTestTurn(context.Background(), runtimeInputs("Plan the change"), profile, nil, func(event protocol.Event) {
+				events = append(events, event)
+			})
+			if fault.Project(err).Code != wantCode || generated != wantIDs {
+				t.Fatalf("wrong denial boundary: ids=%d err=%v", generated, err)
+			}
+			assertEventKinds(t, events, protocol.EventTurnStarted, protocol.EventUserInputCommitted, protocol.EventTurnFailed)
+			if _, err := sample.Envelope(); err == nil || sample.Finalized() {
+				t.Fatal("rejected sample staging was not discarded")
+			}
+			batches := journal.snapshot()
+			if executor.calls.Load() != 0 || conversation.prepareCalls.Load() != 0 || len(batches) != 3 ||
+				len(batches[0]) != 1 || batches[0][0].EventKind() != session.EventTurnStarted ||
+				len(batches[1]) != 2 || batches[1][0].EventKind() != session.EventTurnInputsCommitted || batches[1][1].EventKind() != session.EventProviderNativeCommit ||
+				len(batches[2]) != 1 || batches[2][0].EventKind() != session.EventTurnFailed {
+				t.Fatalf("rejected sample had side effects: reads=%d outputs=%d batches=%+v", executor.calls.Load(), conversation.prepareCalls.Load(), batches)
+			}
+		})
 	}
 }
