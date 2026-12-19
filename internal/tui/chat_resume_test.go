@@ -46,7 +46,7 @@ func (h *resumeTestHost) CancelResume(request PickerRequest) {
 }
 
 func resumeChatFixture(thread domain.ThreadID, page protocol.TranscriptListPage) Model {
-	return NewModel(context.Background(), "test", &fakeChatSession{}).
+	return NewModel(testOperations{context.Background()}, "test", &fakeChatSession{}).
 		WithTaskProgressScope(domain.SessionID(thread), thread).
 		WithTranscriptQueries(thread, &mainTestQueries{page: page})
 }
@@ -92,17 +92,17 @@ func TestInChatResumePreservesCompletedDraftAndPortOnFailure(t *testing.T) {
 		t.Fatal("cancel returned before the host finished")
 	}
 	model = pickerUpdate(model, PickerResult{Request: model.request, Stage: PickerCancelled, Error: "Resume cancelled"})
-	if model.phase != shellChat || model.chat.composer.text != "/res" || model.chat.composer.cursor != 4 || model.chat.composer.width != 53 || model.chat.completion.rows != 0 {
+	if model.phase != shellChat || model.chat.editor.composer.text != "/res" || model.chat.editor.composer.cursor != 4 || model.chat.editor.composer.width != 53 || model.chat.editor.completion.rows != 0 {
 		t.Fatal("cancel did not restore the original pre-completion draft")
 	}
 	if !strings.Contains(model.View(), "Resume cancelled") || len(model.chat.session.(*fakeChatSession).submits) != 0 {
 		t.Fatal("local request reached chat or lost the cancellation notice")
 	}
-	model.chat.composer.clear()
+	model.chat.editor.composer.clear()
 	model = resumeDirect(model, resumeThreadB)
 	request := model.request
 	model = pickerUpdate(model, PickerResult{Request: request, Stage: PickerCancelled, Error: "session_busy: target is active"})
-	if model.chat.composer.text != "/resume "+string(resumeThreadB) || !strings.Contains(model.View(), "target is active") || host.stopped {
+	if model.chat.editor.composer.text != "/resume "+string(resumeThreadB) || !strings.Contains(model.View(), "target is active") || host.stopped {
 		t.Fatal("failed formal recovery changed the source or lost the draft")
 	}
 	model = pickerUpdate(model, PickerResult{Request: request, Stage: PickerPrepared})
@@ -113,24 +113,24 @@ func TestInChatResumePreservesCompletedDraftAndPortOnFailure(t *testing.T) {
 
 func TestInChatCommandsKeepPreCompactCancellationInChat(t *testing.T) {
 	session := &compactingResumeSession{}
-	chat := NewModel(context.Background(), "test", session).WithTranscriptQueries(resumeThreadA, &mainTestQueries{})
+	chat := NewModel(testOperations{context.Background()}, "test", session).WithTranscriptQueries(resumeThreadA, &mainTestQueries{})
 	id := domain.CompactionID("01900000-0000-7000-8000-000000000023")
 	chat.prepareCompaction(id, domain.ManualCompactionScope())
 	chat.compaction.stage = compactionChecking
 	model, host := resumeTestShell(chat)
 	for _, draft := range []string{"/resume " + string(resumeThreadB), "/rename New title", "/branch New branch", "/clear Another task", "/rewind"} {
-		model.chat.composer.clear()
+		model.chat.editor.composer.clear()
 		model = resumeType(model, draft)
 		updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
 		model = updated.(StartupModel)
 		if cmd != nil || model.phase != shellChat || len(host.requests) != 0 || model.chat.title.request != nil ||
-			model.chat.composer.text != draft || !strings.HasPrefix(model.chat.errorSummary, "session_busy:") {
+			model.chat.editor.composer.text != draft || !strings.HasPrefix(model.chat.errorSummary, "session_busy:") {
 			t.Fatalf("%q took over an active compaction or lost its draft", draft)
 		}
 	}
 	updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
 	model = updated.(StartupModel)
-	if cmd == nil || !model.chat.compaction.cancelling {
+	if cmd == nil || model.chat.compaction.stop == nil {
 		t.Fatal("Ctrl+C did not reach the compaction owner")
 	}
 	cmd()
@@ -143,7 +143,7 @@ func TestBranchCompletionKeepsPreCompletionDraftAndPublication(t *testing.T) {
 	model, host := resumeTestShell(resumeChatFixture(resumeThreadA, protocol.TranscriptListPage{}))
 	draft := `/bra  Review @src "v2"`
 	model = resumeType(model, draft)
-	model.chat.composer.moveTo(len("/bra"))
+	model.chat.editor.composer.moveTo(len("/bra"))
 	model = pickerKey(model, tea.KeyEnter)
 	request := model.request
 	if len(host.requests) != 1 || request.Operation != PickerBranch || request.Source != resumeThreadA ||
@@ -160,8 +160,8 @@ func TestBranchCompletionKeepsPreCompletionDraftAndPublication(t *testing.T) {
 	}
 	result.Stage = PickerCancelled
 	model = pickerUpdate(model, result)
-	if model.phase != shellChat || model.chat.browser.thread != resumeThreadA || model.chat.composer.text != draft ||
-		model.chat.composer.cursor != len("/bra") || model.chat.composer.width != 71 || model.ReportedCreationRequestID() != request.ID ||
+	if model.phase != shellChat || model.chat.history.browser.thread != resumeThreadA || model.chat.editor.composer.text != draft ||
+		model.chat.editor.composer.cursor != len("/bra") || model.chat.editor.composer.width != 71 || model.ReportedCreationRequestID() != request.ID ||
 		!strings.Contains(strings.ReplaceAll(model.View(), "\n", ""), "Open it with /resume "+string(resumeThreadB)) {
 		t.Fatalf("cancel lost the source draft or the published branch: %s", model.View())
 	}
@@ -186,7 +186,7 @@ func TestFreshHandoffKeepsReturnPathAndSavedTarget(t *testing.T) {
 	model = pickerKey(model, tea.KeyEsc)
 	result.Stage = PickerActivated
 	model = pickerUpdate(model, result)
-	if len(host.requests) != 1 || len(host.accepted) != 1 || model.chat.resumed || model.chat.composer.text != "" ||
+	if len(host.requests) != 1 || len(host.accepted) != 1 || model.chat.resumed || model.chat.editor.composer.text != "" ||
 		!strings.Contains(model.View(), "New session "+string(resumeThreadB)) || !strings.Contains(model.View(), "Session: Review @parser") {
 		t.Fatal(model.View())
 	}
@@ -201,18 +201,18 @@ func TestFreshHandoffKeepsReturnPathAndSavedTarget(t *testing.T) {
 
 	const threadC domain.ThreadID = "01900000-0000-7000-8000-000000000003"
 	model = resumeType(model, "/cle next")
-	model.chat.composer.moveTo(len("/cle"))
+	model.chat.editor.composer.moveTo(len("/cle"))
 	model = pickerKey(model, tea.KeyEnter)
 	c := resumeCandidate(t, threadC, "").WithSessionTitle("next")
 	result = PickerResult{Request: model.request, Stage: PickerPrepared, Chat: &c, CreatedThreadID: threadC, CreatedSessionID: c.scope.sessionID, CreationPublication: CreationPublished}
-	model.chat.inputs = []inputPreview{{text: "late draft", state: protocol.InputReturned}}
+	model.chat.queue.inputs = []inputPreview{{text: "late draft", state: protocol.InputReturned}}
 	model = pickerUpdate(model, result)
 	if len(host.cancelRequests) != 1 || len(host.accepted) != 1 {
 		t.Fatal("returned input did not prevent adoption")
 	}
 	result.Stage = PickerCancelled
 	model = pickerUpdate(model, result)
-	if model.chat.composer.text != "/cle next" || model.chat.composer.cursor != len("/cle") || model.chat.inputs[0].text != "late draft" {
+	if model.chat.editor.composer.text != "/cle next" || model.chat.editor.composer.cursor != len("/cle") || model.chat.queue.inputs[0].text != "late draft" {
 		t.Fatal("cancelled switch lost the source editor or returned text")
 	}
 	model = pickerKey(model, tea.KeyCtrlG)
@@ -220,11 +220,11 @@ func TestFreshHandoffKeepsReturnPathAndSavedTarget(t *testing.T) {
 		t.Fatal("saved session is hidden until returned input is discarded")
 	}
 	model = pickerKey(model, tea.KeyEsc)
-	if len(model.chat.inputs) != 1 || model.chat.inputs[0].text != "late draft" {
+	if len(model.chat.queue.inputs) != 1 || model.chat.queue.inputs[0].text != "late draft" {
 		t.Fatal("checking the saved session discarded returned input")
 	}
 	model = pickerKey(model, tea.KeyCtrlD)
-	model.chat.composer.clear()
+	model.chat.editor.composer.clear()
 	model = pickerKey(resumeType(model, "/clear"), tea.KeyEnter)
 	model = pickerUpdate(model, PickerResult{Request: model.request, Stage: PickerCancelled, Error: "Not available"})
 	model = pickerUpdate(model, tea.WindowSizeMsg{Width: 32, Height: 5})
@@ -239,7 +239,7 @@ func TestFreshHandoffKeepsReturnPathAndSavedTarget(t *testing.T) {
 	}
 	model = pickerKey(model, tea.KeyEsc)
 	if !strings.Contains(details, "/resume "+string(resumeThreadA)) || !strings.Contains(details, "/resume "+string(threadC)) ||
-		model.chat.composer.text != "/clear" || model.chat.browser.thread != resumeThreadB {
+		model.chat.editor.composer.text != "/clear" || model.chat.history.browser.thread != resumeThreadB {
 		t.Fatalf("unreachable creation details: %s", details)
 	}
 	// 最后一帧可能只显示半个 ID，退出后已无法打开详情。
@@ -259,7 +259,7 @@ func TestFreshHandoffRequiresAnEmptyCandidate(t *testing.T) {
 	if len(host.requests) != 0 || !strings.Contains(model.View(), "prohibited character") {
 		t.Fatal("invalid title became a new session")
 	}
-	model.chat.composer.clear()
+	model.chat.editor.composer.clear()
 	model = pickerKey(resumeType(model, "/clear"), tea.KeyEnter)
 	model = pickerUpdate(model, PickerResult{Request: model.request, Stage: PickerCancelled, Error: "Workspace unavailable"})
 	model = pickerKey(model, tea.KeyEnter)
@@ -280,17 +280,17 @@ func TestBranchAliasPreservesLiteralTitleAndMountsValidatedTarget(t *testing.T) 
 	model, host := resumeTestShell(resumeChatFixture(resumeThreadA, protocol.TranscriptListPage{}))
 	model = pickerUpdate(model, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("/branch\t")})
 	model = pickerKey(model, tea.KeyEnter)
-	if model.chat.composer.text != "/branch\t" || len(host.requests) != 0 || !strings.Contains(model.View(), "prohibited character") {
+	if model.chat.editor.composer.text != "/branch\t" || len(host.requests) != 0 || !strings.Contains(model.View(), "prohibited character") {
 		t.Fatal("pasted control character was accepted as an omitted title")
 	}
 	for _, key := range []tea.KeyMsg{{Type: tea.KeyEnter, Alt: true}, {Type: tea.KeyCtrlJ}} {
-		model.chat.composer.clear()
+		model.chat.editor.composer.clear()
 		model = pickerUpdate(resumeType(model, `/fork dir\`), key)
-		if !strings.HasSuffix(model.chat.composer.text, "\n") || len(host.requests) != 0 {
+		if !strings.HasSuffix(model.chat.editor.composer.text, "\n") || len(host.requests) != 0 {
 			t.Fatal("an explicit editing key created a branch")
 		}
 	}
-	model.chat.composer.clear()
+	model.chat.editor.composer.clear()
 	model = pickerKey(resumeType(model, `/fork dir\`), tea.KeyEnter)
 	request := model.request
 	if request.Operation != PickerBranch || request.Title != `dir\` || len(host.requests) != 1 {
@@ -306,7 +306,7 @@ func TestBranchAliasPreservesLiteralTitleAndMountsValidatedTarget(t *testing.T) 
 	}
 	result.Stage = PickerActivated
 	model = pickerUpdate(model, result)
-	if model.phase != shellChat || model.chat.composer.text != "" || model.ReportedCreationRequestID() != request.ID ||
+	if model.phase != shellChat || model.chat.editor.composer.text != "" || model.ReportedCreationRequestID() != request.ID ||
 		!strings.Contains(model.View(), "branch history") || !strings.Contains(model.View(), "Session: dir\\") {
 		t.Fatalf("branch activation did not mount the prepared target: %s", model.View())
 	}
@@ -317,7 +317,7 @@ func TestInChatResumeHandoffScopesNestedMessagesAndKeepsInputDisabled(t *testing
 	oldGeneration := model.generation
 	oldClose := scopeChatCommand(oldGeneration, func() tea.Msg { return eventStreamClosedMsg{} })()
 	oldBatch := scopeChatCommand(oldGeneration, tea.Batch(
-		tea.Batch(func() tea.Msg { return mainTranscriptReply{generation: model.chat.main.generation} }, tea.Quit), tea.Quit,
+		tea.Batch(func() tea.Msg { return mainTranscriptReply{generation: model.chat.history.main.generation} }, tea.Quit), tea.Quit,
 	))()
 	_, commands := model.Update(oldBatch)
 	nested := commands().(tea.BatchMsg)[0]()
@@ -325,6 +325,12 @@ func TestInChatResumeHandoffScopesNestedMessagesAndKeepsInputDisabled(t *testing
 	b := resumeCandidate(t, resumeThreadB, "").WithSessionTitle("Named B")
 	request := model.request
 	model = pickerUpdate(model, PickerResult{Request: request, Stage: PickerPrepared, Chat: &b})
+	before := model.chat.width
+	resized, cmd := model.Update(tea.WindowSizeMsg{Width: 93, Height: 29})
+	model = resized.(StartupModel)
+	if cmd != nil || model.chat.width != before {
+		t.Fatal("resize reached the retiring source")
+	}
 	model = pickerKey(model, tea.KeyEsc)
 	model = pickerUpdate(model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("old paste"), Paste: true})
 	model = pickerKey(model, tea.KeyEnter)
@@ -333,7 +339,7 @@ func TestInChatResumeHandoffScopesNestedMessagesAndKeepsInputDisabled(t *testing
 		t.Fatal("input or early closure changed the accepted handoff")
 	}
 	model = pickerUpdate(model, PickerResult{Request: request, Stage: PickerActivated, Chat: &b})
-	if !strings.Contains(model.View(), string(resumeThreadB)) || !strings.Contains(model.View(), "Session: Named B") ||
+	if model.chat.width != 93 || model.chat.height != 29 || !strings.Contains(model.View(), string(resumeThreadB)) || !strings.Contains(model.View(), "Session: Named B") ||
 		!strings.Contains(model.View(), "No visible history") || strings.Contains(model.View(), "old paste") {
 		t.Fatalf("activation failed to render empty target before input: %s", model.View())
 	}
@@ -345,7 +351,7 @@ func TestInChatResumeHandoffScopesNestedMessagesAndKeepsInputDisabled(t *testing
 	model = pickerUpdate(model, oldClose)
 	model = pickerUpdate(model, nested)
 	if host.stopped || !strings.Contains(model.View(), "new A") || !strings.Contains(model.View(), "Session: Named A") ||
-		strings.Contains(model.View(), "old A") || strings.Contains(model.View(), "Named B") || model.chat.composer.text != "" {
+		strings.Contains(model.View(), "old A") || strings.Contains(model.View(), "Named B") || model.chat.editor.composer.text != "" {
 		t.Fatalf("an earlier activation affected the new instance of A: %s", model.View())
 	}
 }
@@ -381,7 +387,7 @@ func TestInChatDirectoryHintKeepsSourceAndModalInput(t *testing.T) {
 	model = pickerUpdate(model, PickerResult{Request: model.request, Stage: PickerCancelled, DirectoryMismatch: true,
 		Error: "From the session's creation directory, run " + command + " with compatible configuration",
 	})
-	if model.phase != shellChat || model.chat.browser.thread != resumeThreadA {
+	if model.phase != shellChat || model.chat.history.browser.thread != resumeThreadA {
 		t.Fatal("directory mismatch replaced the active source")
 	}
 	model = pickerKey(model, tea.KeyEnter)
@@ -390,7 +396,7 @@ func TestInChatDirectoryHintKeepsSourceAndModalInput(t *testing.T) {
 	}
 	model = pickerKey(model, tea.KeyEsc)
 	draft := "/resume " + string(resumeThreadB)
-	if model.chat.handoffNotice != "" || model.chat.composer.text != draft || model.chat.composer.cursor != len(draft) {
+	if model.chat.handoffNotice != "" || model.chat.editor.composer.text != draft || model.chat.editor.composer.cursor != len(draft) {
 		t.Fatal("dismissal did not expose the restored draft")
 	}
 }
@@ -401,7 +407,7 @@ func TestResumeUsesNormalSubmitAndKeepsFileArgumentsLocal(t *testing.T) {
 	source = source.WithFileQueries(files)
 	model, host := resumeTestShell(source)
 	model = pickerUpdate(model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/resume @src/ma"), Paste: true})
-	if len(host.requests) != 0 || len(files.queries) != 0 || model.chat.composer.text != "/resume @src/ma" {
+	if len(host.requests) != 0 || len(files.queries) != 0 || model.chat.editor.composer.text != "/resume @src/ma" {
 		t.Fatal("paste opened a picker, file search or lost text")
 	}
 	model = pickerKey(model, tea.KeyEnter)
@@ -409,18 +415,18 @@ func TestResumeUsesNormalSubmitAndKeepsFileArgumentsLocal(t *testing.T) {
 		t.Fatal("malformed resume argument escaped local validation")
 	}
 	for _, key := range []tea.KeyMsg{{Type: tea.KeyEnter, Alt: true}, {Type: tea.KeyCtrlJ}, {Type: tea.KeyEnter}} {
-		model.chat.composer.clear()
+		model.chat.editor.composer.clear()
 		text := "/resume"
 		if !key.Alt && key.Type == tea.KeyEnter {
 			text += " \\"
 		}
 		model = resumeType(model, text)
 		model = pickerUpdate(model, key)
-		if !strings.HasSuffix(model.chat.composer.text, "\n") || len(host.requests) != 0 {
-			t.Fatalf("multiline editing triggered resume: %q", model.chat.composer.text)
+		if !strings.HasSuffix(model.chat.editor.composer.text, "\n") || len(host.requests) != 0 {
+			t.Fatalf("multiline editing triggered resume: %q", model.chat.editor.composer.text)
 		}
 	}
-	model.chat.composer.clear()
+	model.chat.editor.composer.clear()
 	model = resumeType(model, "$resume @src/ma")
 	if len(files.queries) != 1 || len(host.requests) != 0 {
 		t.Fatal("resume-named skill lost normal file completion")
@@ -435,6 +441,11 @@ func TestLoadInitialTranscriptRejectsInvalidPageBeforeAdoption(t *testing.T) {
 		t.Fatal("invalid page became an adoptable conversation")
 	}
 	chat = resumeChatFixture(resumeThreadB, protocol.TranscriptListPage{})
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := chat.LoadInitialTranscript(cancelled); err == nil {
+		t.Fatal("cancelled history was adopted")
+	}
 	chat = chat.WithTaskProgressScope(domain.SessionID(resumeThreadA), resumeThreadA)
 	if _, err := chat.LoadInitialTranscript(context.Background()); err == nil {
 		t.Fatal("another conversation's identity became adoptable")

@@ -29,9 +29,9 @@ func TestPreCompactPresentationIgnoresStaleReviewAndStageEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	requested.SessionID, requested.ThreadID = session, thread
-	model := NewModel(context.Background(), "test", &fakeHookSession{})
+	model := NewModel(testOperations{context.Background()}, "test", &fakeHookSession{})
 	model.prepareCompaction(id, scope)
-	if err := model.composer.replace(0, 0, "draft to keep"); err != nil {
+	if err := model.editor.composer.replace(0, 0, "draft to keep"); err != nil {
 		t.Fatal(err)
 	}
 	thatUpdate := func(event protocol.Event) {
@@ -81,7 +81,7 @@ func TestPreCompactPresentationIgnoresStaleReviewAndStageEvents(t *testing.T) {
 	model = updateModel(t, model, hookTrustFailedMsg{request: review.RequestID, target: target, err: errors.New("old callback")})
 	model = updateModel(t, model, compactionCancelFailedMsg{id: id, summary: "old cancellation"})
 	thatUpdate(resolved)
-	if model.activeCompactionID != "" || model.hookTrust != nil || model.composer.text != "draft to keep" || model.errorSummary != "" {
+	if model.activeCompactionID != "" || model.hookTrust != nil || model.editor.composer.text != "draft to keep" || model.errorSummary != "" {
 		t.Fatal("stale callback changed the next input state")
 	}
 
@@ -95,7 +95,7 @@ func TestPreCompactPresentationIgnoresStaleReviewAndStageEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	thatUpdate(installed)
-	if model.hookTrust != nil || model.compaction.post != post || !strings.Contains(model.compactionStatus, "Conversation compacted · cancelling PostCompact") {
+	if model.hookTrust != nil || model.compaction.post != post || !strings.Contains(model.compactionMessage(), "Conversation compacted · cancelling PostCompact") {
 		t.Fatal("cancelled pre review hid the successful post installation")
 	}
 }
@@ -121,11 +121,11 @@ func TestPostCompactPresentationKeepsInstalledWindowDuringCancellation(t *testin
 		t.Fatal(err)
 	}
 	host := &fakeHookSession{}
-	model := NewModel(context.Background(), "test", host)
+	model := NewModel(testOperations{context.Background()}, "test", host)
 	model.activeTurnID = turn
 	model.refreshState()
 	model.width, model.height = 100, 24
-	if err := model.composer.replace(0, 0, "draft to keep"); err != nil {
+	if err := model.editor.composer.replace(0, 0, "draft to keep"); err != nil {
 		t.Fatal(err)
 	}
 	thatUpdate := func(event protocol.Event, err error) {
@@ -171,8 +171,8 @@ func TestPostCompactPresentationKeepsInstalledWindowDuringCancellation(t *testin
 		t.Fatal("narrow terminal allowed an incomplete review")
 	}
 	model, command = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyCtrlC})
-	if command == nil || !strings.Contains(model.compactionStatus, "Conversation compacted · cancelling PostCompact") {
-		t.Fatalf("cancellation lost the status of the saved window: %s", model.compactionStatus)
+	if command == nil || !strings.Contains(model.compactionMessage(), "Conversation compacted · cancelling PostCompact") {
+		t.Fatalf("cancellation lost the status of the saved window: %s", model.compactionMessage())
 	}
 	command()
 	if host.interrupts != 1 {
@@ -193,9 +193,37 @@ func TestPostCompactPresentationKeepsInstalledWindowDuringCancellation(t *testin
 	}
 	result := protocol.PostCompactClosedPayload{Scope: scope, CheckpointSequence: 8, PlanDigest: plan, CloseSequence: 9, State: protocol.PostCompactCancelled, Code: domain.HookCancelled}
 	thatUpdate(protocol.NewPostCompactClosed(session, thread, id, result))
-	thatUpdate(protocol.NewCompactionCompleted(session, thread, id, 2, before, after, usage, scope))
-	if model.activeCompactionID != "" || model.hookTrust != nil || model.composer.text != "draft to keep" ||
-		!strings.Contains(model.compactionStatus, "Conversation compacted") || !strings.Contains(model.compactionStatus, "PostCompact cancelled") {
-		t.Fatalf("final status did not preserve the saved compaction and its cancelled check: %s", model.compactionStatus)
+	queries := &markdownHydrationQueries{text: "after compact", page: protocol.TranscriptListPage{Items: []protocol.TranscriptListItem{{Cursor: protocol.TranscriptCursor{Sequence: 10}, Kind: domain.TranscriptAssistant, TurnID: turn, Text: "summary", More: true}, {Cursor: protocol.TranscriptCursor{Sequence: 8}, Kind: domain.TranscriptCompaction, CompactionID: id, Text: "Conversation compacted", More: true}}}}
+	model = updateModel(t, model, tea.WindowSizeMsg{Width: 80, Height: 24})
+	model = model.WithTranscriptQueries(thread, queries)
+	model.history.main.sequence, model.history.main.hydrating = 5, true
+	old := transcriptHydration{generation: model.history.main.generation}
+	completed, err := protocol.NewCompactionCompleted(session, thread, id, 2, before, after, usage, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, refresh := model.projectContextEvent(completed)
+	model = updateModel(t, next.(Model), old)
+	if model.history.main.hydrating {
+		t.Fatal("stale hydration still blocks new page")
+	}
+	model, read := updateModelWithCommand(t, model, refresh())
+	if read == nil || model.history.browser.mainListKey.through != 10 {
+		t.Fatal("latest page rejected after compaction")
+	}
+	model = updateModel(t, model, read())
+	if queries.reads != 1 || model.history.main.hydrating {
+		t.Fatal("missing hydration after compaction")
+	}
+	late, _ := protocol.NewInputTranscriptCommitted(7)
+	late.TurnID = turn
+	beforeRefresh := model.history.main.generation
+	next, read = model.projectRuntimeEvent(late)
+	if read != nil || next.(Model).history.main.generation != beforeRefresh {
+		t.Fatal("a late commit replaced the installed compaction boundary")
+	}
+	if model.activeCompactionID != "" || model.hookTrust != nil || model.editor.composer.text != "draft to keep" ||
+		!strings.Contains(model.compactionMessage(), "Conversation compacted") || !strings.Contains(model.compactionMessage(), "PostCompact cancelled") {
+		t.Fatalf("final status did not preserve the saved compaction and its cancelled check: %s", model.compactionMessage())
 	}
 }

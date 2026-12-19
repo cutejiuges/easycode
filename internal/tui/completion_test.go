@@ -22,10 +22,10 @@ func completionSkillEntry(t testing.TB, name, description string) domain.SkillLi
 
 func completionModel(t testing.TB, text string) Model {
 	t.Helper()
-	m := NewModel(context.Background(), "test", &fakeChatSession{}).WithSkills([]domain.SkillListEntry{completionSkillEntry(t, "review", "Review changes")})
-	if err := m.composer.replace(0, 0, text); err != nil {
+	m := NewModel(testOperations{context.Background()}, "test", &fakeChatSession{}).WithSkills([]domain.SkillListEntry{completionSkillEntry(t, "review", "Review changes")})
+	if err := m.editor.composer.replace(0, 0, text); err != nil {
 		t.Fatal(err)
 	}
-	m.prepareCompletion()
+	m.prepareCompletion(true)
 	return m
 }

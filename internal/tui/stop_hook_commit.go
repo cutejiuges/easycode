@@ -40,42 +40,43 @@ func (m Model) projectStopHookCommit(e protocol.Event) (tea.Model, tea.Cmd) {
 	case protocol.StopHookDelivered:
 		m.stopStatus = "Continuing after completion check"
 	}
+	read := m.history.refreshStop(p, sample.TurnID)
+	return m, m.readDetail(read)
+}
+func (m *transcriptState) refreshStop(p protocol.StopHookCommittedPayload, turn domain.TurnID) *detailRead {
 	b := &m.browser
 	selected := false
-	var cursor protocol.TranscriptCursor
 	for i := range b.items {
 		item := &b.items[i]
-		if item.StopHook != nil && item.StopHook.Target == p.Target && item.StopHook.PlanDigest == p.PlanDigest {
+		if stopApplies(item.TranscriptListItem, p, turn) {
 			item.StopHook = &p
 			item.DetailSequence = p.DetailSequence
-			cursor = item.Cursor
 			selected = selected || b.selected == i
 		}
 	}
-	filtered := b.cache[:0]
-	for _, page := range b.cache {
-		affected := page.key.source == protocol.TranscriptStopHooks && page.key.stopTarget == p.Target
+	b.discard(func(page cachedTranscriptPage) bool {
+		if page.key.source == protocol.TranscriptStopHooks && page.key.stopTarget == p.Target {
+			return true
+		}
 		for _, item := range page.list.Items {
-			affected = affected || item.StopHook != nil && item.StopHook.Target == p.Target || p.Phase == protocol.StopHookPlanned && item.TurnID == sample.TurnID && item.Cursor.Sequence+2 == p.DetailSequence
+			if stopApplies(item, p, turn) {
+				return true
+			}
 		}
-		if !affected {
-			filtered = append(filtered, page)
-		}
-	}
-	b.cache = filtered
+		return false
+	})
 	if m.detailOpen && !b.detail {
-		if b.selected >= 0 && b.selected < len(b.items) {
-			b.entryCursor = b.items[b.selected].Cursor
-		}
-		return m.loadTranscriptPage(b.listKey)
+		return m.refreshChangedList()
 	}
-	if m.detailOpen && b.detail && selected && cursor.Valid() && b.source == protocol.TranscriptStopHooks {
-		b.invalidate()
-		b.offset = 0
-		b.previous = nil
-		b.positions[7] = transcriptDetailPosition{}
-		b.page = nil
-		return m.loadTranscriptDetail()
+	if m.detailOpen && b.detail && selected {
+		return m.resetHookDetail(protocol.TranscriptStopHooks)
 	}
-	return m, nil
+	return nil
+}
+
+func stopApplies(item protocol.TranscriptListItem, p protocol.StopHookCommittedPayload, turn domain.TurnID) bool {
+	if item.StopHook != nil {
+		return item.StopHook.Target == p.Target && item.StopHook.PlanDigest == p.PlanDigest
+	}
+	return p.Phase == protocol.StopHookPlanned && item.TurnID == turn && item.Cursor.Sequence+2 == p.DetailSequence
 }

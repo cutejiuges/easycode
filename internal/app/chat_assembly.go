@@ -33,6 +33,7 @@ type chatResourceHooks struct {
 }
 
 type chatResources struct {
+	operations        *chatOperations
 	creationCWD       string
 	title             domain.SessionTitle
 	inference         domain.InferenceSettings

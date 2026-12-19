@@ -11,47 +11,43 @@ import (
 
 // WithSkills 接收启动时冻结的列表快照，不在渲染或按键时访问来源。
 func (model Model) WithSkills(entries []domain.SkillListEntry) Model {
-	model.skills = append([]domain.SkillListEntry(nil), entries...)
+	model.directory.skills = append([]domain.SkillListEntry(nil), entries...)
 	model.rebuildCompletion()
 	return model
 }
 
 func (model *Model) rebuildCompletion() {
-	catalog, err := newCompletionCatalog(model.skills, model.handoffEnabled, model.workMode.enabled)
-	model.completion = completionState{catalog: catalog}
+	catalog, err := newCompletionCatalog(model.directory.skills, model.handoffEnabled, model.workMode.enabled)
+	model.editor.completion = completionState{catalog: catalog}
 	if err != nil {
 		model.errorSummary = "completion_unavailable: " + err.Error()
 	}
 }
 
-func (model Model) handleSkillsKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (d *directoryState) selectSkill(key tea.KeyMsg) string {
 	switch key.Type {
-	case tea.KeyCtrlC:
-		if model.hasActiveOperation() {
-			return model.handleCancelKey()
-		}
 	case tea.KeyEsc:
-		model.skillsOpen = false
+		d.skillsOpen = false
 	case tea.KeyUp:
-		if model.skillSelection > 0 {
-			model.skillSelection--
-		}
+		d.skillSelection = max(0, d.skillSelection-1)
 	case tea.KeyDown:
-		if model.skillSelection+1 < len(model.skills) {
-			model.skillSelection++
-		}
+		d.skillSelection = min(max(0, len(d.skills)-1), d.skillSelection+1)
 	case tea.KeyEnter:
-		if len(model.skills) > 0 {
-			entry := model.skills[model.skillSelection]
-			if explicitSkillEntry(entry) {
-				text := model.skillInvocationText(entry.Name)
-				if err := model.composer.replace(0, len(model.composer.text), text); err == nil {
-					model.skillsOpen = false
-				}
-			}
+		if len(d.skills) > 0 && explicitSkillEntry(d.skills[d.skillSelection]) {
+			return d.skills[d.skillSelection].Name
 		}
 	}
-	return model, nil
+	return ""
+}
+
+// insertSkill 只写入选中的显式调用，仍由用户决定何时发送。
+func (m *Model) insertSkill(name string) {
+	if err := m.editor.composer.replace(0, len(m.editor.composer.text), m.skillInvocationText(name)); err != nil {
+		m.errorSummary = "invalid_input: " + err.Error()
+		return
+	}
+	m.directory.skillsOpen = false
+	m.directory.plugins.open = false
 }
 
 func (model Model) skillInvocationText(name string) string {
@@ -70,14 +66,14 @@ func (model Model) renderSkills() string {
 	lines := []string{"Skills", "Enter: use in composer · Esc: back"}
 	last := ""
 	selectedRow := 0
-	for i, e := range model.skills {
+	for i, e := range model.directory.skills {
 		source := e.Source.ID()
 		if source != last {
 			lines = append(lines, "", source)
 			last = source
 		}
 		marker := "  "
-		if i == model.skillSelection {
+		if i == model.directory.skillSelection {
 			marker = "> "
 			selectedRow = len(lines)
 		}
@@ -105,7 +101,7 @@ func (model Model) renderSkills() string {
 			lines = append(lines, "  "+e.Code)
 		}
 	}
-	if len(model.skills) == 0 {
+	if len(model.directory.skills) == 0 {
 		lines = append(lines, "", "No local skills found.")
 	}
 	for i, line := range lines {
@@ -120,4 +116,12 @@ func (model Model) renderSkills() string {
 		lines = lines[start:min(len(lines), start+height)]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// directoryState 维护同一挂载的技能和插件目录及返回位置。
+type directoryState struct {
+	skills         []domain.SkillListEntry
+	skillsOpen     bool
+	plugins        pluginBrowser
+	skillSelection int
 }

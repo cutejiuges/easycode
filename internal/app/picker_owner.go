@@ -64,9 +64,10 @@ func (report creationReport) applyTo(result *tui.PickerResult) {
 }
 
 type pickerCandidate struct {
-	execution pickerExecution
-	cancel    context.CancelFunc
-	permit    *chatRuntime.ResumePermit
+	retireSource func()
+	execution    pickerExecution
+	cancel       context.CancelFunc
+	permit       *chatRuntime.ResumePermit
 }
 
 func newPickerOwner(execute pickerExecutor) *pickerOwner {
@@ -118,7 +119,7 @@ func (o *pickerOwner) Submit(r tui.PickerRequest) bool {
 	}
 	o.mu.Lock()
 	if o.stopping || o.offered != nil || o.accepted || o.cancelResume != nil ||
-		r.ID <= o.latest.ID || pickerCancelled(o.parentDone) {
+		r.ID <= o.latest.ID || signalClosed(o.parentDone) {
 		o.mu.Unlock()
 		return false
 	}
@@ -186,7 +187,7 @@ func (o *pickerOwner) Accept(id uint64) bool {
 	o.mu.Lock()
 	candidate := o.offered
 	if o.stopping || o.accepted || o.cancelResume != nil || candidate == nil ||
-		candidate.execution.result.Request.ID != id || pickerCancelled(o.activeDone) || pickerCancelled(o.parentDone) {
+		candidate.execution.result.Request.ID != id || signalClosed(o.activeDone) || signalClosed(o.parentDone) {
 		o.mu.Unlock()
 		return false
 	}
@@ -195,7 +196,11 @@ func (o *pickerOwner) Accept(id uint64) bool {
 		return false
 	}
 	o.accepted = true
+	retire := candidate.retireSource
 	o.mu.Unlock()
+	if retire != nil {
+		retire()
+	}
 	o.signal()
 	return true
 }
@@ -407,6 +412,9 @@ func (s *pickerRun) serve(ctx context.Context, generation uint64, request tui.Pi
 	if execution.resources != nil && execution.result.Error == "" && !execution.result.Fatal {
 		execution.result.Stage = tui.PickerPrepared
 		candidate := &pickerCandidate{execution: execution, cancel: cancel, permit: s.permit}
+		if s.current != nil && s.current.operations != nil {
+			candidate.retireSource = s.current.operations.stop
+		}
 		o.mu.Lock()
 		offered = o.currentOperation(generation)
 		if offered {
@@ -603,7 +611,7 @@ func (s *pickerRun) activate(ctx context.Context) bool {
 		return false
 	}
 	o.mu.Lock()
-	if o.stopping || pickerCancelled(o.parentDone) {
+	if o.stopping || signalClosed(o.parentDone) {
 		o.mu.Unlock()
 		return false
 	}
@@ -638,7 +646,7 @@ func (s *pickerRun) publish(ctx context.Context, result tui.PickerResult) {
 
 func (o *pickerOwner) currentOperation(generation uint64) bool {
 	return !o.stopping && o.pending == nil && generation == o.generation &&
-		!pickerCancelled(o.parentDone) && !pickerCancelled(o.activeDone)
+		!signalClosed(o.parentDone) && !signalClosed(o.activeDone)
 }
 
 // admit 将取消函数的所有权交给 owner；run 的唯一退出清理会调用 Stop。
@@ -647,7 +655,7 @@ func (o *pickerOwner) admit(ctx context.Context, generation uint64) (context.Con
 	done := opCtx.Done()
 	o.mu.Lock()
 	admitted := !o.stopping && o.pending == nil && generation == o.generation &&
-		!pickerCancelled(o.parentDone) && !pickerCancelled(done)
+		!signalClosed(o.parentDone) && !signalClosed(done)
 	if admitted {
 		o.activeCancel = cancel
 		o.activeDone = done
@@ -660,7 +668,7 @@ func (o *pickerOwner) admit(ctx context.Context, generation uint64) (context.Con
 	return opCtx, cancel, true
 }
 
-func pickerCancelled(done <-chan struct{}) bool {
+func signalClosed(done <-chan struct{}) bool {
 	select {
 	case <-done:
 		return true

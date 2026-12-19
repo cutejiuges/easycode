@@ -13,7 +13,7 @@ import (
 func commandDetailModel(t *testing.T, terminal bool, status, code string, truncated bool) (Model, *fakeChatSession) {
 	t.Helper()
 	session := &fakeChatSession{}
-	model := NewModel(context.Background(), "test", session)
+	model := NewModel(testOperations{context.Background()}, "test", session)
 	model = updateModel(t, model, tea.WindowSizeMsg{Width: 80, Height: 24})
 	approval := mustExecApproval(t)
 	request, err := protocol.DecodeToolApprovalRequested(approval)
@@ -28,7 +28,7 @@ func commandDetailModel(t *testing.T, terminal bool, status, code string, trunca
 	approval.TurnID = mustExecApproval(t).TurnID
 	model.activeTurnID, model.state = approval.TurnID, stateStreaming
 	model.outputs = make(chan protocol.ControlItem)
-	model.composer = composerWithText(t, "kept draft")
+	model.editor.composer = composerWithText(t, "kept draft")
 	model = updateModel(t, model, RuntimeEventMsg{Event: approval})
 	resolved, err := protocol.NewToolApprovalResolved(protocol.ToolApprovalResolvedPayload{RequestID: request.RequestID, InvocationID: request.InvocationID, Fingerprint: request.Fingerprint, Decision: protocol.ApprovalAllowOnce})
 	if err != nil {
@@ -103,17 +103,33 @@ func TestCommandInterruptKeepsDraftBlockedUntilTurnCleanupTerminal(t *testing.T)
 	for _, key := range []tea.KeyMsg{{Type: tea.KeyEnter}, {Type: tea.KeyRunes, Runes: []rune("ignored")}} {
 		model = updateModel(t, model, key)
 	}
-	if model.state != stateStreaming || model.composer.text != "kept draft" || len(session.submits) != 0 || !strings.Contains(model.View(), "waiting for cleanup") {
+	if model.state != stateStreaming || model.editor.composer.text != "kept draft" || len(session.submits) != 0 || !strings.Contains(model.View(), "waiting for cleanup") {
 		t.Fatal("cancellation released composer before cleanup")
 	}
-	detail := model.toolActivities[snapshotCommandID(model)]
+	model, list := browserKey(t, model, tea.KeyCtrlO)
+	old := list()
+	detail := model.history.toolActivities[snapshotCommandID(model)]
 	detail.activity.Status, detail.activity.Code = "cancelled", "cancelled"
 	terminal, err := protocol.NewToolTerminal(protocol.ToolTerminalPayload{ToolActivityPayload: detail.activity, ResultPreview: "Exec cancelled"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	terminal.TurnID = model.activeTurnID
-	model = updateModel(t, model, RuntimeEventMsg{Event: terminal})
+	snapshot := model.history.browser.queries.(snapshotTranscriptQueries)
+	snapshot.item.Activity = detail.activity
+	snapshot.item.Stdout.Status, snapshot.item.Stderr.Status = "not_needed", "not_needed"
+	snapshot.preview = "Exec cancelled"
+	model.history.browser.queries = snapshot
+	model, reload := updateModelWithCommand(t, model, RuntimeEventMsg{Event: terminal})
+	model = updateModel(t, model, old)
+	if reload == nil || len(model.history.browser.items) != 0 {
+		t.Fatal("pre-terminal list became selectable")
+	}
+	model = updateModel(t, model, reload())
+	if len(model.history.browser.items) != 1 || model.history.browser.items[0].Activity.Status != "cancelled" {
+		t.Fatal("same cursor hid the terminal update", model.history.browser.errorText)
+	}
+	model, _ = browserKey(t, model, tea.KeyCtrlO)
 	if model.state != stateStreaming {
 		t.Fatal("command terminal ended outer turn")
 	}
@@ -123,7 +139,7 @@ func TestCommandInterruptKeepsDraftBlockedUntilTurnCleanupTerminal(t *testing.T)
 	}
 	failure.TurnID = model.activeTurnID
 	model = updateModel(t, model, RuntimeEventMsg{Event: failure})
-	if model.state != stateIdle || model.cancelling || model.composer.text != "kept draft" {
+	if model.state != stateIdle || model.turnStop != nil || model.editor.composer.text != "kept draft" {
 		t.Fatal("turn cleanup did not restore composer")
 	}
 	_, submit := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -137,5 +153,5 @@ func TestCommandInterruptKeepsDraftBlockedUntilTurnCleanupTerminal(t *testing.T)
 }
 
 func snapshotCommandID(model Model) string {
-	return model.browser.queries.(snapshotTranscriptQueries).item.Activity.InvocationID
+	return model.history.browser.queries.(snapshotTranscriptQueries).item.Activity.InvocationID
 }

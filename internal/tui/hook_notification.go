@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -18,25 +19,26 @@ type noticeKey struct {
 	kind, id string
 }
 type reminder struct {
-	key     noticeKey
-	since   time.Time
-	pending bool
-	shown   bool
+	delivery *operationHandle
+	key      noticeKey
+	since    time.Time
+	pending  bool
+	shown    bool
 }
 type noticeTick struct{ key noticeKey }
 
 func (m Model) noticeKey() noticeKey {
 	switch m.focus() {
 	case focusApproval:
-		if !m.approval.submitted && !m.cancelling {
+		if !m.approval.submitted && m.turnStop == nil {
 			return noticeKey{m.approval.turnID, "permission_prompt", m.approval.request.RequestID}
 		}
 	case focusQuestion:
-		if !m.question.submitted && !m.question.stopping && !m.cancelling {
+		if !m.question.submitted && m.turnStop == nil {
 			return noticeKey{m.question.turnID, "question_prompt", string(m.question.request.RequestID)}
 		}
 	case focusComposer:
-		if m.idleTurn.Valid() && m.help.surface == helpClosed && m.state == stateIdle && len(m.inputs) == 0 && m.composer.text == "" && m.pending == nil && m.activeCompactionID == "" && !m.quitRequested && m.handoffIntent == nil {
+		if m.idleTurn.Valid() && m.help.surface == helpClosed && m.state == stateIdle && len(m.queue.inputs) == 0 && m.editor.composer.text == "" && m.queue.pending == nil && m.activeCompactionID == "" && !m.quitRequested && m.handoffIntent == nil {
 			return noticeKey{m.idleTurn, "idle_prompt", string(m.idleTurn)}
 		}
 	}
@@ -56,6 +58,7 @@ func (m *Model) updateReminder(message tea.Msg, now time.Time) tea.Cmd {
 		m.idleTurn = ""
 	case eventStreamClosedMsg:
 		m.idleTurn = ""
+		m.reminder.revoke()
 		m.reminder = reminder{}
 		return nil
 	}
@@ -64,6 +67,9 @@ func (m *Model) updateReminder(message tea.Msg, now time.Time) tea.Cmd {
 		m.idleTurn = ""
 	}
 	n := &m.reminder
+	if n.key != key || interaction {
+		n.revoke()
+	}
 	if n.key != key {
 		*n = reminder{}
 		if key.kind == "" || !host.NotificationEnabled(key.kind) {
@@ -97,7 +103,8 @@ func (m *Model) updateReminder(message tea.Msg, now time.Time) tea.Cmd {
 		return nil
 	}
 	n.shown = true
-	return func() tea.Msg { host.NotifyHook(key.turn, key.kind, key.id, elapsed); return nil }
+	n.delivery = &operationHandle{}
+	return m.operation(n.delivery, func(context.Context) tea.Msg { host.NotifyHook(key.turn, key.kind, key.id, elapsed); return nil }, nil)
 }
 func (m Model) noticeText() string {
 	if m.reminder.shown {

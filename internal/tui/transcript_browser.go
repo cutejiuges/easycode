@@ -2,12 +2,12 @@ package tui
 
 import (
 	"context"
-	"fmt"
-	"strings"
+	"slices"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 type transcriptPageKind uint8
@@ -19,6 +19,7 @@ const (
 )
 
 type transcriptPageKey struct {
+	invocation     string
 	stopTarget     domain.HookTarget
 	stopPlanDigest string
 	mode           protocol.TranscriptListMode
@@ -31,21 +32,26 @@ type transcriptPageKey struct {
 	stream         protocol.ToolOutputSource
 	offset         uint64
 }
+
 type cachedTranscriptPage struct {
-	key    transcriptPageKey
-	list   protocol.TranscriptListPage
-	body   protocol.TranscriptBodyPage
-	output protocol.ToolOutputPage
-}
-type transcriptReply struct {
-	extras           []cachedTranscriptPage
-	savedUnavailable bool
-	generation       uint64
-	page             cachedTranscriptPage
-	err              error
+	stale            bool
+	inputUnavailable bool
+	unavailable      bool
+	extras           []transcriptPageKey
+	key              transcriptPageKey
+	list             protocol.TranscriptListPage
+	body             protocol.TranscriptBodyPage
+	output           protocol.ToolOutputPage
 }
 
-// transcriptBrowser 只保存四个查询页，草稿、主线滚动与查询生命周期分别持有。
+type transcriptReply struct {
+	extras     []cachedTranscriptPage
+	generation uint64
+	page       cachedTranscriptPage
+	err        error
+}
+
+// transcriptDetailPosition 保存当前偏移和回退到前页所需的偏移。
 type transcriptDetailPosition struct {
 	offset   uint64
 	previous []uint64
@@ -75,7 +81,10 @@ type transcriptBrowser struct {
 	offset             uint64
 	previous           []uint64
 	page               *cachedTranscriptPage
-	cache              []cachedTranscriptPage
+	cache              transcriptPages
+	requested          transcriptPageKey
+	listDirty          bool
+	selection          reasoningKey
 	loading            bool
 	errorText          string
 
@@ -84,19 +93,25 @@ type transcriptBrowser struct {
 
 // WithTranscriptQueries 只装配宿主端口，首个查询通过 Init 或按键命令显式执行。
 func (model Model) WithTranscriptQueries(thread domain.ThreadID, queries protocol.TranscriptQueries) Model {
-	model.browser.invalidate()
-	color := model.markdown.color
-	model.markdown = newMarkdownViewCache()
-	model.markdown.color = color
-	if model.main.hydrationCancel != nil {
-		model.main.hydrationCancel()
+	if model.scope.valid() && model.scope.threadID != thread {
+		thread, queries = "", nil
 	}
-	model.browser = transcriptBrowser{thread: thread, queries: queries, generation: model.browser.generation}
-	model.detailOpen = false
-	if model.main.cancel != nil {
-		model.main.cancel()
+	h := &model.history
+	h.browser.invalidate()
+	h.main.invalidate()
+	color := h.markdown.color
+	generation, mainGeneration := h.browser.generation, h.main.generation
+	if h.browser.thread.Valid() {
+		*h = transcriptState{assistantItem: -1}
 	}
-	model.main = mainTranscript{generation: model.main.generation + 1}
+	h.detailOpen, h.detailScroll = false, 0
+	h.markdown = newMarkdownViewCache()
+	h.markdown.color = color
+	h.browser = transcriptBrowser{thread: thread, queries: queries, generation: generation}
+	h.main = mainTranscript{generation: mainGeneration}
+	if queries != nil {
+		model.history.main.request = &operationHandle{}
+	}
 	return model
 }
 
@@ -107,96 +122,63 @@ func (b *transcriptBrowser) invalidate() {
 	}
 	b.generation++
 	b.loading = false
+	b.requested = transcriptPageKey{}
 	b.errorText = ""
 }
-func (b *transcriptBrowser) remember(page cachedTranscriptPage) {
-	for i, cached := range b.cache {
-		if cached.key == page.key {
-			b.cache = append(b.cache[:i:i], b.cache[i+1:]...)
-			break
-		}
-	}
-	if len(b.cache) == 4 {
-		victim := -1
-		for pass := 0; pass < 2 && victim < 0; pass++ {
-			for i, cached := range b.cache {
-				if b.protected(cached.key) {
-					continue
-				}
-				visible := false
-				for _, cursor := range b.visibleCursors {
-					if cursor == cached.key.cursor {
-						visible = true
-						break
-					}
-				}
-				if pass == 0 && visible {
-					continue
-				}
-				victim = i
-				break
-			}
-		}
-		if victim < 0 {
-			return
-		}
-		b.cache = append(b.cache[:victim:victim], b.cache[victim+1:]...)
-	}
-	b.cache = append(b.cache, page)
-}
-
-func (model Model) openTranscriptBrowser() (tea.Model, tea.Cmd) {
+func (model *transcriptState) openTranscriptBrowser() *detailRead {
 	model.browser.invalidate()
 	model.detailOpen = !model.detailOpen
-	model.browser.listPinned = model.detailOpen
+	model.browser.listPinned = false
+	model.browser.listDirty = false
 	model.main.resetHydration()
 	model.detailScroll = 0
 	if !model.detailOpen {
 		model.browser.page = nil
 		model.browser.markdown = transcriptMarkdownDetail{}
 		model.browser.items = nil
-		return model, nil
+		return nil
 	}
 	model.browser.detail = false
-	model.browser.preferLive = true
 	model.browser.entryCursor = protocol.TranscriptCursor{}
 	if model.reading.detached {
 		model.browser.entryCursor = model.reading.anchor.key.cursor
 	}
-	through := model.main.sequence
-	if through == 0 && model.browser.mainListPinned {
-		through = model.browser.mainListKey.through
-	}
-	through = max(through, model.browser.sessionStartThrough)
-	return model.loadTranscriptPage(transcriptPageKey{mode: protocol.TranscriptDetail, kind: transcriptListPage, through: through})
+	model.browser.preferLive = !model.browser.entryCursor.Valid()
+	return model.loadTranscriptPage(transcriptPageKey{mode: protocol.TranscriptDetail, kind: transcriptListPage, through: model.detailThrough()})
+}
+
+func (h *transcriptState) detailThrough() uint64 {
+	return max(h.main.sequence, h.browser.mainListKey.through, h.browser.sessionStartThrough)
 }
 
 // refreshSessionStartTranscript 按真实关闭序号更新详情上界，保留已阅读的正文与锚点。
-func (model Model) refreshSessionStartTranscript(sequence uint64) (tea.Model, tea.Cmd) {
+func (model *transcriptState) refreshSessionStartTranscript(sequence uint64) *detailRead {
 	model.browser.sessionStartThrough = max(model.browser.sessionStartThrough, sequence)
-	if !model.detailOpen || model.browser.detail || model.browser.queries == nil {
-		return model, nil
-	}
-	return model.refreshSessionStartList()
+	return model.refreshDetailList()
 }
 
-func (model Model) refreshSessionStartList() (tea.Model, tea.Cmd) {
+// refreshDetailList 只在列表可见时推进查询范围。正文保持独立，返回列表再追上最新边界。
+func (model *transcriptState) refreshDetailList() *detailRead {
 	b := &model.browser
-	key := b.listKey
-	if key.through >= b.sessionStartThrough {
-		return model, nil
+	if !model.detailOpen || b.detail || b.queries == nil {
+		return nil
+	}
+	key := b.currentList()
+	through := model.detailThrough()
+	if !b.listDirty && key.through >= through {
+		return nil
 	}
 	if !b.entryCursor.Valid() && b.selected < len(b.items) {
 		b.entryCursor = b.items[b.selected].Cursor
 	}
-	key.through = b.sessionStartThrough
+	key.through = max(key.through, through)
 	return model.loadTranscriptPage(key)
 }
 
-func (model Model) loadTranscriptPage(key transcriptPageKey) (tea.Model, tea.Cmd) {
+func (model *transcriptState) loadTranscriptPage(key transcriptPageKey) *detailRead {
 	b := &model.browser
 	if key.kind == transcriptOutputPage && b.selected < len(b.items) && inheritedOutputOrigin(b.items[b.selected].TranscriptListItem).Valid() {
-		return model, nil
+		return nil
 	}
 	b.invalidate()
 	b.page = nil
@@ -204,176 +186,206 @@ func (model Model) loadTranscriptPage(key transcriptPageKey) (tea.Model, tea.Cmd
 	model.detailScroll = 0
 	if b.queries == nil {
 		b.errorText = "Transcript unavailable"
-		return model, nil
+		return nil
 	}
 	if key.kind == transcriptListPage {
-		b.before = key.cursor
-		b.listKey = key
+		if b.selected >= 0 && b.selected < len(b.items) {
+			current := b.items[b.selected]
+			if !b.entryCursor.Valid() {
+				b.entryCursor = current.Cursor
+			}
+			b.selection = current.temporary
+		}
 		b.detail = false
-		b.selected = 0
 	}
-	for _, cached := range b.cache {
-		if cached.key == key {
-			return model.receiveTranscriptPage(transcriptReply{generation: b.generation, page: cached})
-		}
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	b.cancel = cancel
 	b.loading = true
-	generation, queries, thread := b.generation, b.queries, b.thread
-	invocation := ""
-	var selected protocol.TranscriptListItem
-	if b.selected < len(b.items) {
-		selected = b.items[b.selected].TranscriptListItem
-		invocation = selected.Activity.InvocationID
+	b.requested = key
+	if cached, ok := b.cache.lookup(key); ok {
+		model.receiveTranscriptPage(transcriptReply{generation: b.generation, page: cached})
+		return nil
 	}
-	return model, func() tea.Msg {
-		defer cancel()
-		reply := transcriptReply{generation: generation, page: cachedTranscriptPage{key: key}}
-		switch key.kind {
-		case transcriptListPage:
-			reply.page.list, reply.err = queries.ListTranscript(ctx, protocol.TranscriptListQuery{Mode: key.mode, ThreadID: thread, Before: key.cursor, Newer: key.backward, Through: key.through, Limit: 50})
-		case transcriptBodyPage:
-			var stopTarget *protocol.StopHookQueryTarget
-			if key.source == protocol.TranscriptStopHooks {
-				stopTarget = &protocol.StopHookQueryTarget{Target: key.stopTarget, PlanDigest: key.stopPlanDigest}
-			}
-			reply.page.body, reply.err = queries.ReadTranscriptBody(ctx, protocol.TranscriptBodyQuery{StopHook: stopTarget, ThreadID: thread, Cursor: key.cursor, Source: key.source, DetailSequence: key.detailSequence, Offset: key.offset, Backward: key.backward, Limit: 64 << 10})
-		case transcriptOutputPage:
-			reply.page.output, reply.err = queries.ReadToolOutput(ctx, protocol.ToolOutputQuery{ThreadID: thread, InvocationID: invocation, Stream: key.stream, Offset: key.offset, Backward: key.backward, Limit: 64 << 10})
-		}
-		if reply.err == nil && key.kind == transcriptBodyPage && key.source == protocol.TranscriptResult && key.offset == 0 && selected.Activity.Tool == protocol.ToolShell {
-			inputKey := transcriptPageKey{kind: transcriptBodyPage, cursor: key.cursor, source: protocol.TranscriptInput}
-			input, err := queries.ReadTranscriptBody(ctx, protocol.TranscriptBodyQuery{ThreadID: thread, Cursor: key.cursor, Source: protocol.TranscriptInput, Limit: 64 << 10})
-			if err == nil && input.Validate() == nil {
-				reply.extras = append(reply.extras, cachedTranscriptPage{key: inputKey, body: input})
-			}
-			stream := protocol.ToolOutputSource("")
-			if selected.Stdout.Readable {
-				stream = protocol.ToolStdout
-			} else if selected.Stderr.Readable {
-				stream = protocol.ToolStderr
-			}
-			if stream != "" {
-				output, err := queries.ReadToolOutput(ctx, protocol.ToolOutputQuery{ThreadID: thread, InvocationID: invocation, Stream: stream, Limit: 64 << 10})
-				if err == nil && output.Validate() == nil {
-					reply.extras = append(reply.extras, cachedTranscriptPage{key: transcriptPageKey{kind: transcriptOutputPage, cursor: key.cursor, stream: stream, source: key.source}, output: output})
-				} else {
-					reply.savedUnavailable = true
+	handle := &operationHandle{}
+	b.cancel = handle.revoke
+	read := &detailRead{generation: b.generation, key: key, handle: handle}
+	if key.kind == transcriptBodyPage && key.source == protocol.TranscriptResult && key.offset == 0 && b.selected < len(b.items) {
+		item := b.items[b.selected].TranscriptListItem
+		if item.Activity.Tool == protocol.ToolShell {
+			read.extras = append(read.extras, transcriptPageKey{kind: transcriptBodyPage, cursor: key.cursor, invocation: key.invocation, source: protocol.TranscriptInput})
+			if !inheritedOutputOrigin(item).Valid() && (item.Stdout.Readable || item.Stderr.Readable) {
+				stream := protocol.ToolStdout
+				if !item.Stdout.Readable {
+					stream = protocol.ToolStderr
 				}
+				read.extras = append(read.extras, transcriptPageKey{kind: transcriptOutputPage, cursor: key.cursor, invocation: key.invocation, source: key.source, stream: stream})
 			}
 		}
-		return reply
 	}
+	return read
 }
 
-func (model Model) receiveTranscriptPage(reply transcriptReply) (tea.Model, tea.Cmd) {
+func (b *transcriptBrowser) currentList() transcriptPageKey {
+	if (b.loading || !b.listPinned) && b.requested.mode == protocol.TranscriptDetail {
+		return b.requested
+	}
+	return b.listKey
+}
+
+func (model *transcriptState) receiveTranscriptPage(reply transcriptReply) bool {
 	b := &model.browser
-	if !model.detailOpen || reply.generation != b.generation {
-		return model, nil
+	p := reply.page
+	if !model.detailOpen || !b.loading || reply.generation != b.generation || p.key != b.requested {
+		return false
 	}
 	b.loading = false
+	b.cancel = nil
+	b.page = nil
+	b.markdown = transcriptMarkdownDetail{}
 	if reply.err != nil {
 		b.errorText = "Content unavailable"
-		if reply.page.key.kind == transcriptOutputPage {
+		if p.key.kind == transcriptOutputPage {
 			b.errorText = "Saved output unavailable"
 		}
-		return model, nil
+		return true
 	}
-	p := reply.page
-	switch p.key.kind {
-	case transcriptListPage:
-		if p.list.Validate() != nil {
+	if p.key.kind == transcriptListPage {
+		if !validDetailList(p.list, p.key) {
 			b.errorText = "Invalid transcript page"
-			return model, nil
+			return true
 		}
-		selected := protocol.TranscriptCursor{}
-		if b.selected < len(b.items) {
-			selected = b.items[b.selected].TranscriptListItem.Cursor
+		old, pinned := b.listKey, b.listPinned
+		b.listKey, b.listPinned = p.key, true
+		if !b.install(p, true) {
+			b.listKey, b.listPinned = old, pinned
+			b.errorText = "Display cache budget"
+			return true
 		}
-		if b.entryCursor.Valid() {
-			selected = b.entryCursor
-			b.entryCursor = protocol.TranscriptCursor{}
-		}
+		b.before, b.nextBefore = p.key.cursor, p.list.NextBefore
+		b.listDirty = false
 		b.items = detailItems(p.list.Items)
-		b.nextBefore = p.list.NextBefore
 		b.selected = 0
 		for i, item := range b.items {
-			if item.Cursor == selected {
+			if item.Cursor == b.entryCursor {
 				b.selected = i
 				break
 			}
 		}
-	case transcriptBodyPage:
-		if !b.detail || p.body.Validate() != nil || p.body.DetailSequence != p.key.detailSequence || (!p.key.backward && p.body.Offset != p.key.offset) || (p.key.backward && p.body.NextOffset != p.key.offset) {
-			b.errorText = "Invalid transcript body"
-			return model, nil
-		}
-		b.offset = p.body.Offset
-		b.page = &p
-	case transcriptOutputPage:
-		if !b.detail || p.output.Validate() != nil || (!p.key.backward && p.output.Offset != p.key.offset) || (p.key.backward && p.output.NextOffset != p.key.offset) {
-			b.errorText = "Invalid saved output page"
-			return model, nil
-		}
-		b.offset = p.output.Offset
-		b.page = &p
-	}
-	for _, extra := range reply.extras {
-		b.remember(extra)
-	}
-	if reply.savedUnavailable {
-		b.errorText = "Saved output unavailable"
-	}
-	b.remember(p)
-	model.mergeLiveReasoning()
-	for _, extra := range reply.extras {
-		found := false
-		for _, cached := range b.cache {
-			if cached.key == extra.key {
-				found = true
-				break
+		b.entryCursor = protocol.TranscriptCursor{}
+		model.mergeLiveReasoning()
+		if b.selection.live {
+			for i, item := range b.items {
+				if item.temporary == b.selection {
+					b.selected = i
+					break
+				}
 			}
 		}
-		if !found {
-			b.errorText = "Some detail content collapsed: display cache budget"
-		}
+		b.selection = reasoningKey{}
+		return true
 	}
-	return model, nil
+	if !b.matchesDetail(p.key) || !p.validDetail() {
+		b.errorText = "Invalid transcript body"
+		if p.key.kind == transcriptOutputPage {
+			b.errorText = "Invalid saved output page"
+		}
+		return true
+	}
+	if !b.install(p, true) {
+		b.errorText = "Display cache budget"
+		return true
+	}
+	if !p.key.backward && p.key.offset > b.offset {
+		if len(b.previous) == 4 {
+			b.previous = b.previous[1:]
+		}
+		b.previous = append(b.previous, b.offset)
+	} else if p.key.offset < b.offset && len(b.previous) > 0 {
+		b.previous = b.previous[:len(b.previous)-1]
+	}
+	b.offset = p.body.Offset
+	if p.key.kind == transcriptOutputPage {
+		b.offset = p.output.Offset
+	}
+	b.page = &p
+	for _, extra := range reply.extras {
+		if !slices.Contains(p.extras, extra.key) || !extra.validDetail() {
+			continue
+		}
+		b.install(extra, false)
+	}
+	model.mergeLiveReasoning()
+	return true
 }
 
-func (model Model) refreshTranscriptBrowser() (Model, tea.Cmd) {
-	b := &model.browser
-	if b.detail {
-		return model, nil
+func validDetailList(page protocol.TranscriptListPage, key transcriptPageKey) bool {
+	if page.Validate() != nil || key.mode != protocol.TranscriptDetail {
+		return false
 	}
-	key := transcriptPageKey{mode: protocol.TranscriptDetail, kind: transcriptListPage, cursor: b.before}
-	for i, page := range b.cache {
-		if page.key == key && page.key != b.mainListKey {
-			b.cache = append(b.cache[:i:i], b.cache[i+1:]...)
-			break
+	for _, item := range page.Items {
+		if key.through != 0 && item.Cursor.Sequence > key.through {
+			return false
+		}
+		if key.cursor.Valid() && (key.backward && !key.cursor.Before(item.Cursor) || !key.backward && !item.Cursor.Before(key.cursor)) {
+			return false
 		}
 	}
-	updated, cmd := model.loadTranscriptPage(key)
-	return updated.(Model), cmd
+	return true
 }
 
-func (model Model) loadTranscriptDetail() (tea.Model, tea.Cmd) {
+func (p cachedTranscriptPage) validDetail() bool {
+	key := p.key
+	start, end := p.body.Offset, p.body.NextOffset
+	switch key.kind {
+	case transcriptBodyPage:
+		if p.body.Validate() != nil || p.body.DetailSequence != key.detailSequence {
+			return false
+		}
+	case transcriptOutputPage:
+		if p.output.Validate() != nil {
+			return false
+		}
+		start, end = p.output.Offset, p.output.NextOffset
+	default:
+		return false
+	}
+	if key.backward {
+		return end == key.offset
+	}
+	return start == key.offset
+}
+
+func (model *transcriptState) loadTranscriptDetail() *detailRead {
 	b := &model.browser
 	if b.selected < 0 || b.selected >= len(b.items) {
-		return model, nil
+		return nil
 	}
 	if model.reasoningPreviewForItem(b.items[b.selected]) != nil {
 		b.invalidate()
 		model.prepareLiveReasoningPage()
-		return model, nil
+		return nil
 	}
 	if b.items[b.selected].Reasoning != nil && b.items[b.selected].Reasoning.Availability == domain.ReasoningUnavailable {
 		b.page = nil
 		b.errorText = "Reasoning text unavailable"
-		return model, nil
+		return nil
 	}
-	key := transcriptPageKey{kind: transcriptBodyPage, cursor: b.items[b.selected].Cursor, source: b.source, offset: b.offset}
+	return model.loadTranscriptPage(b.detailKey(false))
+}
+func (b *transcriptBrowser) matchesDetail(key transcriptPageKey) bool {
+	if !b.detail || b.selected >= len(b.items) {
+		return false
+	}
+	current := b.detailKey(key.backward)
+	current.offset = key.offset
+	return current == key
+}
+
+func (b *transcriptBrowser) detailKey(backward bool) transcriptPageKey {
+	key := transcriptPageKey{invocation: b.items[b.selected].Activity.InvocationID, kind: transcriptBodyPage, cursor: b.items[b.selected].Cursor, source: b.source, offset: b.offset, backward: backward}
+	if b.stream != "" {
+		// 保存的输出只属于调用和流，从输入或检查切换过来仍复用同一页。
+		key.kind, key.stream, key.source = transcriptOutputPage, b.stream, protocol.TranscriptResult
+		return key
+	}
 	if b.source == protocol.TranscriptStopHooks {
 		if stop := b.items[b.selected].StopHook; stop != nil {
 			key.detailSequence = stop.DetailSequence
@@ -387,11 +399,7 @@ func (model Model) loadTranscriptDetail() (tea.Model, tea.Cmd) {
 	if b.source == protocol.TranscriptPreHooks && b.items[b.selected].PreHook != nil {
 		key.detailSequence = b.items[b.selected].PreHook.PreInput.Sequence()
 	}
-	if b.stream != "" {
-		key.kind = transcriptOutputPage
-		key.stream = b.stream
-	}
-	return model.loadTranscriptPage(key)
+	return key
 }
 
 func detailPositionIndex(source protocol.TranscriptBodySource, stream protocol.ToolOutputSource) int {
@@ -418,6 +426,7 @@ func detailPositionIndex(source protocol.TranscriptBodySource, stream protocol.T
 		return 0
 	}
 }
+
 func (b *transcriptBrowser) switchDetail(source protocol.TranscriptBodySource, stream protocol.ToolOutputSource) {
 	b.positions[detailPositionIndex(b.source, b.stream)] = transcriptDetailPosition{b.offset, append([]uint64(nil), b.previous...)}
 	b.source, b.stream = source, stream
@@ -425,26 +434,38 @@ func (b *transcriptBrowser) switchDetail(source protocol.TranscriptBodySource, s
 	b.offset, b.previous = position.offset, append([]uint64(nil), position.previous...)
 }
 
-func (model Model) handleTranscriptBrowserKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
-	b := &model.browser
-	if key.Type == tea.KeyCtrlC {
-		return model.handleCancelKey()
+// resetHookDetail 同时丢弃非当前来源的旧分页位置，仅在正在阅读该检查时重读。
+func (h *transcriptState) resetHookDetail(source protocol.TranscriptBodySource) *detailRead {
+	b := &h.browser
+	b.positions[detailPositionIndex(source, "")] = transcriptDetailPosition{}
+	if b.source != source || b.stream != "" {
+		return nil
 	}
+	b.offset, b.previous = 0, nil
+	return h.loadTranscriptDetail()
+}
+
+func (model *transcriptState) handleTranscriptBrowserKey(key tea.KeyMsg) *detailRead {
+	b := &model.browser
+
 	if key.Type == tea.KeyEsc {
 		b.invalidate()
 		if b.detail {
 			b.detail = false
 			b.page = nil
 			b.markdown = transcriptMarkdownDetail{}
-			return model.refreshSessionStartList()
+			return model.refreshDetailList()
 		} else {
 			model.detailOpen = false
 			b.listPinned = false
 			b.items = nil
 		}
-		return model, nil
+		return nil
 	}
 	if !b.detail {
+		if b.loading || b.listDirty || b.errorText != "" {
+			return nil
+		}
 		switch key.Type {
 		case tea.KeyUp:
 			b.selected = max(0, b.selected-1)
@@ -478,13 +499,13 @@ func (model Model) handleTranscriptBrowserKey(key tea.KeyMsg) (tea.Model, tea.Cm
 				return model.loadTranscriptDetail()
 			}
 		}
-		return model, nil
+		return nil
 	}
 	item := b.items[b.selected]
 	if key.Type == tea.KeyRunes && string(key.Runes) == "r" && (item.Kind == domain.TranscriptAssistant || item.Kind == domain.TranscriptReasoning) && b.source != protocol.TranscriptStopHooks && b.page != nil && b.page.body.Offset == 0 && b.page.body.NextOffset == b.page.body.TotalBytes {
 		b.markdown.raw = !b.markdown.raw
 		b.markdown.preserveAnchor = true
-		return model, nil
+		return nil
 	}
 	switch key.Type {
 	case tea.KeyTab:
@@ -532,7 +553,7 @@ func (model Model) handleTranscriptBrowserKey(key tea.KeyMsg) (tea.Model, tea.Cm
 		}
 	case tea.KeyPgDown:
 		if model.reasoningPreviewForItem(item) != nil {
-			return model, nil
+			return nil
 		}
 		if b.page != nil {
 			next, total := b.page.body.NextOffset, b.page.body.TotalBytes
@@ -540,37 +561,23 @@ func (model Model) handleTranscriptBrowserKey(key tea.KeyMsg) (tea.Model, tea.Cm
 				next, total = b.page.output.NextOffset, b.page.output.StoredBytes
 			}
 			if next < total {
-				if len(b.previous) == 4 {
-					b.previous = b.previous[1:]
-				}
-				b.previous = append(b.previous, b.offset)
-				b.offset = next
-				return model.loadTranscriptDetail()
+				key := b.detailKey(false)
+				key.offset = next
+				return model.loadTranscriptPage(key)
 			}
 		}
 	case tea.KeyPgUp:
 		if model.reasoningPreviewForItem(item) != nil {
-			return model, nil
+			return nil
 		}
 		if b.offset > 0 {
 			if len(b.previous) == 0 {
-				pageKey := transcriptPageKey{kind: transcriptBodyPage, cursor: item.Cursor, source: b.source, stream: b.stream, offset: b.offset, backward: true}
-				if b.source == protocol.TranscriptPostHooks {
-					pageKey.detailSequence = item.DetailSequence
-				}
-				if b.source == protocol.TranscriptPreHooks && item.PreHook != nil {
-					pageKey.detailSequence = item.PreHook.PreInput.Sequence()
-				}
-				if b.stream != "" {
-					pageKey.kind = transcriptOutputPage
-				}
+				pageKey := b.detailKey(true)
 				return model.loadTranscriptPage(pageKey)
 			}
-			if len(b.previous) > 0 {
-				b.offset = b.previous[len(b.previous)-1]
-				b.previous = b.previous[:len(b.previous)-1]
-			}
-			return model.loadTranscriptDetail()
+			key := b.detailKey(false)
+			key.offset = b.previous[len(b.previous)-1]
+			return model.loadTranscriptPage(key)
 		}
 	case tea.KeyUp:
 		b.markdown.anchorKnown = false
@@ -579,239 +586,24 @@ func (model Model) handleTranscriptBrowserKey(key tea.KeyMsg) (tea.Model, tea.Cm
 		b.markdown.anchorKnown = false
 		model.detailScroll++
 	}
-	return model, nil
+	return nil
 }
 
-func savedContextTitle(item protocol.TranscriptListItem) string {
-	switch item.Kind {
-	case domain.TranscriptSessionStartContext:
-		return "SessionStart (" + string(item.SessionStartSource) + ") · Saved model context"
-	case domain.TranscriptPromptContext, domain.TranscriptAsyncHookContext:
-		return item.Text
-	}
-	return ""
+// 工具与检查更新时，即使页面已关闭也要失效快照。读取中的列表尚无已知成员。
+func (b *transcriptBrowser) invalidateCall(id string, source protocol.TranscriptBodySource, firstPre bool) {
+	b.discard(func(p cachedTranscriptPage) bool {
+		for _, item := range p.list.Items {
+			if item.Activity.InvocationID == id {
+				return true
+			}
+		}
+		return p.key.invocation == id && (p.key.source == source || firstPre && p.key.source == protocol.TranscriptInput)
+	})
 }
-
-func (model Model) renderTranscriptBrowser() string {
-	b := model.browser
-	width, visible := max(8, model.width-4), max(1, model.height-8)
-	if !b.detail {
-		lines := []string{"Transcript"}
-		if model.cancelling {
-			lines = append(lines, "Cancelling — waiting for cleanup")
-		}
-		start := max(0, b.selected-visible+1)
-		for i := start; i < min(len(b.items), start+visible); i++ {
-			item := b.items[i]
-			marker := "  "
-			if i == b.selected {
-				marker = "> "
-			}
-			text := string(item.Kind) + ": " + item.Text
-			if item.Kind == domain.TranscriptUser && item.Files.Total() > 0 {
-				text = fmt.Sprintf("user: [%d file(s)] %s", item.Files.Total(), item.Text)
-			}
-			if item.Kind == domain.TranscriptReasoning && item.Reasoning != nil {
-				text = "Reasoning · " + reasoningSourceLabel(item.Reasoning.Source) + " · " + string(item.Reasoning.Availability)
-				if item.temporary.live {
-					text += " · live"
-				}
-			}
-			if contextTitle := savedContextTitle(item.TranscriptListItem); contextTitle != "" {
-				text = contextTitle
-			}
-			if item.Kind == domain.TranscriptCall {
-				text = string(item.Activity.Tool) + " · " + item.Activity.Status + " · " + item.Activity.Summary
-			}
-			lines = append(lines, truncateRunes(marker+commandDisplayText(strings.ReplaceAll(text, "\n", " ")), width))
-		}
-		if b.loading {
-			lines = append(lines, "Loading…")
-		} else if len(b.items) == 0 {
-			lines = append(lines, "No conversation history")
-		}
-		if b.errorText != "" {
-			lines = append(lines, b.errorText)
-		}
-		return strings.Join(lines, "\n") + "\n" + truncateRunes("↑/↓: select · Enter: details · PgUp/PgDn: page", width) + "\n" + truncateRunes("Ctrl+O/Esc: close", width) + "\n"
-	}
-	if b.selected >= len(b.items) {
-		return "Details unavailable\n"
-	}
-	item := b.items[b.selected]
-	title := string(item.Kind)
-	if contextTitle := savedContextTitle(item.TranscriptListItem); contextTitle != "" {
-		title = contextTitle
-	}
-	if item.Kind == domain.TranscriptReasoning && item.Reasoning != nil {
-		title = "Reasoning · " + reasoningSourceLabel(item.Reasoning.Source)
-		if model.cancelling {
-			title += " · Cancelling — waiting for cleanup"
-		} else if model.reasoningPreviewForItem(item) != nil {
-			title += " · " + model.reasoning.status
-		}
-	}
-	if item.Kind == domain.TranscriptCall {
-		title = string(item.Activity.Tool) + " · " + item.Activity.Status
-		if item.Activity.ExitKnown {
-			title += fmt.Sprintf(" · exit=%d", item.Activity.ExitCode)
-		}
-	}
-	body := item.Preview
-	if b.page != nil {
-		body = b.page.body.Text
-		if b.stream != "" {
-			body = b.page.output.Text
-		}
-	}
-	if item.Activity.Tool == protocol.ToolShell && b.stream == "" && b.source == protocol.TranscriptResult && b.offset == 0 {
-		for _, cached := range b.cache {
-			if cached.key.kind == transcriptBodyPage && cached.key.cursor == item.Cursor && cached.key.source == protocol.TranscriptInput && cached.key.offset == 0 {
-				body = cached.body.Text + "\n\n" + body
-				break
-			}
-		}
-	}
-	if item.Activity.Tool == protocol.ToolShell && b.stream == "" && b.source == protocol.TranscriptInput && item.Activity.Status == "running" {
-		activity := item.Activity
-		if live, ok := model.toolActivities[activity.InvocationID]; ok {
-			activity = live.activity
-		}
-		if activity.Recent != "" {
-			body += "\n\n" + activity.Recent
-		}
-	}
-	var lines []string
-	if (item.Kind == domain.TranscriptAssistant || item.Kind == domain.TranscriptReasoning) && b.source != protocol.TranscriptStopHooks && b.page != nil {
-		lines = make([]string, len(b.markdown.rows))
-		for i, row := range b.markdown.rows {
-			lines[i] = row.text
-		}
-		if b.page.body.Offset != 0 || b.page.body.NextOffset != b.page.body.TotalBytes {
-			title += fmt.Sprintf(" · Raw excerpt %d–%d/%d", b.page.body.Offset, b.page.body.NextOffset, b.page.body.TotalBytes)
-		} else if b.markdown.raw {
-			title += " · Raw · r: Markdown"
-		} else {
-			title += " · Markdown · r: raw"
-		}
-	} else {
-		lines = wrapApprovalDiff(commandDisplayText(body), width)
-	}
-
-	headers := []string{title}
-	if b.markdown.notice != "" {
-		headers = append(headers, b.markdown.notice)
-	}
-	if item.Activity.Tool == protocol.ToolShell {
-		activity := item.Activity
-		if live, ok := model.toolActivities[activity.InvocationID]; ok {
-			activity = live.activity
-		}
-		workdir := activity.Workdir
-		if workdir == "" {
-			workdir = "."
-		}
-		headers = append(headers, "Workdir: "+commandDisplayText(workdir), fmt.Sprintf("Elapsed: %d ms", activity.ElapsedMillis), fmt.Sprintf("stdout: %d bytes; stderr: %d bytes", activity.StdoutBytes, activity.StderrBytes))
-	}
-	if item.ModelShortened {
-		headers = append(headers, "Model saw a shortened result")
-	}
-	if item.CoverageIncomplete {
-		headers = append(headers, "Search range was limited")
-	}
-	if item.SummaryOnly {
-		headers = append(headers, "Historical change summary; no saved diff")
-	}
-	summary := item.Search
-	if b.stream == protocol.ToolStdout {
-		summary = item.Stdout
-	} else if b.stream == protocol.ToolStderr {
-		summary = item.Stderr
-	}
-	if summary.Readable {
-		headers = append(headers, savedOutputDescription(summary))
-	} else if summary.Status == "unavailable" {
-		headers = append(headers, "Saved output unavailable")
-	}
-	if b.page != nil && b.stream != "" && b.page.output.StoredEOF {
-		headers = append(headers, "End of saved content")
-	}
-	if b.loading {
-		headers = append(headers, "Loading…")
-	}
-	if b.errorText != "" {
-		if item.Kind == domain.TranscriptReasoning {
-			headers = append(headers, b.errorText)
-		} else {
-			headers = append(headers, b.errorText+" · ← returns to model result")
-		}
-	}
-	for i := range headers {
-		headers[i] = truncateRunes(headers[i], width)
-	}
-	navigation := "←/→: input/result/saved · PgUp/PgDn: page"
-	if origin := inheritedOutputOrigin(item.TranscriptListItem); savedContextTitle(item.TranscriptListItem) != "" {
-		navigation = "↑/↓: scroll · PgUp/PgDn: page"
-	} else if origin.Valid() {
-		navigation = "←/→: input/result · PgUp/PgDn: page"
-		if b.source == protocol.TranscriptResult && b.offset == 0 {
-			notice := "View saved output in its original session: /resume " + string(origin)
-			for _, stream := range []struct {
-				label   string
-				summary protocol.ToolOutputSummary
-			}{{"stdout", item.Stdout}, {"stderr", item.Stderr}, {"search", item.Search}} {
-				if stream.summary.SourceThreadID.Valid() {
-					notice += "\n" + stream.label + ": " + savedOutputDescription(stream.summary)
-				}
-			}
-			lines = append(wrapApprovalDiff(notice+"\n", width), lines...)
-		}
-	}
-	visible = max(1, model.heightOrDefault()-len(headers)-2)
-	scroll := min(model.detailScroll-b.markdown.first, max(0, len(lines)-visible))
-	return strings.Join(headers, "\n") + "\n" + strings.Join(lines[scroll:min(len(lines), scroll+visible)], "\n") + "\n" + truncateRunes(navigation, width) + "\n" + truncateRunes("Esc: transcript · Ctrl+O: close", width) + "\n"
-}
-
-func inheritedOutputOrigin(item protocol.TranscriptListItem) domain.ThreadID {
-	for _, stream := range [...]protocol.ToolOutputSummary{item.Stdout, item.Stderr, item.Search} {
-		if stream.SourceThreadID.Valid() {
-			return stream.SourceThreadID
-		}
-	}
-	return ""
-}
-
-func savedOutputDescription(summary protocol.ToolOutputSummary) string {
-	status := "partial prefix"
-	if summary.Complete {
-		status = "complete"
-	}
-	return fmt.Sprintf("Saved %d bytes · %s", summary.SavedBytes, status)
-}
-
-func (b *transcriptBrowser) protected(key transcriptPageKey) bool {
-	return b.mainListPinned && key == b.mainListKey || b.listPinned && key == b.listKey || key.kind == transcriptBodyPage && key.source == protocol.TranscriptText && key.cursor == b.anchorCursor && b.anchorCursor.Valid() || b.page != nil && key == b.page.key
-}
-
-func (b *transcriptBrowser) invalidateHookPages(id string, cursor protocol.TranscriptCursor, source protocol.TranscriptBodySource) {
-	filtered := b.cache[:0]
-	for _, cached := range b.cache {
-		affected := cached.key.cursor == cursor && cached.key.source == source
-		for _, item := range cached.list.Items {
-			affected = affected || item.Activity.InvocationID == id
-		}
-		if !affected {
-			filtered = append(filtered, cached)
-		}
-	}
-	b.cache = filtered
-}
-
-func (model Model) reloadHookList() (tea.Model, tea.Cmd) {
+func (model *transcriptState) refreshChangedList() *detailRead {
 	b := &model.browser
-	if b.selected >= 0 && b.selected < len(b.items) {
-		b.entryCursor = b.items[b.selected].Cursor
+	if !model.detailOpen || b.detail || !b.loading && !b.listDirty {
+		return nil
 	}
-	b.invalidate()
-	return model.loadTranscriptPage(b.listKey)
+	return model.loadTranscriptPage(b.currentList())
 }

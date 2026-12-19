@@ -9,28 +9,28 @@ import (
 )
 
 func TestIdenticalHistoryRecallPreservesRewindDraftIntent(t *testing.T) {
-	model := NewModel(context.Background(), "test", &fakeChatSession{})
+	model := NewModel(testOperations{context.Background()}, "test", &fakeChatSession{})
 	model.handoffEnabled = true
-	model.composer.history.add("other committed prompt")
-	model.composer.history.add("/rewind")
-	if err := model.installRewindDraft(RewindDraft{Text: "/rewind"}); err != nil {
+	model.editor.composer.history.add("other committed prompt")
+	model.editor.composer.history.add("/rewind")
+	if err := model.editor.installRewindDraft(RewindDraft{Text: "/rewind"}); err != nil {
 		t.Fatal(err)
 	}
 
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyUp})
 	model, submit := updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
-	if submit != nil || model.pending != nil || model.handoffIntent != nil || model.recalledSend != rewindBack ||
-		model.composer.rewind.intent != domain.InputSkillLiteral {
+	if submit != nil || model.queue.pending != nil || model.handoffIntent != nil || model.editor.recalledSend != rewindBack ||
+		model.editor.composer.rewind.intent != domain.InputSkillLiteral {
 		t.Fatal("identical history text lost its send guard or original intent")
 	}
 
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyEsc})
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyUp})
-	if model.composer.text != "other committed prompt" || model.composer.rewind != (recalledDraft{}) {
+	if model.editor.composer.text != "other committed prompt" || model.editor.composer.rewind != (recalledDraft{}) {
 		t.Fatal("selecting different history kept the historical draft intent")
 	}
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyDown})
-	if model.composer.text != "/rewind" || !model.composer.rewind.unedited || model.composer.rewind.intent != domain.InputSkillLiteral {
+	if model.editor.composer.text != "/rewind" || !model.editor.composer.rewind.unedited || model.editor.composer.rewind.intent != domain.InputSkillLiteral {
 		t.Fatal("returning to identical text did not restore its original intent")
 	}
 }
@@ -44,9 +44,9 @@ func TestRecallPreservesCollidingFreshInput(t *testing.T) {
 		history := func(message domain.SemanticMessage) domain.SemanticHistoryView {
 			return domain.SemanticHistoryView{Turns: []domain.SemanticTurn{{Messages: []domain.SemanticMessage{message}}}}
 		}
-		base := NewModel(context.Background(), "test", session).WithInputHistory(history(old))
+		base := NewModel(testOperations{context.Background()}, "test", session).WithInputHistory(history(old))
 		m := base.WithInputHistory(history(last))
-		if base.composer.history.entries[0].intent != historicalInputIntent(old.HasSkill) {
+		if base.editor.composer.history.entries[0].intent != historicalInputIntent(old.HasSkill) {
 			t.Fatal("loading history changed the previous snapshot")
 		}
 		m.handoffEnabled = true
@@ -54,7 +54,7 @@ func TestRecallPreservesCollidingFreshInput(t *testing.T) {
 		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" edit")})
 		changed := m
 		m, cmd := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-		if cmd == nil || len(m.composer.history.entries) != 1 || m.handoffIntent != nil {
+		if cmd == nil || len(m.editor.composer.history.entries) != 1 || m.handoffIntent != nil {
 			t.Fatal("history entry became a command")
 		}
 		_ = testAdmissionMessage(m, cmd)
@@ -65,7 +65,7 @@ func TestRecallPreservesCollidingFreshInput(t *testing.T) {
 		if session.last.SkillIntent() != want || session.last.Text() != "/new before edit" {
 			t.Fatal("the most recent original intent was not preserved")
 		}
-		if err := changed.composer.replace(0, 4, "/clear"); err != nil {
+		if err := changed.editor.composer.replace(0, 4, "/clear"); err != nil {
 			t.Fatal(err)
 		}
 		changed = updateModel(t, changed, tea.KeyMsg{Type: tea.KeyEnter})

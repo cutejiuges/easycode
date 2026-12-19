@@ -50,11 +50,11 @@ func statusObservation(t *testing.T, id protocol.RequestID, thread domain.Thread
 
 func TestStatusOneSnapshotForBothPagesAndResize(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
-	m := NewModel(context.Background(), "test", &fakeChatSession{}).WithTaskProgressScope(taskTestSession, taskTestThread).WithSessionTitle("分支\x1b[2J")
-	m.composer = composerWithText(t, "/sta")
-	m.reading.detached = true
-	m.reading.anchor = transcriptAnchor{key: markdownViewKey{local: 8}, source: 4}
-	m.reading.anchors = []transcriptAnchor{m.reading.anchor}
+	m := NewModel(testOperations{context.Background()}, "test", &fakeChatSession{}).WithTaskProgressScope(taskTestSession, taskTestThread).WithSessionTitle("分支\x1b[2J")
+	m.editor.composer = composerWithText(t, "/sta")
+	m.history.reading.detached = true
+	m.history.reading.anchor = transcriptAnchor{key: markdownViewKey{local: 8}, source: 4}
+	m.history.reading.anchors = []transcriptAnchor{m.history.reading.anchor}
 	m, cmd := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	ack := testAdmissionMessage(m, cmd)
 	item := statusObservation(t, m.panelQuery.id, taskTestThread)
@@ -106,13 +106,13 @@ func TestStatusOneSnapshotForBothPagesAndResize(t *testing.T) {
 		completed := mustRuntimeCompleted(t)
 		completed.TurnID = taskTestTurn
 		back := updateModel(t, blocked, RuntimeEventMsg{Event: completed})
-		if back.focus() != focusStatus || !strings.Contains(back.View(), "[Usage]") || back.statusPanel.scroll[usagePage] != 1 || back.composer.text != "/sta" {
+		if back.focus() != focusStatus || !strings.Contains(back.View(), "[Usage]") || back.statusPanel.scroll[usagePage] != 1 || back.editor.composer.text != "/sta" {
 			t.Fatal("interaction stole navigation or lost panel", focus)
 		}
 	}
 	for _, key := range []tea.KeyMsg{{Type: tea.KeyCtrlT}, {Type: tea.KeyCtrlO}, {Type: tea.KeyCtrlR}, {Type: tea.KeyEnter}, {Type: tea.KeyRunes, Runes: []rune("paste\n"), Paste: true}} {
 		m, cmd = updateModelWithCommand(t, m, key)
-		if cmd != nil || m.composer.text != "/sta" || m.statusPanel.scroll != [2]int{8, 1} {
+		if cmd != nil || m.editor.composer.text != "/sta" || m.statusPanel.scroll != [2]int{8, 1} {
 			t.Fatal("modal input leaked or changed scroll")
 		}
 	}
@@ -123,24 +123,45 @@ func TestStatusOneSnapshotForBothPagesAndResize(t *testing.T) {
 		t.Fatal("resize changed page or left stale scroll")
 	}
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
-	if m.composer.text != "/sta" || m.composer.cursor != 4 || m.completion.rows != 0 || len(m.composer.history.entries) != 0 || m.reading.anchor.key.local != 8 {
+	if m.editor.composer.text != "/sta" || m.editor.composer.cursor != 4 || m.editor.completion.rows != 0 || len(m.editor.composer.history.entries) != 0 || m.history.reading.anchor.key.local != 8 {
 		t.Fatal("panel lost the prefix, reading position or completion suppression")
 	}
 }
 
 func TestStatusCloseReopenAndRemountIgnoreEarlierQueries(t *testing.T) {
 	s := &cacheFixtureSession{}
-	fresh := NewModel(context.Background(), "test", s).WithTaskProgressScope(taskTestSession, taskTestThread)
+	fresh := NewModel(testOperations{context.Background()}, "test", s).WithTaskProgressScope(taskTestSession, taskTestThread)
 	m := fresh
-	m.composer = composerWithText(t, "/cache")
+	m.editor.composer = composerWithText(t, "/cache")
 	m, cmd := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	m = updateModel(t, m, testAdmissionMessage(m, cmd))
 	cacheID := m.panelQuery.id
+	if !m.panelQuery.accepted || cacheID == "" {
+		t.Fatal("missing accepted cache query")
+	}
+	policy, _ := protocol.NewCachePolicyPayload(domain.DefaultCachePolicy())
+	p := protocol.CacheSnapshotPayload{Scope: "process", Family: domain.ProviderOpenAI, Wire: domain.ProviderOpenAI.Wire(), Model: "test", Activity: "idle", Baseline: "fresh", Policy: policy, ChangeReason: "first_request", StableFingerprint: policy.Fingerprint, ContentFingerprint: policy.Fingerprint}
+	for i, k := range []string{"provider_profile", "tool_catalog", "project_instructions", "skill_catalog", "committed_history", "current_input"} {
+		p.Sources[i] = protocol.CacheSourcePayload{Kind: k, Present: true, Revision: "test", Fingerprint: policy.Fingerprint}
+	}
+	e, err := protocol.NewCacheSnapshot(taskTestSession, taskTestThread, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	late, err := protocol.NewCorrelatedContextItem(cacheID, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	m = updateModel(t, m, late)
+	if m.inspection.cachePanel != nil || m.panelQuery.id != "" || m.turnStop != nil || m.quitRequested {
+		t.Fatal("late snapshot reopened cancelled panel")
+	}
 	m.restoreComposer(composerWithText(t, "/usage"))
 	m, cmd = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	old := testAdmissionMessage(m, cmd)
 	snapshot := statusObservation(t, m.panelQuery.id, taskTestThread)
-	if !strings.Contains(m.View(), "[Usage]") || m.composer.text != "" {
+	if !strings.Contains(m.View(), "[Usage]") || m.editor.composer.text != "" {
 		t.Fatal("usage did not consume a complete command")
 	}
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
@@ -166,7 +187,7 @@ func TestStatusCloseReopenAndRemountIgnoreEarlierQueries(t *testing.T) {
 		t.Fatal("query failure was lost", m.View())
 	}
 	m, cmd = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
-	if cmd != nil || m.interruptNext || m.focus() == focusStatus || m.composer.text != "" || len(m.composer.history.entries) != 0 {
+	if cmd != nil || m.interruptNext || m.focus() == focusStatus || m.editor.composer.text != "" || len(m.editor.composer.history.entries) != 0 {
 		t.Fatal("idle Ctrl+C affected the next turn")
 	}
 	shell, _ := resumeTestShell(fresh)
@@ -186,22 +207,22 @@ func TestStatusCloseReopenAndRemountIgnoreEarlierQueries(t *testing.T) {
 
 func TestStatusPreservesReviewFocusAndCancelsOnlyLiveOperation(t *testing.T) {
 	m, _, _, offer := readyPlanReview(t, "## Plan\n- Inspect")
-	m.composer = composerWithText(t, "/Status")
+	m.editor.composer = composerWithText(t, "/Status")
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	m = updateModel(t, m, offer)
 	if m.planReview.open || m.focus() != focusStatus {
 		t.Fatal("review displaced session status")
 	}
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
-	if !m.planReviewReady() || m.composer.text != "/Status" {
+	if !m.planReviewReady() || m.editor.composer.text != "/Status" {
 		t.Fatal("review or original draft lost")
 	}
 
 	for _, auto := range []bool{false, true} {
 		session := &contextFixtureSession{}
-		m = NewModel(context.Background(), "test", session).WithTaskProgressScope(taskTestSession, taskTestThread)
+		m = NewModel(testOperations{context.Background()}, "test", session).WithTaskProgressScope(taskTestSession, taskTestThread)
 		m.activeTurnID = taskTestTurn
-		m.composer = composerWithText(t, "/sta")
+		m.editor.composer = composerWithText(t, "/sta")
 		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 		m.activeTurnID = ""
 		scope := domain.ManualCompactionScope()
@@ -209,9 +230,9 @@ func TestStatusPreservesReviewFocusAndCancelsOnlyLiveOperation(t *testing.T) {
 			scope, _ = domain.NewAutoCompactionScope(taskTestCall, 0)
 		}
 		m.prepareCompaction(taskTestCall, scope)
-		m.inputs = []inputPreview{{id: implementationEntry, text: "keep"}}
+		m.queue.inputs = []inputPreview{{id: implementationEntry, text: "keep"}}
 		m, cancel := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
-		if cancel == nil || m.focus() == focusStatus || !m.compaction.cancelling {
+		if cancel == nil || m.focus() == focusStatus || m.compaction.stop == nil {
 			t.Fatal("current operation did not enter cancellation")
 		}
 		cancel()
@@ -221,7 +242,7 @@ func TestStatusPreservesReviewFocusAndCancelsOnlyLiveOperation(t *testing.T) {
 		}
 		m.restoreComposer(composerWithText(t, "/usage"))
 		m, cmd := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-		if cmd != nil || m.focus() == focusStatus || m.composer.text != "/usage" || len(m.inputs) != 1 || m.inputs[0].text != "keep" {
+		if cmd != nil || m.focus() == focusStatus || m.editor.composer.text != "/usage" || len(m.queue.inputs) != 1 || m.queue.inputs[0].text != "keep" {
 			t.Fatal("query bypassed cancellation cleanup or disturbed queue")
 		}
 	}

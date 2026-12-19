@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	tea "github.com/charmbracelet/bubbletea"
 	"testing"
 
 	"easycode/internal/domain"
@@ -29,53 +30,75 @@ func TestStopHistoryInvalidatesOnlyBoundPagesAndRejectsLateReplies(t *testing.T)
 	target := m.stopTestTarget(t)
 	binding := protocol.StopHookQueryTarget{Target: target, PlanDigest: domain.HookDigest(nil)}
 	queries := &stopBrowserQueries{binding: binding, sequence: 21}
-	m.browser.queries = queries
+	m.history.browser.queries = queries
 	old := protocol.StopHookCommittedPayload{Target: target, PlanDigest: binding.PlanDigest, DetailSequence: 20, Phase: protocol.StopHookDecided, Disposition: domain.StopContinued}
 	item := protocol.TranscriptListItem{Cursor: protocol.TranscriptCursor{Sequence: 6}, Kind: domain.TranscriptAssistant, TurnID: m.activeTurnID, Text: "saved answer", DetailSequence: 20, StopHook: &old}
 	if err := item.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	m.browser.items = detailItems([]protocol.TranscriptListItem{item})
-	m.browser.selected = 0
-	m.detailOpen = true
-	m.browser.detail = true
-	m.browser.source = protocol.TranscriptStopHooks
-	m.browser.generation = 7
-	m.browser.offset = 400
-	m.browser.previous = []uint64{0}
+	m.history.browser.items = detailItems([]protocol.TranscriptListItem{item})
+	m.history.browser.selected = 0
+	m.history.detailOpen = true
+	m.history.browser.detail = true
+	m.history.browser.source = protocol.TranscriptStopHooks
+	m.history.browser.generation = 7
+	m.history.browser.offset = 400
+	m.history.browser.previous = []uint64{0}
 	m.stopCommit = &old
 	key := transcriptPageKey{kind: transcriptBodyPage, cursor: item.Cursor, source: protocol.TranscriptStopHooks, detailSequence: 20, stopTarget: target, stopPlanDigest: binding.PlanDigest, offset: 400}
 	stale := cachedTranscriptPage{key: key, body: protocol.TranscriptBodyPage{DetailSequence: 20, Offset: 400, NextOffset: 403, TotalBytes: 403, Text: "old"}}
 	stable := cachedTranscriptPage{key: transcriptPageKey{kind: transcriptBodyPage, cursor: item.Cursor, source: protocol.TranscriptText}, body: protocol.TranscriptBodyPage{Text: "saved answer", NextOffset: 12, TotalBytes: 12}}
-	m.browser.cache = []cachedTranscriptPage{stale, stable}
-	m.browser.page = &stale
-	m.composer.text = "kept draft"
+	m.history.browser.cache = []cachedTranscriptPage{stale, stable}
+	m.history.browser.page = &stale
+	m.editor.composer.text = "kept draft"
 	p := old
 	p.DetailSequence = 21
 	p.Phase = protocol.StopHookDelivered
+	// 回看正文期间，旧检查的偏移也不能用于新一版检查。
+	off := m.history
+	off.browser.items = detailItems([]protocol.TranscriptListItem{item})
+	off.handleTranscriptBrowserKey(tea.KeyMsg{Type: tea.KeyLeft})
+	if off.refreshStop(p, m.activeTurnID) != nil {
+		t.Fatal("inactive Stop update caused an unnecessary read")
+	}
+	if read := off.handleTranscriptBrowserKey(tea.KeyMsg{Type: tea.KeyRight}); read == nil || read.key.offset != 0 || read.key.detailSequence != 21 {
+		t.Fatal("reopening Stop reused the offset from an earlier check")
+	}
 	event, _ := protocol.NewStopHookCommitted(p)
 	event.TurnID = m.activeTurnID
 	updated, cmd := m.projectHookEvent(event)
 	m = updated.(Model)
-	if cmd == nil || m.browser.generation <= 7 || m.browser.offset != 0 || len(m.browser.previous) != 0 || m.composer.text != "kept draft" || len(m.browser.cache) != 1 || m.browser.cache[0].key != stable.key {
+	if cmd == nil || m.history.browser.generation <= 7 || m.history.browser.offset != 0 || len(m.history.browser.previous) != 0 || m.editor.composer.text != "kept draft" || len(m.history.browser.cache) != 1 || m.history.browser.cache[0].key != stable.key {
 		t.Fatal("Stop refresh lost anchor, draft or bounded cache")
 	}
-	updated, _ = m.receiveTranscriptPage(transcriptReply{generation: 7, page: stale})
-	m = updated.(Model)
-	if m.browser.page != nil {
+	m.history.receiveTranscriptPage(transcriptReply{generation: 7, page: stale})
+	if m.history.browser.page != nil {
 		t.Fatal("late old page installed")
 	}
-	updated, _ = m.receiveTranscriptPage(cmd().(transcriptReply))
-	m = updated.(Model)
-	if m.browser.page == nil || m.browser.page.body.DetailSequence != 21 || m.browser.errorText != "" {
-		t.Fatal("fresh bound page missing", m.browser.errorText)
+	m.history.receiveTranscriptPage(cmd().(transcriptReply))
+	if m.history.browser.page == nil || m.history.browser.page.body.DetailSequence != 21 || m.history.browser.errorText != "" {
+		t.Fatal("fresh bound page missing", m.history.browser.errorText)
+	}
+	m.history.browser.previous = nil
+	m.history.browser.offset = 25
+	m, cmd = browserKey(t, m, tea.KeyPgUp)
+	if cmd == nil {
+		t.Fatal("no reverse query")
+	}
+	reverse := cmd().(transcriptReply)
+	if reverse.err != nil || !reverse.page.key.backward {
+		t.Fatal("reverse lost stop identity")
+	}
+	m = updateModel(t, m, reverse)
+	if m.history.browser.offset != 0 || m.history.browser.page == nil {
+		t.Fatal("failed to install reverse page")
 	}
 	for range 8 {
 		extra := stable
-		extra.key.offset = uint64(len(m.browser.cache) + 100)
-		m.browser.remember(extra)
+		extra.key.offset = uint64(len(m.history.browser.cache) + 100)
+		m.history.browser.install(extra, true)
 	}
-	if len(m.browser.cache) > 4 {
+	if len(m.history.browser.cache) > 4 {
 		t.Fatal("Stop escaped global page bound")
 	}
 	mismatch := p

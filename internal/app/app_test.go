@@ -55,10 +55,35 @@ func TestChatResourcesShutdownTimeoutEscalatesAndClosesDependencies(t *testing.T
 		force:    func() { releaseOnce.Do(func() { close(release) }) },
 	}
 	resources := &chatResources{provider: providerResource, writer: journal, session: chat}
+	type lifetimeKey struct{}
+	parent, stop := context.WithTimeout(context.WithValue(t.Context(), lifetimeKey{}, 42), time.Minute)
+	defer stop()
+	operations := resources.startOperations(parent)
+	entered, releaseCall := make(chan struct{}), make(chan struct{})
+	callDone := make(chan error, 1)
+	go func() {
+		callDone <- operations.RunOperation(func(ctx context.Context, _ context.CancelFunc) {
+			if _, ok := ctx.Deadline(); !ok || ctx.Value(lifetimeKey{}) != 42 {
+				t.Error("lost lifetime")
+			}
+			close(entered)
+			<-ctx.Done()
+			<-releaseCall
+		})
+	}()
+	<-entered
 	ctx, cancel := context.WithCancel(context.Background())
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- resources.close(ctx) }()
 	cancel()
+	<-chat.Done()
+	if journal.closeCalls.Load() != 0 {
+		t.Error("released writer during live call")
+	}
+	close(releaseCall)
+	if err := <-callDone; err != nil {
+		t.Error(err)
+	}
 	if err := <-closeDone; !errors.Is(err, context.Canceled) {
 		t.Fatalf("close timeout error = %v", err)
 	}

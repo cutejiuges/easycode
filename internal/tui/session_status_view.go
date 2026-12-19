@@ -17,8 +17,8 @@ func statusNumber(value uint64) string {
 	return text
 }
 
-func (model Model) sessionStatusLines() []string {
-	panel := &model.statusPanel
+func (panel *sessionStatusPanel) sessionStatusLines(version string, scope chatScope) []string {
+
 	p := panel.snapshot
 	provider, mode := "OpenAI", "Default"
 	if p.Effort.Family == domain.ProviderAnthropic {
@@ -32,10 +32,10 @@ func (model Model) sessionStatusLines() []string {
 		title = "Untitled · /rename to add a name"
 	}
 	lines := []string{
-		"EasyCode " + model.version + "    " + provider + " / " + p.Model, "",
+		"EasyCode " + version + "    " + provider + " / " + p.Model, "",
 		"Title       " + title,
-		"Session     " + string(model.scope.sessionID),
-		"Thread      " + string(model.scope.threadID),
+		"Session     " + string(scope.sessionID),
+		"Thread      " + string(scope.threadID),
 	}
 	if p.ParentThreadID != "" {
 		lines = append(lines, "Parent      "+string(p.ParentThreadID))
@@ -80,13 +80,13 @@ func statusWindowLines(window *protocol.StatusWindowPayload) []string {
 }
 
 // 两页使用同一高度，只有安装快照和终端缩放才需要重新折行。
-func (model *Model) resizeStatusPanel() {
-	panel := &model.statusPanel
+func (panel *sessionStatusPanel) resize(version string, scope chatScope, width, screenHeight int) {
+
 	if panel.phase != statusReady {
 		return
 	}
-	width := model.widthOrDefault()
-	lines := [statusPageCount][]string{model.sessionStatusLines(), threadUsageLines(panel.snapshot.Usage, width)}
+
+	lines := [statusPageCount][]string{panel.sessionStatusLines(version, scope), threadUsageLines(panel.snapshot.Usage, width)}
 	for page, source := range lines {
 		var rows []string
 		for _, line := range source {
@@ -97,15 +97,15 @@ func (model *Model) resizeStatusPanel() {
 		}
 		panel.rows[page] = rows
 	}
-	height := model.statusBodyRows()
+	height := panel.bodyRows(screenHeight)
 	for page, rows := range panel.rows {
 		panel.scroll[page] = min(panel.scroll[page], max(0, len(rows)-height))
 	}
 }
 
-func (model Model) statusBodyRows() int {
-	rows := model.statusPanel.rows
-	return max(1, min(model.heightOrDefault()-2, max(len(rows[statusPage]), len(rows[usagePage]))))
+func (panel sessionStatusPanel) bodyRows(screenHeight int) int {
+	rows := panel.rows
+	return max(1, min(screenHeight-2, max(len(rows[statusPage]), len(rows[usagePage]))))
 }
 
 func statusHeader(page, width int) string {
@@ -161,7 +161,7 @@ func (model Model) renderStatusPanel() string {
 		}
 		return header + "\n" + ansi.Truncate(message, width, "…") + "\n" + footer
 	}
-	height := model.statusBodyRows()
+	height := model.statusPanel.bodyRows(model.heightOrDefault())
 	rows := p.rows[p.page][p.scroll[p.page]:]
 	lines := make([]string, height+2)
 	lines[0] = header

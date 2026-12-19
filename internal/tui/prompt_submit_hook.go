@@ -14,10 +14,10 @@ func promptSubmitHookDisclosure() []string {
 }
 
 func (model Model) acceptPromptHookEvent(event protocol.Event, target domain.PromptSubmitTarget) bool {
-	if model.cancelling || model.activeTurnID != target.TurnID || model.activeTurnSession != event.SessionID || !model.matchesChatScope(event) {
+	if model.turnStop != nil || model.activeTurnID != target.TurnID || model.activeTurnSession != event.SessionID || !model.matchesChatScope(event) {
 		return false
 	}
-	for _, input := range model.inputs {
+	for _, input := range model.queue.inputs {
 		if input.id == target.InputID && input.turnID == target.TurnID && input.state == protocol.InputClaimed {
 			return true
 		}
@@ -40,7 +40,7 @@ func (model *Model) projectPromptHookActivity(activity protocol.HookActivityPayl
 func (model *Model) clearPromptHookInput(turn domain.TurnID, id domain.InputID) {
 	if model.hookTrust != nil {
 		if target, ok := model.hookTrust.request.Target.UserPromptSubmit(); ok && target.TurnID == turn && target.InputID == id {
-			model.hookTrust = nil
+			model.dismissTrust()
 		}
 	}
 	if model.promptHookActivity != nil {
@@ -54,7 +54,7 @@ func (model *Model) clearPromptHookInput(turn domain.TurnID, id domain.InputID) 
 func (model *Model) clearPromptHookPresentation() {
 	model.promptHookActivity = nil
 	if model.hookTrust != nil && model.hookTrust.request.Declaration.Reference.Event == domain.HookUserPromptSubmit {
-		model.hookTrust = nil
+		model.dismissTrust()
 	}
 }
 

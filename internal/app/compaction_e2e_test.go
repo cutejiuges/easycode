@@ -265,7 +265,7 @@ func TestManualCompactionProvidersResumeEquivalent(t *testing.T) {
 					}
 					ordinaryFingerprint = baseline.LastSample.NativeFingerprint
 				}
-				var model tea.Model = tui.NewModel(context.Background(), "test", resources.session)
+				var model tea.Model = tui.NewModel(resources.startOperations(context.Background()), "test", resources.session)
 				model, _ = model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 				model, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/compact preserve unfinished tests")})
 				var command tea.Cmd

@@ -2,11 +2,10 @@ package tui
 
 import (
 	"easycode/internal/protocol"
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 // projectPreInput 按真实提交序列更新投影；迟到 checking 无法覆盖最终选择。
-func (m Model) projectPreInput(p protocol.HookActivityPayload) (tea.Model, tea.Cmd) {
+func (m *transcriptState) projectPreInput(p protocol.HookActivityPayload) (*detailRead, string) {
 	if m.preInputs == nil {
 		m.preInputs = make(map[string]protocol.HookActivityPayload)
 	}
@@ -14,11 +13,10 @@ func (m Model) projectPreInput(p protocol.HookActivityPayload) (tea.Model, tea.C
 	previous, exists := m.preInputs[id]
 	if exists {
 		if previous.PlanDigest != p.PlanDigest {
-			m.errorSummary = "stream_protocol_error: pre hook plan mismatch"
-			return m, nil
+			return nil, "stream_protocol_error: pre hook plan mismatch"
 		}
 		if previous.PreInput.Sequence() >= p.PreInput.Sequence() || previous.PreInput.Kind() == protocol.PreInputSelected || previous.PreInput.Kind() == protocol.PreInputRejected {
-			return m, nil
+			return nil, ""
 		}
 	}
 	if index, ok := m.toolItems[id]; ok && index < len(m.transcript) && !m.toolClosed[id] {
@@ -30,11 +28,11 @@ func (m Model) projectPreInput(p protocol.HookActivityPayload) (tea.Model, tea.C
 		}
 	}
 	if p.PreInput.Kind() == protocol.PreInputNone {
-		return m, nil
+		return nil, ""
 	}
 	m.preInputs[id] = p
 	b := &m.browser
-	var cursor protocol.TranscriptCursor
+	firstPre := !exists
 	selected := false
 	for i := range b.items {
 		if b.items[i].Activity.InvocationID == id {
@@ -43,22 +41,28 @@ func (m Model) projectPreInput(p protocol.HookActivityPayload) (tea.Model, tea.C
 			if p.PreInput.Kind() == protocol.PreInputSelected {
 				b.items[i].Activity.Summary = p.PreInput.Summary()
 			}
-			cursor = b.items[i].Cursor
+
 			selected = b.selected == i
 		}
 	}
-	b.invalidateHookPages(id, cursor, protocol.TranscriptPreHooks)
+	b.invalidateCall(id, protocol.TranscriptPreHooks, firstPre)
+	if selected && b.detail && firstPre {
+		b.positions[detailPositionIndex(protocol.TranscriptInput, "")] = transcriptDetailPosition{}
+		if b.stream == "" && (b.source == protocol.TranscriptInput || b.source == protocol.TranscriptResult && b.loading) {
+			b.offset, b.previous = 0, nil
+			return m.loadTranscriptDetail(), ""
+		}
+	}
 	if m.detailOpen && !b.detail {
-		return m.reloadHookList()
+		return m.refreshChangedList(), ""
 	}
 	if m.detailOpen && b.detail && selected && b.source == protocol.TranscriptPreHooks && b.stream == "" {
 		b.invalidate()
 		b.page = nil
 		scroll := m.detailScroll
-		updated, cmd := m.loadTranscriptDetail()
-		next := updated.(Model)
-		next.detailScroll = scroll
-		return next, cmd
+		read := m.loadTranscriptDetail()
+		m.detailScroll = scroll
+		return read, ""
 	}
-	return m, nil
+	return nil, ""
 }

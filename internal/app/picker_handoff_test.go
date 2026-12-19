@@ -121,11 +121,23 @@ func TestInChatResumeOwnerKeepsSourceUntilCandidateIsAccepted(t *testing.T) {
 	submitPickerRequest(t, owner, request)
 	awaitPickerStage(t, ctx, owner, tui.PickerPrepared)
 	owner.CancelResume(previous)
+	called := false
+	delayed := func(context.Context, context.CancelFunc) { called = true }
+	if err := source.operations.RunOperation(delayed); err != nil || !called {
+		t.Fatal("source retired before acceptance")
+	}
+	called = false
 	if !owner.Accept(request.ID) || owner.Accept(request.ID) {
 		t.Fatal("candidate must survive a stale cancellation and be accepted once")
 	}
+	if source.operations.RunOperation(delayed) == nil || called {
+		t.Fatal("late source operation after acceptance")
+	}
 	awaitPickerStage(t, ctx, owner, tui.PickerActivated)
 	current := <-adopted
+	if current == nil || current.operations.RunOperation(delayed) != nil || !called {
+		t.Fatal("target not active")
+	}
 	if current == nil || !bytes.Equal(before, readPickerJournal(t, targetPath)) || requests.Load() != 0 {
 		t.Fatal("adoption ran the pending hook before accepting a real turn")
 	}

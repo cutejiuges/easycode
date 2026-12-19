@@ -290,7 +290,7 @@ func (m Model) handleHooksKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		b.open = false
 		if b.plugin != "" {
-			m.plugins.open = true
+			m.directory.plugins.open = true
 			b.plugin = ""
 		}
 		if key.Type == tea.KeyCtrlC && m.hasActiveOperation() {
@@ -306,41 +306,8 @@ func (m Model) handleHooksKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if key.Type == tea.KeyRunes && !m.hooksBusy() && m.canReviewHook() {
-		switch string(key.Runes) {
-		case "R":
-			b.action = protocol.HookReload
-		default:
-			if !b.detail || b.activity {
-				return m, nil
-			}
-			e := b.entries[b.selected]
-			if e.State == "invalid" || e.State == "unsupported" {
-				return m, nil
-			}
-			switch string(key.Runes) {
-			case "r":
-				if e.State != "disabled" {
-					return m.submitHookAction(protocol.HookReset)
-				}
-			case "v":
-				if e.State == "trusted" || e.State == "untrusted" {
-					b.action = protocol.HookReviewTrust
-				}
-			case "d":
-				b.action = protocol.HookDisable
-				if e.State == "disabled" {
-					b.action = protocol.HookEnable
-				}
-			case "a":
-				if e.Delegated {
-					b.action = protocol.HookRevoke
-				} else if e.Declaration.Delegatable && e.State == "trusted" {
-					b.action = protocol.HookDelegate
-				}
-			}
-		}
-		if b.action != "" {
-			b.choice, b.reviewScroll = 0, 0
+		if b.chooseAction(string(key.Runes)) {
+			return m.submitHookAction(protocol.HookReset)
 		}
 		return m, nil
 	}
@@ -348,18 +315,22 @@ func (m Model) handleHooksKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		b.scroll = scrollHookPage(key.Type, b.scroll, len(m.hookDetailLines()), m.heightOrDefault())
 		return m, nil
 	}
+	b.navigate(key, m.widthOrDefault(), m.heightOrDefault())
+	return m, nil
+}
+func (b *hookBrowser) navigate(key tea.KeyMsg, width, height int) {
 	step := 1
 	switch key.Type {
 	case tea.KeyPgUp, tea.KeyPgDown:
-		step = max(1, m.heightOrDefault()-4)
+		step = max(1, height-4)
 	case tea.KeyUp, tea.KeyDown:
 	default:
-		return m, nil
+		return
 	}
 	if key.Type == tea.KeyUp || key.Type == tea.KeyPgUp {
 		step = -step
 	}
-	_, offsets := b.wrappedRows(m.widthOrDefault())
+	_, offsets := b.wrappedRows(width)
 	if b.selected < len(offsets) {
 		goal := offsets[b.selected] + step
 		for (step > 0 && b.selected+1 < len(offsets) && offsets[b.selected] < goal) || (step < 0 && b.selected > 0 && offsets[b.selected] > goal) {
@@ -370,12 +341,11 @@ func (m Model) handleHooksKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	}
-	return m, nil
 }
 
 func (m Model) canReviewHook() bool { return m.widthOrDefault() >= 20 && m.heightOrDefault() >= 6 }
 func (m Model) hooksBusy() bool {
-	return m.controlBusy() || slices.ContainsFunc(m.inputs, func(v inputPreview) bool { return v.state == "" || v.state == protocol.InputClaimed })
+	return m.controlBusy() || slices.ContainsFunc(m.queue.inputs, func(v inputPreview) bool { return v.state == "" || v.state == protocol.InputClaimed })
 }
 
 func (b hookBrowser) wrappedRows(width int) ([]string, []int) {
@@ -491,4 +461,45 @@ func hookLines(lines []string, width int) []string {
 		out = append(out, wrapApprovalDiff(safeComposerText(line), max(1, width))...)
 	}
 	return out
+}
+
+// chooseAction 仅重置操作可直接提交，其余选择须先展示确认。
+func (b *hookBrowser) chooseAction(key string) bool {
+	switch key {
+	case "R":
+		b.action = protocol.HookReload
+	default:
+		if !b.detail || b.activity {
+			return false
+		}
+		e := b.entries[b.selected]
+		if e.State == "invalid" || e.State == "unsupported" {
+			return false
+		}
+		switch key {
+		case "r":
+			if e.State != "disabled" {
+				return true
+			}
+		case "v":
+			if e.State == "trusted" || e.State == "untrusted" {
+				b.action = protocol.HookReviewTrust
+			}
+		case "d":
+			b.action = protocol.HookDisable
+			if e.State == "disabled" {
+				b.action = protocol.HookEnable
+			}
+		case "a":
+			if e.Delegated {
+				b.action = protocol.HookRevoke
+			} else if e.Declaration.Delegatable && e.State == "trusted" {
+				b.action = protocol.HookDelegate
+			}
+		}
+	}
+	if b.action != "" {
+		b.choice, b.reviewScroll = 0, 0
+	}
+	return false
 }

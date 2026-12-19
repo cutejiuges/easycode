@@ -21,9 +21,8 @@ func (model Model) projectCacheEvent(event protocol.Event) (tea.Model, tea.Cmd) 
 		model.errorSummary = "stream_protocol_error: invalid cache snapshot"
 		return model, nil
 	}
-	model.cachePanel = &payload
-	model.cacheScroll = 0
-	model.contextPanel = nil
+	model.inspection.close()
+	model.inspection.cachePanel = &payload
 	return model, nil
 }
 func cacheMetric(metric protocol.UsageMetricPayload) string {
@@ -35,10 +34,10 @@ func cacheMetric(metric protocol.UsageMetricPayload) string {
 func cacheUsage(label string, usage protocol.UsagePayload) string {
 	return fmt.Sprintf("%s: uncached %s · read %s · write %s · output %s · reasoning %s", label, cacheMetric(usage.InputUncached), cacheMetric(usage.CacheRead), cacheMetric(usage.CacheWrite), cacheMetric(usage.Output), cacheMetric(usage.ReasoningOutput))
 }
-func (model Model) renderCachePanel() string {
+func (model inspectionView) cacheLines(width int) []string {
 	p := model.cachePanel
 	if p == nil {
-		return ""
+		return nil
 	}
 	lines := []string{"Cache · process snapshot", fmt.Sprintf("%s/%s · %s · %s", p.Family, p.Wire, safeComposerText(protocol.CacheModelIdentity(p.Model)), p.Activity), "Baseline: " + p.Baseline, fmt.Sprintf("Configured: key %s · %s", p.Policy.Key, p.Policy.Transport), "Observed transport: not observed"}
 	if p.Family == domain.ProviderAnthropic {
@@ -83,11 +82,14 @@ func (model Model) renderCachePanel() string {
 		lines = append(lines, "Last failure: "+p.LastFailure)
 	}
 	lines = append(lines, "Equal fingerprints do not prove a server cache hit.", "↑/↓: scroll · Esc: close")
-	width, height := max(1, model.widthOrDefault()), max(1, model.heightOrDefault())
-	rendered := make([]string, 0, height)
+	rendered := make([]string, 0, len(lines))
 	for _, line := range lines {
 		rendered = append(rendered, strings.Split(ansi.Hardwrap(line, width, true), "\n")...)
 	}
+	return rendered
+}
+func (model inspectionView) renderCachePanel(width, height int) string {
+	rendered := model.cacheLines(width)
 	offset := min(model.cacheScroll, max(0, len(rendered)-max(1, height-1)))
 	rendered = rendered[offset:]
 	if len(rendered) > height {

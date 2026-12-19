@@ -149,8 +149,12 @@ func (c *composer) clear() {
 
 // restoreComposer 恢复草稿内容与光标，布局始终使用当前终端尺寸。
 func (model *Model) restoreComposer(draft composer) {
+	model.editor.restore(draft, model.widthOrDefault(), model.heightOrDefault())
+	model.effort.clearFeedback()
+}
+
+func (model *editorState) restore(draft composer, width, height int) {
 	model.composer = draft
-	width, height := model.widthOrDefault(), model.heightOrDefault()
 	if draft.width != width || draft.height != height {
 		model.composer.resize(width, height)
 	}
@@ -159,5 +163,12 @@ func (model *Model) restoreComposer(draft composer) {
 	model.cancelFileSession()
 	model.files.valid = false
 	model.files.parsed = false
-	model.clearEffortFeedback()
+}
+
+// editorState 持有同一份草稿、召回意图和互斥的两类候选。
+type editorState struct {
+	completion   completionState
+	files        fileCompletionState
+	recalledSend rewindChoice
+	composer     composer
 }

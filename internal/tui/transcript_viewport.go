@@ -34,13 +34,13 @@ func (view transcriptViewport) visibleAnchors(height int) []transcriptAnchor {
 }
 
 func (model Model) transcriptHeight() int {
-	return model.auxiliaryLayout(model.candidateRows()).transcriptRows
+	return model.auxiliaryLayout(model.editor.candidateRows()).transcriptRows
 }
 
-func (model Model) navigateTranscript(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (model *transcriptState) navigateTranscript(key tea.KeyMsg, height int) {
 	model.main.resetHydration()
 	view := &model.reading
-	height := model.transcriptHeight()
+
 	view.scroll, _ = view.visibleRange(len(model.markdown.lines), height)
 	if key.Type == tea.KeyPgUp {
 		view.scroll = max(0, view.scroll-height)
@@ -57,7 +57,7 @@ func (model Model) navigateTranscript(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if view.scroll < len(view.anchors) {
 		view.anchor = view.anchors[view.scroll]
 	}
-	return model, nil
+
 }
 func (view *transcriptViewport) restore(anchors []transcriptAnchor) {
 	view.anchors = anchors

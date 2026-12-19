@@ -6,10 +6,9 @@ import (
 	"strings"
 )
 
-// renderCommandApproval 按viewport预算保留目录、超时、风险和决定，只滚动命令正文。
-func (model Model) renderCommandApproval() string {
-	overlay := model.approval
-	width := max(20, min(model.width-6, 92))
+// renderCommand 按视口预算保留目录、超时、风险和决定，只滚动命令正文。
+func (overlay *approvalOverlay) renderCommand(screenWidth, screenHeight int, cancelling bool) string {
+	width := max(20, min(screenWidth-6, 92))
 	contentWidth := width - 4
 	workdir := overlay.request.RelativePath
 	if workdir == "" {
@@ -23,10 +22,10 @@ func (model Model) renderCommandApproval() string {
 		body = append(wrapApprovalDiff(overlay.request.Reason, contentWidth), body...)
 	}
 	// 边框、标题、位置、三项决定和提示共占八行，其余交给正文。
-	visible := max(1, model.height-len(metadata)-8)
+	visible := max(1, screenHeight-len(metadata)-8)
 	scroll := min(max(0, overlay.scroll), max(0, len(body)-visible))
 	end := min(len(body), scroll+visible)
-	padding := strings.Repeat(" ", max(0, (model.width-width-2)/2))
+	padding := strings.Repeat(" ", max(0, (screenWidth-width-2)/2))
 	var output strings.Builder
 	output.WriteString(padding + "┌" + strings.Repeat("─", width) + "┐\n")
 	line := func(value string) {
@@ -48,6 +47,8 @@ func (model Model) renderCommandApproval() string {
 		line(marker + " " + choice)
 	}
 	switch {
+	case cancelling:
+		line("Stopping…")
 	case overlay.submitted:
 		line("Submitting decision…")
 	case overlay.editing:

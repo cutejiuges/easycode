@@ -24,20 +24,20 @@ func (model Model) nonEffortStatusRows() int {
 	if model.promptHookActivity != nil {
 		rows++
 	}
-	for _, present := range []bool{model.cancelling, model.planReview.starting != "", model.stopStatus != "", model.sessionStartStatus != "", model.reasoning.notice != "", model.reasoningStatus() != "", model.reading.detached || model.reading.notice != "" || model.reading.newContent, model.errorSummary != "", model.title.value != "", model.title.status() != ""} {
+	for _, present := range []bool{model.turnStop != nil, model.planReview.starting != "", model.stopStatus != "", model.sessionStartStatus != "", model.history.reasoning.notice != "", model.reasoningStatus() != "", model.history.reading.detached || model.history.reading.notice != "" || model.history.reading.newContent, model.errorSummary != "", model.title.value != "", model.title.status() != ""} {
 		if present {
 			rows++
 		}
 	}
-	if model.compactionStatus != "" {
-		rows += renderedChatRows(ansi.Hardwrap(model.compactionStatus, model.widthOrDefault(), true))
+	if status := model.compactionMessage(); status != "" {
+		rows += renderedChatRows(ansi.Hardwrap(status, model.widthOrDefault(), true))
 	}
 	return rows
 }
 
 func (model Model) composerChatRows() int {
-	rows := model.composer.inputRows()
-	if model.composer.showsHint() {
+	rows := model.editor.composer.inputRows()
+	if model.editor.composer.showsHint() {
 		rows++
 	}
 	if rows < model.heightOrDefault() && model.workModeLine(false) != "" {
@@ -49,11 +49,11 @@ func (model Model) composerChatRows() int {
 // chatSpace 优先预留输入、队列、固定标题和分隔，剩余空间由正文及短通知使用。
 func (model Model) chatSpace() (inputLayout, int) {
 	space := max(0, model.heightOrDefault()-model.composerChatRows()-model.nonEffortStatusRows()-3)
-	return model.layoutInputs(space)
+	return model.queue.layoutInputs(space, model.chatComposerEditable())
 }
 
 // candidateRows 统一计入互斥的命令与文件候选，避免任务区重复占用其行。
-func (model Model) candidateRows() int { return model.completion.rows + model.files.rows }
+func (model editorState) candidateRows() int { return model.completion.rows + model.files.rows }
 
 type chatAuxiliaryLayout struct {
 	space, transcriptRows, effortRows, shortcutRows int
@@ -68,7 +68,7 @@ func (model Model) shortcutsAvailable() bool {
 }
 
 func (model Model) canShowShortcuts(space int) bool {
-	return space >= 2 && model.widthOrDefault() >= shortcutColumnWidth && model.composer.text == "" && model.helpEligible()
+	return space >= 2 && model.widthOrDefault() >= shortcutColumnWidth && model.editor.composer.text == "" && model.helpEligible()
 }
 
 // auxiliaryLayout 先分配补全或速查，通知与任务共用余量。速查能放下时尽量留一行主线。
@@ -80,13 +80,13 @@ func (model Model) auxiliaryLayout(completionRows int) chatAuxiliaryLayout {
 		layout.shortcutRows = min(6, max(2, remaining-1))
 		remaining -= layout.shortcutRows
 	}
-	layout.effortRows = min(len(model.effortNotice), 6, max(0, remaining-1))
+	layout.effortRows = min(len(model.effort.notice), 6, max(0, remaining-1))
 	remaining -= layout.effortRows
 	taskSpace := remaining
 	if layout.shortcutRows > 0 {
 		taskSpace = max(0, remaining-1)
 	}
-	layout.taskLines = model.taskInlineLines(taskSpace, completionRows)
+	layout.taskLines = model.tasks.taskInlineLines(taskSpace, completionRows, model.widthOrDefault(), model.heightOrDefault())
 	remaining -= len(layout.taskLines)
 	// 余量足够时沿用主线两行留白，紧凑窗口优先保留一行正文。
 	layout.transcriptRows = min(remaining, max(1, remaining-2))
@@ -98,11 +98,11 @@ func (model Model) chatFooter(layout chatAuxiliaryLayout) string {
 	for _, line := range layout.taskLines {
 		footer.WriteString(line + "\n")
 	}
-	footer.WriteString(model.renderInputs(layout.inputs, layout.shortcutRows > 0))
-	footer.WriteString(model.completion.view)
-	footer.WriteString(model.files.view)
+	footer.WriteString(model.queue.renderInputs(layout.inputs, model.widthOrDefault(), layout.shortcutRows > 0, model.editor.candidateRows() > 0, model.editor.composer.text == ""))
+	footer.WriteString(model.editor.completion.view)
+	footer.WriteString(model.editor.files.view)
 	if !layout.shortcutHint {
-		return footer.String() + model.composerWorkModeView(model.composer.view(model.chatComposerEditable()))
+		return footer.String() + model.composerWorkModeView(model.editor.composer.view(model.chatComposerEditable()))
 	}
 	hint := "? for shortcuts"
 	if layout.shortcutRows > 0 {
@@ -116,7 +116,7 @@ func (model Model) chatFooter(layout chatAuxiliaryLayout) string {
 	} else if layout.shortcutRows == 0 {
 		hint = "? help | Ctrl+J newline"
 	}
-	return footer.String() + model.composerWorkModeView(model.composer.inputView(true)+hint+"\n")
+	return footer.String() + model.composerWorkModeView(model.editor.composer.inputView(true)+hint+"\n")
 }
 
 // fitChatView 在极端状态组合下裁去空行和较后的主线内容，始终保留已预算的输入区。
@@ -124,7 +124,7 @@ func (model Model) fitChatView(prefix, footer string) string {
 	height, width := max(1, model.heightOrDefault()), max(1, model.widthOrDefault())
 	footerRows := renderedChatRows(footer)
 	if footerRows > height {
-		return model.composerWorkModeView(model.composer.view(model.chatComposerEditable()))
+		return model.composerWorkModeView(model.editor.composer.view(model.chatComposerEditable()))
 	}
 	lines := strings.Split(strings.TrimSuffix(prefix, "\n"), "\n")
 	capacity := height - footerRows

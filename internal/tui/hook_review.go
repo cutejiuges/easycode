@@ -334,14 +334,14 @@ func (m Model) submitHookAction(action protocol.HookAction) (tea.Model, tea.Cmd)
 		b.notice = "Selection expired. Reopen /hooks."
 		return m, nil
 	}
-	ctx, cancel := context.WithCancel(m.submitContext)
-	b.pending, b.cancel, b.action, b.choice, b.notice = command.RequestID(), cancel, "", 0, ""
+	handle := &operationHandle{}
+	b.pending, b.cancel, b.action, b.choice, b.notice = command.RequestID(), handle.revoke, "", 0, ""
 	b.scroll = 0
-	return m, func() tea.Msg {
-		defer cancel()
+	failed := protocol.HookReceipt{RequestID: command.RequestID(), Expected: b.version}
+	return m, m.operation(handle, func(ctx context.Context) tea.Msg {
 		receipt, err := host.ManageHooks(ctx, command)
 		return hookResultMsg{receipt, action, err}
-	}
+	}, hookResultMsg{failed, action, context.Canceled})
 }
 
 func (m Model) receiveHookResult(msg hookResultMsg) (tea.Model, tea.Cmd) {

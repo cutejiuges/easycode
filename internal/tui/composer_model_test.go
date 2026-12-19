@@ -15,13 +15,13 @@ import (
 
 func TestComposerSubmissionOwnershipAndRecovery(t *testing.T) {
 	session := &fakeChatSession{submitErr: errors.New("private submission failure")}
-	model := NewModel(context.Background(), "test", session)
-	model.composer = composerWithText(t, "  original \n")
-	model.composer.history.add("old")
-	model.composer.moveTo(2)
-	original := model.composer
+	model := NewModel(testOperations{context.Background()}, "test", session)
+	model.editor.composer = composerWithText(t, "  original \n")
+	model.editor.composer.history.add("old")
+	model.editor.composer.moveTo(2)
+	original := model.editor.composer
 	model, submit := updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
-	if model.state != stateSubmitting || len(model.transcript) != 0 || model.pending == nil {
+	if model.state != stateSubmitting || len(model.history.transcript) != 0 || model.queue.pending == nil {
 		t.Fatal("input cleared before acceptance")
 	}
 	model, duplicate := updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
@@ -29,9 +29,10 @@ func TestComposerSubmissionOwnershipAndRecovery(t *testing.T) {
 		t.Fatal("duplicate submit")
 	}
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("ignored"), Paste: true})
+	failureMsg := testAdmissionMessage(model, submit)
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyEsc})
-	model = updateModel(t, model, testAdmissionMessage(model, submit))
-	if !reflect.DeepEqual(model.composer, original) || len(model.transcript) != 0 || model.interruptNext || model.cancelling {
+	model = updateModel(t, model, failureMsg)
+	if !reflect.DeepEqual(model.editor.composer, original) || len(model.history.transcript) != 0 || model.interruptNext || model.turnStop != nil {
 		t.Fatal("rejection did not restore snapshot")
 	}
 	if strings.Contains(model.errorSummary, "private") {
@@ -40,17 +41,17 @@ func TestComposerSubmissionOwnershipAndRecovery(t *testing.T) {
 	session.submitErr = nil
 	model, submit = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyEnter})
 	model, wait := updateModelWithCommand(t, model, testAdmissionMessage(model, submit))
-	if wait == nil || model.pending != nil || model.composer.text != "" || len(model.transcript) != 0 || len(model.inputs) != 1 || model.inputs[0].text != original.text {
+	if wait == nil || model.queue.pending != nil || model.editor.composer.text != "" || len(model.history.transcript) != 0 || len(model.queue.inputs) != 1 || model.queue.inputs[0].text != original.text {
 		t.Fatal("acceptance did not transfer ownership")
 	}
 	model = testCommitAcceptedInput(t, model)
 	failure, _ := protocol.NewTurnFailed("provider_request_failed", "request failed", false)
 	model = updateModel(t, model, RuntimeEventMsg{Event: failure})
-	if model.state != stateIdle || model.composer.text != "" || len(session.submits) != 2 || len(model.composer.history.entries) != 2 {
+	if model.state != stateIdle || model.editor.composer.text != "" || len(session.submits) != 2 || len(model.editor.composer.history.entries) != 2 {
 		t.Fatal("accepted failure retried or restored input")
 	}
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyUp})
-	if model.composer.text != original.text {
+	if model.editor.composer.text != original.text {
 		t.Fatal("accepted failed input cannot be recalled")
 	}
 }
@@ -80,8 +81,8 @@ func TestComposerCancellationDuringAdmissionBarrier(t *testing.T) {
 			s := &gatedComposerSession{entered: make(chan struct{}), release: make(chan struct{}), fakeChatSession: fakeChatSession{events: make(chan protocol.Event, 1)}, reject: reject}
 			failure, _ := protocol.NewTurnFailed("user_cancelled", "cancelled", true)
 			s.events <- failure
-			m := NewModel(context.Background(), "test", s)
-			m.composer = composerWithText(t, "  pending\n")
+			m := NewModel(testOperations{context.Background()}, "test", s)
+			m.editor.composer = composerWithText(t, "  pending\n")
 			m, submit := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 			result := make(chan tea.Msg, 1)
 			done := make(chan struct{})
@@ -96,19 +97,19 @@ func TestComposerCancellationDuringAdmissionBarrier(t *testing.T) {
 			<-done
 			if reject {
 				m = updateModel(t, m, message)
-				if m.interruptNext || m.cancelling || m.composer.text != "  pending\n" || s.interrupts != 0 {
+				if m.interruptNext || m.turnStop != nil || m.editor.composer.text != "  pending\n" || s.interrupts != 0 {
 					t.Fatal("rejected admission retained cancellation")
 				}
 			} else {
 				for range 4 {
 					item := <-m.outputs
-					next, command := m.projectControlItem(item)
+					next, command, _ := m.projectControlItem(item)
 					m = next.(Model)
 					if command != nil {
 						command()
 					}
 				}
-				if s.interrupts != 1 || m.state != stateIdle || m.cancelling || m.interruptNext {
+				if s.interrupts != 1 || m.state != stateIdle || m.turnStop != nil || m.interruptNext {
 					t.Fatal("accepted cancellation did not finish")
 				}
 			}

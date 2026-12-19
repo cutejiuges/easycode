@@ -20,7 +20,7 @@ func (h *reminderHost) NotifyHook(domain.TurnID, string, string, time.Duration) 
 func TestNotificationTracksActivityWithoutChangingFocus(t *testing.T) {
 	host := &reminderHost{}
 	turn, _ := domain.GenerateTurnID()
-	m := Model{session: host, approval: &approvalOverlay{turnID: turn, selected: 2}}
+	m := Model{operations: testOperations{t.Context()}, session: host, approval: &approvalOverlay{turnID: turn, selected: 2}}
 	m.approval.request.RequestID = "real-wait"
 	now := time.Unix(1, 0)
 	if m.updateReminder(nil, now) == nil {
@@ -56,13 +56,19 @@ func TestNotificationTracksActivityWithoutChangingFocus(t *testing.T) {
 		t.Fatal("late question reminder")
 	}
 
-	m = NewModel(t.Context(), "test", host)
+	m = NewModel(testOperations{t.Context()}, "test", host)
 	m.idleTurn = turn
 	m.updateReminder(nil, now)
 	timer = noticeTick{m.reminder.key}
 	small := updateModel(t, m, tea.WindowSizeMsg{Width: 1, Height: 1})
-	if small.updateReminder(timer, now.Add(time.Minute)) == nil || small.View() != "|\n" {
+	delayed := small.updateReminder(timer, now.Add(time.Minute))
+	if delayed == nil || small.View() != "|\n" {
 		t.Fatal("idle reminder displaced the input cursor")
+	}
+	small.updateReminder(tea.KeyMsg{Type: tea.KeySpace}, now.Add(time.Minute))
+	delayed()
+	if host.count != 1 {
+		t.Fatal("obsolete reminder reached host")
 	}
 	m, cmd = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
 	if cmd != nil || m.help.surface != helpShortcuts || m.reminder.pending || m.updateReminder(timer, now.Add(time.Minute)) != nil {

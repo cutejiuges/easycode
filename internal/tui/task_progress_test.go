@@ -86,7 +86,7 @@ func taskTestSourceState(t testing.TB, sequence uint64, turn domain.TurnID, invo
 
 func taskTestModel(t testing.TB) Model {
 	t.Helper()
-	return NewModel(context.Background(), "test", &taskFixtureSession{}).WithTaskProgressScope(taskTestSession, taskTestThread)
+	return NewModel(testOperations{context.Background()}, "test", &taskFixtureSession{}).WithTaskProgressScope(taskTestSession, taskTestThread)
 }
 
 func taskTestEvent(t testing.TB, state domain.TaskProgressState) protocol.Event {
@@ -119,7 +119,7 @@ func taskTestAck(t testing.TB, model Model) Model {
 	}
 	result, _ := protocol.NewAcceptedCommandResult(command, protocol.CommandDispositionQueried)
 	item, _ := protocol.NewCommandResultItem(result)
-	next, _ := model.projectControlItem(item)
+	next, _, _ := model.projectControlItem(item)
 	return next.(Model)
 }
 
@@ -133,7 +133,7 @@ func taskTestSnapshot(t testing.TB, model Model, requestID protocol.RequestID, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, _ := model.projectControlItem(item)
+	next, _, _ := model.projectControlItem(item)
 	return next.(Model)
 }
 
@@ -145,7 +145,11 @@ func TestTasksHydrationDoesNotInventAnEmptyList(t *testing.T) {
 	if m.initialTaskQuery() == nil || m.tasks.query != nil || len(m.session.(*taskFixtureSession).requests) != 0 {
 		t.Fatal("constructor or Init helper performed a query")
 	}
-	m, command := updateModelWithCommand(t, m, initialTaskQueryMsg{})
+	initial := m.initialTaskQuery()()
+	m, command := updateModelWithCommand(t, m, initial)
+	if _, again := updateModelWithCommand(t, m, initial); again != nil {
+		t.Fatal("late initial query replaced a newer read")
+	}
 	if command == nil || m.tasks.query == nil || !strings.Contains(m.View(), "loading") {
 		t.Fatal("initial query did not remain pending")
 	}
@@ -157,7 +161,7 @@ func TestTasksHydrationDoesNotInventAnEmptyList(t *testing.T) {
 	if m.tasks.hydration != taskHydrationFailed || m.tasks.snapshot != nil || !strings.Contains(m.View(), "unavailable") || strings.Contains(m.View(), "secret") {
 		t.Fatal("query failure leaked content or became business none")
 	}
-	if strings.Contains(m.renderTasksPanel(), "No task update") || !strings.Contains(m.renderTasksPanel(), "task_query_unavailable") {
+	if strings.Contains(m.tasks.renderTasksPanel(m.widthOrDefault(), m.heightOrDefault()), "No task update") || !strings.Contains(m.tasks.renderTasksPanel(m.widthOrDefault(), m.heightOrDefault()), "task_query_unavailable") {
 		t.Fatal("failed hydration masqueraded as a valid empty state")
 	}
 	session.queryErr = nil
@@ -171,7 +175,7 @@ func TestTasksHydrationDoesNotInventAnEmptyList(t *testing.T) {
 	if m.tasks.hydration != taskHydrationReady || m.tasks.snapshot.Progress.Kind() != domain.TaskProgressNone || !strings.Contains(m.View(), "No task update has been saved") {
 		t.Fatal("validated none not accepted")
 	}
-	if len(session.submits) != 0 || len(m.inputs) != 0 || len(m.composer.history.entries) != 0 {
+	if len(session.submits) != 0 || len(m.queue.inputs) != 0 || len(m.editor.composer.history.entries) != 0 {
 		t.Fatal("read-only query created conversation input")
 	}
 	cancelled := taskTestModel(t)
@@ -198,7 +202,7 @@ func TestTasksIgnoreStaleSnapshotsAndIsolateScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, _ := m.projectControlItem(foreignItem)
+	next, _, _ := m.projectControlItem(foreignItem)
 	m = next.(Model)
 	if m.tasks.query == nil || m.tasks.snapshot != nil {
 		t.Fatal("foreign query reply consumed the current hydration")
@@ -238,7 +242,7 @@ func TestTasksIgnoreStaleSnapshotsAndIsolateScope(t *testing.T) {
 	}
 	m, _ = taskTestQuery(t, m, false)
 	generation := m.tasks.generation
-	m.failTaskQuery(generation, "task_query_unavailable: task progress query failed")
+	m.tasks.failTaskQuery(generation, "task_query_unavailable: task progress query failed")
 	if m.tasks.hydration != taskHydrationFailed || taskResultSequence(*m.tasks.snapshot) != 24 || !strings.Contains(m.View(), "model report · unavailable") {
 		t.Fatal("refresh failure discarded the validated list")
 	}
@@ -295,46 +299,46 @@ func TestTasksSameSequenceRequiresEveryFieldToMatch(t *testing.T) {
 func TestTasksCommandCompletionAndReadOnlyPanel(t *testing.T) {
 	for _, text := range []string{"/tasks unexpected", "/tasks\nextra", "/tasks --help"} {
 		m := taskTestModel(t)
-		m.composer = composerWithText(t, text)
-		m.composer.moveTo(3)
-		before := m.composer
+		m.editor.composer = composerWithText(t, text)
+		m.editor.composer.moveTo(3)
+		before := m.editor.composer
 		m, command := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-		if command != nil || !reflect.DeepEqual(m.composer, before) || m.tasks.open || !strings.Contains(m.errorSummary, "invalid_command") || len(m.session.(*taskFixtureSession).submits) != 0 {
+		if command != nil || !reflect.DeepEqual(m.editor.composer, before) || m.tasks.open || !strings.Contains(m.errorSummary, "invalid_command") || len(m.session.(*taskFixtureSession).submits) != 0 {
 			t.Fatal("invalid local command did not preserve the full draft")
 		}
 	}
 	for _, text := range []string{"/Tasks", "/tasks-file", "prefix /tasks", "$tasks"} {
 		m := taskTestModel(t)
-		m.composer = composerWithText(t, text)
+		m.editor.composer = composerWithText(t, text)
 		next, _ := m.submitComposer(domain.SplitInputHead(text))
 		updated := next.(Model)
-		if updated.tasks.open || updated.pending == nil {
+		if updated.tasks.open || updated.queue.pending == nil {
 			t.Fatal("nonexact command intercepted", text)
 		}
 	}
 	m := taskTestObserve(t, taskTestModel(t), taskTestState(t, 40, 20, 17, false))
-	m.composer = composerWithText(t, "/ta")
-	m.reading.detached = true
-	m.reading.anchor = transcriptAnchor{key: markdownViewKey{local: 8}, source: 4}
-	m.reading.anchors = []transcriptAnchor{m.reading.anchor}
-	before := m.composer
+	m.editor.composer = composerWithText(t, "/ta")
+	m.history.reading.detached = true
+	m.history.reading.anchor = transcriptAnchor{key: markdownViewKey{local: 8}, source: 4}
+	m.history.reading.anchors = []transcriptAnchor{m.history.reading.anchor}
+	before := m.editor.composer
 	m, command := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-	if command == nil || !m.tasks.open || !reflect.DeepEqual(before, m.composer) {
+	if command == nil || !m.tasks.open || !reflect.DeepEqual(before, m.editor.composer) {
 		t.Fatal("completion failed to open the panel without replacing its saved draft")
 	}
 	command()
-	if len(m.session.(*taskFixtureSession).requests) != 1 || len(m.session.(*taskFixtureSession).submits) != 0 || len(m.composer.history.entries) != 0 {
+	if len(m.session.(*taskFixtureSession).requests) != 1 || len(m.session.(*taskFixtureSession).submits) != 0 || len(m.editor.composer.history.entries) != 0 {
 		t.Fatal("panel command did not issue exactly one read-only query")
 	}
 	for _, key := range []tea.KeyMsg{{Type: tea.KeyEnter}, {Type: tea.KeyCtrlT}, {Type: tea.KeyRunes, Runes: []rune("secret")}, {Type: tea.KeyRunes, Runes: []rune("/tasks\x03"), Paste: true}} {
 		m = updateModel(t, m, key)
-		if !reflect.DeepEqual(before, m.composer) || !m.tasks.open {
+		if !reflect.DeepEqual(before, m.editor.composer) || !m.tasks.open {
 			t.Fatal("modal input leaked to the composer")
 		}
 	}
 	m = updateModel(t, m, tea.WindowSizeMsg{Width: 40, Height: 12})
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
-	if m.tasks.open || m.composer.text != before.text || m.composer.cursor != before.cursor || !m.reading.detached || m.reading.anchor.key.local != 8 {
+	if m.tasks.open || m.editor.composer.text != before.text || m.editor.composer.cursor != before.cursor || !m.history.reading.detached || m.history.reading.anchor.key.local != 8 {
 		t.Fatal("closing the panel lost the draft or reading anchor")
 	}
 }
@@ -393,7 +397,7 @@ func TestTasksCurrentListCannotOverwriteFrozenTranscript(t *testing.T) {
 	queries := &taskBrowserQueries{}
 	m := taskTestObserve(t, taskTestModel(t), taskTestState(t, 110, 3, 1, false)).WithTranscriptQueries(taskTestThread, queries)
 	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
-	m.composer = composerWithText(t, "kept draft")
+	m.editor.composer = composerWithText(t, "kept draft")
 	m, command := browserKey(t, m, tea.KeyCtrlO)
 	if command == nil {
 		t.Fatal("history query missing")
@@ -405,11 +409,11 @@ func TestTasksCurrentListCannotOverwriteFrozenTranscript(t *testing.T) {
 	}
 	m = updateModel(t, m, command())
 	if !strings.Contains(m.View(), "original task label") || strings.Contains(m.View(), "Task 01") {
-		t.Fatal("history detail substituted the current task list", m.View(), m.browser.errorText, m.browser.detail)
+		t.Fatal("history detail substituted the current task list", m.View(), m.history.browser.errorText, m.history.browser.detail)
 	}
 	m = taskTestObserve(t, m, taskTestState(t, 111, 20, 17, false))
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyCtrlT})
-	if !m.detailOpen || !strings.Contains(m.View(), "original task label") || strings.Contains(m.View(), "Doing task 18") || m.composer.text != "kept draft" || queries.lists != 1 {
+	if !m.history.detailOpen || !strings.Contains(m.View(), "original task label") || strings.Contains(m.View(), "Doing task 18") || m.editor.composer.text != "kept draft" || queries.lists != 1 {
 		t.Fatal("current update or toggle changed a frozen historical detail")
 	}
 }

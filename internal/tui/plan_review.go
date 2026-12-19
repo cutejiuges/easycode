@@ -41,22 +41,22 @@ func (model Model) planReviewReady() bool {
 	_, supported := model.session.(planReviewSession)
 	return supported && model.outputs != nil && model.planReview.offer.Ref.Sample.TurnID.Valid() &&
 		model.workMode.mode == domain.WorkModePlan && model.chatComposerEditable() &&
-		!model.hasActiveOperation() && model.pendingContext == "" &&
-		!model.planReview.waiting() && len(model.inputs) == 0
+		!model.hasActiveOperation() && model.queue.pendingContext == "" &&
+		!model.planReview.waiting() && len(model.queue.inputs) == 0
 }
 
-func (model Model) projectPlanReviewOffer(offer protocol.PlanReviewOffer) Model {
+func (model *Model) projectPlanReviewOffer(offer protocol.PlanReviewOffer) bool {
 	if model.workMode.mode != domain.WorkModePlan || offer.Ref.SessionID != model.scope.sessionID ||
 		offer.Ref.ThreadID != model.scope.threadID || offer.Ref.Sample.TurnID != model.planReview.terminal ||
 		offer.Ref.Sample.TurnID == model.planReview.offer.Ref.Sample.TurnID || model.planReview.waiting() {
-		return model
+		return false
 	}
 	model.planReview.offer = offer
-	if model.planReviewReady() && model.composer.text == "" && model.candidateRows() == 0 &&
-		!model.reading.detached && model.help.surface != helpShortcuts && !model.planReview.suspendAutomatic {
+	if model.planReviewReady() && model.editor.composer.text == "" && model.editor.candidateRows() == 0 &&
+		!model.history.reading.detached && model.help.surface != helpShortcuts && !model.planReview.suspendAutomatic {
 		model.openPlanReview()
 	}
-	return model
+	return true
 }
 
 func (model Model) openPlanReviewCommand() Model {
@@ -64,7 +64,7 @@ func (model Model) openPlanReviewCommand() Model {
 		model.errorSummary = "plan_review_unavailable: there is no current plan ready for review"
 		return model
 	}
-	model.composer.clear()
+	model.editor.composer.clear()
 	model.openPlanReview()
 	return model
 }
@@ -74,19 +74,19 @@ func (model *Model) openPlanReview() {
 	model.planReview.implement = false
 	model.planReview.viewport = newPlanReviewViewport(model.planReview.offer.Markdown)
 	model.errorSummary = ""
-	model.clearEffortFeedback()
+	model.effort.clearFeedback()
 }
 
-func (model *Model) closePlanReview() {
-	model.planReview.open = false
-	model.planReview.implement = false
-	model.planReview.viewport = planReviewViewport{}
+func (view *planReviewView) close() {
+	view.open = false
+	view.implement = false
+	view.viewport = planReviewViewport{}
 }
 
-func (model *Model) clearPlanReviewOffer() {
-	model.closePlanReview()
-	model.planReview.offer = protocol.PlanReviewOffer{}
-	model.planReview.terminal = ""
+func (view *planReviewView) clearOffer() {
+	view.close()
+	view.offer = protocol.PlanReviewOffer{}
+	view.terminal = ""
 }
 
 func (model *Model) closePlanReviewControl() {
@@ -98,7 +98,7 @@ func (model *Model) closePlanReviewControl() {
 		model.finishPlanReviewConfirmation(model.errorSummary)
 	}
 	model.planReview.starting = ""
-	model.clearPlanReviewOffer()
+	model.planReview.clearOffer()
 }
 
 func (model Model) handlePlanReviewKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -112,20 +112,27 @@ func (model Model) handlePlanReviewKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return model, nil
 	}
 	if key.Type == tea.KeyEsc || key.Type == tea.KeyCtrlC {
-		model.closePlanReview()
+		model.planReview.close()
 		return model, nil
 	}
 	if !model.planReviewFits() {
 		return model, nil
 	}
-	viewport := &model.planReview.viewport
+	if model.planReview.navigate(key, model.planReviewBodyRows()) {
+		return model.submitPlanReview()
+	}
+	return model, nil
+}
+
+func (view *planReviewView) navigate(key tea.KeyMsg, rows int) bool {
+	viewport := &view.viewport
 	switch key.Type {
 	case tea.KeyUp, tea.KeyDown, tea.KeyTab:
-		model.planReview.implement = !model.planReview.implement
+		view.implement = !view.implement
 	case tea.KeyPgUp:
-		viewport.first = max(0, viewport.first-model.planReviewBodyRows())
+		viewport.first = max(0, viewport.first-rows)
 	case tea.KeyPgDown:
-		viewport.first += model.planReviewBodyRows()
+		viewport.first += rows
 	case tea.KeyHome:
 		viewport.first = 0
 	case tea.KeyEnd:
@@ -136,32 +143,32 @@ func (model Model) handlePlanReviewKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			viewport.first = 0
 		}
 	case tea.KeyEnter:
-		if model.planReview.implement {
-			return model.submitPlanReview()
+		if view.implement {
+			return true
 		}
-		model.closePlanReview()
+		view.close()
 	}
-	return model, nil
+	return false
 }
 
 func (model Model) submitPlanReview() (tea.Model, tea.Cmd) {
 	target, ok := model.session.(planReviewSession)
-	if !ok || !model.canRetainInput(domain.PlanImplementationInput(model.planReview.offer.Markdown)) {
+	if !ok || !model.queue.canRetainInput(domain.PlanImplementationInput(model.planReview.offer.Markdown)) {
 		model.errorSummary = "plan_review_unavailable: the implementation input cannot be retained"
 		return model, nil
 	}
 	model.workMode.sequence++
 	id := protocol.RequestID(fmt.Sprintf("tui-plan-approval-%d", model.workMode.sequence))
-	ctx, cancel := context.WithCancel(model.submitContext)
-	model.planReview.confirmation = &planReviewConfirmation{id: id, cancel: cancel}
+	handle := &operationHandle{}
+	model.planReview.confirmation = &planReviewConfirmation{id: id, cancel: handle.revoke}
 	model.errorSummary = ""
 	ref := model.planReview.offer.Ref
-	return model, func() tea.Msg {
+	return model, model.operation(handle, func(ctx context.Context) tea.Msg {
 		if _, err := target.ApprovePlan(ctx, id, ref); err != nil {
 			return planReviewDeliveryFailedMsg{id: id, err: err}
 		}
 		return nil
-	}
+	}, planReviewDeliveryFailedMsg{id: id, err: context.Canceled})
 }
 
 func (model *Model) finishPlanReviewConfirmation(failure string) {
@@ -171,21 +178,21 @@ func (model *Model) finishPlanReviewConfirmation(failure string) {
 	model.errorSummary = failure
 }
 
-func (model Model) projectPlanReviewResult(result protocol.CommandResult) Model {
+func (model *Model) projectPlanReviewResult(result protocol.CommandResult) bool {
 	request := model.planReview.confirmation
 	if request == nil || request.id != result.RequestID() || request.input.Valid() {
-		return model
+		return false
 	}
 	if failure, rejected := result.Error(); rejected {
 		model.finishPlanReviewConfirmation(string(failure.Code()) + ": " + failure.Message())
-		return model
+		return true
 	}
 	text := domain.PlanImplementationInput(model.planReview.offer.Markdown)
-	model.inputs = append(model.inputs, inputPreview{id: result.EntryID(), text: text, implementation: true})
+	model.queue.inputs = append(model.queue.inputs, inputPreview{id: result.EntryID(), text: text, implementation: true})
 	accepted := *request
 	accepted.input = result.EntryID()
 	model.planReview.confirmation = &accepted
-	return model
+	return true
 }
 
 func (model Model) projectPlanReviewMode(event protocol.Event) Model {
@@ -202,14 +209,14 @@ func (model Model) projectPlanReviewMode(event protocol.Event) Model {
 	model.workMode.mode = snapshot.Mode
 	model.planReview.starting = request.id
 	model.finishPlanReviewConfirmation("")
-	model.clearPlanReviewOffer()
+	model.planReview.clearOffer()
 	return model
 }
 
 func (model *Model) rememberCommittedPlanInput(payload protocol.UserInputCommittedPayload) {
-	for _, input := range model.inputs {
+	for _, input := range model.queue.inputs {
 		if input.implementation && input.id == payload.InputID {
-			model.composer.history.add(payload.Text)
+			model.editor.composer.history.add(payload.Text)
 			return
 		}
 	}

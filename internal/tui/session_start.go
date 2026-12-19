@@ -89,7 +89,7 @@ func (model Model) projectSessionStart(event protocol.Event) (tea.Model, tea.Cmd
 	value, err := protocol.DecodeSessionStart(event)
 	if err != nil || !model.activeTurnID.Valid() || event.TurnID != model.activeTurnID || model.activeCompactionID.Valid() ||
 		(model.activeTurnSession.Valid() && model.activeTurnSession != event.SessionID) ||
-		(model.browser.thread.Valid() && model.browser.thread != event.ThreadID) ||
+		(model.history.browser.thread.Valid() && model.history.browser.thread != event.ThreadID) ||
 		!model.sessionStart.accept(event, value) {
 		return model, nil
 	}
@@ -106,11 +106,7 @@ func (model Model) projectCompactSessionStart(event protocol.Event) (tea.Model, 
 		!view.sessionStart.accept(event, value) {
 		return model, nil
 	}
-	if !view.cancelling || !view.sessionStart.pending() {
-		model.compactionStatus = "Conversation compacted · " + view.sessionStart.status()
-	} else {
-		model.compactionStatus = "Conversation compacted · cancelling SessionStart — waiting for cleanup"
-	}
+	model.compactionStatus = "Conversation compacted · " + view.sessionStart.status()
 	return model.finishSessionStartPresentation(value)
 }
 
@@ -121,11 +117,12 @@ func (model Model) finishSessionStartPresentation(value protocol.SessionStartPay
 	if model.hookTrust != nil {
 		target, ok := model.hookTrust.request.Target.SessionStart()
 		if ok && target == value.Target && model.hookTrust.request.PlanDigest == value.PlanDigest {
-			model.hookTrust = nil
+			model.dismissTrust()
 		}
 	}
 	if value.State == protocol.SessionStartApplied {
-		return model.refreshSessionStartTranscript(value.Sequence)
+		read := model.history.refreshSessionStartTranscript(value.Sequence)
+		return model, model.readDetail(read)
 	}
 	return model, nil
 }

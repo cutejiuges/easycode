@@ -35,7 +35,7 @@ func TestHelpReadsOnlyTheMountedCatalog(t *testing.T) {
 		}
 	}
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
-	if m.help.surface == helpPanel || m.composer.text != "" {
+	if m.help.surface == helpPanel || m.editor.composer.text != "" {
 		t.Fatal("catalog failure prevented leaving help")
 	}
 }

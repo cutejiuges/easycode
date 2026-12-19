@@ -19,6 +19,7 @@ const (
 )
 
 type chatHandoffIntent struct {
+	source    domain.ThreadID
 	operation PickerOperation
 	target    domain.ThreadID
 	title     domain.SessionTitle
@@ -50,9 +51,9 @@ func isHandoffCommandName(name string) bool {
 }
 
 func (model Model) submitHandoff(head, argument string) (tea.Model, tea.Cmd) {
-	model.completion.suppress(completionCancelled)
-	model.suppressFiles(completionCancelled)
-	intent := chatHandoffIntent{operation: PickerOpen, draft: model.composer}
+	model.editor.completion.suppress(completionCancelled)
+	model.editor.suppressFiles(completionCancelled)
+	intent := chatHandoffIntent{source: model.history.browser.thread, operation: PickerOpen, draft: model.editor.composer}
 	switch {
 	case head == "/"+rewindCommandName:
 		if strings.TrimSpace(argument) != "" {
@@ -81,7 +82,7 @@ func (model Model) submitHandoff(head, argument string) (tea.Model, tea.Cmd) {
 			model.errorSummary = "invalid_command: use /resume or /resume <full thread ID>"
 			return model, nil
 		}
-		if target == model.browser.thread {
+		if target == model.history.browser.thread {
 			model.errorSummary = "This conversation is already open"
 			return model, nil
 		}
@@ -96,8 +97,8 @@ func (model Model) submitHandoff(head, argument string) (tea.Model, tea.Cmd) {
 }
 
 func (model Model) handoffBusy() bool {
-	return model.controlBusy() || len(model.inputs) != 0 || model.title.request != nil ||
-		model.effortFeedback != nil && model.effortFeedback.kind == protocol.CommandSetEffort
+	return model.controlBusy() || len(model.queue.inputs) != 0 || model.title.request != nil ||
+		model.effort.feedback != nil && model.effort.feedback.kind == protocol.CommandSetEffort
 }
 
 func creationTitleArgument(argument string) (domain.SessionTitle, error) {
@@ -109,15 +110,15 @@ func creationTitleArgument(argument string) (domain.SessionTitle, error) {
 
 func (model *Model) returnFromHandoff(draft composer, notice string, directoryMismatch bool) {
 	model.restoreComposer(draft)
-	model.completion.refreshTarget(model.composer)
-	model.completion.suppress(completionCancelled)
+	model.editor.completion.refreshTarget(model.editor.composer)
+	model.editor.completion.suppress(completionCancelled)
 	model.errorSummary = pickerSafe(notice, 1024)
 	if directoryMismatch {
 		model.handoffNotice, model.handoffNoticeScroll = model.errorSummary, 0
 		model.errorSummary = ""
 	}
-	model.prepareCompletion()
-	model.prepareMarkdownView()
+	model.prepareCompletion(true)
+	model.history.prepareMarkdownView(model.widthOrDefault(), model.transcriptHeight(), model.planReview.open, model.state == stateStreaming)
 }
 
 func (model Model) handoffNoticeText() string {
@@ -221,9 +222,77 @@ func (model Model) handoffStatus() string {
 	if !model.resumed {
 		return ""
 	}
-	status := "Resumed session " + string(model.browser.thread)
-	if len(model.main.items) == 0 && len(model.transcript) == 0 {
+	status := "Resumed session " + string(model.history.browser.thread)
+	if len(model.history.main.items) == 0 && len(model.history.transcript) == 0 {
 		status += "\nNo visible history"
 	}
 	return ansi.Hardwrap(status, model.widthOrDefault(), true) + "\n"
+}
+
+// readyForActivation 一并核对预载、会话与查询绑定。新会话必须来自独立且空白的根。
+func (m Model) readyForActivation(request PickerRequest, created chatScope, source domain.SessionID) bool {
+	target := request.ThreadID
+	if request.Operation.CreatesJournal() {
+		target = created.threadID
+		if m.title.value.Validate() != nil || created.sessionID.Valid() && m.scope != created {
+			return false
+		}
+	}
+	if !m.history.main.initialReady || m.outputs == nil || !m.scope.valid() || m.scope.threadID != target || m.history.browser.thread != target || m.history.browser.queries == nil {
+		return false
+	}
+	if request.Operation != PickerFresh {
+		return true
+	}
+	return source.Valid() && m.scope == created && source != m.scope.sessionID && m.title.value == request.Title && len(m.history.main.items) == 0 && len(m.history.transcript) == 0
+}
+
+func (m *Model) applyHandoff(result PickerResult) error {
+	if result.Request.BrowseID != 0 {
+		if err := m.editor.installRewindDraft(result.RewindDraft); err != nil {
+			return err
+		}
+	}
+	if result.Request.Operation.CreatesJournal() {
+		m.showReturnPath(result)
+	}
+	return nil
+}
+
+// updateMounted 在选择器可见时继续结算来源回执，禁止自动展示新计划或重复交出同一请求。
+func (m Model) updateMounted(message tea.Msg, active bool) (Model, *chatHandoffIntent, tea.Cmd) {
+	m.planReview.suspendAutomatic = !active
+	next, cmd := m.Update(message)
+	chat := next.(Model)
+	intent := chat.handoffIntent
+	chat.handoffIntent = nil
+	return chat, intent, cmd
+}
+
+func (model *Model) returnFromCreation(result PickerResult, draft composer, notice string) bool {
+	summary, located := result.creationStatus()
+	if located {
+		if notice != "" {
+			summary += "\n" + pickerSafe(notice, 1024)
+		}
+		model.creation.saved = summary
+		model.creation.fresh = result.Request.Operation == PickerFresh || model.creation.fresh
+		model.creation.wrap(model.widthOrDefault())
+
+		summary = ""
+	} else if notice != "" {
+		summary += ". " + notice
+	}
+	model.returnFromHandoff(draft, summary, false)
+	return located
+}
+
+func (m Model) hasPendingConfirmation() bool {
+	return m.title.request != nil || m.title.closed || m.workMode.pending != nil || m.planReview.waiting()
+}
+
+func (m Model) markNormalExit() {
+	if host, ok := m.session.(interface{ MarkHookExit() }); ok {
+		host.MarkHookExit()
+	}
 }

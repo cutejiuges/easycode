@@ -32,7 +32,7 @@ func historicalInputIntent(hasSkill bool) domain.InputSkillIntent {
 	return domain.InputSkillLiteral
 }
 
-func (m *Model) installRewindDraft(draft RewindDraft) error {
+func (m *editorState) installRewindDraft(draft RewindDraft) error {
 	if err := domain.ValidateUserText(draft.Text); err != nil {
 		return err
 	}
@@ -52,25 +52,23 @@ func (m *Model) installRewindDraft(draft RewindDraft) error {
 
 const rewindSendLabel = "Send unchanged"
 
-func (m Model) handleRecalledSendKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *editorState) confirmRecalled(key tea.KeyMsg, fits bool) bool {
 	if key.Paste || key.Alt || key.Type == tea.KeyCtrlJ {
-		return m, nil
+		return false
 	}
 	switch key.Type {
 	case tea.KeyEsc, tea.KeyCtrlC:
 		m.recalledSend = rewindBrowsing
 	case tea.KeyEnter:
-		send := m.recalledSend == rewindProceed && m.recalledSendFits()
+		send := m.recalledSend == rewindProceed && fits
 		m.recalledSend = rewindBrowsing
-		if send {
-			return m.submitComposer("", "")
-		}
+		return send
 	default:
-		if m.recalledSendFits() {
+		if fits {
 			m.recalledSend.key(key.Type)
 		}
 	}
-	return m, nil
+	return false
 }
 
 func (m Model) recalledSendFits() bool {
@@ -82,8 +80,8 @@ func (m Model) renderRecalledSend() string {
 	if !m.recalledSendFits() {
 		return pickerWrapped("> Back\nResize to send unchanged", width, height, 0)
 	}
-	lines := []string{"Send this prompt without editing?", ansi.Truncate(pickerSafe(m.composer.text, 160), width, "…")}
-	lines = append(lines, m.recalledSend.actions(rewindSendLabel)...)
+	lines := []string{"Send this prompt without editing?", ansi.Truncate(pickerSafe(m.editor.composer.text, 160), width, "…")}
+	lines = append(lines, m.editor.recalledSend.actions(rewindSendLabel)...)
 	if len(lines) < height {
 		lines = append(lines, "↑↓ choose · Enter confirm · Esc back")
 	}

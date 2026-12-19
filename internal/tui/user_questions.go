@@ -23,14 +23,16 @@ type questionDraft struct {
 	skipped  bool
 }
 type questionOverlay struct {
-	request                                 protocol.UserQuestionRequestedPayload
-	turnID                                  domain.TurnID
-	drafts                                  []questionDraft
-	current, focus, scroll                  int
-	editing, reviewing, submitted, stopping bool
-	errorText                               string
+	delivery                      *operationHandle
+	request                       protocol.UserQuestionRequestedPayload
+	turnID                        domain.TurnID
+	drafts                        []questionDraft
+	current, focus, scroll        int
+	editing, reviewing, submitted bool
+	errorText                     string
 }
 type questionSubmitResult struct {
+	turn      domain.TurnID
 	requestID domain.QuestionRequestID
 	err       error
 }
@@ -75,40 +77,34 @@ func (q *questionOverlay) answers() (protocol.QuestionAnswerSet, error) {
 	return a, a.ValidateAgainst(q.request.Input)
 }
 
-func (model Model) handleQuestionKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
-	q := model.question
-	if q.stopping {
-		return model, nil
-	}
+func (q *questionOverlay) edit(key tea.KeyMsg, width, height int) decisionAction {
 	if !key.Paste && (key.Type == tea.KeyCtrlC || (key.Type == tea.KeyEsc && (!q.editing || q.submitted))) {
-		q.submitted = true
-		q.stopping = true
-		return model.requestTurnCancellation(q.turnID)
+		return decisionStop
 	}
 	if q.submitted {
-		return model, nil
+		return decisionEdited
 	}
 	if !key.Paste && (key.Type == tea.KeyPgUp || key.Type == tea.KeyPgDown) {
-		delta := max(1, model.heightOrDefault()-3)
+		delta := max(1, height-3)
 		if key.Type == tea.KeyPgUp {
 			delta = -delta
 		}
 		q.scroll = max(0, q.scroll+delta)
-		return model, nil
+		return decisionEdited
 	}
 	q.errorText = ""
 	if q.editing {
 		if !key.Paste && (key.Type == tea.KeyEsc || key.Type == tea.KeyTab) {
 			q.editing = false
-			q.reveal(model.widthOrDefault(), model.heightOrDefault())
-			return model, nil
+			q.reveal(width, height)
+			return decisionEdited
 		}
 		d := &q.drafts[q.current]
 		if !key.Paste && key.Type == tea.KeyEnter && !key.Alt && strings.TrimSpace(d.notes.text) == "" && len(d.selected) > 0 {
 			d.answered = true
 			q.advance()
-			q.reveal(model.widthOrDefault(), model.heightOrDefault())
-			return model, nil
+			q.reveal(width, height)
+			return decisionEdited
 		}
 		candidate := d.notes
 		intent, err := candidate.input(key)
@@ -120,7 +116,7 @@ func (model Model) handleQuestionKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if err != nil || total > protocol.MaxQuestionTextBytes {
 			q.errorText = "answer exceeds text limit"
-			return model, nil
+			return decisionEdited
 		}
 		d.notes = candidate
 		d.skipped = false
@@ -128,11 +124,11 @@ func (model Model) handleQuestionKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if intent == composerSubmit {
 			q.advance()
 		}
-		q.reveal(model.widthOrDefault(), model.heightOrDefault())
-		return model, nil
+		q.reveal(width, height)
+		return decisionEdited
 	}
 	if key.Paste {
-		return model, nil
+		return decisionEdited
 	}
 	if key.Type == tea.KeyShiftTab {
 		if q.reviewing {
@@ -143,7 +139,7 @@ func (model Model) handleQuestionKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		q.focus = 0
 		q.scroll = 0
-		return model, nil
+		return decisionEdited
 	}
 	if q.reviewing {
 		switch key.Type {
@@ -161,17 +157,17 @@ func (model Model) handleQuestionKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 				for i := range q.drafts {
 					q.drafts[i].selected = nil
 					q.drafts[i].notes = newComposer()
-					q.drafts[i].notes.resize(model.widthOrDefault(), max(5, model.heightOrDefault()))
+					q.drafts[i].notes.resize(width, max(5, height))
 					q.drafts[i].skipped = true
 					q.drafts[i].answered = true
 				}
 				q.focus = len(q.drafts)
 			} else {
-				return model, model.submitQuestion()
+				return decisionSubmit
 			}
 		}
-		q.reveal(model.widthOrDefault(), model.heightOrDefault())
-		return model, nil
+		q.reveal(width, height)
+		return decisionEdited
 	}
 	question := q.request.Input.Questions()[q.current]
 	d := &q.drafts[q.current]
@@ -199,7 +195,7 @@ func (model Model) handleQuestionKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case q.focus == len(question.Options)+1:
 			d.selected = nil
 			d.notes = newComposer()
-			d.notes.resize(model.widthOrDefault(), max(5, model.heightOrDefault()))
+			d.notes.resize(width, max(5, height))
 			d.skipped = true
 			d.answered = true
 			q.advance()
@@ -218,9 +214,19 @@ func (model Model) handleQuestionKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			q.advance()
 		}
 	}
-	q.reveal(model.widthOrDefault(), model.heightOrDefault())
-	return model, nil
+	q.reveal(width, height)
+	return decisionEdited
 }
+func (q *questionOverlay) matches(turn domain.TurnID, p protocol.UserQuestionResolvedPayload) bool {
+	return q.turnID == turn && q.request.RequestID == p.RequestID && q.request.InvocationID == p.InvocationID && q.request.Fingerprint == p.Fingerprint
+}
+func (q *questionOverlay) receive(v questionSubmitResult) {
+	if q != nil && q.request.RequestID == v.requestID && q.turnID == v.turn && v.err != nil {
+		q.submitted = false
+		q.errorText = safeErrorSummary(v.err)
+	}
+}
+
 func toggleQuestionOption(indices []int, index int) []int {
 	next := make([]int, 0, len(indices)+1)
 	found := false
@@ -250,11 +256,12 @@ func (model *Model) submitQuestion() tea.Cmd {
 		return nil
 	}
 	q.submitted = true
-	request, turnID, ctx := q.request, q.turnID, model.submitContext
-	return func() tea.Msg {
+	request, turnID := q.request, q.turnID
+	q.delivery = &operationHandle{}
+	return model.operation(q.delivery, func(ctx context.Context) tea.Msg {
 		err := target.ResolveQuestion(ctx, turnID, request, answers)
-		return questionSubmitResult{request.RequestID, err}
-	}
+		return questionSubmitResult{turnID, request.RequestID, err}
+	}, questionSubmitResult{turnID, request.RequestID, context.Canceled})
 }
 
 func (q *questionOverlay) body(width int) ([]string, int) {
@@ -352,7 +359,7 @@ func (model Model) renderQuestion() string {
 	if q.submitted {
 		title = "Submitting answers…"
 	}
-	if q.stopping {
+	if model.turnStop != nil {
 		title = "Stopping…"
 	}
 	footer := "↑↓ choose · Enter next · Tab notes · Shift+Tab back · PgUp/PgDn · Esc stop"
@@ -379,6 +386,9 @@ func (model Model) renderQuestion() string {
 		if q.editing {
 			footer = "Enter · Esc"
 		}
+	}
+	if model.turnStop != nil {
+		footer = "Waiting for cleanup"
 	}
 	var result []string
 	result = append(result, strings.TrimRight(ansi.Truncate(title, width, ""), " "))

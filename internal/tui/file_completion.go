@@ -52,17 +52,17 @@ type fileCompletionState struct {
 
 // WithFileQueries 装配工作区来源并使旧查询失效，不启动后台工作或访问文件。
 func (m Model) WithFileQueries(queries FileQueries) Model {
-	m.cancelFileSession()
-	if m.files.waiter != nil && !m.files.waiter.stopped {
-		close(m.files.waiter.stop)
-		m.files.waiter.stopped = true
+	m.editor.cancelFileSession()
+	if m.editor.files.waiter != nil && !m.editor.files.waiter.stopped {
+		close(m.editor.files.waiter.stop)
+		m.editor.files.waiter.stopped = true
 	}
-	m.files.workspace++
-	m.files.queries, m.files.closed = queries, false
-	m.files.valid = false
-	m.files.parsed = false
-	if queries != nil && m.files.waiter == nil {
-		m.files.waiter = &fileResultWaiter{generation: m.files.workspace, stop: make(chan struct{})}
+	m.editor.files.workspace++
+	m.editor.files.queries, m.editor.files.closed = queries, false
+	m.editor.files.valid = false
+	m.editor.files.parsed = false
+	if queries != nil && m.editor.files.waiter == nil {
+		m.editor.files.waiter = &fileResultWaiter{generation: m.editor.files.workspace, stop: make(chan struct{})}
 	}
 	return m
 }
@@ -85,12 +85,14 @@ func waitFileResult(queries FileQueries, waiter *fileResultWaiter) tea.Cmd {
 		}
 	}
 }
-func (m Model) initialFileWait() tea.Cmd { return waitFileResult(m.files.queries, m.files.waiter) }
+func (m editorState) initialFileWait() tea.Cmd {
+	return waitFileResult(m.files.queries, m.files.waiter)
+}
 
-func (m Model) receiveFileResult(msg fileResultMsg) (tea.Model, tea.Cmd) {
+func (m *editorState) receiveFileResult(msg fileResultMsg) tea.Cmd {
 	s := &m.files
 	if s.waiter == nil || msg.generation != s.waiter.generation {
-		return m, nil
+		return nil
 	}
 	s.waiter = nil
 	if msg.closed && msg.generation == s.workspace {
@@ -98,7 +100,7 @@ func (m Model) receiveFileResult(msg fileResultMsg) (tea.Model, tea.Cmd) {
 		m.cancelFileSession()
 	}
 	value := msg.snapshot
-	if !msg.closed && msg.generation == s.workspace && s.active && value.Validate() == nil && value.Identity() == s.identity && value.IndexRevision() >= s.indexRevision {
+	if !msg.closed && msg.generation == s.workspace && s.current(m.composer) && value.Validate() == nil && value.Identity() == s.identity && value.IndexRevision() >= s.indexRevision {
 		selected := s.selectedPath
 		if len(s.paths) > 0 {
 			selected = s.paths[s.selected]
@@ -113,13 +115,13 @@ func (m Model) receiveFileResult(msg fileResultMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if s.queries == nil || s.closed {
-		return m, nil
+		return nil
 	}
 	s.waiter = &fileResultWaiter{generation: s.workspace, stop: make(chan struct{})}
-	return m, waitFileResult(s.queries, s.waiter)
+	return waitFileResult(s.queries, s.waiter)
 }
 
-func (m *Model) cancelFileSession() {
+func (m *editorState) cancelFileSession() {
 	s := &m.files
 	if s.active && s.queries != nil {
 		s.queries.CancelFiles(s.identity)
@@ -129,7 +131,7 @@ func (m *Model) cancelFileSession() {
 	s.visible = 0
 	s.indexRevision, s.selected, s.top = 0, 0, 0
 }
-func (m *Model) closeFileQueries() {
+func (m *editorState) closeFileQueries() {
 	m.cancelFileSession()
 	s := &m.files
 	s.closed, s.queries = true, nil
@@ -138,7 +140,7 @@ func (m *Model) closeFileQueries() {
 		s.waiter.stopped = true
 	}
 }
-func (m *Model) suppressPastedFiles() {
+func (m *editorState) suppressPastedFiles() {
 	s := &m.files
 	target, ok := m.findFileMentionTarget(m.composer.cursor)
 	if !ok && s.valid {
@@ -153,9 +155,9 @@ func (m *Model) suppressPastedFiles() {
 	}
 }
 
-func (m Model) findFileMentionTarget(cursor int) (domain.FileMentionTarget, bool) {
+func (m editorState) findFileMentionTarget(cursor int) (domain.FileMentionTarget, bool) {
 	head, _ := domain.SplitInputHead(m.composer.text)
-	if m.composer.rewind.intent == domain.InputSkillDefault && strings.HasPrefix(head, "/") && isHostSlashName(head[1:], m.handoffEnabled, m.workMode.enabled) {
+	if m.composer.rewind.intent == domain.InputSkillDefault && strings.HasPrefix(head, "/") && (m.completion.catalog == nil || isHostSlashName(head[1:], m.completion.catalog.handoffEnabled, m.completion.catalog.planEnabled)) {
 		return domain.FileMentionTarget{}, false
 	}
 	return domain.FindFileMentionTarget(m.composer.text, cursor)
@@ -164,7 +166,7 @@ func (m Model) findFileMentionTarget(cursor int) (domain.FileMentionTarget, bool
 func fileTargetToken(text string, target domain.FileMentionTarget) string {
 	return text[target.Start:target.PathEnd]
 }
-func (m *Model) suppressFiles(reason completionSuppression) {
+func (m *editorState) suppressFiles(reason completionSuppression) {
 	s := &m.files
 	if s.valid {
 		s.suppression, s.suppressedStart = reason, s.target.Start
@@ -173,7 +175,7 @@ func (m *Model) suppressFiles(reason completionSuppression) {
 	m.cancelFileSession()
 }
 
-func (m *Model) prepareFiles() {
+func (m *editorState) prepareFiles(blocked bool) {
 	s := &m.files
 	if s.queries == nil || s.closed {
 		s.view, s.rows, s.valid = "", 0, false
@@ -204,7 +206,7 @@ func (m *Model) prepareFiles() {
 	if target.Start != s.suppressedStart || fileTargetToken(m.composer.text, target) != s.suppressedToken {
 		s.suppression = completionNotSuppressed
 	}
-	if m.completionBlocked() {
+	if blocked {
 		m.suppressFiles(completionModal)
 		return
 	}
@@ -234,14 +236,16 @@ func (m *Model) prepareFiles() {
 			s.report = domain.FileDiscoveryReport{Failure: domain.FileUnavailable}
 		}
 	}
-	m.layoutFiles()
 }
 
-func (m *Model) layoutFiles() {
+func (s *fileCompletionState) current(c composer) bool {
+	return s.active && s.valid && s.parsed && s.revision == c.revision && s.cursor == c.cursor && s.identity.Target == s.target
+}
+func (m *editorState) layoutFiles(width, space int) {
 	s := &m.files
 	s.view, s.rows, s.visible = "", 0, 0
-	width, space := min(m.widthOrDefault(), maxCompletionLineBytes), m.completionSpace()
-	if width < minCompletionColumns || space == 0 {
+	width = min(width, maxCompletionLineBytes)
+	if !s.current(m.composer) || width < minCompletionColumns || space == 0 {
 		return
 	}
 	status := "Searching workspace files…"
@@ -278,48 +282,46 @@ func (m *Model) layoutFiles() {
 	s.rows, s.view = len(lines), strings.Join(lines, "\n")+"\n"
 }
 
-func (m *Model) handleFileKey(key tea.KeyMsg) bool {
+func (m *editorState) handleFileKey(key tea.KeyMsg) (bool, error) {
 	s := &m.files
 	if key.Paste || key.Alt || key.Type == tea.KeyCtrlJ || !s.valid {
-		return false
+		return false, nil
 	}
 	if key.Type == tea.KeyTab && s.suppression != completionNotSuppressed && s.suppression != completionAccepted && s.suppression != completionCancelled {
 		s.suppression = completionNotSuppressed
-		m.prepareFiles()
-		return s.rows > 0
+		return true, nil
 	}
 	if s.rows == 0 {
-		return false
+		return false, nil
 	}
 	if key.Type == tea.KeyEsc {
 		m.suppressFiles(completionDismissed)
-		return true
+		return true, nil
 	}
 	if !s.ready || s.state == domain.FileSearchFailed || len(s.paths) == 0 || s.visible == 0 {
-		return false
+		return false, nil
 	}
 	switch key.Type {
 	case tea.KeyUp:
 		s.selected = (s.selected + len(s.paths) - 1) % len(s.paths)
-		return true
+		return true, nil
 	case tea.KeyDown:
 		s.selected = (s.selected + 1) % len(s.paths)
-		return true
+		return true, nil
 	case tea.KeyTab, tea.KeyEnter:
 		if err := m.composer.completeFile(s.target, s.paths[s.selected]); err != nil {
-			m.errorSummary = "invalid_input: " + err.Error()
-			return true
+			return true, err
 		}
-		m.clearEffortFeedback()
+
 		m.cancelFileSession()
 		if target, ok := m.findFileMentionTarget(s.target.Start + 1); ok {
 			s.target = target
 			m.suppressFiles(completionAccepted)
 		}
 		s.valid = false
-		return true
+		return true, nil
 	}
-	return false
+	return false, nil
 }
 
 // completeFile 原子替换整个引用，保留范围及其后的分隔字素。

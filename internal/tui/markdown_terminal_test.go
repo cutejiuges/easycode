@@ -32,8 +32,8 @@ func (m markdownTerminalModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	if isKey {
 		switch key.Type {
 		case tea.KeyF3:
-			m.model.nextTextID++
-			m.model.transcript = []transcriptMessage{{local: m.model.nextTextID, role: "Assistant", text: "```go\n" + strings.Repeat("x;", 32760) + "\n```\n"}}
+			m.model.history.nextTextID++
+			m.model.history.transcript = []transcriptMessage{{local: m.model.history.nextTextID, role: "Assistant", text: "```go\n" + strings.Repeat("x;", 32760) + "\n```\n"}}
 			m.model.state = stateStreaming
 			m.model.activeTurnID = m.approval.TurnID
 		case tea.KeyF4:
@@ -42,22 +42,22 @@ func (m markdownTerminalModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.released = true
 			}
 		case tea.KeyF9:
-			next, cmd := m.model.commitMainTranscript(100)
+			next, cmd := m.model.replaceMain(100)
 			m.model = next.(Model)
 			pending = cmd
 		case tea.KeyF5:
-			m.model.transcript = []transcriptMessage{{role: "Assistant", text: m.code}}
+			m.model.history.transcript = []transcriptMessage{{role: "Assistant", text: m.code}}
 			m.model.state = stateStreaming
 			m.model.activeTurnID = m.approval.TurnID
 		case tea.KeyF6:
-			m.model.transcript = []transcriptMessage{{role: "Assistant", text: m.code + "```\n"}}
+			m.model.history.transcript = []transcriptMessage{{role: "Assistant", text: m.code + "```\n"}}
 			m.model.state = stateIdle
 		case tea.KeyF7:
 			message = RuntimeEventMsg{Event: m.approval}
 		case tea.KeyF8:
 			m.model.approval = nil
 			m.model.activeTurnID = ""
-			m.model.cancelling = false
+			m.model.turnStop = nil
 			m.model.state = stateIdle
 		case tea.KeyF10:
 			fmt.Fprintln(m.ack, "QUIT")
@@ -68,13 +68,13 @@ func (m markdownTerminalModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	m.model = next.(Model)
 	if isKey {
 		m.sequence++
-		fmt.Fprintf(m.ack, "ACK %d draft=%d detached=%t approval=%t detail=%t raw=%t handoff=%t cancelling=%t\n", m.sequence, len(m.model.composer.text), m.model.reading.detached, m.model.approval != nil, m.model.detailOpen, m.model.browser.markdown.raw, m.model.main.handoff != nil, m.model.cancelling)
+		fmt.Fprintf(m.ack, "ACK %d draft=%d detached=%t approval=%t detail=%t raw=%t handoff=%t cancelling=%t\n", m.sequence, len(m.model.editor.composer.text), m.model.history.reading.detached, m.model.approval != nil, m.model.history.detailOpen, m.model.history.browser.markdown.raw, m.model.history.main.handoff != nil, m.model.turnStop != nil)
 	}
 	switch value := message.(type) {
 	case tea.WindowSizeMsg:
 		fmt.Fprintf(m.ack, "SIZE %d %d\n", value.Width, value.Height)
 	case transcriptReply:
-		if m.model.browser.detail {
+		if m.model.history.browser.detail {
 			fmt.Fprintln(m.ack, "DETAIL_READY")
 		} else {
 			fmt.Fprintln(m.ack, "HISTORY_READY")
@@ -98,20 +98,20 @@ func TestMarkdownTerminalHelper(t *testing.T) {
 	defer ack.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	model := NewModel(ctx, "markdown-smoke", &fakeChatSession{}).WithMarkdownColor(os.Getenv("NO_COLOR") == "")
+	model := NewModel(testOperations{ctx}, "markdown-smoke", &fakeChatSession{}).WithMarkdownColor(os.Getenv("NO_COLOR") == "")
 	for i := 0; i < 49; i++ {
-		model.main.items = append(model.main.items, transcriptMessage{cursor: protocol.TranscriptCursor{Sequence: uint64(i + 1)}, role: "Assistant", text: "Completed **answer**\n"})
+		model.history.main.items = append(model.history.main.items, transcriptMessage{cursor: protocol.TranscriptCursor{Sequence: uint64(i + 1)}, role: "Assistant", text: "Completed **answer**\n"})
 	}
 	code := "```go\n" + strings.Repeat("var value = 123\n", 4000)
-	model.transcript = []transcriptMessage{{role: "Assistant", text: code + "```\n"}}
+	model.history.transcript = []transcriptMessage{{role: "Assistant", text: code + "```\n"}}
 	model.width = 80
 	model.height = 24
-	model.composer.resize(80, 24)
-	model.prepareMarkdownView()
+	model.editor.composer.resize(80, 24)
+	model.history.prepareMarkdownView(model.widthOrDefault(), model.transcriptHeight(), model.planReview.open, model.state == stateStreaming)
 	approval := mustApprovalRequested(t)
-	model.browser.thread = domain.ThreadID("01900000-0000-7000-8000-000000000001")
+	model.history.browser.thread = domain.ThreadID("01900000-0000-7000-8000-000000000001")
 	gate := make(chan struct{})
-	model.browser.queries = &markdownTerminalQueries{gate: gate, text: "# History answer\n\n```go\nvar value = 42\n```\n", turn: approval.TurnID}
+	model.history.browser.queries = &markdownTerminalQueries{gate: gate, text: "# History answer\n\n```go\nvar value = 42\n```\n", turn: approval.TurnID}
 	program := tea.NewProgram(markdownTerminalModel{model: model, ack: ack, approval: approval, code: code, gate: gate}, tea.WithContext(ctx), tea.WithoutSignalHandler())
 	fmt.Fprintln(ack, "READY")
 	if _, err := program.Run(); err != nil {

@@ -19,12 +19,12 @@ func taskStatusMark(status domain.TaskStatus) string {
 	}
 }
 
-func (model Model) taskInlineLines(space, completionRows int) []string {
-	view := model.tasks
-	if !view.enabled || space < 1 || model.heightOrDefault() <= maxCompactChatHeight {
+func (model taskProgressView) taskInlineLines(space, completionRows, screenWidth, screenHeight int) []string {
+	view := model
+	if !view.enabled || space < 1 || screenHeight <= maxCompactChatHeight {
 		return nil
 	}
-	width := max(1, model.widthOrDefault())
+	width := max(1, screenWidth)
 	line := func(text string) string { return ansi.Truncate(text, width, "…") }
 	if view.snapshot == nil {
 		if view.hydration == taskHydrationFailed {
@@ -85,8 +85,8 @@ type taskPanelRow struct {
 }
 
 // taskPanelRows 仅从当前有界值派生安全阅读行，不读取历史或外部资源。
-func (model Model) taskPanelRows() []taskPanelRow {
-	width := max(1, model.widthOrDefault())
+func (model taskProgressView) taskPanelRows(screenWidth int) []taskPanelRow {
+	width := max(1, screenWidth)
 	var rows []taskPanelRow
 	appendText := func(text, label string) {
 		for _, line := range strings.Split(safeComposerText(text), "\n") {
@@ -95,16 +95,16 @@ func (model Model) taskPanelRows() []taskPanelRow {
 			}
 		}
 	}
-	if model.tasks.errorText != "" {
-		appendText("Unavailable: "+model.tasks.errorText, "")
+	if model.errorText != "" {
+		appendText("Unavailable: "+model.errorText, "")
 	}
-	if model.tasks.snapshot == nil {
-		if model.tasks.hydration != taskHydrationFailed {
+	if model.snapshot == nil {
+		if model.hydration != taskHydrationFailed {
 			appendText("Loading current task progress…", "")
 		}
 		return rows
 	}
-	p := model.tasks.snapshot
+	p := model.snapshot
 	switch p.Progress.Kind() {
 	case domain.TaskProgressNone:
 		appendText("No task update has been saved.", "")
@@ -127,39 +127,39 @@ func (model Model) taskPanelRows() []taskPanelRow {
 	return rows
 }
 
-func (model Model) taskPanelScrollLimit() int {
-	return max(0, len(model.taskPanelRows())-max(1, model.heightOrDefault()-2))
+func (model taskProgressView) taskPanelScrollLimit(screenWidth, screenHeight int) int {
+	return max(0, len(model.taskPanelRows(screenWidth))-max(1, screenHeight-2))
 }
 
-func (model Model) taskPanelAnchor() string {
-	if !model.tasks.open {
+func (model taskProgressView) taskPanelAnchor(screenWidth int) string {
+	if !model.open {
 		return ""
 	}
-	rows := model.taskPanelRows()
-	if model.tasks.scroll < len(rows) {
-		return rows[model.tasks.scroll].label
+	rows := model.taskPanelRows(screenWidth)
+	if model.scroll < len(rows) {
+		return rows[model.scroll].label
 	}
 	return ""
 }
 
-func (model *Model) restoreTaskPanelAnchor(label string) {
+func (model *taskProgressView) restoreTaskPanelAnchor(label string, screenWidth, screenHeight int) {
 	if label != "" {
-		for i, row := range model.taskPanelRows() {
+		for i, row := range model.taskPanelRows(screenWidth) {
 			if row.label == label {
-				model.tasks.scroll = min(i, model.taskPanelScrollLimit())
+				model.scroll = min(i, model.taskPanelScrollLimit(screenWidth, screenHeight))
 				return
 			}
 		}
 	}
-	model.tasks.scroll = min(model.tasks.scroll, model.taskPanelScrollLimit())
+	model.scroll = min(model.scroll, model.taskPanelScrollLimit(screenWidth, screenHeight))
 }
 
-func (model Model) renderTasksPanel() string {
-	width, height := max(1, model.widthOrDefault()), max(1, model.heightOrDefault())
+func (model taskProgressView) renderTasksPanel(screenWidth, screenHeight int) string {
+	width, height := max(1, screenWidth), max(1, screenHeight)
 	lines := []string{ansi.Truncate("Tasks · model-reported progress", width, "…")}
-	rows := model.taskPanelRows()
+	rows := model.taskPanelRows(screenWidth)
 	space := max(0, height-2)
-	start := min(model.tasks.scroll, max(0, len(rows)-space))
+	start := min(model.scroll, max(0, len(rows)-space))
 	for _, row := range rows[start:min(len(rows), start+space)] {
 		lines = append(lines, row.text)
 	}

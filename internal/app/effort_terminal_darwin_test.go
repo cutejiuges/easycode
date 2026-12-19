@@ -183,7 +183,7 @@ func TestEffortTerminalHelper(t *testing.T) {
 	defer resources.close(context.Background())
 	control := mustStartTUIControlSession(t, ctx, resources)
 	defer control.Shutdown(context.Background())
-	inner := tui.NewModel(ctx, "effort-smoke", control).WithInferenceSettings(resources.inference).WithSkills(resources.skills).WithMarkdownColor(os.Getenv("NO_COLOR") == "")
+	inner := tui.NewModel(resources.startOperations(ctx), "effort-smoke", control).WithInferenceSettings(resources.inference).WithSkills(resources.skills).WithMarkdownColor(os.Getenv("NO_COLOR") == "")
 	program := tea.NewProgram(effortTerminalModel{inner: inner, ack: ack, release: release, once: once}, tea.WithContext(ctx), tea.WithoutSignalHandler())
 	writeEffortTerminalAck(ack, effortTerminalAck{Kind: "ready"})
 	if _, err := program.Run(); err != nil {

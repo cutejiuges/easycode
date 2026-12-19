@@ -32,25 +32,25 @@ func TestRewindUsesLocalCompletionAndKeepsExactSelection(t *testing.T) {
 	host := &rewindTestHost{rejectBranch: true}
 	m := NewChatShell(host, PickerConfig{}, source)
 	m = pickerKey(resumeType(m, "$rew"), tea.KeyTab)
-	if m.chat.composer.text != "$rewind " || m.chat.skillInvocationText("rewind") != "$rewind " {
+	if m.chat.editor.composer.text != "$rewind " || m.chat.skillInvocationText("rewind") != "$rewind " {
 		t.Fatal("rewind occupied the explicit Skill entry")
 	}
-	m.chat.composer.clear()
+	m.chat.editor.composer.clear()
 	m = pickerKey(resumeType(m, "/rew"), tea.KeyTab)
-	if m.chat.composer.text != "/rewind " || len(host.requests) != 0 {
+	if m.chat.editor.composer.text != "/rewind " || len(host.requests) != 0 {
 		t.Fatal("Tab opened the picker")
 	}
 	m = pickerKey(resumeType(m, "@src/ma"), tea.KeyEnter)
-	if len(files.queries) != 0 || len(host.requests) != 0 || m.chat.composer.text != "/rewind @src/ma" ||
+	if len(files.queries) != 0 || len(host.requests) != 0 || m.chat.editor.composer.text != "/rewind @src/ma" ||
 		!strings.Contains(m.chat.errorSummary, "does not accept arguments") {
 		t.Fatal("invalid rewind input left the local command path")
 	}
-	m.chat.composer.clear()
+	m.chat.editor.composer.clear()
 	m = pickerKey(resumeType(m, "/rewind \\"), tea.KeyEnter)
-	if !strings.HasSuffix(m.chat.composer.text, "\n") || len(host.requests) != 0 {
+	if !strings.HasSuffix(m.chat.editor.composer.text, "\n") || len(host.requests) != 0 {
 		t.Fatal("the ordinary continuation key opened the picker")
 	}
-	m.chat.composer.clear()
+	m.chat.editor.composer.clear()
 	m = pickerKey(resumeType(m, "/rew"), tea.KeyEnter)
 	browse := m.request
 	if browse.Operation != PickerRewind || browse.Source != resumeThreadA || len(host.requests) != 1 || m.phase != shellOpening {
@@ -90,8 +90,8 @@ func TestRewindUsesLocalCompletionAndKeepsExactSelection(t *testing.T) {
 		t.Fatal("rejected confirmation did not release the accepted browse")
 	}
 	m = pickerUpdate(m, PickerResult{Request: browse, Stage: PickerCancelled})
-	if m.phase != shellChat || m.chat.composer.text != "/rew" || m.chat.composer.cursor != len("/rew") ||
-		m.chat.completion.rows != 0 || len(source.session.(*fakeChatSession).submits) != 0 {
+	if m.phase != shellChat || m.chat.editor.composer.text != "/rew" || m.chat.editor.composer.cursor != len("/rew") ||
+		m.chat.editor.completion.rows != 0 || len(source.session.(*fakeChatSession).submits) != 0 {
 		t.Fatal("cancel did not restore the pre-completion source draft")
 	}
 }
@@ -126,13 +126,13 @@ func TestRewindActivationGuardsUneditedDraftFromBufferedEnter(t *testing.T) {
 	result := PickerResult{Request: confirmation, Stage: PickerPrepared, Chat: &target, CreatedThreadID: resumeThreadB, CreationPublication: CreationPublished}
 	m = pickerUpdate(m, result)
 	m = pickerKey(m, tea.KeyEnter)
-	if m.phase != shellRetiring || m.chat.browser.thread != resumeThreadA || len(host.accepted) != 1 || len(s.submits) != 0 {
+	if m.phase != shellRetiring || m.chat.history.browser.thread != resumeThreadA || len(host.accepted) != 1 || len(s.submits) != 0 {
 		t.Fatal("branch entered chat before activation or accepted a buffered key")
 	}
 	result.Stage = PickerActivated
 	result.RewindDraft = RewindDraft{Text: "/rewind\r\n @src/main.go"}
 	m = pickerUpdate(m, result)
-	if m.phase != shellChat || m.chat.composer.text != "/rewind\n @src/main.go" || m.chat.files.rows != 0 || m.chat.completion.rows != 0 ||
+	if m.phase != shellChat || m.chat.editor.composer.text != "/rewind\n @src/main.go" || m.chat.editor.files.rows != 0 || m.chat.editor.completion.rows != 0 ||
 		!strings.Contains(m.View(), "Past (Branch)") || !strings.Contains(strings.ReplaceAll(m.View(), "\n", ""), "/resume "+string(resumeThreadA)) {
 		t.Fatalf("activation lost the recalled draft or source recovery hint:\n%s", m.View())
 	}
@@ -141,7 +141,7 @@ func TestRewindActivationGuardsUneditedDraftFromBufferedEnter(t *testing.T) {
 	for range 3 {
 		m = pickerKey(m, tea.KeyEnter)
 	}
-	if m.chat.pending != nil || len(host.requests) != 2 || !strings.Contains(m.View(), "> Back") || !strings.Contains(m.View(), rewindSendLabel) {
+	if m.chat.queue.pending != nil || len(host.requests) != 2 || !strings.Contains(m.View(), "> Back") || !strings.Contains(m.View(), rewindSendLabel) {
 		t.Fatal("post-activation Enter sent the unedited draft")
 	}
 	next, appendInput := m.chat.Update(tea.KeyMsg{Type: tea.KeyDown})
@@ -159,19 +159,19 @@ func TestRewindActivationGuardsUneditedDraftFromBufferedEnter(t *testing.T) {
 
 func TestRewindEditedDraftRetainsOrReleasesFirstWordIntent(t *testing.T) {
 	s := &rewindInputSession{fakeChatSession: fakeChatSession{submitErr: errors.New("skill source unavailable")}}
-	m := NewModel(context.Background(), "test", s)
+	m := NewModel(testOperations{context.Background()}, "test", s)
 	m.handoffEnabled = true
-	if err := m.installRewindDraft(RewindDraft{Text: "/rewind arg", HasSkill: true}); err != nil {
+	if err := m.editor.installRewindDraft(RewindDraft{Text: "/rewind arg", HasSkill: true}); err != nil {
 		t.Fatal(err)
 	}
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
 	m, submit := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	m = updateModel(t, m, testAdmissionMessage(m, submit))
-	if s.last.SkillIntent() != domain.InputSkillRequired || m.composer.text != "/rewind args" ||
-		m.composer.rewind.intent != domain.InputSkillRequired || m.pending != nil {
+	if s.last.SkillIntent() != domain.InputSkillRequired || m.editor.composer.text != "/rewind args" ||
+		m.editor.composer.rewind.intent != domain.InputSkillRequired || m.queue.pending != nil {
 		t.Fatal("edited Skill arguments or preparation failure dropped the original Skill intent")
 	}
-	m.composer.moveTo(len("/rewind"))
+	m.editor.composer.moveTo(len("/rewind"))
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("ed")})
 	m, submit = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	_ = testAdmissionMessage(m, submit)
@@ -192,12 +192,12 @@ func TestRewindLocalCommandsRetainOriginalIntent(t *testing.T) {
 		{"/usage", " ", domain.InputSkillRequired},
 	} {
 		s := &rewindInputSession{}
-		m := NewModel(context.Background(), "test", s).WithTaskProgressScope(taskTestSession, taskTestThread)
-		if err := m.installRewindDraft(RewindDraft{Text: tc.text, HasSkill: tc.intent == domain.InputSkillRequired}); err != nil {
+		m := NewModel(testOperations{context.Background()}, "test", s).WithTaskProgressScope(taskTestSession, taskTestThread)
+		if err := m.editor.installRewindDraft(RewindDraft{Text: tc.text, HasSkill: tc.intent == domain.InputSkillRequired}); err != nil {
 			t.Fatal(err)
 		}
 		m, cmd := updateModelWithCommand(t, m, enter)
-		if cmd != nil || m.focus() != focusRecalledSend || m.pending != nil {
+		if cmd != nil || m.focus() != focusRecalledSend || m.queue.pending != nil {
 			t.Fatal("local command bypassed the original send confirmation", tc.text)
 		}
 		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
@@ -211,19 +211,19 @@ func TestRewindLocalCommandsRetainOriginalIntent(t *testing.T) {
 
 func TestRewindReturnedInputRetainsFirstWordIntent(t *testing.T) {
 	s := &rewindInputSession{}
-	m := NewModel(context.Background(), "test", s)
+	m := NewModel(testOperations{context.Background()}, "test", s)
 	const text = "/compact @src/x"
-	if err := m.installRewindDraft(RewindDraft{Text: text}); err != nil {
+	if err := m.editor.installRewindDraft(RewindDraft{Text: text}); err != nil {
 		t.Fatal(err)
 	}
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyDown})
 	m, submit := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	m = updateModel(t, m, testAdmissionMessage(m, submit))
-	if len(m.inputs) != 1 || s.last.SkillIntent() != domain.InputSkillLiteral {
+	if len(m.queue.inputs) != 1 || s.last.SkillIntent() != domain.InputSkillLiteral {
 		t.Fatal("historical literal prompt was not admitted as conversation input")
 	}
-	status, err := protocol.NewInputStatus("ui-input", m.inputs[0].id, protocol.InputReturned, "", protocol.InputReasonPreflight)
+	status, err := protocol.NewInputStatus("ui-input", m.queue.inputs[0].id, protocol.InputReturned, "", protocol.InputReasonPreflight)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,8 +235,8 @@ func TestRewindReturnedInputRetainsFirstWordIntent(t *testing.T) {
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("follow-up notes")})
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyCtrlR})
 	const retried = text + "\nfollow-up notes"
-	if m.composer.text != retried || m.composer.rewind.intent != domain.InputSkillLiteral || m.composer.rewind.unedited {
-		t.Fatalf("returned historical input lost its literal draft: %q (intent %v)", m.composer.text, m.composer.rewind.intent)
+	if m.editor.composer.text != retried || m.editor.composer.rewind.intent != domain.InputSkillLiteral || m.editor.composer.rewind.unedited {
+		t.Fatalf("returned historical input lost its literal draft: %q (intent %v)", m.editor.composer.text, m.editor.composer.rewind.intent)
 	}
 
 	m, submit = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
@@ -247,10 +247,10 @@ func TestRewindReturnedInputRetainsFirstWordIntent(t *testing.T) {
 }
 
 func TestRewindRetractionKeepsTheFirstQueuedInputIntent(t *testing.T) {
-	s := &rewindInputSession{}
-	m := NewModel(context.Background(), "test", s)
+	s := &rewindInputSession{fakeChatSession: fakeChatSession{queued: true}}
+	m := NewModel(testOperations{context.Background()}, "test", s)
 	m.handoffEnabled = true
-	if err := m.installRewindDraft(RewindDraft{Text: "/rewind arg", HasSkill: true}); err != nil {
+	if err := m.editor.installRewindDraft(RewindDraft{Text: "/rewind arg", HasSkill: true}); err != nil {
 		t.Fatal(err)
 	}
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
@@ -261,7 +261,7 @@ func TestRewindRetractionKeepsTheFirstQueuedInputIntent(t *testing.T) {
 	m = updateModel(t, m, testAdmissionMessage(m, retract))
 	m = updateModel(t, m, <-s.Outputs())
 	const retried = "/rewind args\ntrailing draft"
-	if m.composer.text != retried || m.composer.rewind.intent != domain.InputSkillRequired || len(m.inputs) != 0 {
+	if m.editor.composer.text != retried || m.editor.composer.rewind.intent != domain.InputSkillRequired || len(m.queue.inputs) != 0 {
 		t.Fatal("retraction lost the first queued input's Skill intent")
 	}
 	m, submit = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})

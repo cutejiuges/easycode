@@ -7,7 +7,6 @@ import (
 
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 // reasoningKey 区分临时作用域与 durable cursor，绝不按正文匹配。
@@ -51,7 +50,7 @@ type activeReasoning struct {
 	disposition protocol.SampleDisposition
 }
 
-func (m *Model) selectedReasoning() reasoningKey {
+func (m *transcriptState) selectedReasoning() reasoningKey {
 	b := &m.browser
 	if m.detailOpen && b.selected >= 0 && b.selected < len(b.items) {
 		return b.items[b.selected].temporary
@@ -117,12 +116,12 @@ func (a *activeReasoning) limit(selected reasoningKey) {
 		total -= drop
 	}
 }
-func (m *Model) acceptReasoning(event protocol.Event) error {
+func (m *transcriptState) acceptReasoning(event protocol.Event, activeTurnID domain.TurnID) error {
 	payload, err := protocol.DecodeAssistantReasoning(event)
 	if err != nil {
 		return err
 	}
-	if event.TurnID != m.activeTurnID {
+	if event.TurnID != activeTurnID {
 		return fmt.Errorf("reasoning turn mismatch")
 	}
 	a := &m.reasoning
@@ -163,7 +162,7 @@ func (m *Model) acceptReasoning(event protocol.Event) error {
 	m.mergeLiveReasoning()
 	return nil
 }
-func (m *Model) mergeLiveReasoning() {
+func (m *transcriptState) mergeLiveReasoning() {
 	b := &m.browser
 	if !m.detailOpen {
 		return
@@ -219,7 +218,7 @@ func (m *Model) mergeLiveReasoning() {
 		}
 	}
 }
-func (m *Model) prepareLiveReasoningPage() {
+func (m *transcriptState) prepareLiveReasoningPage() {
 	b := &m.browser
 	var item *reasoningPreview
 	if b.selected >= 0 && b.selected < len(b.items) {
@@ -242,15 +241,15 @@ func (m *Model) prepareLiveReasoningPage() {
 		b.errorText = "Reasoning text unavailable"
 	}
 }
-func (m Model) commitReasoning(payload protocol.TranscriptCommittedPayload) (Model, tea.Cmd, error) {
+func (m *transcriptState) commitReasoning(payload protocol.TranscriptCommittedPayload) (*detailRead, error) {
 	if payload.Origin != protocol.TranscriptCommitSample {
-		return m, nil, nil
+		return nil, nil
 	}
 	if payload.Sample.SampleIndex != m.reasoning.sample {
-		return m, nil, fmt.Errorf("reasoning commit sample is stale or unknown")
+		return nil, fmt.Errorf("reasoning commit sample is stale or unknown")
 	}
 	if err := m.reasoning.stream.Commit(*payload.Sample); err != nil {
-		return m, nil, err
+		return nil, err
 	}
 	m.reasoning.sample++
 	b := &m.browser
@@ -261,15 +260,16 @@ func (m Model) commitReasoning(payload protocol.TranscriptCommittedPayload) (Mod
 	if selected.live && b.detail && b.selected < len(b.items) && b.items[b.selected].Cursor.Valid() {
 		previousPage, previousMarkdown, scroll := b.page, b.markdown, m.detailScroll
 		b.invalidate()
-		updated, cmd := m.loadTranscriptDetail()
-		next := updated.(Model)
+		read := m.loadTranscriptDetail()
 		// 保存成功后的查询可延迟；当前有界画面和源锚点持续保留到新页接管。
-		next.browser.page, next.browser.markdown, next.detailScroll = previousPage, previousMarkdown, scroll
-		return next, cmd, nil
+		if read != nil {
+			b.page, b.markdown, m.detailScroll = previousPage, previousMarkdown, scroll
+		}
+		return read, nil
 	}
-	return m, nil, nil
+	return nil, nil
 }
-func (m *Model) resolveReasoning(payload protocol.TurnFailedPayload) error {
+func (m *transcriptState) resolveReasoning(payload protocol.TurnFailedPayload) error {
 	if payload.Resolution != nil {
 		if payload.Resolution.SampleIndex != m.reasoning.sample {
 			return fmt.Errorf("reasoning failure sample is stale or unknown")
@@ -300,14 +300,14 @@ func (m *Model) resolveReasoning(payload protocol.TurnFailedPayload) error {
 	return nil
 }
 func (m Model) reasoningStatus() string {
-	if m.cancelling || len(m.toolActivities) > 0 || m.compactionStatus != "" {
+	if m.turnStop != nil || len(m.history.toolActivities) > 0 || m.compactionMessage() != "" {
 		return ""
 	}
-	return m.reasoning.status
+	return m.history.reasoning.status
 }
 
 // upgradeReasoning 只使用提交绑定升级当前条目，不触发查询或文本去重。
-func (m *Model) upgradeReasoning(sample protocol.SampleCommitPayload, sequence uint64) {
+func (m *transcriptState) upgradeReasoning(sample protocol.SampleCommitPayload, sequence uint64) {
 	b := &m.browser
 	for i := range m.reasoning.items {
 		preview := &m.reasoning.items[i]
@@ -343,7 +343,7 @@ func (m *Model) upgradeReasoning(sample protocol.SampleCommitPayload, sequence u
 }
 
 // reasoningPreviewForItem 将失败快照按真实 cursor 或临时键查找，不匹配正文。
-func (m *Model) reasoningPreviewForItem(item transcriptDetailItem) *reasoningPreview {
+func (m *transcriptState) reasoningPreviewForItem(item transcriptDetailItem) *reasoningPreview {
 	if item.temporary.live {
 		return m.reasoning.find(item.temporary)
 	}

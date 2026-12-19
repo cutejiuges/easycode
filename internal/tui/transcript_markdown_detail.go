@@ -18,10 +18,10 @@ type transcriptMarkdownDetail struct {
 	renderedRaw    bool
 }
 
-func (model *Model) prepareMarkdownDetail() {
+func (model *transcriptState) prepareMarkdownDetail(screenWidth, screenHeight int) {
 	b := &model.browser
 	if !model.detailOpen || !b.detail || b.page == nil || b.selected >= len(b.items) || (b.items[b.selected].Kind != domain.TranscriptAssistant && b.items[b.selected].Kind != domain.TranscriptReasoning) || b.stream != "" || b.source == protocol.TranscriptStopHooks {
-		b.markdown.rows = nil
+		b.markdown = transcriptMarkdownDetail{}
 		return
 	}
 	page := b.page.body
@@ -38,10 +38,10 @@ func (model *Model) prepareMarkdownDetail() {
 		b.markdown.notice = ""
 	}
 	sourceAnchor := b.markdown.sourceAnchor
-	width := max(1, model.widthOrDefault()-4)
+	width := max(1, screenWidth-4)
 	raw := !complete || b.markdown.raw
 	changed := b.markdown.source != page.Text || b.markdown.width != width || b.markdown.renderedRaw != raw || b.markdown.rows == nil
-	height := max(1, model.heightOrDefault()-3)
+	height := max(1, screenHeight-3)
 	if raw && (model.detailScroll != b.markdown.first || b.markdown.height != height || b.markdown.preserveAnchor) {
 		changed = true
 	}
@@ -64,7 +64,7 @@ func (model *Model) prepareMarkdownDetail() {
 		} else {
 			b.markdown.first = 0
 			key := markdownViewKey{cursor: b.items[b.selected].Cursor, reasoning: b.items[b.selected].temporary}
-			lines := model.markdown.prepare(key, page.Text, max(1, model.widthOrDefault()-4), true)
+			lines := model.markdown.prepare(key, page.Text, max(1, screenWidth-4), true)
 			b.markdown.rows = make([]markdownRow, len(lines))
 			for i, line := range lines {
 				b.markdown.rows[i] = markdownRow{text: line}

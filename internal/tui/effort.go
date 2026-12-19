@@ -73,18 +73,18 @@ func parseEffortArgument(remainder string) (localEffortCommand, error) {
 	return command, nil
 }
 
-func (model *Model) clearEffortFeedback() {
-	model.effortNotice = nil
-	model.effortFeedback = nil
-	model.effortGeneration++
+func (model *effortView) clearFeedback() {
+	model.notice = nil
+	model.feedback = nil
+	model.generation++
 }
 
 func (model Model) submitEffortCommand(command localEffortCommand) (tea.Model, tea.Cmd) {
 	if command.help {
 		model.errorSummary = ""
-		model.effortNotice = []string{"/effort [current|status] · inspect captured and next effort", "/effort <level> · select for the next operation", "OpenAI: none minimal low medium high xhigh max", "Anthropic: low medium high xhigh max", "auto / unset: omit effort; reset: startup configuration", "Process only · thinking, output cap and model stay fixed"}
-		model.composer.history.add(model.composer.text)
-		model.composer.clear()
+		model.effort.notice = []string{"/effort [current|status] · inspect captured and next effort", "/effort <level> · select for the next operation", "OpenAI: none minimal low medium high xhigh max", "Anthropic: low medium high xhigh max", "auto / unset: omit effort; reset: startup configuration", "Process only · thinking, output cap and model stay fixed"}
+		model.editor.composer.history.add(model.editor.composer.text)
+		model.editor.composer.clear()
 		return model, nil
 	}
 	target, ok := model.session.(effortSession)
@@ -92,17 +92,16 @@ func (model Model) submitEffortCommand(command localEffortCommand) (tea.Model, t
 		model.errorSummary = "invalid_command: effort control is unavailable"
 		return model, nil
 	}
-	model.effortGeneration++
-	generation := model.effortGeneration
+	model.effort.generation++
+	generation := model.effort.generation
 	requestID := protocol.RequestID(fmt.Sprintf("tui-effort-%d", generation))
 	kind := protocol.CommandSetEffort
 	if command.query {
 		kind = protocol.CommandQueryEffort
 	}
-	model.effortFeedback = &effortFeedback{requestID: requestID, generation: generation, draft: model.composer, kind: kind, operationGeneration: model.effortOperationGeneration}
+	model.effort.feedback = &effortFeedback{requestID: requestID, generation: generation, draft: model.editor.composer, kind: kind, operationGeneration: model.effort.operationGeneration}
 	model.errorSummary = ""
-	ctx := model.submitContext
-	return model, func() tea.Msg {
+	return model, model.operation(nil, func(ctx context.Context) tea.Msg {
 		var err error
 		if command.query {
 			_, err = target.QueryEffort(ctx, requestID)
@@ -114,23 +113,23 @@ func (model Model) submitEffortCommand(command localEffortCommand) (tea.Model, t
 		}
 		// 成功只消费 owner 发布的 ControlItem，方法返回不生成第二份回执。
 		return nil
-	}
+	}, effortFailedMsg{generation: generation, err: context.Canceled})
 }
 
-func (model Model) projectEffortResult(result protocol.CommandResult) (tea.Model, tea.Cmd) {
-	feedback := model.effortFeedback
+func (model *Model) projectEffortResult(result protocol.CommandResult) bool {
+	feedback := model.effort.feedback
 	if feedback == nil || feedback.requestID != result.RequestID() || feedback.kind != result.CommandKind() || feedback.accepted {
-		return model, nil
+		return false
 	}
 	if summary, rejected := result.Error(); rejected {
 		model.errorSummary = string(summary.Code()) + ": " + summary.Message()
-		model.effortFeedback = nil
-		return model, nil
+		model.effort.feedback = nil
+		return true
 	}
 	owned := *feedback
 	owned.accepted = true
-	model.effortFeedback = &owned
-	return model, nil
+	model.effort.feedback = &owned
+	return true
 }
 
 func effortValueText(value protocol.EffortValuePayload) string {
@@ -155,9 +154,9 @@ func effortSummary(payload protocol.EffortSnapshotPayload) []string {
 	return []string{first, second}
 }
 
-// observeEffort 分离权威选择水位和局部反馈，迟到快照不能恢复活动状态或焦点。
-func (model *Model) observeEffort(payload protocol.EffortSnapshotPayload, local bool) bool {
-	if previous := model.effortSelection; previous != nil {
+// observe 分离权威选择水位和局部反馈，迟到快照不能恢复活动状态或焦点。
+func (model *effortView) observe(payload protocol.EffortSnapshotPayload, local bool) bool {
+	if previous := model.selection; previous != nil {
 		if payload.SelectionRevision < previous.revision {
 			return false
 		}
@@ -165,8 +164,8 @@ func (model *Model) observeEffort(payload protocol.EffortSnapshotPayload, local 
 			return false
 		}
 	}
-	if local || model.effortSelection == nil || payload.SelectionRevision > model.effortSelection.revision {
-		model.effortSelection = &effortSelectionObservation{selected: payload.Selected, source: payload.Source, revision: payload.SelectionRevision}
+	if local || model.selection == nil || payload.SelectionRevision > model.selection.revision {
+		model.selection = &effortSelectionObservation{selected: payload.Selected, source: payload.Source, revision: payload.SelectionRevision}
 	}
 	return local
 }
@@ -177,13 +176,22 @@ func (model Model) projectEffortEvent(requestID protocol.RequestID, event protoc
 		model.errorSummary = "stream_protocol_error: invalid effort snapshot"
 		return model, nil
 	}
-	feedback := model.effortFeedback
-	local := feedback != nil && feedback.requestID == requestID && feedback.accepted && feedback.operationGeneration == model.effortOperationGeneration
-	if model.observeEffort(payload, local) && local {
-		model.composer.history.add(feedback.draft.text)
-		model.composer.clear()
-		model.effortNotice = effortSummary(payload)
-		model.effortFeedback = nil
+	feedback := model.effort.feedback
+	local := feedback != nil && feedback.requestID == requestID && feedback.accepted && feedback.operationGeneration == model.effort.operationGeneration
+	if model.effort.observe(payload, local) && local {
+		model.editor.composer.history.add(feedback.draft.text)
+		model.editor.composer.clear()
+		model.effort.notice = effortSummary(payload)
+		model.effort.feedback = nil
 	}
 	return model, nil
+}
+
+// effortView 将命令反馈与当前操作的选择观测分开结算。
+type effortView struct {
+	operationGeneration uint64
+	generation          uint64
+	feedback            *effortFeedback
+	selection           *effortSelectionObservation
+	notice              []string
 }
