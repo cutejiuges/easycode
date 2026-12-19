@@ -31,10 +31,7 @@ func testPlanModeInput(t *testing.T, input provider.TurnInput) provider.TurnInpu
 
 func assertPlanExecRestore(t *testing.T, live, restored *Conversation) {
 	t.Helper()
-	base, err := testSamplingInput(t, live.provider.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := testsupport.DefaultSamplingInput(t, live.provider.config.Inference)
 	plain, err := live.TestRequest(base)
 	if err != nil {
 		t.Fatal(err)

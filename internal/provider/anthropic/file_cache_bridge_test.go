@@ -89,10 +89,7 @@ func TestFileStopCacheBridgeUsesActualMessagesAndRestoresExactly(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, project := range []bool{false, true} {
-		input, err := testSamplingInput(t, c.provider.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-		if err != nil {
-			t.Fatal(err)
-		}
+		input := testsupport.DefaultSamplingInput(t, c.provider.config.Inference)
 		if project {
 			input, err = input.WithProjectInstructions(testAnthropicProjectInstructions(t, "AGENTS.md", "Project instructions."))
 			if err != nil {

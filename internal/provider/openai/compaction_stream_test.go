@@ -38,7 +38,10 @@ func compactionStreamFrames(mode string) []string {
 }
 func compactionStreamFixture(t *testing.T, url string) (testsupport.CompactionConversation, provider.CompactionInput) {
 	t.Helper()
-	settings, _ := domain.NewOpenAIInference("high", "detailed", 32768)
+	settings, err := domain.NewOpenAIInference("high", "detailed", 32768)
+	if err != nil {
+		t.Fatalf("create settings: %v", err)
+	}
 	instance, err := New(Config{Inference: settings, BaseURL: url, APIKey: secret.New("private-secret"), Model: "model"})
 	if err != nil {
 		t.Fatal(err)
@@ -52,8 +55,8 @@ func compactionStreamFixture(t *testing.T, url string) (testsupport.CompactionCo
 	for _, entry := range testAssociatedHistory([]nativeHistoryEntry{testInputEntry(t, NewUserItem(strings.Repeat("old history ", 100)))}) {
 		conversation.history.Append(entry)
 	}
-	input, _ := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-	compact, _ := provider.NewCompactionInput(input, "", 4096)
+	input := testsupport.DefaultSamplingInput(t, instance.config.Inference)
+	compact := testsupport.CompactionInput(t, input, "", 4096)
 
 	return conversation, compact
 }

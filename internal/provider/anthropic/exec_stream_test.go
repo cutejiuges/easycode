@@ -58,10 +58,7 @@ func testToolSSESampleModes(t *testing.T, name, input string, parts []string, ca
 		})
 		conversation := testConversation(t, instance)
 		testCommitUserInput(t, conversation, "test")
-		turn, err := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-		if err != nil {
-			t.Fatal(err)
-		}
+		turn := testsupport.DefaultSamplingInput(t, instance.config.Inference)
 		return conversation, turn
 	})
 }

@@ -256,14 +256,8 @@ func TestTaskFacadeStrictFalseAcrossHTTPAndWebSocket(t *testing.T) {
 	defer instance.Close()
 	c := testConversation(t, instance)
 	c.history.Append(testInputEntry(t, NewUserItem("hello")))
-	input, err := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	compact, err := provider.NewCompactionInput(input, "", 4096)
-	if err != nil {
-		t.Fatal(err)
-	}
+	input := testsupport.DefaultSamplingInput(t, instance.config.Inference)
+	compact := testsupport.CompactionInput(t, input, "", 4096)
 	regular, err := c.TestRequest(input)
 	if err != nil {
 		t.Fatal(err)

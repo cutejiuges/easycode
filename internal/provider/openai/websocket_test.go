@@ -48,8 +48,8 @@ func TestWebSocketDurableIncrementalAndReset(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	policy, _ := domain.NewCachePolicy(domain.AnthropicCacheDisabled, domain.OpenAICacheThread, domain.OpenAIWebSocketAuto)
-	settings, _ := domain.NewOpenAIInference("high", "auto", 16384)
+	policy := testCachePolicy(t, domain.OpenAICacheThread, domain.OpenAIWebSocketAuto)
+	settings := reasoningRestoreSettings(t)
 	instance, err := New(Config{Inference: settings, BaseURL: server.URL + "/v1/", APIKey: secret.New("ws-test"), Model: "gpt-test", CachePolicy: policy})
 	if err != nil {
 		t.Fatal(err)
@@ -336,8 +336,8 @@ func TestWebSocketPostCreateErrorDoesNotRetry(t *testing.T) {
 		_, _, _ = conn.Read(r.Context())
 	}))
 	defer server.Close()
-	policy, _ := domain.NewCachePolicy(domain.AnthropicCacheDisabled, domain.OpenAICacheOmit, domain.OpenAIWebSocketAuto)
-	settings, _ := domain.NewOpenAIInference("high", "auto", 16384)
+	policy := testCachePolicy(t, domain.OpenAICacheOmit, domain.OpenAIWebSocketAuto)
+	settings := reasoningRestoreSettings(t)
 	instance, err := New(Config{Inference: settings, BaseURL: server.URL, APIKey: secret.New("private-key"), Model: "m", CachePolicy: policy})
 	if err != nil {
 		t.Fatal(err)
@@ -420,7 +420,7 @@ func TestWebSocketSummaryUsesSeparateFullConnectionAndResets(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			policy, _ := domain.NewCachePolicy(domain.AnthropicCacheDisabled, domain.OpenAICacheThread, domain.OpenAIWebSocketAuto)
+			policy := testCachePolicy(t, domain.OpenAICacheThread, domain.OpenAIWebSocketAuto)
 			instance, err := New(Config{BaseURL: server.URL, APIKey: secret.New("key"), Model: "model", CachePolicy: policy})
 			if err != nil {
 				t.Fatal(err)
@@ -435,10 +435,12 @@ func TestWebSocketSummaryUsesSeparateFullConnectionAndResets(t *testing.T) {
 			if first.Kind() != provider.StreamEventCompleted {
 				t.Fatal(first.Error())
 			}
-			_ = first.PreparedSample().Finalize()
+			if err := first.PreparedSample().Finalize(); err != nil {
+				t.Fatal(err)
+			}
 			<-bodies
-			input, _ := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-			compact, _ := provider.NewCompactionInput(input, "preserve tests", 4096)
+			input := testsupport.DefaultSamplingInput(t, instance.config.Inference)
+			compact := testsupport.CompactionInput(t, input, "preserve tests", 4096)
 			compact, err = compact.WithInstructions("preserve tests\n\nretain hook emphasis")
 			if err != nil {
 				t.Fatal(err)
@@ -447,7 +449,7 @@ func TestWebSocketSummaryUsesSeparateFullConnectionAndResets(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, before, _ := c.ProjectContextWindow()
+			before := testsupport.Footprint(t, c)
 			prepared, err := c.RunCompaction(context.Background(), "01900000-0000-7000-8000-000000000009", preview)
 			if (err != nil) != failure {
 				t.Fatalf("summary result: %v", err)
@@ -459,7 +461,7 @@ func TestWebSocketSummaryUsesSeparateFullConnectionAndResets(t *testing.T) {
 			}
 			var records []provider.RestoreRecord
 			if failure {
-				_, after, _ := c.ProjectContextWindow()
+				after := testsupport.Footprint(t, c)
 				if before != after {
 					t.Fatal("failed summary changed window")
 				}

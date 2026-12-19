@@ -183,7 +183,7 @@ func testAnthropicTurnInputWithProject(t *testing.T, conversation provider.Conve
 	t.Helper()
 	testCommitUserInput(t, conversation.(*Conversation), text)
 	snapshot := testAnthropicProjectInstructions(t, "AGENTS.md", "project-only-marker")
-	input, err := testSamplingInput(t, conversation.(*Conversation).provider.config.Inference).WithProjectInstructions(snapshot)
+	input, err := testsupport.BareSamplingInput(t, conversation.(*Conversation).provider.config.Inference).WithProjectInstructions(snapshot)
 	if err != nil {
 		t.Fatal(err)
 	}

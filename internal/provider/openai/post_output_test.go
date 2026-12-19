@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -82,25 +83,8 @@ func testPostOutputGoldenRestore(t *testing.T, failed bool, cut string) {
 			}
 			defer instance.Close()
 			live := &Conversation{provider: instance}
-			var envelopes []provider.NativeCommitEnvelope
-			for _, value := range append(history, entry) {
-				live.history.Append(value)
-				e, err := encodeNativeCommit(value)
-				if err != nil {
-					t.Fatal(err)
-				}
-				envelopes = append(envelopes, e)
-			}
-			records := testRestoreRecords(t, envelopes, []tool.ModelOutput{output})
-			restoredValue, err := testRestoreAfterPreview(t, instance, "01900000-0000-7000-8000-000000000001", records)
-			if err != nil {
-				t.Fatal(err)
-			}
-			restored := restoredValue.(*Conversation)
-			sampling, err := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-			if err != nil {
-				t.Fatal(err)
-			}
+			restored, records := restoreToolHistory(t, live, append(history, entry), []tool.ModelOutput{output})
+			sampling := testsupport.DefaultSamplingInput(t, instance.config.Inference)
 			first := testsupport.RestoredRequest(t, live, restored, sampling)
 			if !bytes.Contains(first.Bytes(), []byte("opaque-post")) {
 				t.Fatal("post restore lost opaque evidence")
@@ -115,12 +99,13 @@ func testPostOutputGoldenRestore(t *testing.T, failed bool, cut string) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			records[len(records)-1], err = provider.NewToolOutputRestoreRecord(records[len(records)-1].TurnID(), changed, []tool.ModelOutput{output})
+			forgedBody := slices.Clone(records)
+			forgedBody[len(forgedBody)-1], err = provider.NewToolOutputRestoreRecord(records[len(records)-1].TurnID(), changed, []tool.ModelOutput{output})
 			if err != nil {
 				t.Fatal(err)
 			}
 			reader := NewHistoryReader()
-			if _, err := reader.ProjectStoredHistory(context.Background(), provider.HistorySource{ThreadID: "01900000-0000-7000-8000-000000000001", Family: instance.Family(), Wire: responsesWire, Model: "fixture-model"}, records, nil); err == nil {
+			if _, err := reader.ProjectStoredHistory(context.Background(), provider.HistorySource{ThreadID: "01900000-0000-7000-8000-000000000001", Family: instance.Family(), Wire: responsesWire, Model: "fixture-model"}, forgedBody, nil); err == nil {
 				t.Fatal("forged native output accepted")
 			}
 			if _, err := provider.NewToolOutputRestoreRecord(records[len(records)-1].TurnID(), envelope, nil); err == nil {
@@ -130,15 +115,12 @@ func testPostOutputGoldenRestore(t *testing.T, failed bool, cut string) {
 				t.Fatal("duplicate frozen evidence accepted")
 			}
 			// 反馈必须进入真实摘要请求；连续压缩与恢复仍保存原工具位置、opaque 和缓存证据。
-			compact, err := provider.NewCompactionInput(sampling, "preserve checks", 4096)
-			if err != nil {
-				t.Fatal(err)
-			}
+			compact := testsupport.CompactionInput(t, sampling, "preserve checks", 4096)
 			request, err := live.compileCompactionRequest(live.history.Snapshot(), compact)
 			if err != nil || !(bytes.Contains(request.Bytes(), []byte("Read-only check:")) || cut == "cancelled" && bytes.Contains(request.Bytes(), []byte("cancelled"))) {
 				t.Fatal("post feedback missing from compaction source", err)
 			}
-			assertCompactionAfterToolSteering(t, instance, live, sampling, envelopes, []tool.ModelOutput{output})
+			assertCompactionAfterToolSteering(t, live, sampling, records)
 		})
 	}
 }

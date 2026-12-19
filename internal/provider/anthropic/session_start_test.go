@@ -34,14 +34,14 @@ func TestSessionStartNativeContextRetainsToolContinuationAndCache(t *testing.T) 
 		writeSuccessfulAnthropicTurn(w)
 	}))
 	defer server.Close()
-	policy, _ := domain.NewCachePolicy(domain.AnthropicCache5m, domain.OpenAICacheOmit, domain.OpenAIHTTPSSE)
+	policy := testCachePolicy(t, domain.AnthropicCache5m)
 	instance, err := New(Config{CachePolicy: policy, BaseURL: server.URL, APIKey: secret.New("fixture-key"), Model: "model"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer instance.Close()
 	c := testConversation(t, instance)
-	sampling, _ := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
+	sampling := testsupport.DefaultSamplingInput(t, instance.config.Inference)
 	startRecords, inputEnvelope := testsupport.SessionStartInputs(t, c, sampling)
 
 	execInput, _ := tool.NewExecInput("printf ok", "src", 1000)
@@ -66,7 +66,7 @@ func TestSessionStartNativeContextRetainsToolContinuationAndCache(t *testing.T) 
 	outputEnvelope, _ := encodeNativeCommit(output)
 	records := append(startRecords, testRestoreRecords(t, []provider.NativeCommitEnvelope{inputEnvelope, sampleEnvelope, outputEnvelope}, toolEvidence)...)
 
-	scope, _ := domain.NewAutoCompactionScope(stopTestTurn, 1)
+	scope := testsupport.AutoCompactionScope(t, stopTestTurn, 1)
 	source, err := nativeCompactionSource(c.history.Snapshot(), "model")
 	if err != nil {
 		t.Fatal(err)

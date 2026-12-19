@@ -33,12 +33,9 @@ func stopGoldenValuesWithFiles(t *testing.T, includeFiles bool) map[string][]byt
 	if _, err := restoreNativeHistory(context.Background(), "model", records, &restored.history); err != nil {
 		t.Fatal(err)
 	}
-	sampling, err := testSamplingInput(t, c.provider.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	sampling := testsupport.DefaultSamplingInput(t, c.provider.config.Inference)
 	values := map[string][]byte{"stop_feedback_native.golden.json": append(native.Payload(), '\n')}
-	for _, policy := range []domain.CachePolicy{domain.DefaultCachePolicy(), mustStopCachePolicy(t)} {
+	for _, policy := range []domain.CachePolicy{domain.DefaultCachePolicy(), testCachePolicy(t, domain.OpenAICacheThread, domain.OpenAIHTTPSSE)} {
 		c.provider.config.CachePolicy = policy
 		request, err := c.TestRequest(sampling)
 		if err != nil {
@@ -106,10 +103,7 @@ func stopGoldenValuesWithFiles(t *testing.T, includeFiles bool) map[string][]byt
 	if err != nil {
 		t.Fatal(err)
 	}
-	compact, err := provider.NewCompactionInput(sampling, "preserve completed checks", 4096)
-	if err != nil {
-		t.Fatal(err)
-	}
+	compact := testsupport.CompactionInput(t, sampling, "preserve completed checks", 4096)
 	preview, _, err := c.PreflightCompaction(compact)
 	if err != nil {
 		t.Fatal(err)
@@ -129,15 +123,6 @@ func stopGoldenValuesWithFiles(t *testing.T, includeFiles bool) map[string][]byt
 }
 func TestStopHookNativeRequestCacheAndCheckpointGoldens(t *testing.T) {
 	testsupport.CheckStopGoldens(t, stopGoldenValues(t), false)
-}
-
-func mustStopCachePolicy(t *testing.T) domain.CachePolicy {
-	t.Helper()
-	p, err := domain.NewCachePolicy(domain.AnthropicCacheDisabled, domain.OpenAICacheThread, domain.OpenAIHTTPSSE)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return p
 }
 
 func TestFileStopNativeRequestCacheAndCheckpointGoldens(t *testing.T) {

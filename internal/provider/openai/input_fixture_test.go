@@ -9,6 +9,7 @@ import (
 	"easycode/internal/codec"
 	"easycode/internal/domain"
 	"easycode/internal/provider"
+	"easycode/internal/provider/testsupport"
 	"easycode/internal/provider/transport"
 	"easycode/internal/tool"
 )
@@ -136,7 +137,7 @@ func testConsumeStream(t *testing.T, conversation *Conversation, ctx context.Con
 		}
 		conversation.provider = &Provider{config: Config{Model: "fixture-model", CachePolicy: domain.DefaultCachePolicy(), Inference: settings}}
 	}
-	input, err := testSamplingInput(t, conversation.provider.config.Inference).WithToolCatalog(catalog)
+	input, err := testsupport.BareSamplingInput(t, conversation.provider.config.Inference).WithToolCatalog(catalog)
 	if err != nil {
 		t.Fatal(err)
 	}

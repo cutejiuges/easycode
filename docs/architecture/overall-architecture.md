@@ -493,7 +493,11 @@ Anthropic input_tokens 是 uncached 输入；OpenAI total 包含 cached 子集�
 
 `internal/headless` 与 TUI 平级。一次性模式只依赖最小 `ChatSession` 接口；流式模式只依赖最小 `StreamControlLoop` 接口。两者都不会直接序列化 RuntimeEvent，而是严格校验 version、身份、顺序和 typed payload 后，单向投影为各自 sealed wire DTO。一次性 v1 保持 `thread.started`、`turn.started`、`assistant.text.delta`、`turn.completed`、`turn.failed` 与 stream-level `error`；`--json --input-format stream-json` 另行增加 `control.response`、携带 `input_id` 的 turn 事件和 `input.discarded`。外部 `turn.completed` v1 的 `usage` 为 required，使用 headless 自有强类型 DTO，不泄露 Provider raw 字段。stdout 由单 writer 顺序写入，每行一个完整 JSON object；日志和人类诊断不得进入 JSON stdout。
 
-`--print` 在内存中聚合文本，仅在 Runtime 已 durable 发布 `turn_completed` 且事件流正常闭合后输出最终值。`--json` 可实时输出 delta，但同样不从 channel close 或已见文本推断成功。取消、短写和断管会触发幂等 Interrupt 并 drain Runtime；已 durable 完成后的输出失败只改变进程交付状态，不回滚 Session。
+`--print` 在内存中聚合文本，仅在 Runtime 确认持久化 `turn_completed` 且事件流正常闭合后输出最终值。`--json` 可实时输出 delta，成功同样要求收到真实终态并确认事件流正常闭合。首帧写失败不提交新输入。活动中交付失败会幂等中断并排空 Runtime。已完成回合的输出失败只改变进程交付状态，保留 Session 终态与用量。
+
+[单次 CLI](../../cmd/easycode/single_command.go) 在模式分派后管理输入、应用输出和最终报告。[macOS 和 Linux 管道](../../cmd/easycode/single_pipes_unix.go)借入私有描述符，检查读写方向并按需设置非阻塞位。串行读写者同时等数据和取消通知。[macOS](../../cmd/easycode/single_wait_darwin.go) 用 select 感知命名 FIFO 对端关闭，准备阶段检查数据副本及唤醒读端是否在描述符集合范围内。[Linux](../../cmd/easycode/single_wait_linux.go) 用 poll，挂断后以实际读写判定剩余数据、EOF 和断管。根取消只关闭唤醒写端。读取放弃未完成输入，写入仍可交付立即可写的后缀，再次需要等待即判输出不可用。stdout 与 stderr 指向同一管道或同一普通文件时抑制诊断。等待者退出并确认回调结束后，命令逆序复原标志并关闭副本。普通文件、TTY、其他平台和流式入口保持原有 I/O 路径。
+
+当 App 检出单次成功结果已交付而清理失败，[报告状态](../../internal/app/outcome.go)为 `ReportDiagnosticOnly`，进程以 `1` 退出，只向可用的独立 stderr 报告。已报告失败、已损坏输出、端点归还错误均不会重开机器流。流式正常 EOF 可能尚未报告清理失败，仍可走原有 `ReportPending` 路径。
 
 一次性 headless prompt 在应用装配前解析：无位置参数或显式 `-` 时读取 stdin；显式 prompt 与非终端 stdin 同时存在时使用稳定 `<stdin>` 边界追加；组合内容必须是合法 UTF-8、非空且不超过 4 MiB。流式模式只由 `--json --input-format stream-json` 显式启用，要求可关闭的非终端 stdin/stdout transport，以不超过 32 MiB 的单行 NDJSON 接收严格 `input.submit`、自动 `input.append`、按 InputID 原子 `input.retract`、定向 `turn.stop`/`turn.interrupt` 、`cache.query`、`effort.query`、`effort.set`、`tasks.query`、`context.query/compact/cancel` 和 `session.shutdown`。`--continue` 会在当前 cwd、Provider family/wire 和 model 完全匹配时恢复最近 root Session，并与 `--resume` 互斥。当前仍不支持独立 usage 更新或 reasoning/tool 事件。
 

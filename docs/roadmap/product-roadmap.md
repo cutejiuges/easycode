@@ -6,7 +6,9 @@
 
 [第六阶段历史与事件成本](architecture-governance.md#第六阶段历史与事件成本)按 G12、G17 顺序完成原生历史窗口和进程内正文治理。实现复核修复了恢复失败时的部分发布、分界错配投影、过期正文驻留与控制项载荷隔离问题。两项均通过性能对照、独立自检和[联合回归](../../openspec/changes/archive/2026-12-19-reduce-stream-event-decoding/verification.md#联合回归)。全量 race、原生 macOS 冒烟和真实双协议兼容端点的工具续轮、压缩、恢复与中断均已验证。两份主规格已同步，两个变更已归档并通过 [PR #68](https://github.com/cutejiuges/easycode/pull/68) 合入。
 
-[第七阶段职责与 API 清理](architecture-governance.md#第七阶段职责与-api-清理)的 G18 和 G19 已按顺序实施。G18 明确 Hook 规则和 Plan 指令归属，G19 清理无生产调用方的工具 API。两项已通过实现复核、全局自检、联合回归和真实双协议兼容端点的跨进程恢复，两份主规格已同步，G01–G19 均已归档。继续暂停新功能开发，下文保留产品目标和原阶段编号，待第八阶段全仓复审后再决定恢复功能迭代的时间。
+[第七阶段职责与 API 清理](architecture-governance.md#第七阶段职责与-api-清理)的 G18 和 G19 已按顺序实施。G18 明确 Hook 规则和 Plan 指令归属，G19 清理无生产调用方的工具 API。两项已通过实现复核、全局自检、联合回归和真实双协议兼容端点的跨进程恢复，两份主规格已同步，G01–G19 均已归档，G18、G19 已通过 [PR #69](https://github.com/cutejiuges/easycode/pull/69) 合入。
+
+2026-12-19 [第八阶段全仓复审](architecture-governance.md#第八阶段复审结论)已完成。[G20 和 G21](architecture-governance.md#复审后的治理计划)已完成单次管道取消修复与 Provider 测试治理。两项已通过联合验收，同步主规格并归档。**继续暂停新功能开发**，完成 G22–G25 和联合复审后再决定恢复时间。G26 可结合后续面板需求推进。下文保留产品目标和原阶段编号。
 
 2026-12-16 新增 `/clear [标题]` 和 `/new [标题]`。可在当前工作区开始独立根会话，保留原会话供恢复。空会话随创建保存，沿用现有最近会话排序。新会话的首次真实对话按 `startup` 处理。 [主规格](../../openspec/specs/session/fresh-session/spec.md) · [操作说明](../../README.md#在当前工作区开始新会话)
 

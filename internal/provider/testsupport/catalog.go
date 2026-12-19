@@ -114,3 +114,21 @@ type catalogSkillExecutor struct{}
 func (catalogSkillExecutor) Execute(context.Context, tool.SkillInvocation, []domain.SkillAttachment) tool.InvocationResult {
 	return tool.InvocationResult{}
 }
+
+// PluginSkillCatalog 构造两家固定恢复样本共用的单技能目录。
+func PluginSkillCatalog(t *testing.T) domain.SkillCatalog {
+	t.Helper()
+	source, err := domain.NewSkillSource("plugin", "qa", "codex")
+	if err != nil {
+		t.Fatalf("create plugin skill source: %v", err)
+	}
+	metadata, err := domain.NewSkillMetadata(source, "qa:demo", "on demand", "", true, false)
+	if err != nil {
+		t.Fatalf("create plugin skill metadata: %v", err)
+	}
+	catalog, err := domain.NewSkillCatalog([]domain.SkillMetadata{metadata})
+	if err != nil {
+		t.Fatalf("create plugin skill catalog: %v", err)
+	}
+	return catalog
+}

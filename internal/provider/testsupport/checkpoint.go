@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,14 +24,60 @@ type CheckpointConversation interface {
 	TestRestore(*testing.T, []provider.RestoreRecord) (CheckpointConversation, error)
 }
 
+// AutoCompactionScope 保留用例指定的回合与轮次，不能将失败的自动压缩当作手动压缩。
+func AutoCompactionScope(t *testing.T, turn domain.TurnID, index uint32) domain.CompactionScope {
+	t.Helper()
+	scope, err := domain.NewAutoCompactionScope(turn, index)
+	if err != nil {
+		t.Fatalf("create auto compaction scope: %v", err)
+	}
+	return scope
+}
+
+func readTranscript(t *testing.T, c provider.TranscriptProjector) (domain.TranscriptView, uint64) {
+	t.Helper()
+	view, end, err := c.ProjectTranscriptFrom(0)
+	if err != nil {
+		t.Fatalf("project transcript: %v", err)
+	}
+	return view, end
+}
+
+// RestoredTranscript 比较从起点读取的内容和下一次续读的位置。
+func RestoredTranscript(t *testing.T, live, restored provider.TranscriptProjector) domain.TranscriptView {
+	t.Helper()
+	before, previousEnd := readTranscript(t, live)
+	after, end := readTranscript(t, restored)
+	if previousEnd != end || !reflect.DeepEqual(before, after) {
+		t.Fatal("restore changed transcript or next ordinal")
+	}
+	return before
+}
+
+// InputAssociation 保证用于恢复对照的每组关联本身有效，实际去重与轮次仍由生产入口判定。
+func InputAssociation(t *testing.T, turn domain.TurnID, placement domain.InputPlacement, index uint32, ids []domain.InputID) domain.InputAssociation {
+	t.Helper()
+	association, err := domain.NewInputAssociation(turn, placement, index, ids)
+	if err != nil {
+		t.Fatalf("create input association: %v", err)
+	}
+	return association
+}
+
+func checkpointView(t *testing.T, c provider.Conversation) domain.ActiveContextView {
+	t.Helper()
+	view, err := c.ProjectActiveContext()
+	if err != nil {
+		t.Fatalf("project active context: %v", err)
+	}
+	return view
+}
+
 // CheckCheckpointWindow 共用 checkpoint 生命周期断言，实际 native 和请求 golden 由两家提供。
 func CheckCheckpointWindow(t *testing.T, conversation CheckpointConversation, scope domain.CompactionScope, input provider.TurnInput, compactInput provider.CompactionInput, records []provider.RestoreRecord, usage func(*provider.PreparedCompaction, provider.CheckpointEnvelope)) {
 	t.Helper()
 	full := conversation.ProjectHistory()
-	fullTranscript, _, err := conversation.ProjectTranscriptFrom(0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	fullTranscript, fullEnd := readTranscript(t, conversation)
 	preview, preflightContext, err := conversation.PreflightCompaction(compactInput)
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +91,7 @@ func CheckCheckpointWindow(t *testing.T, conversation CheckpointConversation, sc
 		t.Fatal(err)
 	}
 	usage(prepared, checkpoint)
-	_, before, _ := conversation.ProjectContextWindow()
+	before := Footprint(t, conversation)
 	if before.Revision() != 2 {
 		t.Fatal("staging changed committed revision")
 	}
@@ -56,11 +103,11 @@ func CheckCheckpointWindow(t *testing.T, conversation CheckpointConversation, sc
 		capturedFootprint != before || !reflect.DeepEqual(captured.History(), full) {
 		t.Fatal("preflight projection did not retain its original committed window", err)
 	}
-	afterTranscript, _, err := conversation.ProjectTranscriptFrom(0)
-	if err != nil || !reflect.DeepEqual(fullTranscript, afterTranscript) {
+	afterTranscript, afterEnd := readTranscript(t, conversation)
+	if afterEnd != fullEnd || !reflect.DeepEqual(fullTranscript, afterTranscript) {
 		t.Fatal("checkpoint changed native transcript ordinals")
 	}
-	_, after, _ := conversation.ProjectContextWindow()
+	after := Footprint(t, conversation)
 	if after.Revision() != 3 || !reflect.DeepEqual(full, conversation.ProjectHistory()) {
 		t.Fatal("checkpoint changed full history or wrong revision")
 	}
@@ -82,20 +129,9 @@ func CheckCheckpointWindow(t *testing.T, conversation CheckpointConversation, sc
 	if err != nil {
 		t.Fatal(err)
 	}
-	restored := restoredValue
-	a, err := conversation.TestRequest(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := restored.TestRequest(input)
-	if err != nil {
-		t.Fatal(err)
-	}
+	a := RestoredRequest(t, conversation, restoredValue, input)
 	if (scope.Trigger == domain.CompactionAuto) != strings.Contains(string(a.Bytes()), "Continue the existing task directly") {
 		t.Fatal("continuation scope lost")
-	}
-	if !bytes.Equal(a.Bytes(), b.Bytes()) {
-		t.Fatal("restored canonical request differs")
 	}
 	if strings.Contains(string(a.Bytes()), "old-opaque") || strings.Contains(string(a.Bytes()), "summary-generation-only") || strings.Contains(string(a.Bytes()), "archived work") {
 		t.Fatal("archived history or generation provenance entered request")
@@ -103,17 +139,12 @@ func CheckCheckpointWindow(t *testing.T, conversation CheckpointConversation, sc
 	if !strings.Contains(string(a.Bytes()), "goal; completed tests; next task") || !strings.Contains(string(a.Bytes()), "continue") {
 		t.Fatal("active summary or increment missing")
 	}
-	av, _ := conversation.ProjectActiveContext()
-	bv, _ := restored.ProjectActiveContext()
+	av := checkpointView(t, conversation)
+	bv := checkpointView(t, restoredValue)
 	if !reflect.DeepEqual(av, bv) || len(av.History().Turns) != 1 {
 		t.Fatal("active view restore mismatch")
 	}
-	_, af, _ := conversation.ProjectContextWindow()
-	_, bf, _ := restored.ProjectContextWindow()
-	if af != bf {
-		t.Fatal("active footprint restore mismatch")
-	}
-	if !reflect.DeepEqual(conversation.ProjectHistory(), restored.ProjectHistory()) {
+	if !reflect.DeepEqual(conversation.ProjectHistory(), restoredValue.ProjectHistory()) {
 		t.Fatal("full history restore mismatch")
 	}
 	// 第二次 checkpoint 必须绑定前一摘要和新增输入，不能重新覆盖旧窗口来源。
@@ -128,11 +159,17 @@ func CheckCheckpointWindow(t *testing.T, conversation CheckpointConversation, sc
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondCheckpoint, _ := second.Checkpoint()
+	secondCheckpoint, err := second.Checkpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := second.Finalize(); err != nil {
 		t.Fatal(err)
 	}
-	secondRecord, _ := provider.NewCheckpointRestoreRecord(secondCheckpoint, domain.NewNoTaskProgress())
+	secondRecord, err := provider.NewCheckpointRestoreRecord(secondCheckpoint, domain.NewNoTaskProgress())
+	if err != nil {
+		t.Fatal(err)
+	}
 	// 失败尝试只有来源，后续成功压缩仍引用同一个分界。
 	attempt, err := provider.NewCompactionSourceRestoreRecord(secondPreview.Source())
 	if err != nil {
@@ -143,28 +180,37 @@ func CheckCheckpointWindow(t *testing.T, conversation CheckpointConversation, sc
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, af, _ = conversation.ProjectContextWindow()
-	_, bf, _ = restoredValue.ProjectContextWindow()
+	af := Footprint(t, conversation)
+	bf := Footprint(t, restoredValue)
 	if af != bf || af.Revision() != 5 {
 		t.Fatal("second checkpoint revision mismatch")
 	}
-	first, _ := records[0].Association()
-	last, _ := next.Association()
+	first, firstOK := records[0].Association()
+	last, lastOK := next.Association()
+	if !firstOK || !lastOK {
+		t.Fatal("missing checkpoint input association")
+	}
 	const fresh = "01900000-0000-7000-8000-000000000056"
 	for _, c := range []CheckpointConversation{conversation, restoredValue} {
 		// 两代前缀分别验证回合和输入去重。失败和丢弃均不消耗新身份。
 		for _, old := range []domain.InputAssociation{first, last} {
-			duplicateTurn, _ := domain.NewInputAssociation(old.TurnID(), domain.InputInitial, 0, []domain.InputID{fresh})
-			duplicateInput, _ := domain.NewInputAssociation(fresh, domain.InputInitial, 0, old.IDs())
+			duplicateTurn := InputAssociation(t, old.TurnID(), domain.InputInitial, 0, []domain.InputID{fresh})
+			duplicateInput := InputAssociation(t, fresh, domain.InputInitial, 0, old.IDs())
 			for _, a := range []domain.InputAssociation{duplicateTurn, duplicateInput} {
-				user, _ := domain.NewUserInput(a.IDs()[0], "retry")
+				user, err := domain.NewUserInput(a.IDs()[0], "retry")
+				if err != nil {
+					t.Fatal(err)
+				}
 				if _, err := c.PrepareUserInputs(a, []domain.UserInput{user}); err == nil {
 					t.Fatal("reused archived identity")
 				}
 			}
 		}
-		user, _ := domain.NewUserInput(fresh, "retry")
-		a, _ := domain.NewInputAssociation(fresh, domain.InputInitial, 0, []domain.InputID{fresh})
+		user, err := domain.NewUserInput(fresh, "retry")
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := InputAssociation(t, fresh, domain.InputInitial, 0, []domain.InputID{fresh})
 		for range 2 {
 			p, err := c.PrepareUserInputs(a, []domain.UserInput{user})
 			if err != nil || p.CheckRequest(input) != nil || p.Discard() != nil {
@@ -172,7 +218,7 @@ func CheckCheckpointWindow(t *testing.T, conversation CheckpointConversation, sc
 			}
 		}
 	}
-	bad := append([]provider.RestoreRecord{}, records...)
+	bad := slices.Clone(records)
 	bad[len(bad)-1] = record
 	if value, err := conversation.TestRestore(t, bad); err == nil || value != nil {
 		t.Fatal("stale predecessor accepted")
@@ -182,40 +228,56 @@ func CheckCheckpointWindow(t *testing.T, conversation CheckpointConversation, sc
 // CompactToolHistory 验证两次摘要、失败回合输入与恢复指纹，返回后续原生接线需要的记录。
 func CompactToolHistory(t *testing.T, conversation CheckpointConversation, sampling provider.TurnInput, records []provider.RestoreRecord) []provider.RestoreRecord {
 	t.Helper()
-	original, _, _ := conversation.ProjectTranscriptFrom(0)
-	input, _ := provider.NewCompactionInput(sampling, "preserve tool observations", 4096)
+	// 扩展历史只写入新切片，保留调用方用于拒绝对照的原记录。
+	records = records[:len(records):len(records)]
+	input := CompactionInput(t, sampling, "preserve tool observations", 4096)
+	profile, err := contextplan.NewProviderProfile(conversation.Family(), "fixture-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, ok, err := sampling.ToolCatalog()
+	if err != nil || !ok {
+		t.Fatal("missing checkpoint catalog", err)
+	}
+	project, err := domain.NewProjectInstructionsSnapshot(nil, 32<<10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for iteration, id := range []domain.CompactionID{"01900000-0000-7000-8000-000000000080", "01900000-0000-7000-8000-000000000081"} {
+		original, originalEnd := readTranscript(t, conversation)
 		preview, _, err := conversation.PreflightCompaction(input)
 		if err != nil {
 			t.Fatal(err)
 		}
-		scope, _ := domain.NewAutoCompactionScope("01900000-0000-7000-8000-000000000099", uint32(iteration+1))
+		scope := AutoCompactionScope(t, "01900000-0000-7000-8000-000000000099", uint32(iteration+1))
 		candidate, err := conversation.TestCheckpoint(scope, id, preview.Source(), "Preserve goal and tests", "summary-opaque", domain.NewNoTaskProgress())
 		if err != nil {
 			t.Fatal(err)
 		}
-		checkpoint, _ := candidate.Checkpoint()
-		if err := candidate.Finalize(); err != nil {
-			t.Fatal(err)
-		}
-		record, _ := provider.NewCheckpointRestoreRecord(checkpoint, domain.NewNoTaskProgress())
-		records = append(records, record)
-		restoredValue, err := conversation.TestRestore(t, records)
+		checkpoint, err := candidate.Checkpoint()
 		if err != nil {
 			t.Fatal(err)
 		}
-		restored := restoredValue
+		if err := candidate.Finalize(); err != nil {
+			t.Fatal(err)
+		}
+		record, err := provider.NewCheckpointRestoreRecord(checkpoint, domain.NewNoTaskProgress())
+		if err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, record)
+		restored, err := conversation.TestRestore(t, records)
+		if err != nil {
+			t.Fatal(err)
+		}
 		RestoredRequest(t, conversation, restored, sampling)
-		liveView, _ := conversation.ProjectActiveContext()
-		restoredView, _ := restored.ProjectActiveContext()
-		_, liveFootprint, _ := conversation.ProjectContextWindow()
-		_, restoredFootprint, _ := restored.ProjectContextWindow()
+		liveView := checkpointView(t, conversation)
+		restoredView := checkpointView(t, restored)
+		liveFootprint := Footprint(t, conversation)
+		restoredFootprint := Footprint(t, restored)
 		if !reflect.DeepEqual(liveView, restoredView) || liveFootprint != restoredFootprint {
 			t.Fatal("tool/steering window changed")
 		}
-		profile, _ := contextplan.NewProviderProfile(conversation.Family(), "fixture-model")
-		catalog, _, _ := sampling.ToolCatalog()
-		project, _ := domain.NewProjectInstructionsSnapshot(nil, 32<<10)
 		liveInput, err := contextplan.NewPlanningInput(profile, catalog, project, liveView, liveFootprint, contextplan.NewSamplingInput(), contextplan.DisabledBudget())
 		if err != nil {
 			t.Fatal(err)
@@ -236,8 +298,8 @@ func CompactToolHistory(t *testing.T, conversation CheckpointConversation, sampl
 			t.Fatal("restored checkpoint fingerprints changed")
 		}
 
-		transcript, _, _ := restored.ProjectTranscriptFrom(0)
-		if iteration == 0 && !reflect.DeepEqual(original, transcript) {
+		transcript, end := readTranscript(t, restored)
+		if end != originalEnd || !reflect.DeepEqual(original, transcript) {
 			t.Fatal("tool cursor or frozen preview changed")
 		}
 		if iteration == 0 {
@@ -247,4 +309,18 @@ func CompactToolHistory(t *testing.T, conversation CheckpointConversation, sampl
 	}
 
 	return records
+}
+
+// CheckPostCheckpointSteering 核对连续压缩后两家按各自原生顺序追加的输入和工具结果。
+func CheckPostCheckpointSteering(t *testing.T, live CheckpointConversation, sampling provider.TurnInput, records []provider.RestoreRecord) {
+	t.Helper()
+	restored, err := live.TestRestore(t, records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := RestoredRequest(t, live, restored, sampling)
+	if !bytes.Contains(request.Bytes(), []byte("post checkpoint steering")) {
+		t.Fatal("post-checkpoint steering request changed")
+	}
+	RestoredTranscript(t, live, restored)
 }

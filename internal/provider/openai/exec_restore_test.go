@@ -41,11 +41,9 @@ func TestExecNativeResultsRestoreExactly(t *testing.T) {
 				t.Fatal("Exec frozen result changed")
 			}
 			history = append(history, output)
-			uninterrupted, restored := restoreToolHistory(t, instance, history, evidence)
-			sampling, err := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-			if err != nil {
-				t.Fatal(err)
-			}
+			uninterrupted := &Conversation{provider: instance}
+			restored, _ := restoreToolHistory(t, uninterrupted, history, evidence)
+			sampling := testsupport.DefaultSamplingInput(t, instance.config.Inference)
 			first := testsupport.RestoredRequest(t, uninterrupted, restored, sampling)
 			if test.Name == "zero" || test.Name == "hook-denied" {
 				golden := "testdata/exec_continuation.golden.json"

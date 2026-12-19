@@ -46,10 +46,7 @@ func TestStopNativeContinuationCommitsBothSourcesAndRestoresExactly(t *testing.T
 		t.Run(map[bool]string{false: "feedback-only", true: "with-steering"}[steer], func(t *testing.T) {
 			conversation, initial, initialEntry := stopTestConversation(t)
 			sample := conversation.history.Entries()[1]
-			sampling, err := testSamplingInput(t, conversation.provider.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-			if err != nil {
-				t.Fatal(err)
-			}
+			sampling := testsupport.DefaultSamplingInput(t, conversation.provider.config.Inference)
 			initialEnvelope, err := encodeNativeCommit(initialEntry)
 			if err != nil {
 				t.Fatal(err)

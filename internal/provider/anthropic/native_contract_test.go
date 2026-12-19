@@ -27,22 +27,21 @@ func (c *Conversation) TestNativeJSON(t *testing.T) []byte {
 	return data
 }
 
-func restoreToolHistory(t *testing.T, instance *Provider, history []nativeHistoryEntry, evidence []tool.ModelOutput) (*Conversation, *Conversation) {
+func restoreToolHistory(t *testing.T, live *Conversation, history []nativeHistoryEntry, evidence []tool.ModelOutput) (*Conversation, []provider.RestoreRecord) {
 	t.Helper()
-	uninterrupted := &Conversation{provider: instance}
 	var commits []provider.NativeCommitEnvelope
 	for _, entry := range history {
-		uninterrupted.history.Append(entry)
+		live.history.Append(entry)
 		commit, err := encodeNativeCommit(entry)
 		if err != nil {
 			t.Fatal(err)
 		}
 		commits = append(commits, commit)
 	}
-	restoredValue, err := testRestoreAfterPreview(t, instance, "01900000-0000-7000-8000-000000000001", testRestoreRecords(t, commits, evidence))
+	records := testRestoreRecords(t, commits, evidence)
+	restoredValue, err := testRestoreAfterPreview(t, live.provider, "01900000-0000-7000-8000-000000000001", records)
 	if err != nil {
 		t.Fatal(err)
 	}
-	restored := restoredValue.(*Conversation)
-	return uninterrupted, restored
+	return restoredValue.(*Conversation), records
 }
