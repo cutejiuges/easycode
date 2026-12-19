@@ -50,13 +50,13 @@ type taskAdmissionJournal struct {
 	entered chan struct{}
 	release chan struct{}
 	gated   atomic.Bool
-	group   *toolTurnState
+	group   *toolGroup
 	tickets []*tool.ResultBudgetTicket
 }
 
 func (j *taskAdmissionJournal) AppendBatch(ctx context.Context, drafts []session.RecordDraft) ([]session.Record, error) {
 	if j.group != nil && len(drafts) == 1 && drafts[0].EventKind() == session.EventToolCallResult {
-		j.tickets = append(j.tickets, j.group.resultTicket)
+		j.tickets = append(j.tickets, j.group.ordered[0].ticket)
 	}
 
 	if len(drafts) == 1 && drafts[0].EventKind() == session.EventToolCallResult && j.gated.CompareAndSwap(false, true) {
@@ -69,6 +69,32 @@ func (j *taskAdmissionJournal) AppendBatch(ctx context.Context, drafts []session
 	return j.fakeJournal.AppendBatch(context.WithoutCancel(ctx), drafts)
 }
 
+func TestTaskRejectsMissingOrForeignBudgetBeforeAdmission(t *testing.T) {
+	journal := &fakeJournal{}
+	tg := &toolGroup{session: taskRuntimeFixture(t, journal), resultBudget: tool.NewResultBudget()}
+	budget := tg.resultBudget
+	requireNoError(t, budget.BeginSample(2))
+	first := taskRuntimeInvocation(t, "第一步", domain.TaskPending, "first")
+	next := taskRuntimeInvocation(t, "第二步", domain.TaskPending, "next")
+	seedRuntimeToolCall(t, tg, runtimeTurnID, first, 0, 0)
+	seedRuntimeToolCall(t, tg, runtimeTurnID, next, 0, 1)
+	reject := func(inv tool.Invocation) {
+		t.Helper()
+		if _, _, err := tg.executeExclusiveCall(t.Context(), nil, runtimeTurnID, inv); err == nil || len(journal.snapshot()) != 0 || budget.TurnUsed() != 0 {
+			t.Fatal("invalid budget reached execution or charged a result")
+		}
+	}
+	tg.resultBudget = nil
+	reject(first)
+	tg.resultBudget = budget
+	ticket, err := budget.Reserve(first.Capability(), false)
+	requireNoError(t, err)
+	tg.ordered[0].ticket = ticket
+	reject(next)
+	requireNoError(t, ticket.AbortReservation())
+	reject(first)
+}
+
 func TestTaskResultAdmissionCancellationAndSyncProjection(t *testing.T) {
 	for _, before := range []bool{true, false} {
 		name := "after_acceptance"
@@ -78,11 +104,9 @@ func TestTaskResultAdmissionCancellationAndSyncProjection(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			j := &taskAdmissionJournal{before: before, entered: make(chan struct{}), release: make(chan struct{})}
 			r := taskRuntimeFixture(t, j)
-			tg := &toolTurnState{session: r, resultBudget: tool.NewResultBudget()}
+			tg := &toolGroup{session: r, resultBudget: tool.NewResultBudget()}
 			j.group = tg
-			if err := tg.resultBudget.BeginSample(1); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, tg.resultBudget.BeginSample(1))
 			inv := taskRuntimeInvocation(t, "验证结果", domain.TaskInProgress, "task")
 			seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 0, 0)
 			ctx, cancel := context.WithCancel(context.Background())
@@ -101,7 +125,10 @@ func TestTaskResultAdmissionCancellationAndSyncProjection(t *testing.T) {
 					notifications.Add(1)
 				}
 			}
-			go func() { result, _, err := tg.executeTaskCall(ctx, runtimeTurnID, inv); done <- outcome{result, err} }()
+			go func() {
+				result, _, err := tg.executeExclusiveCall(ctx, tg.emit, runtimeTurnID, inv)
+				done <- outcome{result, err}
+			}()
 			<-j.entered
 			if r.TaskProgress().Kind() != domain.TaskProgressNone {
 				t.Fatal("candidate escaped before Sync")
@@ -121,7 +148,7 @@ func TestTaskResultAdmissionCancellationAndSyncProjection(t *testing.T) {
 			if before {
 				want = tool.ResultCancelled
 			}
-			if got.result.Status() != want || tg.resultTicket != nil || tg.resultBudget.BodyExhausted() || tg.resultBudget.TurnUsed() != got.result.Budget().ActualBytes() {
+			if got.result.Status() != want || tg.ordered[0].ticket != nil || tg.resultBudget.BodyExhausted() || tg.resultBudget.TurnUsed() != got.result.Budget().ActualBytes() {
 				t.Fatalf("result/ticket mismatch: %s", got.result.Status())
 			}
 			batches := j.snapshot()
@@ -142,7 +169,7 @@ func TestTaskResultAdmissionCancellationAndSyncProjection(t *testing.T) {
 					t.Fatal("source did not use actual synced result")
 				}
 				// 同一调用重入只返回冻结结果，不增加记录或再次应用。
-				again, _, err := tg.executeTaskCall(context.Background(), runtimeTurnID, inv)
+				again, _, err := tg.executeExclusiveCall(context.Background(), tg.emit, runtimeTurnID, inv)
 				if err != nil || again.Status() != tool.ResultSuccess || len(j.snapshot()) != 2 || notifications.Load() != 1 {
 					t.Fatal("durable success was repeated", err)
 				}
@@ -155,19 +182,15 @@ func TestTaskResultFailuresRetainPriorStateAndStopAdmission(t *testing.T) {
 	for _, failAt := range []int{1, 2} {
 		j := &fakeJournal{failAt: failAt}
 		r := taskRuntimeFixture(t, j)
-		tg := &toolTurnState{session: r, resultBudget: tool.NewResultBudget()}
-		if err := tg.resultBudget.BeginSample(1); err != nil {
-			t.Fatal(err)
-		}
+		tg := &toolGroup{session: r, resultBudget: tool.NewResultBudget()}
+		requireNoError(t, tg.resultBudget.BeginSample(1))
 		old := taskRuntimeInvocation(t, "原清单", domain.TaskCompleted, "old")
 		previous, _ := old.Task()
 		result, _ := tool.NewTaskInvocationResult(previous)
-		if err := tg.installTaskProgress(runtimeTurnID, result, 10); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, tg.installTaskProgress(runtimeTurnID, result, 10))
 		inv := taskRuntimeInvocation(t, "候选清单", domain.TaskPending, "new")
 		seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 0, 0)
-		_, _, err := tg.executeTaskCall(context.Background(), runtimeTurnID, inv)
+		_, _, err := tg.executeExclusiveCall(context.Background(), tg.emit, runtimeTurnID, inv)
 		state := r.TaskProgress()
 		source, _ := state.Source()
 		if err == nil || !r.poisoned.Load() || source.ResultSequence() != 10 {
@@ -182,7 +205,7 @@ func TestTaskResultFailuresRetainPriorStateAndStopAdmission(t *testing.T) {
 func TestTaskReplacementRegressionClearAndOrderedReadBarrier(t *testing.T) {
 	j := &fakeJournal{}
 	r := taskRuntimeFixture(t, j)
-	tg := &toolTurnState{session: r, resultBudget: tool.NewResultBudget()}
+	tg := &toolGroup{session: r, resultBudget: tool.NewResultBudget()}
 	readInput, _ := tool.NewReadInput("a.go", 1, 10)
 	readCall, _ := tool.NewReadReadyCall("read-before", readInput)
 	id, _ := tool.GenerateInvocationID()
@@ -200,9 +223,7 @@ func TestTaskReplacementRegressionClearAndOrderedReadBarrier(t *testing.T) {
 		for _, d := range batch {
 			if d.EventKind() == session.EventToolCallResult {
 				var payload session.ToolCallResultPayload
-				if err := codec.UnmarshalRecord(d.PayloadBytes(), &payload); err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, codec.UnmarshalRecord(d.PayloadBytes(), &payload))
 				resultsOrder = append(resultsOrder, payload.InvocationID)
 			}
 		}
@@ -214,7 +235,7 @@ func TestTaskReplacementRegressionClearAndOrderedReadBarrier(t *testing.T) {
 		t.Fatal("all completed deleted list")
 	}
 	for i, inv := range []tool.Invocation{taskRuntimeInvocation(t, "检查代码", domain.TaskPending, "regress"), taskRuntimeInvocation(t, "", domain.TaskPending, "clear")} {
-		if _, err := executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{inv}); err != nil {
+		if _, err := executeReadyFixtureCalls(t, &toolGroup{session: r, resultBudget: tg.resultBudget}, context.Background(), runtimeTurnID, []tool.Invocation{inv}); err != nil {
 			t.Fatal(err)
 		}
 		update, _ := r.TaskProgress().Update()
@@ -225,19 +246,25 @@ func TestTaskReplacementRegressionClearAndOrderedReadBarrier(t *testing.T) {
 	if r.TaskProgress().Kind() != domain.TaskProgressClear {
 		t.Fatal("clear lost its durable identity")
 	}
+	tg.ordered[0], tg.ordered[1] = tg.ordered[1], tg.ordered[0]
+	if tg.commitToolOutputs(context.Background(), runtimeTurnID) == nil {
+		t.Fatal("reordered results were paired")
+	}
+
 }
 
 func TestTaskQueryIsCoherentWhileResultSyncIsPendingAndDoesNoIO(t *testing.T) {
 	j := &taskAdmissionJournal{entered: make(chan struct{}), release: make(chan struct{})}
 	r := taskRuntimeFixture(t, j)
-	tg := &toolTurnState{session: r, resultBudget: tool.NewResultBudget()}
-	if err := tg.resultBudget.BeginSample(1); err != nil {
-		t.Fatal(err)
-	}
+	tg := &toolGroup{session: r, resultBudget: tool.NewResultBudget()}
+	requireNoError(t, tg.resultBudget.BeginSample(1))
 	inv := taskRuntimeInvocation(t, "等待落盘", domain.TaskInProgress, "pending")
 	seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 0, 0)
 	done := make(chan error, 1)
-	go func() { _, _, err := tg.executeTaskCall(context.Background(), runtimeTurnID, inv); done <- err }()
+	go func() {
+		_, _, err := tg.executeExclusiveCall(context.Background(), tg.emit, runtimeTurnID, inv)
+		done <- err
+	}()
 	<-j.entered
 	loop, err := NewAgentLoop(r, DefaultAgentLoopConfig())
 	requireNoError(t, err)
@@ -269,9 +296,7 @@ func TestTaskQueryIsCoherentWhileResultSyncIsPendingAndDoesNoIO(t *testing.T) {
 	}
 	query("pending", domain.TaskProgressNone)
 	close(j.release)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, <-done)
 	query("committed", domain.TaskProgressSnapshot)
 }
 
@@ -286,15 +311,15 @@ func (e *taskCountingExecutor) Execute(ctx context.Context, inv tool.TaskInvocat
 func TestTaskSuccessRemainsAppliedAfterNativeOutputSyncFailure(t *testing.T) {
 	j := &fakeJournal{failAt: 3}
 	r := taskRuntimeFixture(t, j)
-	tg := &toolTurnState{session: r, resultBudget: tool.NewResultBudget()}
+	tg := &toolGroup{session: r, resultBudget: tool.NewResultBudget()}
 	inv := taskRuntimeInvocation(t, "先保存清单", domain.TaskPending, "task")
-	results, err := executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{inv})
+	_, err := executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{inv})
 	requireNoError(t, err)
 	before := r.TaskProgress()
 	if before.Kind() != domain.TaskProgressSnapshot {
 		t.Fatal("task waited for native outputs")
 	}
-	if err := tg.commitToolOutputs(context.Background(), runtimeTurnID, results); err == nil || !r.poisoned.Load() {
+	if err := tg.commitToolOutputs(context.Background(), runtimeTurnID); err == nil || !r.poisoned.Load() {
 		t.Fatal("native Sync failure was not fatal")
 	}
 	if !r.TaskProgress().Equal(before) || len(j.snapshot()) != 2 {
@@ -305,7 +330,7 @@ func TestTaskSuccessRemainsAppliedAfterNativeOutputSyncFailure(t *testing.T) {
 func TestTaskIsExclusiveWithoutApprovalHookOrGrantAuthority(t *testing.T) {
 	j := &fakeJournal{}
 	r, _, runner, _ := hookRuntimeFixture(t, j, 1)
-	tg := &toolTurnState{session: r}
+	tg := &toolGroup{session: r}
 	// 现有 mutation Hook 故意未信任；任务仍不得触发它或普通批准。
 	inv := taskRuntimeInvocation(t, "仅报告进度", domain.TaskCompleted, "task")
 	var unexpected int
@@ -323,7 +348,7 @@ func TestTaskIsExclusiveWithoutApprovalHookOrGrantAuthority(t *testing.T) {
 	denied := taskRuntimeInvocation(t, "拒绝候选", domain.TaskPending, "denied")
 	before := r.TaskProgress()
 	r.tools.Policy = taskDenyPolicy{}
-	results, err = executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{denied})
+	results, err = executeReadyFixtureCalls(t, &toolGroup{session: r, resultBudget: tg.resultBudget}, context.Background(), runtimeTurnID, []tool.Invocation{denied})
 	if err != nil || len(results) != 1 || results[0].Status() != tool.ResultDenied || !r.TaskProgress().Equal(before) {
 		t.Fatal("denied candidate applied", err)
 	}

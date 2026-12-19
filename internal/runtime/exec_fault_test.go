@@ -12,7 +12,10 @@ import (
 	"easycode/internal/tool"
 )
 
-type failedResultObserver struct{ rejectNative bool }
+type failedResultObserver struct {
+	rejectNative bool
+	rejectStart  tool.InvocationID
+}
 
 func (o failedResultObserver) NativeCommitted(uint64, []session.ToolHistoryEntry) error {
 	if o.rejectNative {
@@ -20,7 +23,12 @@ func (o failedResultObserver) NativeCommitted(uint64, []session.ToolHistoryEntry
 	}
 	return nil
 }
-func (failedResultObserver) ToolStarted(tool.InvocationID, tool.ExecutionAdmission) error { return nil }
+func (o failedResultObserver) ToolStarted(id tool.InvocationID, _ tool.ExecutionAdmission) error {
+	if id == o.rejectStart {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
 func (failedResultObserver) ToolResult(uint64, tool.InvocationResult, tool.InputResultEvidence) error {
 	return fmt.Errorf("install failed")
 }
@@ -40,11 +48,11 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 	for _, boundary := range []string{
 		"append-1", "append-2", "append-3", "append-4", "append-5", "append-6", "append-7", "append-8",
 		"sample-finalizer", "output-finalizer", "final-finalizer",
-		"uncertain-result", "invalid-result", "uncertain-with-plan", "uncertain-terminal", "uncertain-skip",
-		"pre-uncertain", "post-uncertain", "uncertain-observer",
+		"uncertain-result", "invalid-result", "wrong-workdir", "uncertain-with-plan", "uncertain-terminal", "uncertain-skip",
+		"pre-uncertain", "post-uncertain", "uncertain-observer", "started-observer", "approval-receipt", "output-receipt",
 	} {
 		t.Run(boundary, func(t *testing.T) {
-			journal := &fakeJournal{}
+			journal := &fakeJournal{omitReceiptAt: map[string]int{"approval-receipt": 4, "output-receipt": 7}[boundary]}
 			for index := 1; index <= 8; index++ {
 				if boundary == fmt.Sprintf("append-%d", index) {
 					journal.failAt = index
@@ -87,6 +95,14 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 					return tool.NewExecErrorResult(candidate.Invocation(), tool.ResultOutcomeUncertain, "process_cleanup_uncertain", "Exec cleanup is uncertain")
 				}
 			}
+			if boundary == "wrong-workdir" {
+				m, err := tool.NewExecResultMetadata("other", 0, true, 0, tool.ExecStreamStats{}, tool.ExecStreamStats{}, false, false, false)
+				requireNoError(t, err)
+				p, _ := tool.NewModelPreview("completed")
+				wrong, err := tool.NewExecInvocationResult(exec, tool.ResultSuccess, "ok", p, m)
+				requireNoError(t, err)
+				executor.resultOverride = func(tool.ExecCandidate) tool.InvocationResult { return wrong }
+			}
 			if boundary == "invalid-result" {
 				executor.resultOverride = func(tool.ExecCandidate) tool.InvocationResult { return tool.InvocationResult{} }
 			}
@@ -95,6 +111,13 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 			config.InteractiveApprovals = true
 			if boundary == "uncertain-observer" {
 				config.ToolHistory = failedResultObserver{}
+			} else if boundary == "started-observer" {
+				config.ToolHistory = failedResultObserver{rejectStart: invocation.InvocationID()}
+				executor.onExecute = func(ctx context.Context) {
+					if ctx.Err() == nil {
+						t.Error("accepted execution was not cancelled")
+					}
+				}
 			}
 			config.GenerateTurnID = func() (domain.TurnID, error) { return runtimeTurnID, nil }
 			config.GenerateInvocationID = func() (tool.InvocationID, error) { return invocation.InvocationID(), nil }
@@ -128,7 +151,7 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 				t.Fatalf("boundary did not poison: %v", err)
 			}
 			wantExecutions := 1
-			if journal.failAt > 0 && journal.failAt <= 5 || boundary == "sample-finalizer" || boundary == "pre-uncertain" {
+			if journal.failAt > 0 && journal.failAt <= 5 || boundary == "approval-receipt" || boundary == "sample-finalizer" || boundary == "pre-uncertain" {
 				wantExecutions = 0
 			}
 			if executor.calls != wantExecutions {
@@ -144,6 +167,12 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 				t.Fatalf("turn terminals = %d", terminals)
 			}
 			batches := journal.snapshot()
+			if boundary == "output-receipt" && (len(batches) != 7 || conversation.finalized.Load() != 0 || conversation.prepared.Finalize() == nil) {
+				t.Fatal("unconfirmed output candidate was not discarded")
+			}
+			if boundary == "started-observer" && (len(batches) != 5 || batches[4][0].EventKind() != session.EventToolExecutionStarted || conversation.prepareCalls.Load() != 0) {
+				t.Fatal("advanced after failed start projection")
+			}
 			if boundary == "uncertain-observer" && (len(batches) != 6 || batches[5][0].EventKind() != session.EventToolCallResult || conversation.prepareCalls.Load() != 0) {
 				t.Fatal("continued after failed result installation")
 			}
@@ -152,7 +181,7 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 					t.Fatal("advanced across unknown commit", journal.calls)
 				}
 			}
-			if boundary == "uncertain-result" || boundary == "invalid-result" || boundary == "uncertain-with-plan" || boundary == "pre-uncertain" || boundary == "post-uncertain" {
+			if boundary == "uncertain-result" || boundary == "wrong-workdir" || boundary == "invalid-result" || boundary == "uncertain-with-plan" || boundary == "pre-uncertain" || boundary == "post-uncertain" {
 				end := len(batches) - 1
 				if batches[end][0].EventKind() != session.EventTurnFailed || batches[end-1][0].EventKind() != session.EventProviderNativeCommit || conversation.finalized.Load() != 1 {
 					t.Fatalf("missing output or terminal, last=%s", batches[end][0].EventKind())
@@ -167,7 +196,7 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 				if len(conversation.results) != 1 || conversation.results[0].Status() != want {
 					t.Fatal("tool outcome was overwritten by the hook")
 				}
-				if boundary == "invalid-result" && conversation.results[0].Code() != "invalid_tool_result" {
+				if (boundary == "wrong-workdir" || boundary == "invalid-result") && conversation.results[0].Code() != "invalid_tool_result" {
 					t.Fatal("invalid result was not normalized")
 				}
 				if boundary == "pre-uncertain" || boundary == "post-uncertain" {

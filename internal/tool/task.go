@@ -228,15 +228,17 @@ func (r InvocationResult) TaskInput() TaskInput { return r.taskInput.Clone() }
 func (r InvocationResult) TaskUpdate() (domain.TaskUpdate, bool) {
 	return r.taskUpdate.Clone(), r.capability == CapabilityTaskProgress && r.status == ResultSuccess
 }
-func (r InvocationResult) validateTaskResult() error {
-	if r.wireKind != WireStructured || r.taskInput.Validate() != nil || r.budget.allowance > MaxTaskPreviewBytes || len(r.preview.text) > MaxTaskPreviewBytes || r.readMetadata != (ReadResultMetadata{}) || !r.globMetadata.zero() || !r.grepMetadata.zero() || !r.patchMetadata.zero() {
+
+// ValidateTaskResultShape 验证行内候选、已应用更新及英文确认，不推断已提交状态。
+func ValidateTaskResultShape(input TaskInput, update domain.TaskUpdate, status ResultStatus, preview ModelPreview) error {
+	if input.Validate() != nil {
 		return errors.New("invalid task result metadata")
 	}
-	if r.status == ResultSuccess {
-		if !r.taskUpdate.Equal(r.taskInput.update) || r.taskUpdate.Validate() != nil || r.preview.text != taskConfirmation(r.taskUpdate) {
+	if status == ResultSuccess {
+		if !update.Equal(input.update) || update.Validate() != nil || preview.text != taskConfirmation(update) {
 			return errors.New("task result does not match its input")
 		}
-	} else if !r.taskUpdate.IsZero() {
+	} else if !update.IsZero() {
 		return errors.New("unsuccessful task result contains applied state")
 	}
 	return nil

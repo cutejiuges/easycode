@@ -68,9 +68,7 @@ func TestPostBothProvidersRealSandboxThreeCapabilitiesAndDisclosure(t *testing.T
 					control := mustStartTUIControlSession(t, context.Background(), resources)
 					defer control.Shutdown(context.Background())
 					events, err := submitInteractiveFixture(t, control, context.Background(), "perform post checked tool")
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					trusts, approvals, commits := 0, 0, 0
 					for e := range events {
 						switch e.Kind {
@@ -80,18 +78,14 @@ func TestPostBothProvidersRealSandboxThreeCapabilitiesAndDisclosure(t *testing.T
 								t.Fatal("post trust not before tool approval", err)
 							}
 							trusts++
-							if err := control.ResolveHookTrust(context.Background(), e.TurnID, p, protocol.HookTrustSession); err != nil {
-								t.Fatal(err)
-							}
+							requireNoError(t, control.ResolveHookTrust(context.Background(), e.TurnID, p, protocol.HookTrustSession))
 						case protocol.EventToolApprovalRequested:
 							if trusts != 1 {
 								t.Fatal("ordinary approval before post trust")
 							}
 							approvals++
 							p, _ := protocol.DecodeToolApprovalRequested(e)
-							if err := control.ResolveApproval(context.Background(), e.TurnID, p, protocol.ApprovalAllowOnce, ""); err != nil {
-								t.Fatal(err)
-							}
+							requireNoError(t, control.ResolveApproval(context.Background(), e.TurnID, p, protocol.ApprovalAllowOnce, ""))
 						case protocol.EventPostHookCommitted:
 							p, err := protocol.DecodePostHookCommitted(e)
 							if err != nil || p.DetailSequence == 0 {
@@ -105,14 +99,10 @@ func TestPostBothProvidersRealSandboxThreeCapabilitiesAndDisclosure(t *testing.T
 					if trusts != 1 || approvals != 1 || commits != 3 {
 						t.Fatal("wrong authorization/commit sequence", trusts, approvals, commits)
 					}
-					if err := control.Shutdown(context.Background()); err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, control.Shutdown(context.Background()))
 					thread := resources.identity.ThreadID
 					livePage, err := resources.transcriptQueries.ListTranscript(context.Background(), protocol.TranscriptListQuery{Mode: protocol.TranscriptDetail, ThreadID: thread, Limit: 50})
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					seenReasoning := false
 					for _, item := range livePage.Items {
 						if item.Kind != domain.TranscriptReasoning {
@@ -157,13 +147,9 @@ func TestPostBothProvidersRealSandboxThreeCapabilitiesAndDisclosure(t *testing.T
 					}
 					admission, _ := tool.NewExecutionAdmission(entry.Invocation.InvocationID(), admitted)
 					selection, err := tool.NewPostHookSelection(post.Plan, admission, entry.Result)
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					model, err := tool.NewPostModelOutput(entry.Result, mustEntryInputEvidence(t, entry), selection, post.Feedback())
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					captured := recorder.snapshot()
 					if len(captured) != 2 || !bytes.Contains(captured[1], []byte("allowed-reasoning-sentinel")) || !bytes.Contains(captured[1], []byte("opaque-reasoning-sentinel")) || !containsHookPreview(captured[1], model.Text()) {
 						t.Fatal("provider did not receive frozen composition")

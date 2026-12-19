@@ -52,6 +52,11 @@ func (call ReplayedToolCall) InputResultEvidence() (tool.InputResultEvidence, er
 	if err != nil {
 		return tool.InputResultEvidence{}, err
 	}
+	// 有 Post 计划时按原票据核对基础额度。无计划补偿只能使用安全额度。
+	budget := call.Result.Budget()
+	if call.PostHooks == nil && budget.Reason() == tool.BudgetRecovery && budget.Allowance() != tool.SafetyResultBytes {
+		return tool.InputResultEvidence{}, fmt.Errorf("unplanned recovery result requires safety allowance")
+	}
 	return inputResultEvidence(selection, admission, call.Result)
 }
 

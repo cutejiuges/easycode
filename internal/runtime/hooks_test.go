@@ -48,9 +48,7 @@ func installRuntimeTestHooks(t *testing.T, runtime *Runtime, runner HookRunner, 
 	t.Helper()
 	snapshot, err := domain.NewHookSnapshot(declarations, nil)
 	requireNoError(t, err)
-	if err := runtime.InstallHooks(snapshot, runner, cwd, domain.HookOK); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, runtime.InstallHooks(snapshot, runner, cwd, domain.HookOK))
 }
 
 func hookRuntimeFixture(t *testing.T, journal Journal, count int) (*Runtime, tool.Invocation, *fakeHookRunner, []domain.HookDeclaration) {
@@ -81,9 +79,7 @@ func hookTrustEmitter(t *testing.T, r *Runtime, decision protocol.HookTrustDecis
 		requireNoError(t, err)
 		response, err := protocol.NewHookTrustResponse(r.sessionID, r.threadID, e.TurnID, p, decision)
 		requireNoError(t, err)
-		if err := r.ResolveHookTrust(response); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, r.ResolveHookTrust(response))
 		if err := r.ResolveHookTrust(response); err == nil {
 			t.Fatal("duplicate response accepted")
 		}
@@ -92,7 +88,7 @@ func hookTrustEmitter(t *testing.T, r *Runtime, decision protocol.HookTrustDecis
 func TestHookGateKeepsTrustSeparateAndCachesDurableDenial(t *testing.T) {
 	journal := &fakeJournal{}
 	r, inv, runner, ds := hookRuntimeFixture(t, journal, 2)
-	tg := &toolTurnState{session: r}
+	tg := &toolGroup{session: r}
 	seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 0, 0)
 	requests := 0
 	runner.status, runner.code = domain.HookBlock, domain.HookDenied
@@ -133,7 +129,7 @@ func TestHookGateContinueStillRequiresOrdinaryApproval(t *testing.T) {
 		t.Run(map[bool]string{true: "allow", false: "deny"}[allow], func(t *testing.T) {
 			journal := &fakeJournal{}
 			r, inv, runner, _ := hookRuntimeFixture(t, journal, 2)
-			tg := &toolTurnState{session: r}
+			tg := &toolGroup{session: r}
 			seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 0, 0)
 			_, candidate := runtimePatchInvocation(t)
 			preparer := &fixedPatchPreparer{candidate: candidate}
@@ -151,13 +147,11 @@ func TestHookGateContinueStillRequiresOrdinaryApproval(t *testing.T) {
 					p, _ := protocol.DecodeToolApprovalRequested(e)
 					id, _ := tool.ParseApprovalRequestID(p.RequestID)
 					response, _ := tool.NewApprovalResponse(id, runtimeTurnID, inv.InvocationID(), tool.CandidateFingerprint(p.Fingerprint), decision, "")
-					if err := r.ResolveToolApproval(response); err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, r.ResolveToolApproval(response))
 				}
 				events = append(events, e)
 			}
-			result, _, err := tg.executeApproved(context.Background(), emit, runtimeTurnID, inv)
+			result, _, err := tg.executeExclusiveCall(context.Background(), emit, runtimeTurnID, inv)
 			if err != nil || runner.runs != 2 || preparer.calls != 1 {
 				t.Fatal("gate did not continue through ordinary approval", err)
 			}

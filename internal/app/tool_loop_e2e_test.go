@@ -52,9 +52,7 @@ func TestInteractivePatchDenyFeedbackAndConflictForBothProviders(t *testing.T) {
 				)
 				controlSession := mustStartTUIControlSession(t, context.Background(), resources)
 				events, err := submitInteractiveFixture(t, controlSession, context.Background(), "Update main.go")
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				for event := range events {
 					if event.Kind != protocol.EventToolApprovalRequested {
 						continue
@@ -74,9 +72,7 @@ func TestInteractivePatchDenyFeedbackAndConflictForBothProviders(t *testing.T) {
 						t.Fatal(resolveErr)
 					}
 				}
-				if err := controlSession.Shutdown(context.Background()); err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, controlSession.Shutdown(context.Background()))
 				closeAppTestResources(t, resources)
 				content, _ := os.ReadFile(path)
 				captured := recorder.snapshot()
@@ -133,9 +129,7 @@ func TestToolLoopCrashPointsReconcileLocallyForBothProviders(t *testing.T) {
 			submitAppTurn(t, created, "Read README.md")
 			threadID := created.identity.ThreadID
 			journalPath, err := created.service.repository.JournalPath(threadID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			closeAppTestResources(t, created)
 			baseline := readAppTestFile(t, journalPath)
 			checkpoints := toolCrashCheckpoints(t, dataRoot, threadID)
@@ -376,9 +370,7 @@ func TestProviderCallIDScopeAcrossSamplesAndTurns(t *testing.T) {
 			defer live.close(ctx)
 			mustStartTUIControlSession(t, ctx, live)
 			events, err := submitInteractiveFixture(t, live.session, ctx, "read")
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			var failures, ready int
 			for e := range events {
 				switch e.Kind {
@@ -396,9 +388,7 @@ func TestProviderCallIDScopeAcrossSamplesAndTurns(t *testing.T) {
 			}
 			thread := live.identity.ThreadID
 			path, err := live.service.repository.JournalPath(thread)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			root := copyCompletionJournal(t, thread, readAppTestFile(t, path))
 			if failures != 1 || ready != 1 || len(requests.snapshot()) != 2 {
 				t.Errorf("failures %d ready %d requests %d", failures, ready, len(requests.snapshot()))
@@ -427,9 +417,7 @@ func TestProviderCallIDScopeAcrossSamplesAndTurns(t *testing.T) {
 func submitObservedFollowUp(t *testing.T, ctx context.Context, host *chatResources, text string) *protocol.CacheObservationPayload {
 	t.Helper()
 	events, err := submitInteractiveFixture(t, host.session, ctx, text)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	completed := false
 	for e := range events {
 		if e.Kind == protocol.EventTurnCompleted {

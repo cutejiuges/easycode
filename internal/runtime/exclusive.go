@@ -25,7 +25,7 @@ func (action exclusiveAction) Execute(ctx context.Context) tool.InvocationResult
 	return action.execute(ctx)
 }
 func (action exclusiveAction) Matches(result tool.InvocationResult) bool {
-	return action.matches(result)
+	return action.matches == nil || action.matches(result)
 }
 
 func buildApprovalFact(request tool.ApprovalRequest, invocation tool.Invocation, resolution approvalResolution) (session.RecordDraft, error) {
@@ -39,15 +39,23 @@ func buildApprovalFact(request tool.ApprovalRequest, invocation tool.Invocation,
 	})
 }
 
-func (runtime *Runtime) commitApprovalDecision(ctx context.Context, fact session.RecordDraft, label string) error {
-	if _, err := runtime.journal.AppendBatch(context.WithoutCancel(ctx), []session.RecordDraft{fact}); err != nil {
+func (tg *toolGroup) commitApprovalDecision(ctx context.Context, fact session.RecordDraft, invocation tool.Invocation, label string) error {
+	runtime := tg.session
+	records, err := runtime.journal.AppendBatch(context.WithoutCancel(ctx), []session.RecordDraft{fact})
+	if err != nil {
 		runtime.poisoned.Store(true)
 		return fault.Wrap(fault.CodeSessionWrite, "persist "+label+" approval failed", err)
 	}
+	call := tg.toolCalls[invocation.InvocationID()]
+	if !receiptsAfter(records, 1, tg.lastSequence()) {
+		runtime.poisoned.Store(true)
+		return fault.New(fault.CodeSessionWrite, "approval has no durable sequence")
+	}
+	call.approvalSequence = records[0].Sequence
 	return nil
 }
 
-func (tg *toolTurnState) commitApprovalDenial(ctx context.Context, emit Emitter, request tool.ApprovalRequest, resolution approvalResolution, fact session.RecordDraft, result tool.InvocationResult, label string) (tool.InvocationResult, bool, error) {
+func (tg *toolGroup) commitApprovalDenial(ctx context.Context, emit Emitter, request tool.ApprovalRequest, resolution approvalResolution, fact session.RecordDraft, result tool.InvocationResult, label string) (tool.InvocationResult, bool, error) {
 	runtime := tg.session
 	result, err := tg.freezeResult(result)
 	if err != nil {
@@ -63,11 +71,13 @@ func (tg *toolTurnState) commitApprovalDenial(ctx context.Context, emit Emitter,
 		runtime.poisoned.Store(true)
 		return tool.InvocationResult{}, false, fault.Wrap(fault.CodeSessionWrite, "persist "+label+" denial failed", err)
 	}
-	if err := tg.commitResultBudget(result, resultRecordSequence(records)); err != nil {
+	call := tg.toolCalls[result.InvocationID()]
+	if !receiptsAfter(records, 2, tg.lastSequence()) {
 		runtime.poisoned.Store(true)
-		return tool.InvocationResult{}, false, err
+		return result, false, fault.New(fault.CodeSessionWrite, "approval denial has no durable sequence")
 	}
-	if err := tg.notifyToolResult(turnID, result, resultRecordSequence(records)); err != nil {
+	call.approvalSequence = records[0].Sequence
+	if err := tg.installResult(turnID, result, records[1].Sequence); err != nil {
 		return result, false, err
 	}
 	runtime.emitApprovalResolved(emit, request, resolution)
@@ -75,7 +85,7 @@ func (tg *toolTurnState) commitApprovalDenial(ctx context.Context, emit Emitter,
 }
 
 // executeWithApproval 持久化唯一审批决定，之后由独立的 started 门禁接纳执行。
-func (tg *toolTurnState) executeWithApproval(ctx context.Context, emit Emitter, request tool.ApprovalRequest, invocation tool.Invocation, policy tool.PolicyDecision, label string, action exclusiveAction) (tool.InvocationResult, bool, error) {
+func (tg *toolGroup) executeWithApproval(ctx context.Context, emit Emitter, request tool.ApprovalRequest, invocation tool.Invocation, policy tool.PolicyDecision, label string, action exclusiveAction) (tool.InvocationResult, bool, error) {
 	runtime := tg.session
 	resolution, err := tg.decideApproval(ctx, emit, request, invocation, policy)
 	if err != nil {
@@ -88,7 +98,7 @@ func (tg *toolTurnState) executeWithApproval(ctx context.Context, emit Emitter, 
 	if resolution.outcome == tool.ApprovalOutcomeDeny || resolution.outcome == tool.ApprovalOutcomeAbort {
 		return tg.commitApprovalDenial(ctx, emit, request, resolution, fact, resolution.rejection(label, invocation), label)
 	}
-	if err := runtime.commitApprovalDecision(ctx, fact, label); err != nil {
+	if err := tg.commitApprovalDecision(ctx, fact, invocation, label); err != nil {
 		return tool.InvocationResult{}, false, err
 	}
 	if resolution.hook != nil {
@@ -103,7 +113,7 @@ func (tg *toolTurnState) executeWithApproval(ctx context.Context, emit Emitter, 
 }
 
 // executeExclusive 把 started 接收作为取消线性化点，返回前持久化唯一关联结果。
-func (tg *toolTurnState) executeExclusive(ctx context.Context, turnID domain.TurnID, invocation tool.Invocation, strategy exclusiveStrategy) (tool.InvocationResult, error) {
+func (tg *toolGroup) executeExclusive(ctx context.Context, turnID domain.TurnID, invocation tool.Invocation, strategy exclusiveStrategy) (tool.InvocationResult, error) {
 	runtime := tg.session
 	finish := func(result tool.InvocationResult) (tool.InvocationResult, error) {
 		if err := tg.persistToolResult(ctx, turnID, &result); err != nil {
@@ -116,13 +126,16 @@ func (tg *toolTurnState) executeExclusive(ctx context.Context, turnID domain.Tur
 	}
 	admitted, err := tg.admitToolExecution(ctx, turnID, invocation)
 	if err != nil {
+		if admitted {
+			strategy.Execute(cancelledDispatch(ctx))
+		}
 		return tool.InvocationResult{}, err
 	}
 	if !admitted {
 		return finish(tool.NewInvocationErrorResult(invocation, tool.ResultCancelled, "cancelled_before_execution", "Tool cancelled before execution"))
 	}
 	result := strategy.Execute(ctx)
-	if result.Validate() != nil || result.InvocationID() != invocation.InvocationID() || result.ProviderCallID() != invocation.ProviderCallID() || result.Capability() != invocation.Capability() || result.WireKind() != invocation.WireKind() || !strategy.Matches(result) {
+	if tool.ValidateResultInput(invocation, result) != nil || !strategy.Matches(result) {
 		result = tool.NewInvocationErrorResult(invocation, tool.ResultOutcomeUncertain, "invalid_tool_result", "Tool outcome is uncertain")
 	}
 	if result.Status() == tool.ResultOutcomeUncertain {
@@ -132,7 +145,7 @@ func (tg *toolTurnState) executeExclusive(ctx context.Context, turnID domain.Tur
 	return finish(result)
 }
 
-func (tg *toolTurnState) executeApproved(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
+func (tg *toolGroup) executeExclusiveCall(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
 	runtime := tg.session
 	if runtime.poisoned.Load() || runtime.journal.Poisoned() {
 		return tool.InvocationResult{}, false, fault.New(fault.CodeSessionWrite, "session journal is poisoned")
@@ -144,12 +157,29 @@ func (tg *toolTurnState) executeApproved(ctx context.Context, emit Emitter, turn
 	if call.running {
 		return tool.InvocationResult{}, false, fault.New(fault.CodeStreamProtocol, "tool invocation is already in flight")
 	}
-	if call.hasResult {
-		cached, err := call.cachedResult()
+	if call.resultSequence != 0 {
+		cached, _, err := call.cachedResult()
 		return cached, false, err
+	}
+	// 在门禁、交互和候选准备之前拒绝缺失账本或被其他位置占用的额度。
+	allowance, err := tg.resultAllowance(invocation)
+	if err != nil {
+		return tool.InvocationResult{}, false, err
 	}
 	call.running = true
 	defer func() { call.running = false }()
+	switch invocation.Capability() {
+	case tool.CapabilityQuestion:
+		return tg.executeQuestionCall(ctx, emit, turnID, invocation, allowance)
+	case tool.CapabilityTaskProgress:
+		return tg.executeTaskCall(ctx, turnID, invocation, allowance)
+	}
+	return tg.executeApproved(ctx, emit, turnID, call, allowance)
+}
+
+func (tg *toolGroup) executeApproved(ctx context.Context, emit Emitter, turnID domain.TurnID, call *toolExecutionCall, allowance int) (tool.InvocationResult, bool, error) {
+	runtime := tg.session
+	invocation := call.original
 	if tg.resultBudget.BodyExhausted() {
 		result := tool.NewInvocationErrorResult(invocation, tool.ResultError, "result_budget_exceeded", "Tool not executed: turn result budget exhausted")
 		err := tg.persistToolResult(context.WithoutCancel(ctx), turnID, &result)
@@ -215,11 +245,11 @@ func (tg *toolTurnState) executeApproved(ctx context.Context, emit Emitter, turn
 	if ctx.Err() != nil {
 		return finishBeforeExecution(tool.NewInvocationErrorResult(invocation, tool.ResultCancelled, "cancelled_before_execution", "Tool cancelled before execution"))
 	}
-	allowance, allowanceErr := tg.resultAllowance(invocation.Capability())
-	if allowanceErr != nil {
-		return tool.InvocationResult{}, false, allowanceErr
+	if call.ticket != nil {
+		allowance = call.ticket.BaseAllowance()
 	}
-	if _, budgetErr := tool.InputRewriteBodyAllowance(selection, allowance); budgetErr != nil {
+	bodyAllowance, budgetErr := tool.InputRewriteBodyAllowance(selection, allowance)
+	if budgetErr != nil {
 		var exceeded tool.InputRewriteBudgetError
 		if !errors.As(budgetErr, &exceeded) {
 			runtime.poisoned.Store(true)
@@ -245,7 +275,7 @@ func (tg *toolTurnState) executeApproved(ctx context.Context, emit Emitter, turn
 	case tool.CapabilityWrite:
 		result, aborted, err = tg.executeWriteCall(ctx, emit, turnID, invocation)
 	case tool.CapabilityExec:
-		result, aborted, err = tg.executeExecCall(ctx, emit, turnID, invocation)
+		result, aborted, err = tg.executeExecCall(ctx, emit, turnID, invocation, bodyAllowance)
 	default:
 		return tool.InvocationResult{}, false, fault.New(fault.CodeTurnFailed, "exclusive capability is unsupported")
 	}

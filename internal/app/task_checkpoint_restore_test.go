@@ -34,9 +34,7 @@ func TestTaskCheckpointFixedSourcesAndReadOnlyPreview(t *testing.T) {
 				t.Fatal("fixed task checkpoint chain is incomplete")
 			}
 			records, err := orderedRestoreRecords(context.Background(), plan)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			checkpointIndex := 0
 			for _, record := range records {
 				if !record.IsCheckpoint() {
@@ -58,9 +56,7 @@ func TestTaskCheckpointFixedSourcesAndReadOnlyPreview(t *testing.T) {
 					}
 				}
 				checkpoint, err := record.Checkpoint()
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				var payload taskCheckpointFixturePayload
 				if err := codec.DecodeObject(checkpoint.Payload(), &payload, "summary", "task_progress", "generation"); err != nil || !payload.TaskProgress.Equal(expected) {
 					t.Fatal("fixed task snapshot differs from committed source", err)
@@ -119,27 +115,19 @@ func TestTaskCheckpointForgeryRejectsBeforeRepairAndNetwork(t *testing.T) {
 				lines := bytes.Split(bytes.TrimSuffix(original, []byte{'\n'}), []byte{'\n'})
 				record := loaded.Records[target-1]
 				completed, err := session.DecodeCompactionCompletedPayload(record)
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				checkpoint := completed.Checkpoint
 				var payload taskCheckpointFixturePayload
-				if err := codec.DecodeObject(checkpoint.Payload(), &payload, "summary", "task_progress", "generation"); err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, codec.DecodeObject(checkpoint.Payload(), &payload, "summary", "task_progress", "generation"))
 				update, _ := payload.TaskProgress.Update()
 				changed := false
 				switch fault {
 				case "future-result":
 					future, err := plan.Compactions[2].TaskProgressAtStart()
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					futureSource, _ := future.Source()
 					payload.TaskProgress, err = domain.NewTaskProgressState(futureSource, update)
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					changed = true
 				case "wrapper":
 					payload.Summary = bytes.Replace(payload.Summary, []byte("检查中文代码"), []byte("伪造同长内容"), 1)
@@ -151,9 +139,7 @@ func TestTaskCheckpointForgeryRejectsBeforeRepairAndNetwork(t *testing.T) {
 				} else {
 					payloadBytes = checkpoint.Payload()
 				}
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				switch fault {
 				case "self-consistent":
 					payloadBytes = bytes.ReplaceAll(payloadBytes, []byte("检查中文代码"), []byte("伪造同长内容"))
@@ -163,21 +149,13 @@ func TestTaskCheckpointForgeryRejectsBeforeRepairAndNetwork(t *testing.T) {
 						Generation json.RawMessage `json:"generation"`
 					}{payload.Summary, payload.Generation})
 				}
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				completed.Checkpoint, err = provider.NewCheckpointEnvelope(checkpoint.Scope(), checkpoint.ID(), checkpoint.Source(), payloadBytes)
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				record.Payload, err = codec.MarshalStable(completed)
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				_, lines[target-1], err = session.EncodeRecord(record)
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				data := append(append(bytes.Join(lines, []byte{'\n'}), '\n'), []byte(`{"torn":`)...)
 				writeAppTestFile(t, path, data, 0600)
 				// 保留合法 checksum 与完整共享回放；必须由各 checkpoint 的原生证据拒绝。

@@ -79,13 +79,13 @@ func (r InvocationResult) PreFeedbackBytes() int {
 	return r.preFeedback.Bytes
 }
 
-func (r InvocationResult) acceptsPreFeedback() bool {
-	return r.capability.RequiresApproval() && (r.status == ResultSuccess || r.status == ResultError || r.status == ResultConflict) && r.budget.Reason() != BudgetRecovery && r.budget.Reason() != BudgetRejected
+func acceptsPreFeedback(c CapabilityID, status ResultStatus, budget ResultBudgetMetadata) bool {
+	return c.RequiresApproval() && (status == ResultSuccess || status == ResultError || status == ResultConflict) && budget.Reason() != BudgetRecovery && budget.Reason() != BudgetRejected
 }
 
 // WithPreFeedback 绑定独立反馈段，原始 preview 和 artifact 保持不变。
 func (r InvocationResult) WithPreFeedback(section *PreFeedbackSection) (InvocationResult, error) {
-	if section == nil || r.preFeedback != nil || !r.acceptsPreFeedback() || section.Validate() != nil {
+	if section == nil || r.preFeedback != nil || !acceptsPreFeedback(r.capability, r.status, r.budget) || section.Validate() != nil {
 		return InvocationResult{}, errors.New("unexpected pre feedback section")
 	}
 	r.preFeedback = section.clone()
@@ -93,7 +93,7 @@ func (r InvocationResult) WithPreFeedback(section *PreFeedbackSection) (Invocati
 }
 
 func (ev InputResultEvidence) expectsPreFeedback(result InvocationResult) bool {
-	return ev.selection.kind == InputGateSelected && ev.admission.Sequence() != 0 && ev.origin == InputResultExecution && result.acceptsPreFeedback() && domain.ModelFeedbackCount(ev.selection.plan.Hooks) > 0
+	return ev.selection.kind == InputGateSelected && ev.admission.Sequence() != 0 && ev.origin == InputResultExecution && acceptsPreFeedback(result.capability, result.status, result.budget) && domain.ModelFeedbackCount(ev.selection.plan.Hooks) > 0
 }
 
 // FreezePreFeedback 在确定原结果后才择取对应分支的最小槽位，不为另一互斥分支扣账。

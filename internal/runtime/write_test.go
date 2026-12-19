@@ -97,7 +97,7 @@ func TestWriteAcceptedStartedCallsExecutorOnceEvenAfterCancellation(t *testing.T
 					cancel()
 				}
 			}
-			results, err := executeReadyFixtureCalls(t, &toolTurnState{session: runtime}, ctx, runtimeTurnID, []tool.Invocation{invocation})
+			results, err := executeReadyFixtureCalls(t, &toolGroup{session: runtime}, ctx, runtimeTurnID, []tool.Invocation{invocation})
 			requireNoError(t, err)
 			if boundary == "before-start" {
 				if executor.calls != 0 || results[0].Status() != tool.ResultCancelled {
@@ -115,24 +115,32 @@ func TestWriteAcceptedStartedCallsExecutorOnceEvenAfterCancellation(t *testing.T
 }
 
 func TestWriteUncertainStopsSiblingsButPersistsFrozenOutput(t *testing.T) {
-	invocation, c := runtimeWriteInvocation(t)
-	journal := &fakeJournal{}
-	executor := &fixedWriteExecutor{status: tool.ResultOutcomeUncertain}
-	runtime := writeTestRuntime(t, journal, c, executor)
-	runtime.tools.Policy = allowPatchPolicy{}
-	reader := &recordingReadExecutor{}
-	runtime.tools.Read = reader
-	read := testRuntimeInvocations(t, 1)[0]
-	tg := &toolTurnState{session: runtime}
-	results, err := executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{invocation, read})
-	if err == nil || len(results) != 2 || !runtime.poisoned.Load() || reader.calls.Load() != 0 || results[0].Status() != tool.ResultOutcomeUncertain || results[1].Status() != tool.ResultCancelled {
-		t.Fatal("uncertain 未停止后续执行", err)
-	}
-	if err := tg.commitToolOutputs(context.Background(), runtimeTurnID, results); err != nil {
-		t.Fatal("健康 journal 未保存配对 output", err)
-	}
-	if runtime.conversation.(*fakeConversation).prepareCalls.Load() != 1 {
-		t.Fatal("未形成配对输出")
+	for _, failure := range []int{0, 4} {
+		invocation, c := runtimeWriteInvocation(t)
+		journal := &fakeJournal{failAt: failure}
+		executor := &fixedWriteExecutor{status: tool.ResultOutcomeUncertain}
+		runtime := writeTestRuntime(t, journal, c, executor)
+		runtime.tools.Policy = allowPatchPolicy{}
+		reader := &recordingReadExecutor{}
+		runtime.tools.Read = reader
+		read := testRuntimeInvocations(t, 1)[0]
+		tg := &toolGroup{session: runtime}
+		results, err := executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{invocation, read})
+		if failure != 0 {
+			if _, confirmed := err.(confirmedToolUncertainty); err == nil || confirmed || tg.complete() || len(journal.snapshot()) != 3 || reader.calls.Load() != 0 || runtime.conversation.(*fakeConversation).prepareCalls.Load() != 0 {
+				t.Fatal("suffix failure retained closure authority", err)
+			}
+			continue
+		}
+		if err == nil || len(results) != 2 || !runtime.poisoned.Load() || reader.calls.Load() != 0 || results[0].Status() != tool.ResultOutcomeUncertain || results[1].Status() != tool.ResultCancelled {
+			t.Fatal("uncertain 未停止后续执行", err)
+		}
+		if err := tg.commitToolOutputs(context.Background(), runtimeTurnID); err != nil {
+			t.Fatal("健康 journal 未保存配对 output", err)
+		}
+		if tg.commitToolOutputs(context.Background(), runtimeTurnID) == nil || runtime.conversation.(*fakeConversation).prepareCalls.Load() != 1 {
+			t.Fatal("未形成唯一配对输出")
+		}
 	}
 }
 
@@ -160,10 +168,8 @@ func TestWriteRecoveryNeverCallsPreparerOrExecutor(t *testing.T) {
 				plan, err := session.NewToolRecoveryPlan(runtimeTurnID, 1, []session.ReplayedToolCall{call}, session.ToolOutputsPending)
 				requireNoError(t, err)
 				executor := &fixedWriteExecutor{}
-				runtime := writeTestRuntime(t, &fakeJournal{}, c, executor)
-				if err := runtime.ReconcileToolTurn(context.Background(), plan); err != nil {
-					t.Fatal(err)
-				}
+				runtime := writeTestRuntime(t, &fakeJournal{sequence: max(call.ReadySequence, call.ApprovalSequence, call.StartedSequence, call.ResultSequence)}, c, executor)
+				requireNoError(t, runtime.ReconcileToolTurn(context.Background(), plan))
 				if executor.calls != 0 || runtime.tools.PrepareWrite.(*fixedWritePreparer).calls != 0 || runtime.approvals.writeGrant.Load() || len(runtime.readObservations.current) != 0 {
 					t.Fatal("恢复访问工作区或恢复授权")
 				}

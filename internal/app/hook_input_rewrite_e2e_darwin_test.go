@@ -26,9 +26,7 @@ import (
 func writeInputRewriteConfig(t *testing.T, workspace string, input domain.HookToolInput, withPost bool) {
 	t.Helper()
 	canonical, err := input.MarshalJSON()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	feedback, control := "", ""
 	if withPost {
 		feedback = `"feedback":"model",`
@@ -41,9 +39,7 @@ func writeInputRewriteConfig(t *testing.T, workspace string, input domain.HookTo
 	output := `{"hookSpecificOutput":{"hookEventName":"PreToolUse",` + control + `"updatedInput":` + string(canonical) + `}}`
 	command := `cat >/dev/null; printf '%s' '` + strings.ReplaceAll(output, "'", "'\"'\"'") + `'; printf 'RAW-REWRITE-PRIVATE' >&2`
 	dir := filepath.Join(workspace, ".easycode")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, os.MkdirAll(dir, 0700))
 	b, _ := json.Marshal(command)
 	post := ""
 	if withPost {
@@ -126,20 +122,14 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 					control := mustStartTUIControlSession(t, context.Background(), resources)
 					defer control.Shutdown(context.Background())
 					events, err := submitInteractiveFixture(t, control, context.Background(), "read then use rewritten input")
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					approvals, starts := 0, 0
 					for e := range events {
 						switch e.Kind {
 						case protocol.EventHookTrustRequested:
 							p, err := protocol.DecodeHookTrustRequested(e)
-							if err != nil {
-								t.Fatal(err)
-							}
-							if err := control.ResolveHookTrust(context.Background(), e.TurnID, p, protocol.HookTrustSession); err != nil {
-								t.Fatal(err)
-							}
+							requireNoError(t, err)
+							requireNoError(t, control.ResolveHookTrust(context.Background(), e.TurnID, p, protocol.HookTrustSession))
 						case protocol.EventToolApprovalRequested:
 							approvals++
 							p, err := protocol.DecodeToolApprovalRequested(e)
@@ -155,12 +145,8 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 								t.Fatal("original target approved")
 							}
 							if mode == "symlink-swap" {
-								if err := os.Remove(filepath.Join(workspace, "effective.txt")); err != nil {
-									t.Fatal(err)
-								}
-								if err := os.Symlink(outside, filepath.Join(workspace, "effective.txt")); err != nil {
-									t.Fatal(err)
-								}
+								requireNoError(t, os.Remove(filepath.Join(workspace, "effective.txt")))
+								requireNoError(t, os.Symlink(outside, filepath.Join(workspace, "effective.txt")))
 							}
 							if mode == "base-conflict" {
 								writeAppTestFile(t, filepath.Join(workspace, "effective.txt"), []byte("concurrent\n"), 0600)
@@ -169,14 +155,10 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 							if mode == "deny" {
 								decision = protocol.ApprovalDeny
 							}
-							if err := control.ResolveApproval(context.Background(), e.TurnID, p, decision, ""); err != nil {
-								t.Fatal(err)
-							}
+							requireNoError(t, control.ResolveApproval(context.Background(), e.TurnID, p, decision, ""))
 						case protocol.EventToolStarted:
 							p, err := protocol.DecodeToolActivity(e)
-							if err != nil {
-								t.Fatal(err)
-							}
+							requireNoError(t, err)
 							if p.Tool != protocol.ToolRead {
 								starts++
 							}
@@ -184,14 +166,10 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 							t.Fatalf("rewrite turn failed: %s", e.Payload)
 						}
 					}
-					if err := control.Shutdown(context.Background()); err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, control.Shutdown(context.Background()))
 					thread := resources.identity.ThreadID
 					live, err := resources.transcriptQueries.ListTranscript(context.Background(), protocol.TranscriptListQuery{Mode: protocol.TranscriptDetail, ThreadID: thread, Limit: 50})
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					closeAppTestResources(t, resources)
 					_, plan := loadToolLoopPlan(t, root, thread)
 					if len(plan.Tools) != 2 {
@@ -269,18 +247,14 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 					if len(captured) != 3 || !containsHookPreview(captured[2], entry.Result.Preview().Text()+postEntryText(t, entry)) || bytes.Contains(bytes.Join(captured, nil), []byte("RAW-REWRITE-PRIVATE")) {
 						t.Fatal("wrong provider disclosure/pairing")
 					}
-					if err := os.RemoveAll(filepath.Join(workspace, ".easycode")); err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, os.RemoveAll(filepath.Join(workspace, ".easycode")))
 					resumed, err := openChatResources(context.Background(), cfg, root, string(thread), workspace)
 					if err != nil {
 						t.Fatal("offline restore failed", err)
 					}
 					defer resumed.close(context.Background())
 					restored, err := resumed.transcriptQueries.ListTranscript(context.Background(), protocol.TranscriptListQuery{Mode: protocol.TranscriptDetail, ThreadID: thread, Limit: 50})
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					first, _ := json.Marshal(live)
 					second, _ := json.Marshal(restored)
 					if !bytes.Equal(first, second) {
@@ -333,14 +307,10 @@ func postEntryText(t *testing.T, entry session.ToolHistoryEntry) string {
 	var pre string
 	if section := entry.Result.PreFeedback(); section != nil && len(section.Items) > 0 {
 		data, err := json.Marshal(section.Items)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		pre = domain.PreFeedbackStart + string(data) + domain.PreFeedbackEnd
 	}
 	text, err := tool.RenderPostFeedback(entry.PostHooks.Feedback())
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	return pre + text
 }

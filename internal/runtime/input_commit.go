@@ -221,7 +221,7 @@ func (tr *turnRun) commitPreparedInputs(ctx context.Context, inputs []domain.Use
 	}
 	for i, input := range inputs {
 		if a, ok := input.SkillAttachment(); ok {
-			tr.tools.skills = append(tr.tools.skills, a)
+			tr.skills = append(tr.skills, a)
 		}
 		emit(commit.events[i])
 	}

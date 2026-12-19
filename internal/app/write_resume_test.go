@@ -54,19 +54,13 @@ func TestWriteRecoveryPairsEveryTailWithoutReplayingFilesOrGrants(t *testing.T) 
 			resources := mustOpenChatResourcesWithHooks(t, context.Background(), cfg, dataPaths{sessionRoot: dataRoot}, "", false, root, chatResourceHooks{interactiveApprovals: true})
 			control := mustStartTUIControlSession(t, context.Background(), resources)
 			events, err := submitInteractiveFixture(t, control, context.Background(), "create")
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			completed := false
 			for event := range events {
 				if event.Kind == protocol.EventToolApprovalRequested {
 					p, err := protocol.DecodeToolApprovalRequested(event)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := control.ResolveApproval(context.Background(), event.TurnID, p, protocol.ApprovalAllowSession, ""); err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
+					requireNoError(t, control.ResolveApproval(context.Background(), event.TurnID, p, protocol.ApprovalAllowSession, ""))
 				}
 				if event.Kind == protocol.EventTurnCompleted {
 					completed = true
@@ -78,14 +72,10 @@ func TestWriteRecoveryPairsEveryTailWithoutReplayingFilesOrGrants(t *testing.T) 
 			if !completed {
 				t.Fatal("seed turn incomplete")
 			}
-			if err := control.Shutdown(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, control.Shutdown(context.Background()))
 			thread := resources.identity.ThreadID
 			journalPath, err := resources.service.repository.JournalPath(thread)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			closeAppTestResources(t, resources)
 			baseline := readAppTestFile(t, journalPath)
 			loaded := loadHeadlessJournal(t, dataRoot, thread)

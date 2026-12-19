@@ -124,32 +124,34 @@ func NewExecInvocationResult(invocation ExecInvocation, status ResultStatus, cod
 
 func (result InvocationResult) ExecMetadata() ExecResultMetadata { return result.execMetadata }
 
-func (result InvocationResult) validateExecResult() error {
-	m := result.execMetadata
+func (m ExecResultMetadata) hasExecutionOutput() bool {
+	return m.exitKnown || m.durationMillis != 0 || m.stdout.observed != 0 || m.stderr.observed != 0 ||
+		m.timedOut || m.OutputTruncated() || m.StdoutSaving().Status() != ArtifactNotNeeded || m.StderrSaving().Status() != ArtifactNotNeeded
+}
+
+// ValidateOutcome 核对命令状态、退出信息和保存记录与本次调用的归属。
+func (m ExecResultMetadata) ValidateOutcome(id InvocationID, status ResultStatus, code string) error {
 	for _, saving := range []ArtifactSaving{m.StdoutSaving(), m.StderrSaving()} {
 		if saving.Validate() != nil {
 			return errors.New("invalid Exec saving state")
 		}
-		if d, ok := saving.Descriptor(); ok && d.InvocationID() != result.invocationID {
+		if d, ok := saving.Descriptor(); ok && d.InvocationID() != id {
 			return errors.New("Exec artifact invocation mismatch")
 		}
 	}
 	if err := m.Validate(); err != nil {
 		return err
 	}
-	if result.wireKind != WireStructured || result.readMetadata != (ReadResultMetadata{}) || !result.globMetadata.zero() || !result.grepMetadata.zero() || !result.patchMetadata.zero() {
-		return errors.New("Exec result contains mismatched metadata")
-	}
-	if result.status == ResultConflict ||
-		(m.timedOut && result.status != ResultOutcomeUncertain && (result.status != ResultError || result.code != "timed_out")) ||
-		(result.code == "timed_out" && !m.timedOut) ||
-		(result.status != ResultOutcomeUncertain && m.cancelled != (result.status == ResultCancelled)) {
+	if status == ResultConflict ||
+		(m.timedOut && status != ResultOutcomeUncertain && (status != ResultError || code != "timed_out")) ||
+		(code == "timed_out" && !m.timedOut) ||
+		(status != ResultOutcomeUncertain && m.cancelled != (status == ResultCancelled)) {
 		return errors.New("Exec result has inconsistent terminal state")
 	}
-	if result.status == ResultSuccess && (!m.exitKnown || m.exitCode < 0 || m.timedOut || m.cancelled) {
+	if status == ResultSuccess && (!m.exitKnown || m.exitCode < 0 || m.timedOut || m.cancelled) {
 		return errors.New("successful Exec result requires a known exit code")
 	}
-	if result.status == ResultDenied && (m.exitKnown || m.durationMillis != 0 || m.stdout.observed != 0 || m.stderr.observed != 0) {
+	if status == ResultDenied && m.hasExecutionOutput() {
 		return errors.New("denied Exec result contains execution metadata")
 	}
 	return nil

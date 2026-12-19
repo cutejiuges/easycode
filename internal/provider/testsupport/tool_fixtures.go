@@ -7,110 +7,103 @@ import (
 	"easycode/internal/tool"
 )
 
+func requireNoError(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ExecutedModelOutput 为已执行的原生结果提供与调用绑定的准入事实。
+func ExecutedModelOutput(t testing.TB, invocation tool.Invocation, result tool.InvocationResult, sequence uint64) tool.ModelOutput {
+	t.Helper()
+	admission, err := tool.NewExecutionAdmission(invocation.InvocationID(), sequence)
+	requireNoError(t, err)
+	return DirectModelOutput(t, invocation, result, admission)
+}
+
 func DirectModelOutput(t testing.TB, invocation tool.Invocation, result tool.InvocationResult, admission tool.ExecutionAdmission) tool.ModelOutput {
 	t.Helper()
 	const id = "01900000-0000-7000-8000-000000000001"
 	origin, err := tool.NewToolCallOrigin(domain.SessionID(id), domain.ThreadID(id), domain.TurnID(id), 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	selection, err := tool.NewUnhookedInputSelection(origin, invocation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	evidence, err := tool.NewInputResultEvidence(selection, admission, tool.InputResultExecution)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	output, err := tool.NewModelOutput(result, evidence)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	return output
 }
 
 func ReadOutput(t testing.TB, call, path, text string) tool.ModelOutput {
 	t.Helper()
 	input, err := tool.NewReadInput(path, 1, 2000)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	ready, err := tool.NewReadReadyCall(tool.ProviderCallID(call), input)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	id, _ := tool.ParseInvocationID("018f1d8a-7b5c-7def-8abc-456789abcdef")
 	inv, err := tool.NewReadInvocation(id, ready)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	metadata, err := tool.NewReadResultMetadata(path, input, 1, 1, true, false, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	preview, err := tool.NewModelPreview(text)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	result, err := tool.NewReadInvocationResult(inv, tool.ResultSuccess, "ok", preview, metadata)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	invocation, err := tool.NewInvocation(id, ready)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return DirectModelOutput(t, invocation, result, tool.ExecutionAdmission{})
+	requireNoError(t, err)
+	return ExecutedModelOutput(t, invocation, result, 3)
 }
+
 func RestoreFixtureOutputs(t *testing.T, prefix string, wire tool.ProviderWireKind) [][]tool.ModelOutput {
 	t.Helper()
-	id, _ := tool.ParseInvocationID("018f1d8a-7b5c-7def-8abc-456789abcdef")
+	globID, _ := tool.ParseInvocationID("018f1d8a-7b5c-7def-8abc-456789abcde1")
 	globInput, _ := tool.DecodeGlobInput([]byte(`{"pattern":"**/*.go"}`))
 	globReady, _ := tool.NewGlobReadyCall(tool.ProviderCallID(prefix+"glob"), globInput)
-	globInv, _ := tool.NewGlobInvocation(id, globReady)
+	globInv, _ := tool.NewGlobInvocation(globID, globReady)
 	globMeta, _ := tool.NewGlobResultMetadata(nil, false, 0, 0, tool.SearchComplete, tool.SearchSkipCounts{})
 	globPreview, _ := tool.NewModelPreview("frozen glob")
 	glob, err := tool.NewGlobInvocationResult(globInv, tool.ResultSuccess, "ok", globPreview, globMeta)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
+	grepID, _ := tool.ParseInvocationID("018f1d8a-7b5c-7def-8abc-456789abcde2")
 	grepInput, _ := tool.DecodeGrepInput([]byte(`{"pattern":"TODO"}`))
 	grepReady, _ := tool.NewGrepReadyCall(tool.ProviderCallID(prefix+"grep"), grepInput)
-	grepInv, _ := tool.NewGrepInvocation(id, grepReady)
-	grepMeta, _ := tool.NewGrepResultMetadata(tool.GrepOutputFilesWithMatches, nil, 0, false, 0, 0, 0, 0, tool.SearchComplete, tool.SearchSkipCounts{})
+	grepInv, _ := tool.NewGrepInvocation(grepID, grepReady)
+	grepMeta, _ := tool.NewGrepResultMetadata(grepInput.OutputMode(), nil, 0, false, 0, 0, 0, 0, tool.SearchComplete, tool.SearchSkipCounts{})
 	grepPreview, _ := tool.NewModelPreview("frozen grep")
 	grep, err := tool.NewGrepInvocationResult(grepInv, tool.ResultSuccess, "ok", grepPreview, grepMeta)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	replacement, _ := tool.NewPatchReplacement("old", "new", false)
 	if wire == tool.WireCustomFreeform {
 		replacement, _ = tool.NewPatchLineReplacement([]string{"old"}, []string{"new"})
 	}
+	patchID, _ := tool.ParseInvocationID("018f1d8a-7b5c-7def-8abc-456789abcde4")
 	patchInput, _ := tool.NewPatchInput("main.go", []tool.PatchReplacement{replacement})
 	patchReady, _ := tool.NewPatchReadyCall(tool.ProviderCallID(prefix+"edit"), wire, patchInput)
-	patchInv, _ := tool.NewPatchInvocation(id, patchReady)
+	patchInv, _ := tool.NewPatchInvocation(patchID, patchReady)
 	patchMeta, _ := tool.NewPatchResultMetadata("main.go", 1, 1, 1)
 	patchPreview, _ := tool.NewModelPreview("frozen patch")
 	patch, err := tool.NewPatchInvocationResult(patchInv, tool.ResultSuccess, "ok", patchPreview, patchMeta)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
+	writeID, _ := tool.ParseInvocationID("018f1d8a-7b5c-7def-8abc-456789abcde5")
 	writeInput, _ := tool.NewWriteInput("new/a", "中文\r\n")
 	writeReady, _ := tool.NewWriteReadyCall(tool.ProviderCallID(prefix+"write"), writeInput)
-	writeInv, _ := tool.NewWriteInvocation(id, writeReady)
+	writeInv, _ := tool.NewWriteInvocation(writeID, writeReady)
 	writeMeta, _ := tool.NewWriteResultMetadata("new/a", tool.WriteCreate, 8, 1, 1)
 	writePreview, _ := tool.NewModelPreview("Created new/a (8 bytes, 1 lines, 1 directories created)")
 	write, err := tool.NewWriteInvocationResult(writeInv, tool.ResultSuccess, "ok", writePreview, writeMeta)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	read := ReadOutput(t, prefix+"read", "README.md", "frozen read")
-	globInvocation, _ := tool.NewInvocation(id, globReady)
-	grepInvocation, _ := tool.NewInvocation(id, grepReady)
-	patchInvocation, _ := tool.NewInvocation(id, patchReady)
-	writeInvocation, _ := tool.NewInvocation(id, writeReady)
-	return [][]tool.ModelOutput{{DirectModelOutput(t, globInvocation, glob, tool.ExecutionAdmission{}), DirectModelOutput(t, grepInvocation, grep, tool.ExecutionAdmission{}), read}, {DirectModelOutput(t, patchInvocation, patch, tool.ExecutionAdmission{})}, {DirectModelOutput(t, writeInvocation, write, tool.ExecutionAdmission{})}}
+	globInvocation, _ := tool.NewInvocation(globID, globReady)
+	grepInvocation, _ := tool.NewInvocation(grepID, grepReady)
+	patchInvocation, _ := tool.NewInvocation(patchID, patchReady)
+	writeInvocation, _ := tool.NewInvocation(writeID, writeReady)
+	return [][]tool.ModelOutput{
+		{ExecutedModelOutput(t, globInvocation, glob, 1), ExecutedModelOutput(t, grepInvocation, grep, 2), read},
+		{ExecutedModelOutput(t, patchInvocation, patch, 4)},
+		{ExecutedModelOutput(t, writeInvocation, write, 5)},
+	}
 }
 
 func FailureResult(t *testing.T, r tool.InvocationResult) tool.InvocationResult {
@@ -138,22 +131,16 @@ func FailureResultWithCode(t *testing.T, r tool.InvocationResult, code string) t
 		result = tool.NewExecErrorResult(v, tool.ResultError, code, "Tool execution failed")
 	}
 	result, err := tool.FinalizeResult(result, 240<<10, tool.BudgetPreserved)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	return result
 }
 
 func RewriteOutput(t *testing.T, original tool.Invocation, mode string) tool.ModelOutput {
 	t.Helper()
 	before, err := tool.HookInputForInvocation(original)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	profile, err := tool.HookProfileForInvocation(original)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	var next domain.HookToolInput
 	switch original.Capability() {
 	case tool.CapabilityPatch:
@@ -178,9 +165,7 @@ func RewriteOutput(t *testing.T, original tool.Invocation, mode string) tool.Mod
 		refs = append(refs, second)
 	}
 	plan, err := domain.NewHookPlan(string(original.InvocationID()), domain.HookCapability(original.Capability()), refs)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	current := before
 	var finished []domain.HookFinished
 	for i, ref := range refs {
@@ -189,14 +174,10 @@ func RewriteOutput(t *testing.T, original tool.Invocation, mode string) tool.Mod
 			after = before
 		}
 		effect, err := domain.NewUnchangedHookInputEffect(current)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		if !current.Equal(after) {
 			effect, err = domain.NewReplacedHookInputEffect(current, after, profile)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 		}
 		id, _ := domain.NewHookRunIdentity(plan, i)
 		stats := domain.HookRunResult{Identity: id, Status: domain.HookContinue, Code: domain.HookOK, ExitKnown: true, CleanupConfirmed: true, Origin: "execution"}
@@ -209,9 +190,7 @@ func RewriteOutput(t *testing.T, original tool.Invocation, mode string) tool.Mod
 			current = after
 		}
 		fact, err := domain.NewPreHookFinished(stats, ref, effect)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		finished = append(finished, fact)
 	}
 	const identity = "01900000-0000-7000-8000-000000000001"
@@ -225,13 +204,9 @@ func RewriteOutput(t *testing.T, original tool.Invocation, mode string) tool.Mod
 	if mode == "rejected" {
 		selection, err = tool.NewRejectedInputSelection(origin, original, plan, finished, decision)
 	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	effective, err := selection.ResultInvocation()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	var result tool.InvocationResult
 	preview, _ := tool.NewModelPreview("frozen result with literal [PreToolUse input rewrite] label")
 	switch effective.Capability() {
@@ -248,9 +223,7 @@ func RewriteOutput(t *testing.T, original tool.Invocation, mode string) tool.Mod
 		m, _ := tool.NewExecResultMetadata(v.Input().Workdir(), 7, true, 1, tool.ExecStreamStats{}, tool.ExecStreamStats{}, false, false, false)
 		result, err = tool.NewExecInvocationResult(v, tool.ResultSuccess, "ok", preview, m)
 	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	var admission tool.ExecutionAdmission
 	if mode != "rejected" && mode != "denied" && mode != "recovery-unadmitted" {
 		admission, _ = tool.NewExecutionAdmission(original.InvocationID(), 90)
@@ -276,17 +249,11 @@ func RewriteOutput(t *testing.T, original tool.Invocation, mode string) tool.Mod
 		allowance = tool.SafetyResultBytes
 	}
 	evidence, err := tool.NewInputResultEvidence(selection, admission, resultOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	result, err = tool.FreezeInputRewriteResult(result, evidence, allowance, reason)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	output, err := tool.NewModelOutput(result, evidence)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	return output
 }
 
@@ -295,18 +262,12 @@ func FileInput(t *testing.T, skill bool) domain.UserInput {
 	selection, _ := domain.NewLineFileSelection(2, 8)
 	ref, _ := domain.NewFileReference("src/a.go", selection)
 	a, err := domain.FreezeFileAttachment(ref, "first\r\nsecond\nlast")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	ref, _ = domain.NewFileReference("docs/a b.md", domain.NewWholeFileSelection())
 	b, err := domain.FreezeFileAttachment(ref, "\ufeff@not-recursive\r\n<safe>&\nend")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	files, err := domain.NewFileAttachments([]domain.FileAttachment{a, b})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	raw := `inspect @src/a.go#L2-8 and @"docs/a b.md"`
 	text := raw
 	if skill {
@@ -314,16 +275,12 @@ func FileInput(t *testing.T, skill bool) domain.UserInput {
 	}
 	u, _ := domain.NewUserInput("01900000-0000-7000-8000-000000000011", text)
 	u, err = u.WithFileAttachments(files)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	if skill {
 		source, _ := domain.NewSkillSource("plugin", "qa", "codex")
 		attachment, _ := domain.NewSkillAttachment(source, "qa:demo", domain.SkillDigest("source"), raw, "Frozen skill instructions")
 		u, err = u.WithSkillAttachment(attachment)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 	}
 	return u
 }

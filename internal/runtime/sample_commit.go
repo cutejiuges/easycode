@@ -77,9 +77,9 @@ func (batch *sampleBatch) install(records []session.Record, expected int, finali
 		r.poisoned.Store(true)
 		return fault.Wrap(fault.CodeStreamProtocol, "durable sample identity is invalid", err)
 	}
-	if len(records) != expected {
+	if !receiptsAfter(records, expected, 0) {
 		r.poisoned.Store(true)
-		return fault.New(fault.CodeStreamProtocol, "incomplete committed sample batch")
+		return fault.New(fault.CodeStreamProtocol, "invalid committed sample receipt")
 	}
 	if err := finalize(); err != nil {
 		r.poisoned.Store(true)
@@ -135,7 +135,7 @@ func (batch *sampleBatch) commitFinalSample(
 }
 
 // commitCallSample 在分配身份前核对整组请求，只有确认安装的调用才进入执行表。
-func (tr *turnRun) commitCallSample(ctx context.Context, batch *sampleBatch, ready []tool.ReadyCall) ([]tool.Invocation, error) {
+func (tr *turnRun) commitCallSample(ctx context.Context, batch *sampleBatch, ready []tool.ReadyCall) (*toolGroup, error) {
 	turnID, sampleIndex := tr.id, tr.index
 	runtime := batch.op.session
 	if batch.op.profile.WorkMode() == domain.WorkModePlan {
@@ -184,13 +184,14 @@ func (tr *turnRun) commitCallSample(ctx context.Context, batch *sampleBatch, rea
 		return nil, err
 	}
 	batch.op.publishCacheSnapshot()
+	group := &toolGroup{session: runtime, emit: tr.op.emit, resultBudget: tr.resultBudget, skills: tr.skills, ordered: make([]*toolExecutionCall, 0, len(invocations))}
 	for index, invocation := range invocations {
 		origin, err := tool.NewToolCallOrigin(runtime.sessionID, runtime.threadID, turnID, sampleIndex, uint32(index))
 		if err != nil {
 			runtime.poisoned.Store(true)
 			return nil, err
 		}
-		if err := tr.tools.registerToolCall(origin, invocation); err != nil {
+		if err := group.registerToolCall(origin, invocation, records[index+2].Sequence); err != nil {
 			runtime.poisoned.Store(true)
 			return nil, err
 		}
@@ -198,7 +199,7 @@ func (tr *turnRun) commitCallSample(ctx context.Context, batch *sampleBatch, rea
 	if runtime.toolHistory != nil {
 		entries := make([]session.ToolHistoryEntry, len(invocations))
 		for index, invocation := range invocations {
-			entries[index] = session.ToolHistoryEntry{Origin: tr.tools.toolCalls[invocation.InvocationID()].origin, Sequence: records[index+2].Sequence, NativeSequence: records[0].Sequence, TurnID: turnID, SampleIndex: sampleIndex, CallIndex: uint32(index), Invocation: invocation}
+			entries[index] = session.ToolHistoryEntry{Origin: group.ordered[index].origin, Sequence: records[index+2].Sequence, NativeSequence: records[0].Sequence, TurnID: turnID, SampleIndex: sampleIndex, CallIndex: uint32(index), Invocation: invocation}
 		}
 		if err := runtime.toolHistory.NativeCommitted(records[0].Sequence, entries); err != nil {
 			runtime.poisoned.Store(true)
@@ -206,5 +207,5 @@ func (tr *turnRun) commitCallSample(ctx context.Context, batch *sampleBatch, rea
 		}
 	}
 	batch.emitSampleCommit(turnID, records[0].Sequence)
-	return invocations, nil
+	return group, nil
 }

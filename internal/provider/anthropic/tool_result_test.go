@@ -7,7 +7,8 @@ import (
 )
 
 func TestPrepareToolOutputsPairsResultsInModelOrder(t *testing.T) {
-	input, _ := tool.NewReadInput("README.md", 1, 20)
+	const arguments = `{"file_path":"README.md"}`
+	input, _ := tool.DecodeReadInput([]byte(arguments))
 	callID, _ := tool.ParseProviderCallID("toolu-1")
 	ready, _ := tool.NewReadReadyCall(callID, input)
 	invocationID, _ := tool.GenerateInvocationID()
@@ -16,7 +17,7 @@ func TestPrepareToolOutputsPairsResultsInModelOrder(t *testing.T) {
 	history := testAssociatedHistory([]nativeHistoryEntry{testInputEntry(t, newUserMessage("read it")), {
 		Kind: nativeHistorySample,
 		Assistant: nativeMessage{Role: roleAssistant, Content: []NativeItem{{
-			Type: blockTypeToolUse, ID: "toolu-1", Name: "Read", Input: []byte(`{"file_path":"README.md"}`),
+			Type: blockTypeToolUse, ID: "toolu-1", Name: "Read", Input: []byte(arguments),
 		}}},
 		Metadata: messageMetadata{ID: "msg-1", Model: "claude-test"},
 	}})

@@ -22,7 +22,7 @@ const (
 	// CapabilityExec 标识需要逐次批准的前台命令执行能力。
 	CapabilityExec CapabilityID = "process.exec"
 
-	// MaxModelPreviewBytes 限制单个 Read 模型可见工具结果。
+	// MaxModelPreviewBytes 限制单个工具的通用模型预览，具体能力还可进一步收紧。
 	MaxModelPreviewBytes = 256 << 10
 	// MaxSearchPreviewBytes 限制单个搜索工具的模型可见结果。
 	MaxSearchPreviewBytes = 64 << 10

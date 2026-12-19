@@ -554,7 +554,7 @@ Runtime 为每次 Provider stream 创建派生 context，逐项验证事件、�
 
 完整设计、参考工程取舍、恢复语义和分 change 推进顺序见 [Tool 系统架构设计](tool-system.md)。本章只保留总体架构必须遵守的边界。
 
-本章同时描述已实现的 P3 基线与长期目标。当前 `internal/tool` 与 `internal/tool/builtin` 已由 Runtime/app 真实消费，提供 Read、Glob、Grep、需批准的单文件 Patch/Write、Darwin 前台 Exec、ReadArtifact、Skill 与 Question；未在能力分期中明确标记已实现的其他内容仍是目标，不得由接口或文档描述推断为可用。
+本章同时描述已实现的 P3 基线与长期目标。当前 `internal/tool` 与 `internal/tool/builtin` 已由 Runtime/app 真实消费，提供 Read、Glob、Grep、需批准的单文件 Patch/Write、Darwin 前台 Exec、ReadArtifact、Skill、Question 与 Task；未在能力分期中明确标记已实现的其他内容仍是目标，不得由接口或文档描述推断为可用。
 
 ### 8.1 分层
 
@@ -571,6 +571,12 @@ ToolResultCodec   编码为 Anthropic/OpenAI 原生结果
 ```
 
 禁止把 schema、执行、权限、终端渲染和 provider result mapping 全部塞入一个 Tool 类。
+
+每次成功安装的工具样本只生成一个 [toolGroup](../../internal/runtime/input_selection.go)。`turnRun` 持有跨样本唯一身份、调用总量、显式技能和回合预算。组只保存本次采样的有序调用、执行接纳、结果票据及待生效的读取观察。组的输出安装成功后，由回合决定是否继续采样。恢复只消费 `ToolRecoveryPlan`，按原序补足缺口并使用相同的输出提交路径。
+
+[完整结果行](../../internal/session/tool_result_payload.go)只验证行内字段、冻结文本与引用归属。回放以实际 ready 和门禁决定关联原始或改写后的调用，在线执行器结果也走 [ValidateResultInput](../../internal/tool/input_rewrite_output.go)。损坏的完整行阻止读取，已提交的关联冲突阻止回放和修尾。
+
+[Tool 的静态预览上限](../../internal/tool/result_budget.go)约束初始结果、动态分配、最终冻结和行内校验。在线调用须有回合账本，同一时刻只允许当前位置持有活动票据。正文和同步反馈按已确认的实际字节分别记账。回放按原顺序核对费用，缺失结果按已存计划或安全额度补偿，不能重新分配已冻结的预览。详见[结果预算](tool-system.md#统一记录与结果预算)。
 
 ### 8.2 Provider 差异工具
 

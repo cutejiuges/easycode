@@ -20,7 +20,7 @@ func (r *Runtime) runTestCompaction(ctx context.Context, id domain.CompactionID,
 }
 
 func fixtureTurn(r *Runtime, control turnInputControl, emit Emitter) *turnRun {
-	return &turnRun{id: runtimeTurnID, control: control, op: &operation{session: r, profile: r.profile, emit: emit}, tools: toolTurnState{session: r, emit: emit}}
+	return &turnRun{id: runtimeTurnID, control: control, op: &operation{session: r, profile: r.profile, emit: emit}}
 }
 
 func (runtime *Runtime) runFixtureTurn(ctx context.Context, inputs []domain.UserInput, emit Emitter) error {

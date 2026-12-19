@@ -233,7 +233,11 @@ func (metadata GrepResultMetadata) Validate() error {
 }
 
 func (metadata GrepResultMetadata) zero() bool {
-	return metadata.mode == "" && len(metadata.matches) == 0 && metadata.matchingLines == 0 && !metadata.truncated && metadata.omittedMatches == 0 && metadata.modelOmittedMatches == 0 && metadata.visitedEntries == 0 && metadata.scannedFiles == 0 && metadata.scannedBytes == 0 && metadata.incompleteReason == "" && metadata.skipped == (SearchSkipCounts{})
+	return metadata.mode == "" && metadata.emptyScan()
+}
+
+func (metadata GrepResultMetadata) emptyScan() bool {
+	return len(metadata.matches) == 0 && metadata.matchingLines == 0 && !metadata.truncated && metadata.omittedMatches == 0 && metadata.modelOmittedMatches == 0 && metadata.visitedEntries == 0 && metadata.scannedFiles == 0 && metadata.scannedBytes == 0 && metadata.incompleteReason == "" && metadata.skipped == (SearchSkipCounts{})
 }
 
 func sortedUniquePaths(paths []string) bool {

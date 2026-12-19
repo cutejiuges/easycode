@@ -208,6 +208,8 @@ type fakeJournal struct {
 	failAt          int
 	poisoned        bool
 	definiteFailure bool
+	omitReceiptAt   int
+	staleReceiptAt  int
 	hook            func([]session.RecordDraft)
 }
 
@@ -235,6 +237,12 @@ func (journal *fakeJournal) AppendBatch(_ context.Context, drafts []session.Reco
 	journal.mu.Unlock()
 	if hook != nil {
 		hook(cloned)
+	}
+	if journal.staleReceiptAt == call {
+		records[0].Sequence--
+	}
+	if journal.omitReceiptAt == call {
+		return nil, nil
 	}
 	return records, nil
 }
@@ -411,7 +419,7 @@ func TestParallelToolSchedulerBoundsConcurrency(t *testing.T) {
 			}
 			done := make(chan outcome, 1)
 			go func() {
-				results, err := executeReadyFixtureCalls(t, &toolTurnState{session: runtime}, context.Background(), runtimeTurnID, invocations)
+				results, err := executeReadyFixtureCalls(t, &toolGroup{session: runtime}, context.Background(), runtimeTurnID, invocations)
 				done <- outcome{results: results, err: err}
 			}()
 			initial := callCount
@@ -461,7 +469,7 @@ func TestParallelToolSchedulerPersistsCallOrderAfterOutOfOrderCompletion(t *test
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		results, err := executeReadyFixtureCalls(t, &toolTurnState{session: runtime}, context.Background(), runtimeTurnID, invocations)
+		results, err := executeReadyFixtureCalls(t, &toolGroup{session: runtime}, context.Background(), runtimeTurnID, invocations)
 		done <- outcome{results: results, err: err}
 	}()
 	for range 3 {
@@ -504,7 +512,7 @@ func TestStartedAppendFailureWaitsAcceptedCallsAndStopsLaterCalls(t *testing.T) 
 		name     string
 		poisoned bool
 	}{
-		{name: "definite"},
+		{name: "definite"}, {name: "projection"}, {name: "duplicate-receipt"},
 		{name: "uncertain", poisoned: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -521,6 +529,15 @@ func TestStartedAppendFailureWaitsAcceptedCallsAndStopsLaterCalls(t *testing.T) 
 			config.ToolBinding = testRuntimeToolBinding(t, func(tools *tool.Components) { tools.Read = executor })
 			config.GenerateTurnID = func() (domain.TurnID, error) { return runtimeTurnID, nil }
 			invocationIDs := testRuntimeInvocationIDs(t, 3)
+			stale := test.name == "duplicate-receipt"
+			if stale {
+				journal.staleReceiptAt, journal.failAt = journal.failAt, 0
+			}
+			projection := test.name == "projection"
+			if projection {
+				journal.failAt = 0
+				config.ToolHistory = failedResultObserver{rejectStart: invocationIDs[1]}
+			}
 			var invocationIndex int
 			config.GenerateInvocationID = func() (tool.InvocationID, error) {
 				value := invocationIDs[invocationIndex]
@@ -530,11 +547,23 @@ func TestStartedAppendFailureWaitsAcceptedCallsAndStopsLaterCalls(t *testing.T) 
 			runtime, err := newFixtureRuntime(conversation, config)
 			requireNoError(t, err)
 			events, runErr := collectTurn(runtime, context.Background(), nil)
-			if !errors.Is(runErr, &fault.Error{Code: fault.CodeSessionWrite}) {
+			if stale && (!executor.cancelledCtx.Load() || len(journal.snapshot()) != 5) {
+				t.Fatalf("stale receipt advanced: calls=%d batches=%d outputs=%d", executor.calls.Load(), len(journal.snapshot()), conversation.prepareCalls.Load())
+			}
+			if projection {
+				if !errors.Is(runErr, context.DeadlineExceeded) {
+					t.Fatalf("lost observer error: %v", runErr)
+				}
+			} else if !errors.Is(runErr, &fault.Error{Code: fault.CodeSessionWrite}) {
 				t.Fatalf("RunTurn() error = %v", runErr)
 			}
 			assertEventKinds(t, events, protocol.EventTurnStarted, protocol.EventUserInputCommitted, protocol.EventTurnFailed)
-			if executor.calls.Load() != 1 || fmt.Sprint(executor.invocationSnapshot()) != fmt.Sprint([]tool.ProviderCallID{"call-0"}) ||
+			if projection {
+				ids := executor.invocationSnapshot()
+				if len(ids) != 2 || ids[0] == ids[1] || ids[0] == "call-2" || ids[1] == "call-2" || !executor.cancelledCtx.Load() || len(journal.snapshot()) != 5 || conversation.prepareCalls.Load() != 0 {
+					t.Fatalf("accepted calls = %v", ids)
+				}
+			} else if executor.calls.Load() != 1 || fmt.Sprint(executor.invocationSnapshot()) != fmt.Sprint([]tool.ProviderCallID{"call-0"}) ||
 				conversation.calls.Load() != 1 || conversation.prepareCalls.Load() != 0 {
 				t.Fatalf("executor calls/order, streams, prepare = %d/%#v/%d/%d", executor.calls.Load(), executor.invocationSnapshot(), conversation.calls.Load(), conversation.prepareCalls.Load())
 			}
@@ -553,7 +582,7 @@ func TestStartedAppendFailureWaitsAcceptedCallsAndStopsLaterCalls(t *testing.T) 
 				t.Fatalf("unfinished call group lost its recovery boundary: failure=%d, runtime poisoned=%t", failureCount, runtime.poisoned.Load())
 			}
 			wantResults := 1
-			if test.poisoned {
+			if test.poisoned || projection || stale {
 				wantResults = 0
 			}
 			if resultCount != wantResults || journal.Poisoned() != test.poisoned {
@@ -758,13 +787,14 @@ func TestReconcileToolTurnClosesCrashPointsWithoutExternalCalls(t *testing.T) {
 				},
 			}
 			journal := &fakeJournal{}
+			for _, call := range test.calls {
+				journal.sequence = max(journal.sequence, call.ReadySequence, call.StartedSequence, call.ResultSequence)
+			}
 			config := testRuntimeConfig(t, journal)
 			config.ToolBinding = testRuntimeToolBinding(t, func(tools *tool.Components) { tools.Read = executor })
 			runtime, err := newFixtureRuntime(conversation, config)
 			requireNoError(t, err)
-			if err := runtime.ReconcileToolTurn(context.Background(), plan); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, runtime.ReconcileToolTurn(context.Background(), plan))
 			if executor.calls.Load() != 0 || conversation.calls.Load() != 0 ||
 				conversation.prepareCalls.Load() != test.wantPrepareCalls {
 				t.Fatalf(
@@ -1130,9 +1160,7 @@ func TestChatSessionShutdownWaitsForDurableFailure(t *testing.T) {
 		return stream, nil
 	}}
 	sessionFacade := NewChatSession(newTestRuntime(t, conversation, journal))
-	if err := sessionFacade.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, sessionFacade.Start(context.Background()))
 	t.Cleanup(func() { _ = sessionFacade.Shutdown(context.Background()) })
 	events, err := sessionFacade.Submit(context.Background(), "hello")
 	requireNoError(t, err)
@@ -1149,9 +1177,7 @@ func TestChatSessionShutdownWaitsForDurableFailure(t *testing.T) {
 	shutdownDone := make(chan error, 1)
 	go func() { shutdownDone <- sessionFacade.Shutdown(context.Background()) }()
 	close(release)
-	if err := <-shutdownDone; err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, <-shutdownDone)
 	for range events {
 	}
 }

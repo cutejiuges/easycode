@@ -47,9 +47,7 @@ func TestTaskTranscriptDetailsRemainFrozenAfterReplacementAndClear(t *testing.T)
 	projector.end = uint64(len(commits))
 	q := newTranscriptQueries(thread, nil)
 	defer q.Close()
-	if err := q.bindTranscript(projector, mustAppToolCatalog(t), commits, entries, nil); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, q.bindTranscript(projector, mustAppToolCatalog(t), commits, entries, nil))
 	page, err := q.ListTranscript(context.Background(), protocol.TranscriptListQuery{Mode: protocol.TranscriptDetail, ThreadID: thread, Limit: 10})
 	if err != nil || len(page.Items) != 3 {
 		t.Fatal("task list projection", err)
@@ -59,13 +57,9 @@ func TestTaskTranscriptDetailsRemainFrozenAfterReplacementAndClear(t *testing.T)
 	}
 	for _, item := range page.Items {
 		input, err := q.ReadTranscriptBody(context.Background(), protocol.TranscriptBodyQuery{ThreadID: thread, Cursor: item.Cursor, Source: protocol.TranscriptInput, Limit: 65536})
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		result, err := q.ReadTranscriptBody(context.Background(), protocol.TranscriptBodyQuery{ThreadID: thread, Cursor: item.Cursor, Source: protocol.TranscriptResult, Limit: 65536})
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		if strings.Contains(input.Text, `"profile"`) || !strings.Contains(input.Text, `"plan"`) {
 			t.Fatal("detail lost real facade", input.Text)
 		}
@@ -101,26 +95,18 @@ func TestTranscriptSuffixPreservesCursorAndRejectsInvalidBatch(t *testing.T) {
 	thread := domain.ThreadID("01900000-0000-7000-8000-000000000001")
 	turn := domain.TurnID("01900000-0000-7000-8000-000000000003")
 	text, err := domain.NewTranscriptAssistant(domain.TranscriptPosition{}, turn, "repeat")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	projector := &taskTranscriptProjector{view: domain.TranscriptView{Provider: domain.ProviderOpenAI, Items: []domain.TranscriptItem{text}}, end: 1}
 	catalog := mustAppToolCatalog(t)
 	q := newTranscriptQueries(thread, nil)
 	defer q.Close()
-	if err := q.bindTranscript(projector, catalog, []session.NativeCommitRecord{{Sequence: 2}}, nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, q.bindTranscript(projector, catalog, []session.NativeCommitRecord{{Sequence: 2}}, nil, nil))
 
 	projector.end = 2 // 无可见条目的工具 outputs 仍消耗一个原生位置。
-	if err := q.NativeCommitted(4, nil); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, q.NativeCommitted(4, nil))
 	text.Position.Entry = 2
 	anchor, err := domain.NewTranscriptCall(domain.TranscriptPosition{Entry: 2, Item: 1}, turn, "call-3", "update_plan")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	projector.view.Items = append(projector.view.Items, text, anchor)
 	projector.end = 3
 	query := protocol.TranscriptListQuery{Mode: protocol.TranscriptDetail, ThreadID: thread, Limit: 10}
@@ -136,20 +122,14 @@ func TestTranscriptSuffixPreservesCursorAndRejectsInvalidBatch(t *testing.T) {
 	ready, _ := tool.NewTaskReadyCall("call-3", input)
 	id, _ := tool.GenerateInvocationID()
 	invocation, err := tool.NewInvocation(id, ready)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	facts := []session.ToolHistoryEntry{{Invocation: invocation, NativeSequence: 6, Sequence: 8, TurnID: turn}}
-	if err := q.NativeCommitted(6, facts); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, q.NativeCommitted(6, facts))
 
 	restored := newTranscriptQueries(thread, nil)
 	defer restored.Close()
 	commits := []session.NativeCommitRecord{{Sequence: 2}, {Sequence: 4}, {Sequence: 6}}
-	if err := restored.bindTranscript(projector, catalog, commits, facts, nil); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, restored.bindTranscript(projector, catalog, commits, facts, nil))
 	live, err := q.ListTranscript(ctx, query)
 	want, restoredErr := restored.ListTranscript(ctx, query)
 	if err != nil || restoredErr != nil || len(live.Items) != 3 || !reflect.DeepEqual(live, want) ||

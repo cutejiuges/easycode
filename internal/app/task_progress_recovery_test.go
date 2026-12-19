@@ -21,23 +21,15 @@ func TestTaskRecoveryUsesCommittedResultAndNeverRepeatsCompensation(t *testing.T
 		t.Run(cut, func(t *testing.T) {
 			end := len(lines)
 			tail, err := session.DecodeRecord(lines[len(lines)-1])
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			taskResult, err := session.DecodeToolCallResultPayload(tail)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			for i, line := range lines {
 				record, err := session.DecodeRecord(line)
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				if cut == "ready" && record.EventKind == session.EventToolExecutionStarted {
 					started, err := session.DecodeToolExecutionStartedPayload(record)
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					if started.InvocationID == taskResult.InvocationID {
 						end = i
 						break
@@ -52,9 +44,7 @@ func TestTaskRecoveryUsesCommittedResultAndNeverRepeatsCompensation(t *testing.T
 			root, path, thread := installPreviewFixture(t, original)
 			_, plan := loadToolLoopPlan(t, root, thread)
 			expected, err := plan.TaskProgress()
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			cfg := config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, Model: "gpt-test", BaseURL: "https://example.invalid", APIKey: secret.New("fixture-key")}}
 			var previous []byte
 			for attempt := range 2 {

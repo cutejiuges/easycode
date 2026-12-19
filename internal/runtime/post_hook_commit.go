@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/protocol"
@@ -10,13 +11,18 @@ import (
 )
 
 // appendPostFacts 在 Sync 后安装宿主快照，再对该批次发布唯一刷新事件。
-func (tg *toolTurnState) appendPostFacts(ctx context.Context, turn domain.TurnID, state *postHookCall, phase protocol.PostHookPhase, drafts []session.RecordDraft) error {
+func (tg *toolGroup) appendPostFacts(ctx context.Context, turn domain.TurnID, state *postHookCall, phase protocol.PostHookPhase, drafts []session.RecordDraft) error {
 	r := tg.session
 	records, err := r.commitHookFacts(ctx, drafts)
+	call := tg.toolCalls[tool.InvocationID(state.plan.InvocationID)]
+	if phase == protocol.PostHookPlanned && (err == nil || len(records) > 0 || r.journal.Poisoned()) {
+		// 写入确认或结果不确定时保留计划的票据所有权，即使后续投影失败。
+		call.post = state
+	}
 	if err != nil {
 		return err
 	}
-	if len(records) != len(drafts) || len(records) == 0 || records[len(records)-1].Sequence == 0 || records[len(records)-1].Sequence <= state.detailSequence {
+	if !receiptsAfter(records, len(drafts), tg.lastSequence()) {
 		r.poisoned.Store(true)
 		return fault.New(fault.CodeSessionWrite, "post hook commit has no durable sequence")
 	}

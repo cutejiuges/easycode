@@ -59,20 +59,20 @@ func (r InvocationResult) ArtifactPage() (ArtifactPage, bool) {
 	return r.artifactPage, r.capability == CapabilityReadArtifact && r.status == ResultSuccess
 }
 
-func (r InvocationResult) validateArtifactResult() error {
-	if r.wireKind != WireStructured || r.artifactInput.Validate() != nil || r.readMetadata != (ReadResultMetadata{}) || !r.globMetadata.zero() || !r.grepMetadata.zero() || !r.patchMetadata.zero() {
+// ValidateArtifactResultShape 核对行内范围与页面，引用授权由会话单独验证。
+func ValidateArtifactResultShape(input ReadArtifactInput, page ArtifactPage, status ResultStatus, body ModelPreview) error {
+	if input.Validate() != nil {
 		return errors.New("invalid ReadArtifact metadata")
 	}
-	if r.status == ResultSuccess {
-		p := r.artifactPage
-		if p.Validate() != nil || p.ID() != r.artifactInput.ID() || p.Offset() != r.artifactInput.Offset() || p.NextOffset()-p.Offset() > r.artifactInput.Limit() {
+	if status == ResultSuccess {
+		if page.Validate() != nil || page.ID() != input.ID() || page.Offset() != input.Offset() || page.NextOffset()-page.Offset() > input.Limit() {
 			return errors.New("ReadArtifact page mismatch")
 		}
-		preview, err := p.Preview()
-		if err != nil || preview.Text() != r.preview.Text() {
+		preview, err := page.Preview()
+		if err != nil || preview.Text() != body.Text() {
 			return errors.New("ReadArtifact preview mismatch")
 		}
-	} else if r.artifactPage != (ArtifactPage{}) || r.status == ResultConflict {
+	} else if page != (ArtifactPage{}) || status == ResultConflict {
 		return errors.New("invalid ReadArtifact error metadata")
 	}
 	return nil

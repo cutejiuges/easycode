@@ -8,7 +8,7 @@ import (
 	"errors"
 )
 
-func (tg *toolTurnState) executePatchCall(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
+func (tg *toolGroup) executePatchCall(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
 	runtime := tg.session
 	patch, ok := invocation.Patch()
 	if !ok || runtime.tools.PreparePatch == nil || runtime.tools.Patch == nil {
@@ -42,7 +42,7 @@ func (tg *toolTurnState) executePatchCall(ctx context.Context, emit Emitter, tur
 	policy := runtime.tools.Policy.Decide(callFromPatchInvocation(patch))
 	return tg.executeWithApproval(ctx, emit, request, invocation, policy, "Patch", exclusiveAction{
 		execute: func(ctx context.Context) tool.InvocationResult {
-			runtime.readObservations.invalidate(candidate.RelativePath())
+			tg.invalidate(candidate.RelativePath())
 			return runtime.tools.Patch.Execute(ctx, candidate)
 		},
 		matches: func(result tool.InvocationResult) bool {

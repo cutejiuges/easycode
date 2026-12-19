@@ -77,18 +77,14 @@ func TestQuestionEndToEndBothProviders(t *testing.T) {
 				control := mustStartTUIControlSession(t, ctx, resources)
 				defer func() { _ = control.Shutdown(context.Background()) }()
 				events, err := submitInteractiveFixture(t, control, ctx, "Read, ask and write")
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				asked, resolved, approvals, completed := 0, 0, 0, false
 				for e := range events {
 					switch e.Kind {
 					case protocol.EventUserQuestionRequested:
 						asked++
 						p, err := protocol.DecodeUserQuestionRequested(e)
-						if err != nil {
-							t.Fatal(err)
-						}
+						requireNoError(t, err)
 						if mode == "cancel" {
 							control.Interrupt()
 							continue
@@ -106,20 +102,14 @@ func TestQuestionEndToEndBothProviders(t *testing.T) {
 							t.Fatal("headless requested input")
 						}
 						a, err := tool.NewQuestionAnswerSet([]tool.QuestionAnswer{answer})
-						if err != nil {
-							t.Fatal(err)
-						}
-						if err := control.ResolveQuestion(ctx, e.TurnID, p, a); err != nil {
-							t.Fatal(err)
-						}
+						requireNoError(t, err)
+						requireNoError(t, control.ResolveQuestion(ctx, e.TurnID, p, a))
 					case protocol.EventUserQuestionResolved:
 						resolved++
 					case protocol.EventToolApprovalRequested:
 						approvals++
 						p, _ := protocol.DecodeToolApprovalRequested(e)
-						if err := control.ResolveApproval(ctx, e.TurnID, p, protocol.ApprovalAllowOnce, ""); err != nil {
-							t.Fatal(err)
-						}
+						requireNoError(t, control.ResolveApproval(ctx, e.TurnID, p, protocol.ApprovalAllowOnce, ""))
 					case protocol.EventTurnCompleted:
 						completed = true
 					case protocol.EventTurnFailed:
@@ -128,13 +118,9 @@ func TestQuestionEndToEndBothProviders(t *testing.T) {
 						}
 					}
 				}
-				if err := control.Shutdown(ctx); err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, control.Shutdown(ctx))
 				thread := resources.identity.ThreadID
-				if err := resources.close(ctx); err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, resources.close(ctx))
 				loaded, plan := loadToolLoopPlan(t, root, thread)
 				if len(plan.Tools) < 2 || plan.Tools[0].Invocation.Capability() != tool.CapabilityRead || plan.Tools[1].Invocation.Capability() != tool.CapabilityQuestion {
 					t.Fatal("ordered tool transcript changed")
@@ -166,9 +152,7 @@ func TestQuestionEndToEndBothProviders(t *testing.T) {
 						t.Fatal("dependent Write failed", err)
 					}
 					a, err := q.Result.QuestionAnswers()
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					if mode == "other" && a.Answers()[0].Text != "  自定义 🧑‍💻\n" {
 						t.Fatal("answer text changed")
 					}
@@ -176,9 +160,7 @@ func TestQuestionEndToEndBothProviders(t *testing.T) {
 				for _, record := range loaded.Records {
 					if record.EventKind == session.EventToolApprovalDecided {
 						var p session.ToolApprovalDecidedPayload
-						if err := codec.Unmarshal(record.Payload, &p); err != nil {
-							t.Fatal(err)
-						}
+						requireNoError(t, codec.Unmarshal(record.Payload, &p))
 						if string(p.InvocationID) == string(q.Invocation.InvocationID()) {
 							t.Fatal("question persisted approval")
 						}
@@ -201,9 +183,7 @@ func TestQuestionEndToEndBothProviders(t *testing.T) {
 					}
 				}
 				resumed := mustOpenChatResources(t, ctx, cfg, root, string(thread), workspace)
-				if err := resumed.close(ctx); err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, resumed.close(ctx))
 				mu.Lock()
 				after := len(requests)
 				mu.Unlock()

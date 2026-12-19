@@ -54,27 +54,5 @@ func NewApprovalMetadata(invocation tool.Invocation) (ApprovalMetadataPayload, e
 }
 
 func (metadata ApprovalMetadataPayload) Validate() error {
-	switch metadata.Capability {
-	case tool.CapabilityPatch:
-		if _, err := tool.NewPatchResultMetadata(metadata.RelativePath, 1, 0, 0); err != nil || metadata.TimeoutMillis != 0 {
-			return errors.New("patch approval metadata is invalid")
-		}
-	case tool.CapabilityExec:
-		if metadata.TimeoutMillis < tool.MinExecTimeoutMillis || metadata.TimeoutMillis > tool.MaxExecTimeoutMillis {
-			return errors.New("exec approval metadata is invalid")
-		}
-		if _, err := tool.NewExecInput("validation", metadata.RelativePath, metadata.TimeoutMillis); err != nil {
-			return errors.New("exec approval metadata is invalid")
-		}
-	case tool.CapabilityWrite:
-		if metadata.TimeoutMillis != 0 {
-			return errors.New("write approval metadata is invalid")
-		}
-		if _, err := tool.NewWriteInput(metadata.RelativePath, ""); err != nil {
-			return errors.New("write approval metadata is invalid")
-		}
-	default:
-		return errors.New("approval metadata capability is invalid")
-	}
-	return nil
+	return tool.ValidateApprovalTarget(metadata.Capability, metadata.RelativePath, metadata.TimeoutMillis)
 }

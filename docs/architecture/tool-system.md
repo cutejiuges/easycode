@@ -65,7 +65,11 @@ TUI 的 Ctrl+O 打开完整 transcript 列表，↑/↓ 选择、Enter 详情、
 
 `domain.TranscriptView` 与 `SemanticHistoryView` 分离。双 Provider 按 native entry/item 输出用户文本、assistant 文本和调用锚点，不暴露 opaque reasoning、参数或 wire。`app/transcript_projection.go` 用原生提交 seq、调用 ID、调用序号与 facade 能力连接 `session.ToolHistoryEntry`，重复或缺失锚点失败关闭。调用输出本身不制造新的显示锚点。
 
-Runtime turn owner 分配最终额度：Read/ReadArtifact/Exec 上限 256 KiB，Glob/Grep 上限 64 KiB，sample 512 KiB、turn 2 MiB；为后续最多 64 个调用各保留 1 KiB 安全终态。计费包含页头、引用、标记和最终正文，不含 Provider JSON 包装。并行 worker 返回 typed material，owner 按调用顺序 finalization、扣除实际 bytes、Sync；同轮追加不重置账本。只剩安全空间时锁定耗尽状态，停止新副作用准入，配对已有调用并提交 native outputs，最后以 `tool_result_budget_exceeded` 结束 turn。
+[`resultPreviewLimit`](../../internal/tool/result_budget.go)统一十项能力的模型预览静态上限。Read、ReadArtifact、Patch、Write 和 Exec 为 256 KiB，Glob、Grep 为 64 KiB，Skill、Question 为 128 KiB，Task 为 1 KiB。未知能力无额度。模型预览按 UTF-8 字节计算，包含页头、引用、标记、改参说明和正文，不含 Provider JSON 包装。分页、命令捕获、输入与文件存储保留独立约束。
+
+回合账本上限为 2 MiB，每个 sample 上限为 512 KiB。最多 64 次调用，两个维度分别为剩余位置留出每项 1 KiB。并行 worker 返回材料，组按原序从账本取额度或使用本位置的活动票据。同步 Pre 和 Post 共享最多 16 KiB 的预留，始终保留至少 1 KiB 基础额度。Exec 候选绑定扣除预留及改参说明后的正文额度。基础结果与反馈增量各自在 Sync 确认后记实际字节，未使用的预留随票据关闭释放。只有 Pre 时在结果处结清，有 Post 计划时在确认终态后结清。Task 成功候选在 writer 接收前取消，沿用原票据，仅计已提交的取消结果。
+
+同轮追加不重置账本。单工具达到上限不影响后续调用的独立上限。回合只剩安全空间时锁定耗尽状态，停止新副作用准入，配对已有调用并提交原生输出，最后以 `tool_result_budget_exceeded` 结束回合。重开时普通单段结果保留较小的合法额度，适用同步预留的结果必须满足原基础额度。缺失结果沿用 Post 计划扣除预留后的额度。没有 Post 计划的补偿必须声明恰好 1 KiB，两种回放都会核对。两类补偿的实际预览含说明最多 1 KiB。
 
 Read 超实际额度返回 `result_budget_exceeded` 并失效旧覆盖证据。ReadArtifact 在已验证窗口上按实际额度渲染，真实游标保证正进度；它不产生 ReadObservation 或递归保存。Exec 审批 fingerprint 包含实际 allowance，保存失败不改写真实退出状态。Patch/Write 的缩减摘要保留真实副作用终态。搜索 metadata 仅保存模型可见 matches；`omitted_matches - model_omitted_matches` 表示采集覆盖省略，与保存对象 complete/partial 独立。
 
@@ -74,6 +78,24 @@ Read 超实际额度返回 `result_budget_exceeded` 并失效旧覆盖证据。R
 Session/native/checkpoint 均为唯一当前无版本格式。headless JSONL 保留独立外部 v1。预算与保存状态都是 result 的必需字段，恢复直接复用冻结 preview。工具调用按 `tool_call_ready`、`tool_approval_decided`、`tool_execution_started` 和 `tool_call_result` 记录适用的持久化事实。UI 活动与提交提示不写入 journal。完整记录词汇见[总体架构中的 JSONL 事实源](overall-architecture.md#102-jsonl-事实源)。
 
 设计与复用依据见 [ADR-0006](adr/0006-tool-transcript-and-result-budget.md)。
+
+## 工具组的确认与清理
+
+[样本提交](../../internal/runtime/sample_commit.go)在 Sync、原生安装与历史投影后交出一组固定位置。组的 ID 表只用于定位。[调度器](../../internal/runtime/tool_scheduler.go)按最长连续只读段和独占调用推进。至多 8 个 worker 各自填充只读材料，提交者按原序处理保存与计费，等待全部退出并关闭所有捕获器。只有已生效的读取观察可授权写入。组内按路径记录失效代次，健康的原生输出安装与历史投影完成后才激活仍有效的观察。
+
+每个批次先核对回执数和序号。序号必须严格递增，并晚于组内已确认的其他调用和 Hook 事实，批次之间允许插入其他记录。恢复在补写前装入原 Post 计划。`tool_execution_started` 的有效回执决定一次派发义务。若随后的 `ToolStarted` 投影失败，停止接纳并用已取消的上下文派发尚未执行的已接纳位置，等待释放，不新开交互、捕获或发布结果。未确认的位置留给恢复。审批只在决定回执核实后授权。
+
+普通结果、审批拒绝、门禁拒绝保留各自的原子批次。结果确认后依次完成适用的 artifact 授权、基础与 Pre 增量计费、证据校验、Task 安装和通知，最后才发布可重入的结果。票据由调用位置持有，存在 Post 计划时等实际路由的同步终态再关闭。末段与终态同批时按批尾序号计一次增量。只有调用顺序、摘要、结果序号、终态和票据均完整，才能[提交原生输出](../../internal/runtime/tool_output.go)。恢复保留原结果来源和序号，跳过已完成的投影、派发和在线计费。
+
+## 结果校验的证据边界
+
+| 入口 | 可核对的事实 |
+|---|---|
+| `DecodeToolCallResultPayload` 与 draft | 单个对应能力的 metadata 分支、wire、状态与错误码、预览与预算、Pre 反馈、各类型内部约束。Read 使用规范化相对路径，搜索匹配逐条按序对应完整展示行，Exec 的截断标记必须覆盖流统计中的省略。保存描述符核对流、调用和可用的线程身份。未完成批次的完整行也须通过 |
+| `ToolCallResultPayload.Domain` | 直接传入载荷也检查联合和输入。实际 ready 决定 Provider ID，门禁决定有效输入。只有身份、能力、wire 与调用字段一致，才交给回放继续校验审批、接纳、费用及执行来源 |
+| `ReadonlyMaterial.ValidateInput` 与独占执行 | 在捕获发布前检查只读材料，冻结后检查可见正文。无效的只读材料不授予覆盖证据或引用，按原调用生成有界错误。独占执行另核对原候选，无法确认副作用时保留不确定结果。两种替代都禁止用于已落盘的记录 |
+
+成功和工具执行结果不确定都须有对应调用的 `tool_execution_started`。未接纳的调用和恢复补偿均不得附带实际执行产物，例如退出信息、流统计、搜索匹配或保存引用。请求中的模式、路径等已知信息仍可保留。完整与元数据回放使用同一关联判断。扫描取得的残尾凭据必须等有效前缀通过回放验证后才能用于修复。恢复、预检与缓存重入不读原文件、命令、技能目录或 artifact 内容。
 
 ## 当前独占执行不变量
 

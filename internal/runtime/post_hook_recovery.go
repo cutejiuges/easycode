@@ -9,18 +9,18 @@ import (
 )
 
 // reconcilePostHooks 只重用 durable 前缀，不读取配置、artifact 或进程状态。
-func (tg *toolTurnState) reconcilePostHooks(ctx context.Context, turn domain.TurnID, call session.ReplayedToolCall, result tool.InvocationResult) (bool, error) {
-	if call.PostHooks == nil {
+func (tg *toolGroup) reconcilePostHooks(ctx context.Context, turn domain.TurnID, result tool.InvocationResult) (bool, error) {
+	owner := tg.toolCalls[result.InvocationID()]
+	state := owner.post
+	if state == nil {
 		return false, nil
 	}
-	g := call.PostHooks
-	owner := tg.toolCalls[call.Invocation.InvocationID()]
+	g := &state.history
 	route, err := tool.SelectPostHookRoute(result, owner.admission)
 	if err != nil {
 		return false, err
 	}
-	state := &postHookCall{route: route, plan: g.Plan.Clone(), finished: append([]domain.HookFinished(nil), g.Finished...), history: g.Clone()}
-	owner.post = state
+	state.route = route
 	if g.Terminal != nil {
 		terminal := g.Terminal.Clone()
 		state.terminal = &terminal

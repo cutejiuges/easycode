@@ -47,7 +47,7 @@ func TestArtifactAuthorizationFollowsDurableResult(t *testing.T) {
 			invocation, _ := tool.NewInvocation(id, ready)
 			for _, fail := range []bool{false, true} {
 				refs, _ := tool.NewArtifactReferences(thread, nil)
-				journal := &fakeJournal{hook: func([]session.RecordDraft) {
+				journal := &fakeJournal{sequence: 1, hook: func([]session.RecordDraft) {
 					if _, exists := refs.Lookup(descriptor.ID()); exists {
 						t.Error("reference authorized before Sync returned")
 					}
@@ -56,8 +56,10 @@ func TestArtifactAuthorizationFollowsDurableResult(t *testing.T) {
 					journal.failAt = 1
 				}
 				runtime := &Runtime{threadID: thread, journal: journal, artifactReferences: refs}
-				tg := &toolTurnState{session: runtime}
+				tg := &toolGroup{session: runtime}
 				seedRuntimeToolCall(t, tg, runtimeTurnID, invocation, 0, 0)
+				tg.ordered[0].admission, err = tool.NewExecutionAdmission(id, journal.sequence)
+				requireNoError(t, err)
 				err := tg.persistToolResult(context.Background(), runtimeTurnID, &result)
 				_, exists := refs.Lookup(descriptor.ID())
 				if (err != nil) != fail || exists == fail || runtime.poisoned.Load() != fail {
@@ -66,10 +68,12 @@ func TestArtifactAuthorizationFollowsDurableResult(t *testing.T) {
 			}
 			wrongThread := domain.ThreadID("018f1d8a-7b5c-7def-8123-456789abcded")
 			refs, _ := tool.NewArtifactReferences(wrongThread, nil)
-			journal := &fakeJournal{}
+			journal := &fakeJournal{sequence: 1}
 			runtime := &Runtime{threadID: wrongThread, journal: journal, artifactReferences: refs}
-			tg := &toolTurnState{session: runtime}
+			tg := &toolGroup{session: runtime}
 			seedRuntimeToolCall(t, tg, runtimeTurnID, invocation, 0, 0)
+			tg.ordered[0].admission, err = tool.NewExecutionAdmission(id, journal.sequence)
+			requireNoError(t, err)
 			if err := tg.persistToolResult(context.Background(), runtimeTurnID, &result); err == nil || len(journal.snapshot()) != 0 {
 				t.Fatal("foreign descriptor reached journal")
 			}

@@ -1,6 +1,10 @@
 package tool
 
-import "errors"
+import (
+	"errors"
+
+	"easycode/internal/domain"
+)
 
 const (
 	// SamplePreviewBytes 和 TurnPreviewBytes 只计最终模型预览，不包括 Provider JSON 包装。
@@ -10,6 +14,26 @@ const (
 	SafetyResultBytes = 1 << 10
 	MaxBudgetCalls    = 64
 )
+
+// resultPreviewLimit 只决定模型预览的静态上限。输入、文件页、捕获和反馈各有独立约束。
+func resultPreviewLimit(capability CapabilityID) (int, error) {
+	switch capability {
+	case CapabilityRead, CapabilityReadArtifact, CapabilityPatch, CapabilityWrite:
+		return MaxModelPreviewBytes, nil
+	case CapabilityExec:
+		return ExecModelPreviewBytes, nil
+	case CapabilityGlob, CapabilityGrep:
+		return MaxSearchPreviewBytes, nil
+	case CapabilitySkill:
+		return domain.MaxSkillContentBytes, nil
+	case CapabilityQuestion:
+		return MaxQuestionPreviewBytes, nil
+	case CapabilityTaskProgress:
+		return MaxTaskPreviewBytes, nil
+	default:
+		return 0, errors.New("unknown tool result capability")
+	}
+}
 
 // BudgetReason 记录结果最终处理原因，不用于选择历史版本。
 type BudgetReason string
@@ -78,22 +102,16 @@ func (b *ResultBudget) BeginSample(calls int) error {
 
 // Allowance 为当前调用计算额度，后续空间按原始调用顺序预留。
 func (b *ResultBudget) Allowance(capability CapabilityID) (int, error) {
-	if b == nil || !capability.Valid() || b.sampleRemaining < 1 || b.processed >= MaxBudgetCalls || b.active != nil {
+	if b == nil || b.sampleRemaining < 1 || b.processed >= MaxBudgetCalls || b.active != nil {
 		return 0, errors.New("invalid result budget call")
 	}
-	cap := MaxModelPreviewBytes
-	if capability == CapabilityTaskProgress {
-		cap = MaxTaskPreviewBytes
-	}
-	if capability == CapabilitySkill || capability == CapabilityQuestion {
-		cap = 128 << 10
-	}
-	if capability == CapabilityGlob || capability == CapabilityGrep {
-		cap = MaxSearchPreviewBytes
+	limit, err := resultPreviewLimit(capability)
+	if err != nil {
+		return 0, err
 	}
 	sample := SamplePreviewBytes - b.sampleUsed - SafetyResultBytes*(b.sampleRemaining-1)
 	turn := TurnPreviewBytes - b.turnUsed - SafetyResultBytes*(MaxBudgetCalls-b.processed-1)
-	allowance := min(cap, sample, turn)
+	allowance := min(limit, sample, turn)
 	if allowance < SafetyResultBytes {
 		return 0, errors.New("result budget invariant violated")
 	}
@@ -140,18 +158,14 @@ func (b *ResultBudget) SampleUsed() int {
 func (r InvocationResult) Budget() ResultBudgetMetadata { return r.budget }
 
 func initializeResultBudget(r InvocationResult) (InvocationResult, error) {
-	cap := MaxModelPreviewBytes
-	if r.capability == CapabilityTaskProgress {
-		cap = MaxTaskPreviewBytes
-	}
-	if r.capability == CapabilitySkill || r.capability == CapabilityQuestion {
-		cap = 128 << 10
+	limit, err := resultPreviewLimit(r.capability)
+	if err != nil {
+		return InvocationResult{}, err
 	}
 	if r.capability == CapabilityGlob || r.capability == CapabilityGrep {
-		cap = MaxSearchPreviewBytes
 		r.searchSaving = ArtifactSaving{status: ArtifactNotNeeded}
 	}
-	r.budget = ResultBudgetMetadata{allowance: cap, actual: len(r.preview.text), reason: BudgetPreserved}
+	r.budget = ResultBudgetMetadata{allowance: limit, actual: len(r.preview.text), reason: BudgetPreserved}
 	return r, r.Validate()
 }
 

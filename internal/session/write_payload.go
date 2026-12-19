@@ -53,19 +53,3 @@ func (payload *WriteResultMetadataPayload) UnmarshalJSON(data []byte) error {
 	*payload = WriteResultMetadataPayload{RelativePath: *wire.RelativePath, Operation: *wire.Operation, Bytes: *wire.Bytes, Lines: *wire.Lines, CreatedDirectories: *wire.CreatedDirectories}
 	return nil
 }
-
-func decodeWriteResult(payload ToolCallResultPayload, invocation tool.Invocation, preview tool.ModelPreview) (tool.InvocationResult, error) {
-	if payload.WireKind != tool.WireStructured || payload.WriteMetadata == nil || payload.ReadMetadata != nil || payload.GlobMetadata != nil || payload.GrepMetadata != nil || payload.PatchMetadata != nil {
-		return tool.InvocationResult{}, fmt.Errorf("invalid Write metadata union")
-	}
-	v, ok := invocation.Write()
-	if !ok {
-		return tool.InvocationResult{}, fmt.Errorf("write invocation is required")
-	}
-	m := payload.WriteMetadata
-	metadata, err := tool.NewWriteResultMetadata(m.RelativePath, m.Operation, m.Bytes, m.Lines, m.CreatedDirectories)
-	if err != nil {
-		return tool.InvocationResult{}, err
-	}
-	return tool.NewWriteInvocationResult(v, payload.Status, payload.Code, preview, metadata)
-}

@@ -11,27 +11,22 @@ import (
 )
 
 // appendPreFacts 在成功 Sync 后安装同一批次的完整快照，绝不发布未提交的候选。
-func (tg *toolTurnState) appendPreFacts(ctx context.Context, turn domain.TurnID, state *toolExecutionCall, drafts []session.RecordDraft) error {
+func (tg *toolGroup) appendPreFacts(ctx context.Context, turn domain.TurnID, state *toolExecutionCall, drafts []session.RecordDraft) (uint64, error) {
+	var resultSequence uint64
 	r := tg.session
 	records, err := r.commitHookFacts(ctx, drafts)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if len(records) == 0 || len(records) != len(drafts) {
+	if !receiptsAfter(records, len(drafts), tg.lastSequence()) {
 		r.poisoned.Store(true)
-		return fault.New(fault.CodeSessionWrite, "pre hook commit has no durable sequence")
+		return 0, fault.New(fault.CodeSessionWrite, "pre hook commit has no durable sequence")
 	}
 	var snapshot session.ReplayedHookGate
 	if state.pre != nil {
 		snapshot = state.pre.Clone()
 	}
-	previous := state.detailSequence
 	for i, committed := range records {
-		if committed.Sequence == 0 || committed.Sequence <= previous {
-			r.poisoned.Store(true)
-			return fault.New(fault.CodeSessionWrite, "pre hook commit sequence is invalid")
-		}
-		previous = committed.Sequence
 		// 字段来自本批冻结 draft，持久化位置只采用 writer 返回的真实 sequence。
 		record := session.Record{Sequence: committed.Sequence, TurnID: turn, EventKind: drafts[i].EventKind(), Payload: drafts[i].PayloadBytes()}
 		switch record.EventKind {
@@ -69,19 +64,19 @@ func (tg *toolTurnState) appendPreFacts(ctx context.Context, turn domain.TurnID,
 			snapshot.Decision = &d
 			snapshot.DecisionSequence = record.Sequence
 		case session.EventToolCallResult:
-			state.resultSequence = record.Sequence
+			resultSequence = record.Sequence
 			// 拒绝结果与 gate 同批，投影的选择 sequence 仍来自 gate。
 		default:
 			err = domain.HookConfigInvalid
 		}
 		if err != nil {
 			r.poisoned.Store(true)
-			return fault.New(fault.CodeSessionWrite, "invalid committed pre hook snapshot")
+			return 0, fault.New(fault.CodeSessionWrite, "invalid committed pre hook snapshot")
 		}
 	}
 	if err := snapshot.Validate(state.original); err != nil {
 		r.poisoned.Store(true)
-		return fault.New(fault.CodeSessionWrite, "invalid committed pre hook input chain")
+		return 0, fault.New(fault.CodeSessionWrite, "invalid committed pre hook input chain")
 	}
 	sequence := records[len(records)-1].Sequence
 	if snapshot.Decision != nil {
@@ -93,20 +88,20 @@ func (tg *toolTurnState) appendPreFacts(ctx context.Context, turn domain.TurnID,
 	if r.hookHistory != nil {
 		if err := r.hookHistory.PreHooksCommitted(state.original.Clone(), sequence, snapshot); err != nil {
 			r.poisoned.Store(true)
-			return fault.Wrap(fault.CodeSessionWrite, "install pre hook snapshot failed", err)
+			return 0, fault.Wrap(fault.CodeSessionWrite, "install pre hook snapshot failed", err)
 		}
 	}
 	activity, err := tool.ProjectPreActivity(state.original, snapshot.Plan, snapshot.Finished, snapshot.Started, snapshot.Decision, sequence)
 	if err != nil {
 		r.poisoned.Store(true)
-		return err
+		return 0, err
 	}
 	if _, err := protocol.NewHookActivity(activity); err != nil {
 		r.poisoned.Store(true)
-		return err
+		return 0, err
 	}
 	r.emitHookActivity(tg.emit, turn, activity)
-	return nil
+	return resultSequence, nil
 }
 
 func (state *toolExecutionCall) checkingInput() (domain.HookToolInput, error) {

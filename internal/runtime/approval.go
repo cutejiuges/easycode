@@ -109,7 +109,7 @@ func (runtime *Runtime) ResolveToolApproval(response tool.ApprovalResponse) erro
 	return nil
 }
 
-func (tg *toolTurnState) waitForApproval(ctx context.Context, emit Emitter, request tool.ApprovalRequest) (approvalResolution, error) {
+func (tg *toolGroup) waitForApproval(ctx context.Context, emit Emitter, request tool.ApprovalRequest) (approvalResolution, error) {
 	runtime := tg.session
 	turnID := request.TurnID()
 	reason := request.Reason()
@@ -177,7 +177,7 @@ func (tg *toolTurnState) waitForApproval(ctx context.Context, emit Emitter, requ
 	return decision, nil
 }
 
-func (tg *toolTurnState) decideApproval(ctx context.Context, emit Emitter, request tool.ApprovalRequest, invocation tool.Invocation, policy tool.PolicyDecision) (approvalResolution, error) {
+func (tg *toolGroup) decideApproval(ctx context.Context, emit Emitter, request tool.ApprovalRequest, invocation tool.Invocation, policy tool.PolicyDecision) (approvalResolution, error) {
 	runtime := tg.session
 	state := tg.toolCalls[request.InvocationID()]
 	forced := state != nil && state.pre != nil && domain.HookRequiresReview(state.pre.Finished)

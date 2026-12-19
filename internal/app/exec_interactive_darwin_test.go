@@ -78,9 +78,7 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 			control := mustStartTUIControlSession(t, context.Background(), resources)
 			defer control.Shutdown(context.Background())
 			events, err := submitInteractiveFixture(t, control, context.Background(), "Read, edit, run checks, and summarize")
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			var approvals []string
 			var commandStarted, commandTerminal, completed int
 			var completedUsage domain.SampleUsage
@@ -95,26 +93,18 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 				switch event.Kind {
 				case protocol.EventToolApprovalRequested:
 					payload, err := protocol.DecodeToolApprovalRequested(event)
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					approvals = append(approvals, payload.Capability)
-					if err := control.ResolveApproval(context.Background(), event.TurnID, payload, protocol.ApprovalAllowOnce, ""); err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, control.ResolveApproval(context.Background(), event.TurnID, payload, protocol.ApprovalAllowOnce, ""))
 				case protocol.EventToolStarted:
 					payload, err := protocol.DecodeToolActivity(event)
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					if payload.Tool == protocol.ToolShell {
 						commandStarted++
 					}
 				case protocol.EventToolTerminal:
 					payload, err := protocol.DecodeToolActivity(event)
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					if payload.Tool != protocol.ToolShell {
 						continue
 					}
@@ -125,20 +115,14 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 				case protocol.EventTurnCompleted:
 					completed++
 					payload, err := protocol.DecodeTurnCompleted(event)
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					completedUsage, err = payload.Usage.Domain()
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 				case protocol.EventTurnFailed:
 					t.Fatalf("turn failed: %s", event.Payload)
 				}
 			}
-			if err := control.Shutdown(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, control.Shutdown(context.Background()))
 			if strings.Join(approvals, ",") != "fs.patch,process.exec" || commandStarted != 1 || commandTerminal != 1 || completed != 1 {
 				t.Fatalf("approval/lifecycle = %v %d/%d/%d", approvals, commandStarted, commandTerminal, completed)
 			}
@@ -156,9 +140,7 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 				ui, _ = ui.Update(query())
 			}
 			page, err := resources.transcriptQueries.ListTranscript(context.Background(), protocol.TranscriptListQuery{Mode: protocol.TranscriptDetail, ThreadID: resources.identity.ThreadID, Limit: 50})
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			for _, item := range page.Items {
 				if item.Activity.Tool == protocol.ToolShell {
 					break
@@ -195,9 +177,7 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 				var request struct {
 					Tools json.RawMessage `json:"tools"`
 				}
-				if err := json.Unmarshal(body, &request); err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, json.Unmarshal(body, &request))
 				if toolsBaseline == nil {
 					toolsBaseline = bytes.Clone(request.Tools)
 				}
@@ -245,16 +225,10 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 			}
 			assertExecLoopNativeOrder(t, plan, family)
 			repository, err := session.OpenOrCreateRepository(root)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			journalPath, err := repository.JournalPath(resources.identity.ThreadID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := repository.Close(); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
+			requireNoError(t, repository.Close())
 			baseline := readAppTestFile(t, journalPath)
 			environment := readAppTestFile(t, filepath.Join(workspace, "command-environment"))
 			for _, content := range [][]byte{environment, baseline, []byte(ui.View()), bytes.Join(captured, nil)} {
@@ -268,9 +242,7 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 			for _, record := range loaded.Records {
 				if record.EventKind == session.EventToolCallReady {
 					payload, err := session.DecodeToolCallReadyPayload(record)
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					if payload.Capability == tool.CapabilityExec {
 						execID = payload.InvocationID
 						checkpoints = append(checkpoints, record)
@@ -281,9 +253,7 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 						checkpoints = append(checkpoints, record)
 					case session.EventToolCallResult:
 						payload, err := session.DecodeToolCallResultPayload(record)
-						if err != nil {
-							t.Fatal(err)
-						}
+						requireNoError(t, err)
 						frozen = payload.Preview
 						checkpoints = append(checkpoints, record)
 					}
@@ -315,9 +285,7 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 							continue
 						}
 						payload, err := session.DecodeToolCallResultPayload(record)
-						if err != nil {
-							t.Fatal(err)
-						}
+						requireNoError(t, err)
 						if payload.InvocationID != execID {
 							continue
 						}

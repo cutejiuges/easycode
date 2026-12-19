@@ -21,10 +21,10 @@ type questionPreviewWire struct {
 	SelectedLabels [][]string       `json:"selected_labels"`
 }
 
-// ValidateQuestionResultShape 在读取单条事实时验证自含结构；题目关联由后续 replay 校验。
-func ValidateQuestionResultShape(status ResultStatus, code string, preview ModelPreview, metadata QuestionResultMetadata, budget ResultBudgetMetadata) error {
+// ValidateQuestionResultShape 在公共字段验证后核对答案结构和计数，题目关联需要真实输入。
+func ValidateQuestionResultShape(status ResultStatus, preview ModelPreview, metadata QuestionResultMetadata, reason BudgetReason) error {
 	digest, err := hex.DecodeString(metadata.Fingerprint)
-	if err != nil || len(digest) != 32 || hex.EncodeToString(digest) != metadata.Fingerprint || metadata.QuestionCount < 1 || metadata.QuestionCount > 4 || metadata.AnsweredCount < 0 || metadata.SkippedCount < 0 || !status.Valid() || !validResultCode(code) || code == "" || preview.Validate() != nil || budget.Validate() != nil || budget.Allowance() > MaxQuestionPreviewBytes || budget.ActualBytes() != len(preview.Text()) {
+	if err != nil || len(digest) != 32 || hex.EncodeToString(digest) != metadata.Fingerprint || metadata.QuestionCount < 1 || metadata.QuestionCount > 4 || metadata.AnsweredCount < 0 || metadata.SkippedCount < 0 {
 		return fmt.Errorf("invalid question result shape")
 	}
 	if status != ResultSuccess {
@@ -33,7 +33,7 @@ func ValidateQuestionResultShape(status ResultStatus, code string, preview Model
 		}
 		return nil
 	}
-	if code != "ok" || metadata.AnsweredCount+metadata.SkippedCount != metadata.QuestionCount || budget.Reason() != BudgetPreserved {
+	if metadata.AnsweredCount+metadata.SkippedCount != metadata.QuestionCount || reason != BudgetPreserved {
 		return fmt.Errorf("invalid successful question result")
 	}
 	var w questionPreviewWire
@@ -138,34 +138,19 @@ func (r InvocationResult) QuestionAnswers() (QuestionAnswerSet, error) {
 	return DecodeQuestionPreview(r.questionInput, []byte(r.preview.text))
 }
 func (r InvocationResult) validateQuestionResult() error {
-	if err := ValidateQuestionResultShape(r.status, r.code, r.preview, r.questionMetadata, r.budget); err != nil {
+	if err := ValidateQuestionResultShape(r.status, r.preview, r.questionMetadata, r.budget.Reason()); err != nil {
 		return err
 	}
-	if r.wireKind != WireStructured || r.questionInput.Validate() != nil || r.budget.allowance > MaxQuestionPreviewBytes || r.readMetadata != (ReadResultMetadata{}) || !r.globMetadata.zero() || !r.grepMetadata.zero() || !r.patchMetadata.zero() {
+	if r.questionInput.Validate() != nil {
 		return fmt.Errorf("invalid question result metadata")
 	}
 	m := r.questionMetadata
-	if m.Fingerprint != r.questionInput.Fingerprint() || m.QuestionCount != len(r.questionInput.Questions()) || m.AnsweredCount < 0 || m.SkippedCount < 0 {
+	if m.Fingerprint != r.questionInput.Fingerprint() || m.QuestionCount != len(r.questionInput.Questions()) {
 		return fmt.Errorf("invalid question result association")
 	}
-	if r.status != ResultSuccess {
-		if m.AnsweredCount != 0 || m.SkippedCount != 0 {
-			return fmt.Errorf("unsuccessful question contains answers")
-		}
-		return nil
-	}
-	as, err := r.QuestionAnswers()
-	if err != nil {
+	if r.status == ResultSuccess {
+		_, err := r.QuestionAnswers()
 		return err
-	}
-	skipped := 0
-	for _, a := range as.Answers() {
-		if a.Skipped {
-			skipped++
-		}
-	}
-	if m.SkippedCount != skipped || m.AnsweredCount != m.QuestionCount-skipped {
-		return fmt.Errorf("invalid question answer counts")
 	}
 	return nil
 }

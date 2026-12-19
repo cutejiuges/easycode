@@ -6,11 +6,9 @@ import "errors"
 // 所有方法由 turn owner 顺序调用，不能跨 worker 并发共享。
 type ResultBudgetTicket struct {
 	owner            *ResultBudget
-	capability       CapabilityID
 	allowance        int
 	reservation      int
 	baseCommitted    bool
-	baseActual       int
 	feedbackActual   int
 	feedbackSequence uint64
 	closed           bool
@@ -19,20 +17,27 @@ type ResultBudgetTicket struct {
 // Reserve 固定额度并阻止后序调用准入，不扣除任何未提交 bytes。
 func (b *ResultBudget) Reserve(capability CapabilityID, modelFeedback bool) (*ResultBudgetTicket, error) {
 	allowance, err := b.Allowance(capability)
-	if err != nil || b.active != nil {
-		return nil, errors.New("result budget ticket already active or invalid")
+	if err != nil {
+		return nil, err
 	}
 	reserve := 0
 	if modelFeedback {
 		reserve = min(MaxPostFeedbackBytes, max(0, allowance-SafetyResultBytes))
 	}
-	t := &ResultBudgetTicket{owner: b, capability: capability, allowance: allowance, reservation: reserve}
+	t := &ResultBudgetTicket{owner: b, allowance: allowance, reservation: reserve}
 	b.active = t
 	return t, nil
 }
-func (t *ResultBudgetTicket) Allowance() int     { return t.allowance }
-func (t *ResultBudgetTicket) BaseAllowance() int { return t.allowance - t.reservation }
-func (t *ResultBudgetTicket) Reservation() int   { return t.reservation }
+func (t *ResultBudgetTicket) Allowance() int { return t.allowance }
+
+// BaseAllowance 只向仍待写入基础结果的活动票据提供额度。
+func (t *ResultBudgetTicket) BaseAllowance() int {
+	if !t.valid() || t.baseCommitted {
+		return 0
+	}
+	return t.allowance - t.reservation
+}
+func (t *ResultBudgetTicket) Reservation() int { return t.reservation }
 func (t *ResultBudgetTicket) valid() bool {
 	return t != nil && !t.closed && t.owner != nil && t.owner.active == t
 }
@@ -42,10 +47,9 @@ func (t *ResultBudgetTicket) CommitBase(metadata ResultBudgetMetadata) error {
 	if !t.valid() || t.baseCommitted || metadata.Validate() != nil || metadata.Allowance() != t.BaseAllowance() {
 		return errors.New("invalid result base commit")
 	}
-	t.baseActual = metadata.ActualBytes()
 	t.baseCommitted = true
-	t.owner.turnUsed += t.baseActual
-	t.owner.sampleUsed += t.baseActual
+	t.owner.turnUsed += metadata.ActualBytes()
+	t.owner.sampleUsed += metadata.ActualBytes()
 	return nil
 }
 

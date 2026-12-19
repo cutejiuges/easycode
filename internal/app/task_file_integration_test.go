@@ -53,9 +53,7 @@ func TestFrozenFileAndTaskProgressRestoreTogetherWithCanonicalRequests(t *testin
 	defer live.close(context.Background())
 	boundary := &countingFileBoundary{workspaceFileBoundary: live.workspace}
 	live.fileSource.workspace = boundary
-	if err := live.session.StartInteractive(ctx); err != nil {
-		t.Fatal(err)
-	}
+	mustStartTUIControlSession(t, ctx, live)
 	const raw = "inspect @source#L2-2"
 	if _, err := appendInteractiveText(ctx, live.session, raw); err != nil {
 		t.Fatal(err)
@@ -75,9 +73,7 @@ func TestFrozenFileAndTaskProgressRestoreTogetherWithCanonicalRequests(t *testin
 	query := func(r *chatResources) protocol.TaskProgressSnapshotPayload {
 		t.Helper()
 		journal, err := r.service.repository.JournalPath(r.identity.ThreadID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		before := readAppTestFile(t, journal)
 		network := calls.Load()
 		snapshot := switchTaskSnapshot(t, ctx, r)
@@ -93,29 +89,21 @@ func TestFrozenFileAndTaskProgressRestoreTogetherWithCanonicalRequests(t *testin
 	}
 	liveHistory := live.transcriptQueries.projector.(provider.Conversation).ProjectHistory()
 	journal, err := live.service.repository.JournalPath(live.identity.ThreadID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	durable := readAppTestFile(t, journal)
 	root, restoredJournal, thread := installPreviewFixture(t, durable)
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, os.Remove(path))
 	restored, err := openChatResources(ctx, cfg, root, string(thread), workspace)
 	if err != nil {
 		t.Fatal("offline restore required a source file", err)
 	}
 	defer restored.close(context.Background())
-	if err := restored.session.StartInteractive(ctx); err != nil {
-		t.Fatal(err)
-	}
+	mustStartTUIControlSession(t, ctx, restored)
 	if !query(restored).Equal(saved) || calls.Load() != 2 {
 		t.Fatal("restored task progress differs or restore sampled")
 	}
 	liveBytes, err := codec.MarshalStable(liveHistory)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	restoredBytes, err := codec.MarshalStable(restored.history)
 	if err != nil || !bytes.Equal(liveBytes, restoredBytes) || restored.history.Turns[0].Messages[0].Text != raw || restored.history.Turns[0].Messages[0].Files.Items()[0].Content() != "FROZEN_TASK_FILE\n" {
 		t.Fatal("restored native history changed the frozen attachment or task ordering", err)
@@ -143,17 +131,13 @@ func TestFrozenFileAndTaskProgressRestoreTogetherWithCanonicalRequests(t *testin
 func switchTaskSnapshot(t *testing.T, ctx context.Context, resources *chatResources) protocol.TaskProgressSnapshotPayload {
 	t.Helper()
 	requestID, err := domain.GenerateInputID()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	id := protocol.RequestID("switch-tasks-" + string(requestID))
 	result, err := resources.session.QueryTasks(ctx, id)
 	if err != nil || result.Status() != protocol.CommandStatusAccepted {
 		t.Fatal("task snapshot not accepted", err)
 	}
 	payload, err := protocol.DecodeTaskProgressSnapshot(waitSwitchObservation(t, ctx, resources, protocol.EventTaskProgressSnapshot, id))
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	return payload
 }

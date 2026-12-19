@@ -10,7 +10,7 @@ import (
 	"easycode/internal/tool"
 )
 
-func (tg *toolTurnState) executeExecCall(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
+func (tg *toolGroup) executeExecCall(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation, allowance int) (tool.InvocationResult, bool, error) {
 	runtime := tg.session
 	execInvocation, ok := invocation.Exec()
 	if !ok || runtime.tools.PrepareExec == nil || runtime.tools.Exec == nil {
@@ -31,10 +31,6 @@ func (tg *toolTurnState) executeExecCall(ctx context.Context, emit Emitter, turn
 	}
 	if candidate.Validate() != nil || candidate.Invocation() != execInvocation {
 		return tool.InvocationResult{}, false, fault.New(fault.CodeTurnFailed, "Exec candidate does not match invocation")
-	}
-	allowance, err := tg.resultBodyAllowance(invocation)
-	if err != nil {
-		return tool.InvocationResult{}, false, err
 	}
 	candidate, err = candidate.WithPreviewAllowance(allowance)
 	if err != nil {
@@ -57,6 +53,9 @@ func (tg *toolTurnState) executeExecCall(ctx context.Context, emit Emitter, turn
 			}
 			activity := protocol.ToolActivityPayload{Tool: protocol.ToolShell, InvocationID: string(invocation.InvocationID()), Summary: summary, Workdir: execInvocation.Input().Workdir(), Status: "running"}
 			return executeWithProgress(ctx, runtime.tools.Exec, candidate, func(progress tool.ExecProgress) {
+				if runtime.poisoned.Load() {
+					return
+				}
 				payload := activity
 				payload.ElapsedMillis = progress.ElapsedMillis()
 				payload.StdoutBytes = progress.StdoutBytes()
@@ -69,9 +68,6 @@ func (tg *toolTurnState) executeExecCall(ctx context.Context, emit Emitter, turn
 					emit(runtime.decorate(event, turnID))
 				}
 			})
-		},
-		matches: func(result tool.InvocationResult) bool {
-			return result.ExecMetadata().Workdir() == candidate.Invocation().Input().Workdir()
 		},
 	})
 }

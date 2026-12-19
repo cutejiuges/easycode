@@ -146,14 +146,8 @@ func (r *Runtime) closeQuestion(p *pendingQuestion) {
 	r.questions.mu.Unlock()
 }
 
-func (tg *toolTurnState) executeExclusiveCall(ctx context.Context, emit Emitter, turnID domain.TurnID, inv tool.Invocation) (tool.InvocationResult, bool, error) {
+func (tg *toolGroup) executeQuestionCall(ctx context.Context, emit Emitter, turnID domain.TurnID, inv tool.Invocation, allowance int) (tool.InvocationResult, bool, error) {
 	r := tg.session
-	if inv.Capability() == tool.CapabilityTaskProgress {
-		return tg.executeTaskCall(ctx, turnID, inv)
-	}
-	if inv.Capability() != tool.CapabilityQuestion {
-		return tg.executeApproved(ctx, emit, turnID, inv)
-	}
 	finishError := func(status tool.ResultStatus, code, message string) (tool.InvocationResult, bool, error) {
 		result := tool.NewInvocationErrorResult(inv, status, code, message)
 		err := tg.persistToolResult(context.WithoutCancel(ctx), turnID, &result)
@@ -169,10 +163,6 @@ func (tg *toolTurnState) executeExclusiveCall(ctx context.Context, emit Emitter,
 	call, _ := tool.NewQuestionReadyCall(v.ProviderCallID(), v.Input())
 	if r.tools.Policy.Decide(call) != tool.PolicyAllow {
 		return finishError(tool.ResultDenied, "permission_denied", "User questions are not allowed")
-	}
-	allowance, err := tg.resultAllowance(tool.CapabilityQuestion)
-	if err != nil {
-		return tool.InvocationResult{}, false, err
 	}
 	minimal := make([]tool.QuestionAnswer, len(v.Input().Questions()))
 	for i, q := range v.Input().Questions() {
@@ -198,9 +188,6 @@ func (tg *toolTurnState) executeExclusiveCall(ctx context.Context, emit Emitter,
 	defer func() { r.closeQuestion(responder.pending) }()
 	result, err := tg.executeExclusive(ctx, turnID, inv, exclusiveAction{
 		execute: func(ctx context.Context) tool.InvocationResult { return r.tools.Question.Execute(ctx, v, responder) },
-		matches: func(result tool.InvocationResult) bool {
-			return result.QuestionMetadata().Fingerprint == v.Input().Fingerprint()
-		},
 	})
 	if err == nil && responder.pending != nil {
 		resolution := protocol.QuestionCancelled

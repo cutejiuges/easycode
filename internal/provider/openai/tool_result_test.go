@@ -8,7 +8,8 @@ import (
 )
 
 func TestPrepareToolOutputsPairsResultsInModelOrder(t *testing.T) {
-	input, err := tool.NewReadInput("README.md", 1, 20)
+	const arguments = `{"file_path":"README.md"}`
+	input, err := tool.DecodeReadInput([]byte(arguments))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +33,7 @@ func TestPrepareToolOutputsPairsResultsInModelOrder(t *testing.T) {
 	history := testAssociatedHistory([]nativeHistoryEntry{testInputEntry(t, NewUserItem("read it")), {
 		Kind: nativeHistorySample,
 		Outputs: []NativeItem{{
-			Type: "function_call", ID: "fc-1", CallID: "call-1", Name: "Read", Arguments: `{"file_path":"README.md"}`,
+			Type: "function_call", ID: "fc-1", CallID: "call-1", Name: "Read", Arguments: arguments,
 		}},
 	}})
 	entry, err := prepareToolOutputsEntry(history, testModelOutputs(t, history, result))

@@ -241,7 +241,7 @@ func containsNUL(data []byte) bool {
 
 func safeRelative(value string) string {
 	cleaned := filepath.Base(filepath.Clean(value))
-	if cleaned == "." || cleaned == string(filepath.Separator) || cleaned == "" {
+	if cleaned == "." || cleaned == ".." || cleaned == string(filepath.Separator) || cleaned == "" {
 		return "unknown"
 	}
 	return cleaned
