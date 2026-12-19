@@ -48,6 +48,7 @@ func startCapture(t *testing.T, s *Store) *Capture {
 type failingCaptureFile struct {
 	captureFile
 	writeErr, syncErr error
+	closes            *int
 	short             bool
 }
 
@@ -60,11 +61,45 @@ func (f failingCaptureFile) Write(data []byte) (int, error) {
 	}
 	return f.captureFile.Write(data)
 }
+func (f failingCaptureFile) Close() error {
+	err := f.captureFile.Close()
+	if f.closes != nil {
+		(*f.closes)++
+		return io.ErrClosedPipe
+	}
+	return err
+}
+
 func (f failingCaptureFile) Sync() error {
 	if f.syncErr != nil {
 		return f.syncErr
 	}
 	return f.captureFile.Sync()
+}
+
+func TestReservationRollbackKeepsUnrelatedAllocationsAvailable(t *testing.T) {
+	s, root := testStore(t)
+	id, _ := tool.GenerateInvocationID()
+	dir, err := openChildDirectory(s.thread, string(id), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Capture{owner: s, invocation: id, directory: dir}
+	defer c.Close()
+	c.reservation, err = openObject(dir, "reservation", unix.O_RDWR|unix.O_CREAT|unix.O_EXCL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.reservation.WriteString("{"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.rollbackReservation(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, string(s.threadID), string(id))); !os.IsNotExist(err) {
+		t.Fatal("partial reservation still occupies the storage root", err)
+	}
+	startCapture(t, s)
 }
 
 func TestCaptureFailureDoesNotStopDraining(t *testing.T) {
@@ -101,6 +136,62 @@ func TestCaptureFailureDoesNotStopDraining(t *testing.T) {
 				d, _ := out.Descriptor()
 				if d.ObservedBytes() != 18 {
 					t.Fatal("lost drain count")
+				}
+			}
+		})
+	}
+}
+
+func TestCaptureCleanupSurvivesReturn(t *testing.T) {
+	for _, mode := range []string{"sync", "inline", "abort", "published", "partial"} {
+		t.Run(mode, func(t *testing.T) {
+			s, root := testStore(t)
+			c := startCapture(t, s)
+			closes := 0
+			f := failingCaptureFile{captureFile: c.stdout.file, closes: &closes}
+			if mode == "sync" {
+				f.syncErr = io.ErrClosedPipe
+			}
+			if mode == "partial" {
+				f.short = true
+			}
+			if mode != "published" {
+				c.stdout.file = f
+			}
+			_, _ = c.WriteStdout([]byte("data"))
+			_, _ = c.WriteStderr([]byte("kept"))
+			if mode != "abort" {
+				out, other := c.Finish(true, true, mode != "inline")
+				switch mode {
+				case "sync", "partial":
+					reason := map[string]string{"sync": "sync_failed", "partial": "storage_unavailable"}[mode]
+					if out.Status() != tool.ArtifactUnavailable || out.Reason() != reason {
+						t.Errorf("wrong saving decision: %v %s", out.Status(), out.Reason())
+					}
+				case "inline":
+					if out.Status() != tool.ArtifactNotNeeded {
+						t.Fatal("inline output required storage")
+					}
+				}
+				if mode != "inline" && other.Status() != tool.ArtifactComplete {
+					t.Fatal("lost other stream")
+				}
+			}
+			if mode == "published" {
+				_ = c.directory.Close()
+			}
+			err := c.Close()
+			final := s.Close()
+			if mode != "published" && closes != 1 {
+				t.Errorf("data closed %d times", closes)
+			}
+			if (err == nil) != (mode == "partial") || c.Close() != err || final != err || s.Close() != final {
+				t.Errorf("capture=%v store=%v", err, final)
+			}
+			if mode == "partial" || mode == "published" {
+				data, err := os.ReadFile(filepath.Join(root, string(c.thread), string(c.invocation), string(c.stderr.id)))
+				if err != nil || string(data) != "kept" {
+					t.Fatal("published sibling was lost")
 				}
 			}
 		})

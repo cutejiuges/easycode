@@ -30,7 +30,7 @@ func (tg *toolGroup) notifyToolResult(turn domain.TurnID, result tool.Invocation
 	}
 	if runtime.toolHistory != nil {
 		if err := runtime.toolHistory.ToolResult(sequence, result, evidence); err != nil {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return err
 		}
 	}
@@ -40,7 +40,7 @@ func (tg *toolGroup) notifyToolResult(turn domain.TurnID, result tool.Invocation
 	// 与历史投影共用已核对的输入选择，拒绝时展示原始调用，放行时展示生效输入。
 	invocation, err := evidence.Selection().ResultInvocation()
 	if err != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return err
 	}
 	p := activityForInvocation(invocation)

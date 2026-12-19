@@ -79,7 +79,7 @@ func TestPreRewriteDurableInstallAndSyncFailuresPoisonBeforeOrdinaryEffects(t *t
 					j.failAt = at
 				}
 				_, _, err := tg.executeExclusiveCall(context.Background(), postApprovalEmitter(t, r, original, protocol.HookTrustSession, tool.ApprovalAllowOnce), runtimeTurnID, original)
-				if err == nil || !r.poisoned.Load() || emissions != at-1 || prepare() != 0 || execute() != 0 || countRewriteFact(t, j, session.EventToolApprovalDecided) != 0 || countRewriteFact(t, j, session.EventToolExecutionStarted) != 0 {
+				if err == nil || !r.executionBlocked.Load() || emissions != at-1 || prepare() != 0 || execute() != 0 || countRewriteFact(t, j, session.EventToolApprovalDecided) != 0 || countRewriteFact(t, j, session.EventToolExecutionStarted) != 0 {
 					t.Fatal("failed install continued", err)
 				}
 				before, runs := len(j.snapshot()), runner.calls
@@ -236,7 +236,7 @@ func TestPermissionFailuresCannotFallThroughToHumanReview(t *testing.T) {
 				return domain.HookExecution{Result: result}
 			}
 			result, _, err := tg.executeExclusiveCall(ctx, func(e protocol.Event) { t.Fatalf("unexpected prompt: %s", e.Kind) }, runtimeTurnID, inv)
-			if (err != nil) != (fail != "") || r.poisoned.Load() != (fail != "") || execute.calls != 0 || runner.calls > 1 {
+			if (err != nil) != (fail != "") || r.executionBlocked.Load() != (fail != "") || execute.calls != 0 || runner.calls > 1 {
 				t.Fatal("failed permission check escaped", err, runner.calls, execute.calls)
 			}
 			if phase == "headless-async" && (prepare.calls != 0 || result.Code() != string(domain.HookTrustRequired)) || phase == "overflow" && (runner.calls != 0 || result.Code() != string(domain.HookInputLimit)) || phase == "sandbox" && result.Code() != string(domain.HookSandboxUnavailable) || phase == "start-sync" && runner.calls != 0 || phase == "cancel" && result.Status() != tool.ResultCancelled {

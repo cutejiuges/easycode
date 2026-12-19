@@ -39,9 +39,13 @@ func (r *Runtime) captureHookExecution() hookExecutionConfig {
 	}
 }
 
-// trackCheck 在同步准入已提交后开始展示，只在对应 finished 已提交后发布结果。
-// 这里展示单个命令的结论，工具、交付和回合决定仍各自独立。
-func (b *hookBackground) trackCheck(id domain.HookRunIdentity, d domain.HookDeclaration) func(domain.HookRunResult) {
+// beginSynchronousCheck 在启动事实和通知完成后复核执行资格。此时失败只保留已确认的前缀。
+// 返回的动作只在对应 finished 已提交后发布本次检查结果。
+func (r *Runtime) beginSynchronousCheck(id domain.HookRunIdentity, d domain.HookDeclaration) (func(domain.HookRunResult), error) {
+	if err := r.requireExecution(); err != nil {
+		return nil, err
+	}
+	b := &r.background
 	job := &hookJob{id: id, declaration: d}
 	b.syncStatus(job, "running", domain.HookOK)
 	return func(result domain.HookRunResult) {
@@ -58,7 +62,7 @@ func (b *hookBackground) trackCheck(id domain.HookRunIdentity, d domain.HookDecl
 			phase = "cancelled"
 		}
 		b.syncStatus(job, phase, result.Code)
-	}
+	}, nil
 }
 
 // preflight 统一检查平台能力和实例清理状态，再向执行器核实现场条件。

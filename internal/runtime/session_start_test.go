@@ -81,7 +81,7 @@ func TestSessionStartCompactCancellationFollowsWriterAdmission(t *testing.T) {
 			if len(test.facts) > 0 {
 				wantClosed = 1
 			}
-			if !errors.Is(err, context.Canceled) || !conversation.installed.Load() || r.poisoned.Load() || complete != 1 || cancelled != wantClosed || reviews != test.wantRuns || runs != test.wantRuns || !slices.Equal(facts, test.facts) {
+			if !errors.Is(err, context.Canceled) || !conversation.installed.Load() || r.executionBlocked.Load() || complete != 1 || cancelled != wantClosed || reviews != test.wantRuns || runs != test.wantRuns || !slices.Equal(facts, test.facts) {
 				t.Fatalf("cancel err=%v applied=%v completed=%d cancelled=%d reviews=%d runs=%d facts=%v", err, conversation.installed.Load(), complete, cancelled, reviews, runs, facts)
 			}
 		})
@@ -206,7 +206,7 @@ func TestSessionStartAppliedSyncDeterminesInitialInputDisposition(t *testing.T) 
 		if unknown {
 			wantDisposition, wantApplied, wantHistory = protocol.InputUncertain, 0, 0
 		}
-		if err == nil || !slices.Equal(control.states, []protocol.InputState{wantDisposition}) || applied != wantApplied || r.poisoned.Load() != unknown || len(conversation.ProjectHistory().Turns) != wantHistory {
+		if err == nil || !slices.Equal(control.states, []protocol.InputState{wantDisposition}) || applied != wantApplied || r.executionBlocked.Load() != unknown || len(conversation.ProjectHistory().Turns) != wantHistory {
 			t.Fatalf("unknown=%v disposition=%v applied=%d history=%d err=%v", unknown, control.states, applied, len(conversation.ProjectHistory().Turns), err)
 		}
 	}

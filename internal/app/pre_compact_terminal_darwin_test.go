@@ -215,7 +215,7 @@ exit 2`, private, port, postOutput, postOutput+"-stderr")
 
 func assertPostCompactTerminalFacts(t *testing.T, loaded session.LoadResult, replay session.ReplayPlan, output string) {
 	t.Helper()
-	if len(replay.Compactions) != 2 || replay.Compactions[0].Completed == nil || replay.Compactions[1].Completed == nil || replay.InterruptedPostCompact != nil {
+	if len(replay.Compactions) != 2 || replay.Compactions[0].Completed == nil || replay.Compactions[1].Completed == nil || replay.HasIndependentRecovery() {
 		t.Fatal("denied and failed post checks must each keep their checkpoint")
 	}
 	var started, finished int

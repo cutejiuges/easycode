@@ -57,12 +57,19 @@ func (tg *toolGroup) executeReadBatch(ctx context.Context, turnID domain.TurnID,
 			}
 		}
 	}
-	if admissionErr != nil && (runtime.poisoned.Load() || runtime.journal.Poisoned()) {
+	if err := runtime.requireExecution(); err != nil {
+		if admissionErr == nil {
+			admissionErr = err
+		}
 		dispatchReads(cancelledDispatch(ctx), runtime.tools, tg.skills, jobs)
 		return admissionErr
 	}
 	dispatchReads(ctx, runtime.tools, tg.skills, jobs)
+	// 等待 worker 或发布捕获文件期间可能丧失执行资格。归还仍由本批次负责。
 	for index, call := range calls {
+		if err := runtime.requireExecution(); err != nil {
+			return errors.Join(admissionErr, err)
+		}
 		inv := call.original
 		var result tool.InvocationResult
 		observation := tool.UnavailableReadObservation()
@@ -79,6 +86,9 @@ func (tg *toolGroup) executeReadBatch(ctx context.Context, turnID domain.TurnID,
 			result = tool.NewInvocationErrorResult(inv, tool.ResultError, "result_budget_exceeded", "Tool not executed: turn result budget exhausted")
 		default:
 			result = tool.NewInvocationErrorResult(inv, tool.ResultCancelled, "cancelled", "Tool cancelled")
+		}
+		if err := runtime.requireExecution(); err != nil {
+			return errors.Join(admissionErr, err)
 		}
 		if result.Validate() != nil {
 			return fault.New(fault.CodeStreamProtocol, "tool result slot is invalid")

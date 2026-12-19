@@ -46,7 +46,7 @@ func testExplicitSkillPermissionRequiresDurableInput(t *testing.T, source domain
 	for _, inputs := range [][]domain.UserInput{queued, runtimeInputs("ordinary")} {
 		c.stream = fixedStream(completedProviderEventWithSample(t, newPreparedSampleWithReady(t, call)))
 		c.onFinalize = func() { c.stream = fixedStream() }
-		if err := r.runFixtureTurn(t.Context(), inputs, func(protocol.Event) {}); err == nil || r.poisoned.Load() {
+		if err := r.runFixtureTurn(t.Context(), inputs, func(protocol.Event) {}); err == nil || r.executionBlocked.Load() {
 			t.Fatal("expected recoverable follow-up failure", err)
 		}
 	}

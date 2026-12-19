@@ -155,11 +155,11 @@ func (runtime *Runtime) appendFailedToolTurn(
 		Code: code, Message: message,
 	})
 	if err != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return fault.Wrap(fault.CodeSessionWrite, "build tool turn failure failed", err)
 	}
 	if _, err := runtime.journal.AppendBatch(ctx, []session.RecordDraft{draft}); err != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return fault.Wrap(fault.CodeSessionWrite, "persist tool turn failure failed", err)
 	}
 	return nil

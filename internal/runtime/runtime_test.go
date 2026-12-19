@@ -578,8 +578,8 @@ func TestStartedAppendFailureWaitsAcceptedCallsAndStopsLaterCalls(t *testing.T) 
 					failureCount++
 				}
 			}
-			if failureCount != 0 || !runtime.poisoned.Load() {
-				t.Fatalf("unfinished call group lost its recovery boundary: failure=%d, runtime poisoned=%t", failureCount, runtime.poisoned.Load())
+			if failureCount != 0 || !runtime.executionBlocked.Load() {
+				t.Fatalf("unfinished call group lost its recovery boundary: failure=%d, runtime poisoned=%t", failureCount, runtime.executionBlocked.Load())
 			}
 			wantResults := 1
 			if test.poisoned || projection || stale {
@@ -589,6 +589,49 @@ func TestStartedAppendFailureWaitsAcceptedCallsAndStopsLaterCalls(t *testing.T) 
 				t.Fatalf("durable accepted results=%d, journal poisoned=%t", resultCount, journal.Poisoned())
 			}
 		})
+	}
+}
+
+func TestInvocationIdentityAcrossTurns(t *testing.T) {
+	journal, executor := &fakeJournal{}, &recordingReadExecutor{}
+	cfg := testRuntimeConfig(t, journal)
+	cfg.ToolBinding = testRuntimeToolBinding(t, func(c *tool.Components) { c.Read = executor })
+	ids := testRuntimeInvocationIDs(t, 2)
+	order := []int{0, 1, 0, 1}
+	cfg.GenerateInvocationID = func() (tool.InvocationID, error) {
+		index := order[0]
+		order = order[1:]
+		return ids[index], nil
+	}
+	ready := testRuntimeReadyCall(t, "reused")
+	conv := &fakeConversation{}
+	conv.stream = func(ctx context.Context, input provider.TurnInput) (<-chan provider.StreamEvent, error) {
+		var sample *provider.PreparedSample
+		switch conv.calls.Load() {
+		case 1, 4:
+			sample = newPreparedSampleWithReady(t, ready)
+		case 3:
+			sample = newPreparedSampleWithReady(t, ready, testRuntimeReadyCall(t, "other"))
+		default:
+			sample = newPreparedSample(t, func() {})
+		}
+		return fixedStream(completedProviderEventWithSample(t, sample))(ctx, input)
+	}
+	r, err := newFixtureRuntime(conv, cfg)
+	requireNoError(t, err)
+	_, err = collectTurn(r, t.Context(), nil)
+	requireNoError(t, err)
+	before := len(journal.snapshot())
+	events, err := collectTurn(r, t.Context(), nil)
+	batches := journal.snapshot()[before:]
+	if !errors.Is(err, &fault.Error{Code: fault.CodeTurnFailed}) || len(batches) != 3 || batches[2][0].EventKind() != session.EventTurnFailed ||
+		executor.calls.Load() != 1 || conv.calls.Load() != 3 || r.threadUsage.Samples.Count() != 2 {
+		t.Fatalf("duplicate group: %v, batches=%d executions=%d requests=%d", err, len(batches), executor.calls.Load(), conv.calls.Load())
+	}
+	assertEventKinds(t, events, protocol.EventTurnStarted, protocol.EventUserInputCommitted, protocol.EventTurnFailed)
+	_, err = collectTurn(r, t.Context(), nil)
+	if err != nil || len(order) != 0 || executor.calls.Load() != 2 || conv.calls.Load() != 5 {
+		t.Fatal("uncommitted identity was consumed", err)
 	}
 }
 
@@ -692,7 +735,7 @@ func TestRunTurnToolDurabilityFailuresPreventLaterSideEffects(t *testing.T) {
 			return fixedStream(completedProviderEventWithSample(t, sample))(ctx, input)
 		}
 		_, err = collectTurn(r, context.Background(), nil)
-		if !errors.Is(err, &fault.Error{Code: fault.CodeSessionWrite}) || !r.poisoned.Load() || journal.calls != 7 || len(journal.snapshot()) != 6 ||
+		if !errors.Is(err, &fault.Error{Code: fault.CodeSessionWrite}) || !r.executionBlocked.Load() || journal.calls != 7 || len(journal.snapshot()) != 6 ||
 			discards != 1 || generated != 1 || conv.calls.Load() != 2 || observed == nil || observed != r.cache.snapshot.LastSample || r.threadUsage.Samples.Count() != 1 {
 			t.Fatalf("duplicate rejection: %v, journal=%d, discards=%d, generated=%d", err, journal.calls, discards, generated)
 		}

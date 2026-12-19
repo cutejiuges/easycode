@@ -129,17 +129,22 @@ func (conversation *Conversation) startRequest(ctx context.Context, plan samplin
 			if purpose == domain.RequestSummary {
 				offset = 0
 				selection.reason = domain.ResetSummary
-				cleanup = func() { _ = conn.Close() }
 			}
 			body, err := plan.websocketBody(responseID, offset)
+			var stream <-chan transport.SSEMessage
+			if err == nil {
+				stream, err = conn.Stream(ctx, body, conversation.provider.config.StreamIdleTimeout, classifyWebsocketFrame)
+			}
 			if err != nil {
-				_ = conn.Close()
+				if purpose == domain.RequestSample {
+					conversation.closeWebsocket()
+				} else {
+					_ = conn.Close()
+				}
 				return nil, selection, cleanup, err
 			}
-			stream, err := conn.Stream(ctx, body, conversation.provider.config.StreamIdleTimeout, classifyWebsocketFrame)
-			if err != nil {
-				_ = conn.Close()
-				return nil, selection, cleanup, err
+			if purpose == domain.RequestSummary {
+				cleanup = func() { _ = conn.Close() }
 			}
 			return stream, selection, cleanup, nil
 		}

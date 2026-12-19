@@ -111,7 +111,7 @@ func (op *operation) runPostCompact(ctx context.Context, target domain.HookTarge
 }
 
 func (runtime *Runtime) failPostCompact() error {
-	runtime.poisoned.Store(true)
+	runtime.blockExecution()
 	return fault.New(fault.CodeSessionWrite, "post-compaction check could not be safely closed")
 }
 
@@ -164,13 +164,16 @@ func (runtime *Runtime) observePostCompact(ctx context.Context, target domain.Ho
 			return finished, "", err
 		}
 		if _, err := runtime.commitHookFacts(ctx, []session.RecordDraft{started}); err != nil {
-			if ctx.Err() != nil && !runtime.poisoned.Load() {
+			if ctx.Err() != nil && !runtime.executionBlocked.Load() {
 				return finished, domain.HookCancelled, nil
 			}
 			return finished, "", err
 		}
 		emit(runtime.decorate(activity, scope.TurnID))
-		reportCheck := runtime.background.trackCheck(identity, declaration)
+		reportCheck, err := runtime.beginSynchronousCheck(identity, declaration)
+		if err != nil {
+			return finished, "", err
+		}
 		execution, left := check.runTimedHook(ctx, remaining, identity, declaration, input)
 		remaining = left
 		result := execution.Result

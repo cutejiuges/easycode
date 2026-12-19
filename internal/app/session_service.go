@@ -40,6 +40,7 @@ type chatRuntimeJournal interface {
 }
 
 type assembledSession struct {
+	invocations    session.InvocationHistory
 	creationCWD    string
 	hookRecovery   []session.RecordDraft
 	title          domain.SessionTitle
@@ -203,68 +204,11 @@ func (service *sessionService) resume(
 	if started.transferred {
 		lease = nil
 	}
-	if plan.HasOpenHookRuns() || plan.InterruptedCompaction != nil || plan.InterruptedPostCompact != nil || plan.InterruptedSessionStart != nil ||
-		plan.InterruptedPromptSubmit != nil || interrupted != nil {
+	if plan.HasIndependentRecovery() || interrupted != nil {
 		service.recovery.mutating()
-	}
-	journal := &recoveryJournal{writer: writer, attempt: service.recovery}
-	if err := reconcileInterruptedCompaction(ctx, journal, plan.InterruptedCompaction); err != nil {
-		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "close interrupted compaction failed", err)
-	}
-	if plan.InterruptedCompaction != nil {
-		// 新补写的失败记录尚不在本次回放计划中，只在 Sync 成功后计入。
-		validated.threadUsage.UnavailableCompactions++
-	}
-	if plan.InterruptedPostCompact != nil {
-		if err := reconcileInterruptedPostCompact(ctx, journal, *plan.InterruptedPostCompact); err != nil {
-			return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "close interrupted post-compact hook failed", err)
-		}
-	}
-	if plan.InterruptedSessionStart != nil {
-		draft, closeErr := plan.InterruptedSessionStart.CloseDraft()
-		if closeErr == nil {
-			_, closeErr = journal.AppendBatch(ctx, []session.RecordDraft{draft})
-		}
-		if closeErr != nil {
-			return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "close interrupted session start hook failed", closeErr)
-		}
-	}
-	if plan.InterruptedPromptSubmit != nil {
-		drafts, closeErr := plan.InterruptedPromptSubmit.CloseDrafts()
-		if closeErr != nil {
-			return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "build interrupted prompt submit hook closure failed", closeErr)
-		}
-		if err := appendHookClosures(ctx, journal, drafts); err != nil {
-			return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "close interrupted prompt submit hook failed", err)
-		}
-	}
-	validated.hookRecovery, err = plan.InterruptedHookRuns(true)
-	if err != nil {
-		return assembledSession{}, err
-	}
-	closures, err := plan.InterruptedHookRuns(false)
-	if err != nil {
-		return assembledSession{}, err
-	}
-	if err := appendHookClosures(ctx, journal, closures); err != nil {
-		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "close interrupted hook run failed", err)
-	}
-	if interrupted != nil {
-		failureDraft, draftErr := session.NewTurnFailedDraft(interrupted.TurnID, session.TurnFailedPayload{
-			Code: "session_interrupted", Message: "session turn was interrupted",
-		})
-		if draftErr != nil {
-			return assembledSession{}, fault.Wrap(
-				fault.CodeSessionWrite, "build interrupted session turn failed",
-				draftErr,
-			)
-		}
-		_, appendErr := journal.AppendBatch(ctx, []session.RecordDraft{failureDraft})
-		if appendErr != nil {
-			return assembledSession{}, fault.Wrap(
-				fault.CodeSessionWrite, "close interrupted session turn failed",
-				appendErr,
-			)
+		journal := &recoveryJournal{writer: writer, attempt: service.recovery}
+		if err := validated.reconcileWriter(ctx, journal, &plan, interrupted); err != nil {
+			return assembledSession{}, err
 		}
 	}
 	if !started.transferred {
@@ -276,6 +220,71 @@ func (service *sessionService) resume(
 	validated.writer = writer
 	validated.repair = loaded.Repair
 	return validated, nil
+}
+
+// reconcileWriter 在同一租约内按日志顺序收尾，只把未结算的异步运行交给后续装配。
+func (target *assembledSession) reconcileWriter(ctx context.Context, journal chatRuntimeJournal, plan *session.ReplayPlan, interrupted *session.InterruptedTail) error {
+	if operation, ok := plan.PendingCompaction(); ok {
+		if err := reconcileInterruptedCompaction(ctx, journal, operation); err != nil {
+			return fault.Wrap(fault.CodeSessionWrite, "close interrupted compaction failed", err)
+		}
+		// 新补写的失败记录尚不在本次回放计划中，只在 Sync 成功后计入。
+		target.threadUsage.UnavailableCompactions++
+	}
+	if post, ok := plan.PendingPostCompact(); ok {
+		if err := reconcileInterruptedPostCompact(ctx, journal, post); err != nil {
+			return fault.Wrap(fault.CodeSessionWrite, "close interrupted post-compact hook failed", err)
+		}
+	}
+	if start, ok := plan.PendingSessionStart(); ok {
+		draft, closeErr := start.CloseDraft()
+		if closeErr == nil {
+			_, closeErr = journal.AppendBatch(ctx, []session.RecordDraft{draft})
+		}
+		if closeErr != nil {
+			return fault.Wrap(fault.CodeSessionWrite, "close interrupted session start hook failed", closeErr)
+		}
+	}
+	if prompt, ok := plan.PendingPromptSubmit(); ok {
+		drafts, closeErr := prompt.CloseDrafts()
+		if closeErr != nil {
+			return fault.Wrap(fault.CodeSessionWrite, "build interrupted prompt submit hook closure failed", closeErr)
+		}
+		if err := appendHookClosures(ctx, journal, drafts); err != nil {
+			return fault.Wrap(fault.CodeSessionWrite, "close interrupted prompt submit hook failed", err)
+		}
+	}
+	deferred, err := plan.InterruptedHookRuns(true)
+	if err != nil {
+		return err
+	}
+	closures, err := plan.InterruptedHookRuns(false)
+	if err != nil {
+		return err
+	}
+	if err := appendHookClosures(ctx, journal, closures); err != nil {
+		return fault.Wrap(fault.CodeSessionWrite, "close interrupted hook run failed", err)
+	}
+	if interrupted != nil {
+		failureDraft, draftErr := session.NewTurnFailedDraft(interrupted.TurnID, session.TurnFailedPayload{
+			Code: "session_interrupted", Message: "session turn was interrupted",
+		})
+		if draftErr != nil {
+			return fault.Wrap(
+				fault.CodeSessionWrite, "build interrupted session turn failed",
+				draftErr,
+			)
+		}
+		_, appendErr := journal.AppendBatch(ctx, []session.RecordDraft{failureDraft})
+		if appendErr != nil {
+			return fault.Wrap(
+				fault.CodeSessionWrite, "close interrupted session turn failed",
+				appendErr,
+			)
+		}
+	}
+	target.hookRecovery = deferred
+	return nil
 }
 
 func (service *sessionService) restore(
@@ -338,6 +347,7 @@ func (service *sessionService) restore(
 		parentThreadID: plan.ThreadMetadata.ParentThreadID, threadUsage: usage,
 		title:         plan.Title,
 		tools:         plan.Tools,
+		invocations:   plan.Invocations,
 		stops:         plan.Stops,
 		nativeCommits: plan.NativeCommits,
 		history:       conversation.ProjectHistory(),

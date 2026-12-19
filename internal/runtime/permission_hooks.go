@@ -128,6 +128,9 @@ func (r *Runtime) runPermissionCheck(ctx context.Context, emit Emitter, v permis
 	}
 	code, err := r.trustHook(ctx, emit, v.turn, v.plan.Target(), v.plan.Digest, d)
 	if err != nil {
+		if r.executionUnavailable() {
+			return "", false, err
+		}
 		return domain.HookTrustDenied, false, nil
 	}
 	if code != domain.HookOK {
@@ -150,16 +153,22 @@ func (r *Runtime) runPermissionCheck(ctx context.Context, emit Emitter, v permis
 	if err != nil {
 		return "", false, err
 	}
-	if err = r.startHookRun(ctx, v.turn, id, d.Reference, &bound); err != nil {
-		if ctx.Err() != nil && !r.poisoned.Load() && !r.journal.Poisoned() {
+	if _, err = r.admitHookRun(ctx, v.turn, id, d.Reference, &bound); err != nil {
+		if ctx.Err() != nil && !r.executionUnavailable() {
 			return domain.HookCancelled, false, nil
 		}
 		return "", false, err
 	}
-	reportCheck := r.background.trackCheck(id, d)
+	reportCheck, err := r.beginSynchronousCheck(id, d)
+	if err != nil {
+		return "", false, err
+	}
 	execution, left := call.hookConfig.runTimedHook(ctx, remaining, id, d, input)
 	call.hookRemaining = left
 	result := execution.Result
+	if result.Status == domain.HookUncertain {
+		r.blockExecution()
+	}
 	if err = r.finishHookRun(context.WithoutCancel(ctx), v.turn, result, domain.HookFeedbackCandidate{}); err != nil {
 		r.background.syncStatus(&hookJob{id: id, declaration: d}, "failed", domain.HookOutcomeUncertain)
 		return "", false, err
@@ -167,7 +176,6 @@ func (r *Runtime) runPermissionCheck(ctx context.Context, emit Emitter, v permis
 	reportCheck(result)
 	if result.Status != domain.HookContinue {
 		if result.Status == domain.HookUncertain {
-			r.poisoned.Store(true)
 			return "", false, fault.New(fault.CodeSessionWrite, "permission hook outcome is uncertain")
 		}
 		return result.Code, false, nil

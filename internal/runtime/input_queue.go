@@ -117,7 +117,7 @@ func (state *agentLoopRunState) handleInputClaim(request inputClaimRequest) {
 	var claimed []queuedInput
 	if state.active != nil && state.active.inputControl == request.control && state.active.turnID == request.turnID && !state.active.worker.cancelRequested && len(state.active.claim) == 0 && !state.active.terminalSeen {
 		count := state.prefixSize(request.turnID, request.index, false)
-		if count > 0 && !state.hostClosed(state.loop.interactiveStopped) {
+		if count > 0 && !state.hostClosed(state.loop.interactiveStopped) && !state.loop.runtime.executionUnavailable() {
 			claimed = state.takePrefix(count)
 			state.active.claim = claimed
 			for _, input := range claimed {

@@ -99,7 +99,8 @@ func TestStreamEscalationClosesProviderBeforeLoopAndJournal(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			started, release := make(chan struct{}), make(chan struct{})
 			closing, finish := make(chan struct{}), make(chan struct{})
-			provider := &orderedProviderResource{Provider: fixtureProvider(t), force: func() {
+			providerErr := errors.New("provider close failed")
+			provider := &orderedProviderResource{Provider: fixtureProvider(t), closeErr: providerErr, force: func() {
 				close(closing)
 				<-finish
 				close(release)
@@ -157,7 +158,7 @@ func TestStreamEscalationClosesProviderBeforeLoopAndJournal(t *testing.T) {
 			close(journal.persist)
 			out := <-result
 			err := <-other
-			if out.Class != ExitRuntimeFailure || !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, finalErr) || err != r.close(context.Background()) ||
+			if out.Class != ExitRuntimeFailure || !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, finalErr) || !errors.Is(err, providerErr) || err != r.close(context.Background()) ||
 				provider.closeCalls.Load() != 1 || journal.closeCalls.Load() != 1 {
 				t.Fatalf("shutdown: %#v, %v", out, err)
 			}
@@ -229,12 +230,16 @@ const (
 )
 
 type orderedManagedJournal struct {
+	onAppend         func(context.Context, session.EventKind)
 	writing, persist chan struct{}
 	closeErr         error
 	closeCalls       atomic.Int32
 }
 
-func (journal *orderedManagedJournal) AppendBatch(_ context.Context, drafts []session.RecordDraft) ([]session.Record, error) {
+func (journal *orderedManagedJournal) AppendBatch(ctx context.Context, drafts []session.RecordDraft) ([]session.Record, error) {
+	if journal.onAppend != nil {
+		journal.onAppend(ctx, drafts[0].EventKind())
+	}
 	if journal.writing != nil && drafts[0].EventKind() == session.EventTurnFailed {
 		close(journal.writing)
 		<-journal.persist
@@ -301,6 +306,7 @@ func (conversation *orderedConversation) Stream(ctx context.Context, _ provider.
 type orderedProviderResource struct {
 	*openai.Provider
 	force      func()
+	closeErr   error
 	closeCalls atomic.Int32
 }
 
@@ -309,7 +315,7 @@ func (resource *orderedProviderResource) Close() error {
 	if resource.force != nil {
 		resource.force()
 	}
-	return nil
+	return resource.closeErr
 }
 
 func mustIdleAppRuntime(t *testing.T, journal chatRuntime.Journal) *chatRuntime.Runtime {

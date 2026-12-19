@@ -1,6 +1,8 @@
 # EasyCode Tool 系统架构设计
 
-## 回合内的调用身份
+## 调用身份的作用域
+
+本地 `InvocationID` 在目标线程已提交的全部 Ready 中唯一。完整回放复用已校验集合，在线提交者核对前缀、已安装增量和本批候选。冲突以 `turn_failed` 拒绝整批且不重抽。提交和安装成功后先登记，再通知观察者。Sync 未确认或 Finalize 失败时封锁当前实例，通知失败不释放已提交身份。重开按真实前缀判重。
 
 OpenAI 的 `call_id` 和 Anthropic 的 `tool_use.id` 用于原生请求和结果配对。`tool.TurnCallIDs` 按原值在同一回合登记并计数。`runtime.runTurn` 与 `session.activeReplayTurn` 各自持有一份，跨采样、工具结果、追加输入和压缩保留，新回合可复用原生标识。`InvocationID` 是本地执行与幂等账本的独立身份，回放仍检查日志内的本地重复。
 
@@ -53,7 +55,13 @@ Exec/Hook 共享 `internal/executor/process` 的单次接收、stdin/双流、�
 
 `session/artifact` 在 Session 根的 `artifacts/<thread-id>/<invocation-id>/` 保存 stdout/stderr/search_result。每对象最多 16 MiB 连续前缀，Exec 原子预留 32 MiB，Glob/Grep 单文本预留 16 MiB，thread/root 分别为 256 MiB/1 GiB。内存仍是每流 512 KiB 头尾，模型预览连同引用提示不超过 256 KiB。确认 EOF 的空流和完整内联小输出为 not_needed；其他结果分别记录 complete、partial、unavailable，不覆盖 exit/timeout/cancelled。
 
-发布顺序是文件 Sync → no-replace rename → 目录 Sync → result Sync → native output Sync。`ArtifactReferences` 在 result Sync 后授权；对象存在不等于可读。范围读取验证同一 FD 的长度和 SHA-256，UTF-8 不拆字符，无效 bytes 展示为 `\xHH`，stored EOF 与 source_complete 分开。持有 thread journal lease 并验证完整 replay 后才清理本线程 staging/孤儿；已引用对象不按年龄删除。
+Exec 取得捕获器后立即登记归还。只读批次提交者在 started 持久化且启动投影成功后按序预留，worker 只借用写入。等生产者退出后，提交者按序结算并在退出时归还，无效材料不发布。部分创建失败由 Store 收回已取得的文件和目录，最后释放预留。每次 Close 同步报告安全结果，所属 Store 在宿主关闭时保留同一失败。
+
+预留失败且尚未打开数据流时，Store 在对账锁内按已验证的描述符核对目录项身份，只撤销自己新建的预留和空目录。身份不符时保留现场并报告清理失败。历史预留损坏仍拒绝新申请。等待只读 worker 或发布期间如果执行已被封锁，提交者等待原工作退出并归还捕获器，停止新增结果。已发布但未经结果授权的文件仍由后续持有 lease 的维护流程处理。
+
+需要保存的非空前缀按流判定。数据文件关闭失败时仅该流返回 unavailable 和 storage_unavailable，不发布引用，不再重复计作归还故障。已确定 sync_failed、无需保存、提前结束或已完成发布时，剩余资源归还失败由 Store 报告，原有结果和已发布对象保持不变。
+
+发布顺序是文件 Sync → 数据文件 Close → no-replace rename → 目录 Sync → result Sync → native output Sync。`ArtifactReferences` 在 result Sync 后授权；对象存在不等于可读。范围读取验证同一 FD 的长度和 SHA-256，UTF-8 不拆字符，无效 bytes 展示为 `\xHH`，stored EOF 与 source_complete 分开。持有 thread journal lease 并验证完整 replay 后才清理本线程 staging/孤儿；已引用对象不按年龄删除。
 
 app 在启动和 Exec 前拒绝存储根与 workspace 重合、互为祖先或落在 sandbox 其他读写根内的布局，错误为 `unsafe_storage_layout`。权限 0700/0600 不能替代这一隔离检查。Darwin/Linux 实现 FD 绑定存储；其他平台拒绝打开不具备安全保证的存储，不能据交叉编译宣称运行支持。
 
@@ -80,6 +88,8 @@ Session/native/checkpoint 均为唯一当前无版本格式。headless JSONL 保
 设计与复用依据见 [ADR-0006](adr/0006-tool-transcript-and-result-budget.md)。
 
 ## 工具组的确认与清理
+
+独占执行返回后，由调度器在当前位置一次核对直接失败和实际结果、Pre 决定或 Post 终态。Pre 不确定只保留原调用的取消结果。目标不确定且冻结 Post 未启动时，原提交者仅可按真实准入完成未选中路由的跳过，再验证票据已结清。只有位置完整且 writer 健康才按序取消尚未启动的同组调用。出现第二个提交或安装错误立即停止，不从复合错误中恢复写入许可。
 
 [样本提交](../../internal/runtime/sample_commit.go)在 Sync、原生安装与历史投影后交出一组固定位置。组的 ID 表只用于定位。[调度器](../../internal/runtime/tool_scheduler.go)按最长连续只读段和独占调用推进。至多 8 个 worker 各自填充只读材料，提交者按原序处理保存与计费，等待全部退出并关闭所有捕获器。只有已生效的读取观察可授权写入。组内按路径记录失效代次，健康的原生输出安装与历史投影完成后才激活仍有效的观察。
 

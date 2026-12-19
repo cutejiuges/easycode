@@ -46,7 +46,7 @@ func (op *operation) prepareAutomaticSample(ctx context.Context, turn domain.Tur
 		}
 		candidate, candidateFootprint, previewErr := prepared.Preview()
 		if err := prepared.Discard(); err != nil {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return fault.New(fault.CodeStreamProtocol, "discard input candidate failed")
 		}
 		if previewErr != nil {
@@ -130,7 +130,7 @@ func (op *operation) prepareAutomaticWindow(ctx context.Context, turn domain.Tur
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if runtime.poisoned.Load() || runtime.journal.Poisoned() || !failedDurable {
+	if runtime.executionUnavailable() || !failedDurable {
 		return operationErr
 	}
 	// 可恢复失败后仍由普通请求的预算与编码预检决定是否继续。

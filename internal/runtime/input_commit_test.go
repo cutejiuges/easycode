@@ -75,7 +75,7 @@ func TestInputCommitCancellationLinearization(t *testing.T) {
 			} else if len(events) != 0 || len(conversation.ProjectHistory().Turns) != 0 {
 				t.Fatal("uncommitted input became visible")
 			}
-			if tc.poison && !runtime.poisoned.Load() {
+			if tc.poison && !runtime.executionBlocked.Load() {
 				t.Fatal("uncertain persistence did not poison runtime")
 			}
 		})

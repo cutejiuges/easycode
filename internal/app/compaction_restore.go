@@ -53,19 +53,26 @@ func orderedRestoreRecords(ctx context.Context, plan session.ReplayPlan) ([]prov
 		}
 		entries = append(entries, entry{plan.NativeCommits[i].Sequence, record})
 	}
-	compactions := append([]session.ReplayedCompaction{}, plan.Compactions...)
-	if plan.InterruptedCompaction != nil {
-		compactions = append(compactions, *plan.InterruptedCompaction)
-	}
-	for _, operation := range compactions {
+	appendSource := func(sequence uint64, source provider.CompactionSource) error {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return err
 		}
-		source, err := provider.NewCompactionSourceRestoreRecord(operation.Started.Source)
+		record, err := provider.NewCompactionSourceRestoreRecord(source)
 		if err != nil {
+			return err
+		}
+		entries = append(entries, entry{sequence, record})
+		return nil
+	}
+	if pending, ok := plan.PendingCompaction(); ok {
+		if err := appendSource(pending.Sequence, pending.Source); err != nil {
 			return nil, err
 		}
-		entries = append(entries, entry{operation.StartedSequence, source})
+	}
+	for _, operation := range plan.Compactions {
+		if err := appendSource(operation.StartedSequence, operation.Started.Source); err != nil {
+			return nil, err
+		}
 		if operation.Completed != nil {
 			expected, err := operation.TaskProgressAtStart()
 			if err != nil {
@@ -136,11 +143,8 @@ func validateCompactionUsageEvidence(ctx context.Context, validator provider.Com
 	return ctx.Err()
 }
 
-func reconcileInterruptedCompaction(ctx context.Context, writer chatRuntimeJournal, operation *session.ReplayedCompaction) error {
-	if operation == nil {
-		return nil
-	}
-	draft, err := session.NewCompactionFailedDraft(session.CompactionFailedPayload{Scope: operation.Started.Scope, ID: operation.Started.ID, Code: protocol.CompactionFailureInterrupted, UsageState: "unavailable"})
+func reconcileInterruptedCompaction(ctx context.Context, writer chatRuntimeJournal, operation session.CompactionRecovery) error {
+	draft, err := session.NewCompactionFailedDraft(session.CompactionFailedPayload{Scope: operation.Scope, ID: operation.ID, Code: protocol.CompactionFailureInterrupted, UsageState: "unavailable"})
 	if err != nil {
 		return err
 	}

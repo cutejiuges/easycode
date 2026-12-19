@@ -49,7 +49,10 @@ func executeReadyFixtureCalls(t *testing.T, tg *toolGroup, ctx context.Context, 
 	if len(emitters) == 1 {
 		tg.emit = emitters[0]
 	}
-	err := tg.executeToolCalls(ctx, turn)
+	settled, err := tg.executeToolCalls(ctx, turn)
+	if err == nil {
+		err = settled.cause
+	}
 	var results []tool.InvocationResult
 	for _, call := range tg.ordered {
 		if call.resultSequence != 0 {

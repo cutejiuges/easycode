@@ -101,6 +101,9 @@ func (batch *sampleBatch) runProviderSample(ctx context.Context, turnID domain.T
 	if err := runtime.drainHookWork(ctx); err != nil {
 		return provider.StreamEvent{}, nil, err
 	}
+	if runtime.executionUnavailable() {
+		return provider.StreamEvent{}, nil, fault.New(fault.CodeSessionWrite, "session cannot continue")
+	}
 	request := batch.op.beginModelAttempt(ctx, domain.HookObservation{Kind: "sampling", TurnID: turnID, Sample: &index}, plan.TotalEstimate())
 	if err := request.enter(ctx); err != nil {
 		return provider.StreamEvent{}, request, err

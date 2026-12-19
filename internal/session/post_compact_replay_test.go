@@ -36,21 +36,21 @@ func TestPostCompactReplayPreservesCheckpointAndStopAcrossRecovery(t *testing.T)
 		prefix := finalLoadResult(loaded.Identity, loaded.Records[:test.sequence], testThreadID, RepairReport{})
 		plan, err := planner.Plan(t.Context(), prefix)
 		stop, hasStop := plan.TurnRecovery().(StopRecoveryPlan)
-		if err != nil || plan.InterruptedCompaction != nil || len(plan.Compactions) != 1 ||
+		if err != nil || plan.independent.compaction != nil || len(plan.Compactions) != 1 ||
 			plan.Compactions[0].TerminalSequence != 13 || plan.Compactions[0].Completed == nil ||
 			!hasStop || !stop.State().PendingFeedback() || len(plan.NativeCommits) != 2 {
 			t.Fatalf("sequence %d did not preserve checkpoint and pending Stop feedback: %v", test.sequence, err)
 		}
 		if test.state == "" {
-			if plan.InterruptedPostCompact != nil {
+			if plan.independent.postCompact != nil {
 				t.Fatal("closed observer was scheduled for recovery")
 			}
 			continue
 		}
-		if plan.InterruptedPostCompact == nil {
+		if plan.independent.postCompact == nil {
 			t.Fatalf("sequence %d lost its observation prefix", test.sequence)
 		}
-		draft, err := plan.InterruptedPostCompact.CloseDraft()
+		draft, err := plan.independent.postCompact.CloseDraft()
 		requireNoError(t, err)
 		sequence := test.sequence + 1
 		record, err := BuildRecord(loaded.Identity, draft, sequence, loaded.Records[0].Timestamp, sequence, 0, 1)
@@ -62,7 +62,7 @@ func TestPostCompactReplayPreservesCheckpointAndStopAcrossRecovery(t *testing.T)
 		recovered := append(append([]Record(nil), prefix.Records...), record)
 		after, err := planner.Plan(t.Context(), finalLoadResult(loaded.Identity, recovered, testThreadID, RepairReport{}))
 		stop, hasStop = after.TurnRecovery().(StopRecoveryPlan)
-		if err != nil || after.InterruptedPostCompact != nil || !hasStop || !stop.State().PendingFeedback() {
+		if err != nil || after.independent.postCompact != nil || !hasStop || !stop.State().PendingFeedback() {
 			t.Fatalf("sequence %d did not consume exactly the observer tail: %v", test.sequence, err)
 		}
 	}
@@ -89,7 +89,7 @@ func TestPostCompactReplayPreservesCheckpointAndStopAcrossRecovery(t *testing.T)
 	}
 	f := replayFixture{t: t, records: loaded.Records[:12:12], next: 13}
 	f.appendBatch(admission(domain.HookPreCompact, compact))
-	if plan, err := planner.Plan(t.Context(), f.loaded()); err != nil || !plan.HasOpenHookRuns() || plan.InterruptedCompaction == nil {
+	if plan, err := planner.Plan(t.Context(), f.loaded()); err != nil || len(plan.independent.runs) == 0 || plan.independent.compaction == nil {
 		t.Fatal("lost pre-compact admission during pending Stop feedback", err)
 	}
 	f = replayFixture{t: t, records: loaded.Records, next: loaded.NextSequence}
@@ -106,7 +106,7 @@ func TestPostCompactReplayPreservesCheckpointAndStopAcrossRecovery(t *testing.T)
 	f.appendBatch(admission(domain.HookStop, stop))
 	plan, err := planner.Plan(t.Context(), f.loaded())
 	delivered, hasStop := plan.TurnRecovery().(StopRecoveryPlan)
-	if err != nil || !hasStop || delivered.State().PendingFeedback() || !plan.HasOpenHookRuns() {
+	if err != nil || !hasStop || delivered.State().PendingFeedback() || len(plan.independent.runs) == 0 {
 		t.Fatal("late checks broke the delivered Stop prefix", err)
 	}
 }

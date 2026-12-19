@@ -65,7 +65,7 @@ func TestReplayPlannerReportsToolRecoveryStates(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			plan := replayBoth(t, fixture.loaded())
 			group, ok := plan.TurnRecovery().(ToolRecoveryPlan)
-			if !ok || group.TurnID() != testTurnID || group.NextSampleIndex() != 1 {
+			if !ok || group.TurnID() != testTurnID || group.NextSampleIndex() != 1 || !plan.Invocations.Contains(invocation.InvocationID()) {
 				t.Fatalf("tool recovery = %#v", group)
 			}
 			calls := group.Calls()
@@ -89,6 +89,10 @@ func TestReplayPlannerReportsToolRecoveryStates(t *testing.T) {
 		duplicate := *fixture
 		duplicate.appendBatch(sample, usage, mustReadyDraftForReplay(t, next, 1, 0))
 		requireReplayRejection(t, duplicate.loaded(), "provider call ID is duplicated")
+		reused := testReplayInvocation(t, "01890f3e-7bcd-7abc-8abc-0123456789ab", "other")
+		duplicate = *fixture
+		duplicate.appendBatch(sample, usage, mustReadyDraftForReplay(t, reused, 1, 0))
+		requireReplayRejection(t, duplicate.loaded(), "tool invocation ID is duplicated")
 	})
 	t.Run("sample limit", func(t *testing.T) {
 		// 第十六个样本可以配对并等待失败收尾，不能再提交一个无调用成功样本。
@@ -387,7 +391,7 @@ func TestLateAsyncToolChecksUseOriginalTurnAndResult(t *testing.T) {
 			if err == nil {
 				t.Fatal("accepted failure observer for successful Exec")
 			}
-		} else if err != nil || !p.HasOpenHookRuns() {
+		} else if err != nil || len(p.independent.runs) == 0 {
 			t.Fatal("lost eligible late tool observer", event, err)
 		}
 	}

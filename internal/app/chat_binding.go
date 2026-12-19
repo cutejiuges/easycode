@@ -99,12 +99,13 @@ func bindChatQueries(assembled *assembledSession, reader artifactRangeReader, ca
 	return queries, nil
 }
 
-func (plan chatPlan) bindRuntime(assembled *assembledSession, restored bool, journal chatRuntimeJournal,
+func (plan chatPlan) runtimeConfig(assembled *assembledSession, restored bool, journal chatRuntimeJournal,
 	toolBinding tool.Binding, queries *transcriptQueries, reader artifactRangeReader,
-) (*chatRuntime.Runtime, error) {
-	return chatRuntime.New(assembled.bound, chatRuntime.Config{
+) chatRuntime.Config {
+	return chatRuntime.Config{
 		InitialSessionTitle: assembled.title,
 		InitialTaskProgress: assembled.tasks,
+		InvocationHistory:   assembled.invocations,
 		ParentThreadID:      assembled.parentThreadID,
 		ThreadUsage:         assembled.threadUsage,
 		ArtifactReferences:  reader.references,
@@ -122,5 +123,5 @@ func (plan chatPlan) bindRuntime(assembled *assembledSession, restored bool, jou
 		ProjectInstructions:  plan.instructions,
 		CompactionHistory:    queries, CompactionOutputTokens: plan.compactionTokens,
 		ContextBudget: plan.budget, ContextPlanner: contextplan.NewPlanner(),
-	})
+	}
 }

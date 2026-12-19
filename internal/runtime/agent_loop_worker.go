@@ -197,7 +197,7 @@ func (state *agentLoopRunState) handleTurnFinished(workerErr error, open bool) {
 		state.mode = loopModeClosing
 		state.discardQueue(protocol.ControlErrorSessionFailed)
 	}
-	if state.loop.runtime.poisoned.Load() || state.loop.runtime.journal.Poisoned() {
+	if state.loop.runtime.executionUnavailable() {
 		if state.runErr == nil {
 			state.runErr = fault.New(fault.CodeSessionWrite, "session cannot continue")
 		}

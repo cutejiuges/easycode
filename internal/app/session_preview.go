@@ -94,8 +94,7 @@ func previewSession(ctx context.Context, root string, thread domain.ThreadID, de
 	result = boundSessionPreview(view)
 	result.Title = plan.Title
 	result.ParentThreadID = plan.ThreadMetadata.ParentThreadID
-	result.Incomplete = loaded.NeedsRepair() || plan.HasOpenHookRuns() || plan.TurnRecovery() != nil ||
-		plan.InterruptedCompaction != nil || plan.InterruptedPostCompact != nil
+	result.Incomplete = loaded.NeedsRepair() || plan.HasRecoveryWork()
 	return result, false, nil
 }
 

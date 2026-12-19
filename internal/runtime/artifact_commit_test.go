@@ -62,7 +62,7 @@ func TestArtifactAuthorizationFollowsDurableResult(t *testing.T) {
 				requireNoError(t, err)
 				err := tg.persistToolResult(context.Background(), runtimeTurnID, &result)
 				_, exists := refs.Lookup(descriptor.ID())
-				if (err != nil) != fail || exists == fail || runtime.poisoned.Load() != fail {
+				if (err != nil) != fail || exists == fail || runtime.executionBlocked.Load() != fail {
 					t.Fatalf("artifact crossed Sync boundary: fail=%v readable=%v error=%v", fail, exists, err)
 				}
 			}

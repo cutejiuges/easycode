@@ -55,7 +55,7 @@ func (outcome preCompactOutcome) fail(code protocol.CompactionFailureCode, cause
 
 func (runtime *Runtime) runPreCompact(ctx context.Context, id domain.CompactionID, scope domain.CompactionScope, admission compactionAdmission, check preCompactCheck, emit Emitter) preCompactOutcome {
 	outcome := runtime.checkPreCompact(ctx, id, scope, admission, check, emit)
-	if runtime.poisoned.Load() {
+	if runtime.executionBlocked.Load() {
 		return outcome
 	}
 	draft, err := session.NewPreCompactHookDecidedDraft(id, scope, check.plan, outcome.finished, outcome.code, outcome.cause)
@@ -63,7 +63,7 @@ func (runtime *Runtime) runPreCompact(ctx context.Context, id domain.CompactionI
 		_, err = runtime.commitHookFacts(context.WithoutCancel(ctx), []session.RecordDraft{draft})
 	}
 	if err != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return outcome.fail(protocol.CompactionFailureSession, domain.HookOutcomeUncertain)
 	}
 	return outcome
@@ -90,7 +90,7 @@ func (runtime *Runtime) checkPreCompact(ctx context.Context, id domain.Compactio
 	}
 	target, err := domain.NewPreCompactHookTarget(id, scope)
 	if err != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return outcome.fail(protocol.CompactionFailureSession, domain.HookOutcomeUncertain)
 	}
 	for _, declaration := range check.declarations {
@@ -102,7 +102,7 @@ func (runtime *Runtime) checkPreCompact(ctx context.Context, id domain.Compactio
 			return outcome.fail(protocol.CompactionFailureCancelled, domain.HookCancelled)
 		}
 		if trustErr != nil {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return outcome.fail(protocol.CompactionFailureSession, domain.HookOutcomeUncertain)
 		}
 		if code != domain.HookOK {
@@ -124,7 +124,7 @@ func (runtime *Runtime) checkPreCompact(ctx context.Context, id domain.Compactio
 		}
 		identity, err := domain.NewPreCompactHookRunIdentity(target, check.plan.Digest(), ordinal)
 		if err != nil {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return outcome.fail(protocol.CompactionFailureSession, domain.HookOutcomeUncertain)
 		}
 		started, err := session.NewPreCompactHookStartedDraft(identity)
@@ -132,15 +132,19 @@ func (runtime *Runtime) checkPreCompact(ctx context.Context, id domain.Compactio
 			_, err = runtime.commitHookFacts(ctx, []session.RecordDraft{started})
 		}
 		if err != nil {
-			if ctx.Err() != nil && !runtime.poisoned.Load() {
+			if ctx.Err() != nil && !runtime.executionBlocked.Load() {
 				return outcome.fail(protocol.CompactionFailureCancelled, domain.HookCancelled)
 			}
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return outcome.fail(protocol.CompactionFailureSession, domain.HookOutcomeUncertain)
 		}
 		activity := protocol.HookActivityPayload{Target: target, PlanDigest: check.plan.Digest(), Reference: declaration.Reference, State: protocol.HookActivityChecking, Code: domain.HookOK}
 		runtime.publishPreCompactActivity(emit, scope.TurnID, activity)
-		reportCheck := runtime.background.trackCheck(identity, declaration)
+		reportCheck, err := runtime.beginSynchronousCheck(identity, declaration)
+		if err != nil {
+			runtime.blockExecution()
+			return outcome.fail(protocol.CompactionFailureSession, domain.HookOutcomeUncertain)
+		}
 		execution, left := check.runTimedHook(ctx, remaining, identity, declaration, input)
 		remaining = left
 		result := execution.Result
@@ -150,7 +154,7 @@ func (runtime *Runtime) checkPreCompact(ctx context.Context, id domain.Compactio
 			_, err = runtime.commitHookFacts(context.WithoutCancel(ctx), []session.RecordDraft{finished})
 		}
 		if err != nil {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return outcome.fail(protocol.CompactionFailureSession, domain.HookOutcomeUncertain)
 		}
 		reportCheck(result)
@@ -195,7 +199,7 @@ func (runtime *Runtime) recheckCompactionFocus(admission compactionAdmission, ou
 		}
 	}
 	if err != nil || preview.Source() != admission.preview.Source() {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return outcome.fail(protocol.CompactionFailureSession, domain.HookOutcomeUncertain)
 	}
 	if err := contextplan.CheckCompactionRequest(preview.Estimate(), input.OutputTokens(), runtime.budget); err != nil {

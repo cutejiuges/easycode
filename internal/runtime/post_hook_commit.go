@@ -13,7 +13,7 @@ import (
 // appendPostFacts 在 Sync 后安装宿主快照，再对该批次发布唯一刷新事件。
 func (tg *toolGroup) appendPostFacts(ctx context.Context, turn domain.TurnID, state *postHookCall, phase protocol.PostHookPhase, drafts []session.RecordDraft) error {
 	r := tg.session
-	records, err := r.commitHookFacts(ctx, drafts)
+	records, err := r.writeHookFacts(ctx, drafts)
 	call := tg.toolCalls[tool.InvocationID(state.plan.InvocationID)]
 	if phase == protocol.PostHookPlanned && (err == nil || len(records) > 0 || r.journal.Poisoned()) {
 		// 写入确认或结果不确定时保留计划的票据所有权，即使后续投影失败。
@@ -23,7 +23,7 @@ func (tg *toolGroup) appendPostFacts(ctx context.Context, turn domain.TurnID, st
 		return err
 	}
 	if !receiptsAfter(records, len(drafts), tg.lastSequence()) {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return fault.New(fault.CodeSessionWrite, "post hook commit has no durable sequence")
 	}
 	sequence := records[len(records)-1].Sequence
@@ -47,7 +47,7 @@ func (tg *toolGroup) appendPostFacts(ctx context.Context, turn domain.TurnID, st
 		snapshot.StartedSequence = 0
 		terminal, decodeErr := session.DecodeToolPostHookCompleted(session.Record{EventKind: drafts[len(drafts)-1].EventKind(), Payload: drafts[len(drafts)-1].PayloadBytes()})
 		if decodeErr != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return decodeErr
 		}
 		snapshot.Terminal = &terminal
@@ -56,14 +56,14 @@ func (tg *toolGroup) appendPostFacts(ctx context.Context, turn domain.TurnID, st
 	state.history = snapshot.Clone()
 	if r.hookHistory != nil {
 		if err := r.hookHistory.PostHooksCommitted(tool.InvocationID(state.plan.InvocationID), sequence, snapshot); err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return err
 		}
 	}
 	if tg.emit != nil {
 		event, err := protocol.NewPostHookCommitted(protocol.PostHookCommittedPayload{InvocationID: state.plan.InvocationID, PlanDigest: state.plan.Digest, DetailSequence: sequence, Phase: phase})
 		if err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return err
 		}
 		tg.emit(r.decorate(event, turn))

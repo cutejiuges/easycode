@@ -78,10 +78,6 @@ func (state *agentLoopRunState) effortSnapshot(profile contextplan.ProviderProfi
 }
 
 func (state *agentLoopRunState) controlEffort(request loopCommandRequest) {
-	if request.command.Kind() == protocol.CommandSetEffort && (state.loop.runtime.poisoned.Load() || state.loop.runtime.journal.Poisoned()) {
-		state.reject(request, protocol.ControlErrorSessionFailed, true)
-		return
-	}
 	profile, choice, revision := state.selectedProfile, state.choice, state.selectionRevision
 	disposition := protocol.CommandDispositionQueried
 	if request.command.Kind() == protocol.CommandSetEffort {

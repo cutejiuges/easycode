@@ -30,11 +30,11 @@ func (s *Store) CleanWithReport(ctx context.Context, referenced []tool.ArtifactD
 		}
 		keep[key][string(d.ID())] = true
 	}
-	guard, err := lockAccounting(ctx, s.root)
+	guard, err := s.lockAccounting(ctx)
 	if err != nil {
 		return report, err
 	}
-	defer func() { _ = guard.Close() }()
+	defer func() { s.recordClose(guard.Close()) }()
 	entries, err := names(s.thread)
 	if err != nil {
 		return report, tool.ArtifactReadUnavailable

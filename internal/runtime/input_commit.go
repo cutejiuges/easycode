@@ -182,7 +182,7 @@ func (tr *turnRun) commitPreparedInputs(ctx context.Context, inputs []domain.Use
 	}
 	if err != nil {
 		if runtime.journal.Poisoned() {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			resolve(protocol.InputUncertain, protocol.InputReasonUncertain)
 		} else if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			resolve(protocol.InputReturned, protocol.InputReasonCancelled)
@@ -195,14 +195,14 @@ func (tr *turnRun) commitPreparedInputs(ctx context.Context, inputs []domain.Use
 		} else {
 			resolve(protocol.InputReturned, protocol.InputReasonFailed)
 			if attempt != nil {
-				runtime.poisoned.Store(true)
+				runtime.blockExecution()
 			}
 		}
 		return inputCommitResult{err: fault.Wrap(fault.CodeSessionWrite, "persist user input failed", err)}
 	}
 	runtime.resolveHookFeedback(selection.items, true)
 	if err := commit.change.Finalize(); err != nil || len(records) != len(commit.drafts) {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		resolve(protocol.InputUncertain, protocol.InputReasonUncertain)
 		return inputCommitResult{err: fault.New(fault.CodeSessionWrite, "finalize user input failed")}
 	}
@@ -215,7 +215,7 @@ func (tr *turnRun) commitPreparedInputs(ctx context.Context, inputs []domain.Use
 		err = runtime.toolHistory.NativeCommitted(last, nil)
 	}
 	if err != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		resolve(protocol.InputUncertain, protocol.InputReasonUncertain)
 		return inputCommitResult{err: err}
 	}
