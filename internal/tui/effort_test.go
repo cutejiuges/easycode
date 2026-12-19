@@ -32,14 +32,12 @@ func effortAck(t *testing.T, m Model) Model {
 	t.Helper()
 	f := m.effort.feedback
 	var cmd protocol.Command
-	if f.kind == protocol.CommandQueryEffort {
+	disposition := protocol.CommandDispositionUpdated
+	if m.effort.pending[f.requestID].kind == protocol.CommandQueryEffort {
 		cmd, _ = protocol.NewQueryEffortCommand(f.requestID)
+		disposition = protocol.CommandDispositionQueried
 	} else {
 		cmd, _ = protocol.NewSetEffortCommand(f.requestID, domain.NewAutomaticEffortChoice())
-	}
-	disposition := protocol.CommandDispositionUpdated
-	if f.kind == protocol.CommandQueryEffort {
-		disposition = protocol.CommandDispositionQueried
 	}
 	result, _ := protocol.NewAcceptedCommandResult(cmd, disposition)
 	item, _ := protocol.NewCommandResultItem(result)
@@ -78,6 +76,27 @@ func TestEffortSameRevisionOldOperationAndNewOverlayCannotRestoreFeedback(t *tes
 	m = effortEvent(t, m, id, old)
 	if m.question != question || len(m.effort.notice) != 0 || !reflect.DeepEqual(draft, m.editor.composer) {
 		t.Fatal("same revision stale operation restored feedback")
+	}
+}
+
+func TestEffortWritesOutliveReplacedFeedback(t *testing.T) {
+	m := NewModel(testOperations{context.Background()}, "test", &effortFixtureSession{})
+	submit := func(text string) protocol.RequestID {
+		m.restoreComposer(composerWithText(t, text))
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+		return m.effort.feedback.requestID
+	}
+	first := submit("/effort low")
+	second := submit("/effort high")
+	m = effortAck(t, m)
+	submit("/effort status")
+	m = effortEvent(t, m, second, testEffortSnapshot("idle"))
+	if !m.handoffBusy() || m.editor.composer.text != "/effort status" {
+		t.Fatal("a later snapshot released another write or changed the new draft")
+	}
+	m = updateModel(t, m, effortFailedMsg{requestID: first, err: context.Canceled})
+	if m.handoffBusy() || m.errorSummary != "" || m.effort.feedback == nil {
+		t.Fatal("late delivery failure blocked handoff or replaced query feedback")
 	}
 }
 

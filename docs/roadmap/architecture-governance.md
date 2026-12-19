@@ -7,7 +7,7 @@
 - 第一阶段 G08、G05 已通过 [PR #63](https://github.com/cutejiuges/easycode/pull/63) 合入 `main`。第二阶段 G10、G06 已归档并通过 [PR #64](https://github.com/cutejiuges/easycode/pull/64) 合入 `main`。第三阶段 G07、G15、G16 已完成联合验收、主规格同步与归档，并通过 [PR #65](https://github.com/cutejiuges/easycode/pull/65) 合入。[第四阶段](#第四阶段资源生命周期治理) G09、G11 已按顺序实施，通过独立自检、实现复核与联合回归，已同步两份主规格、归档并通过 [PR #66](https://github.com/cutejiuges/easycode/pull/66) 合入。
 - [第五阶段 TUI 状态治理](#第五阶段-tui-状态治理) G13、G14 已通过独立验收、实现复核与联合回归，按顺序同步主规格、归档并通过 [PR #67](https://github.com/cutejiuges/easycode/pull/67) 合入。[第六阶段历史与事件成本](#第六阶段历史与事件成本) G12、G17 已通过独立验收、实现复核和联合回归，两份主规格已同步，两个变更已归档并通过 [PR #68](https://github.com/cutejiuges/easycode/pull/68) 合入。
 - [第七阶段职责与 API 清理](#第七阶段职责与-api-清理)的 G18、G19 已通过独立自检、实现复核和联合回归，已同步主规格并归档，通过 [PR #69](https://github.com/cutejiuges/easycode/pull/69) 合入。G01–G19 全部归档。
-- **第八阶段复审已完成，继续暂停新功能开发。** [收尾计划](#复审后的治理计划)中 G20、G21 已完成实现复审、联合验收、主规格同步与归档。R01 已通过 macOS 与 Linux 真实管道复验，两项已通过 [PR #70](https://github.com/cutejiuges/easycode/pull/70) 合入 `main`。G22–G25 已按顺序实施，通过独立验收及[联合复审](#g22g25-联合复审)。四项已同步七份主规格并归档。G26 独立安排，恢复开发须单独作出决定。
+- **第八阶段复审已完成，继续暂停新功能开发。** [收尾计划](#复审后的治理计划)中 G20、G21 已完成实现复审、联合验收、主规格同步与归档。R01 已通过 macOS 与 Linux 真实管道复验，两项已通过 [PR #70](https://github.com/cutejiuges/easycode/pull/70) 合入 `main`。G22–G25 已按顺序实施，通过独立验收及[联合复审](#g22g25-联合复审)。四项已同步七份主规格并归档，见 [PR #71](https://github.com/cutejiuges/easycode/pull/71)。[G26](#g26-独立实施)已通过独立验收、实现复审和联合回归，两份主规格已同步，变更已归档。恢复开发须单独作出决定。
 - 一次集中解决一个所有权问题。保留单 writer、单回合提交者、双 Provider 原生历史和单向投影。每次拆分都要能说明谁接纳、谁写状态、谁处理失败、谁完成清理。仅移动文件、增加接口或改变包名不能作为完成依据。
 - 暂停期间只安排治理及其所需的正确性修复、验证和文档工作。新能力需求留在[产品路线图](product-roadmap.md)。遇到新问题，记录证据、责任边界与依赖，先修订计划和对应变更。
 
@@ -32,7 +32,7 @@
 | 五　TUI 状态（已归档） | G13 → G14 | 宿主掌握操作生命周期，子模型拥有局部状态，根模型保留焦点和事件仲裁 | 切换后迟到结果被丢弃，审批抢占、草稿恢复、取消和原生终端恢复通过 |
 | 六　历史与事件成本（已归档） | G12、G17 独立 | 限制原生历史复制范围，复用与当前正文绑定的强类型值 | 对照规范请求、缓存指纹、用量、事件顺序和非法输入拒绝，记录测量结果和取舍 |
 | 七　职责与 API 清理（已归档） | G18、G19 独立 | 明确 Hook 和 Plan 指令的归属，清理无消费者的工具 API | 核对全平台引用与真实绑定，无反向依赖，权限、指令与工具声明保持一致 |
-| 八　全仓复审（已完成） | 汇总 G01–G19，核对新增发现 | 复查生产包、关键链路与变更集中点，区分已解决、保留理由和风险 | [完成标准](#第八阶段的完成标准)已逐项核对，复审时发现的 R01 已由 G20 修复，G22–G25 联合复审已通过，功能开发仍暂停 |
+| 八　全仓复审（已完成） | 汇总 G01–G19，核对新增发现 | 复查生产包、关键链路与变更集中点，区分已解决、保留理由和风险 | [完成标准](#第八阶段的完成标准)已逐项核对，复审时发现的 R01 已由 G20 修复，G22–G26 已复审并归档，功能开发仍暂停 |
 
 阶段顺序适配单人连续开发。下图只画技术前置，同一阶段中可独立评审的变更仍各自验收。第一阶段的两个变更都涉及 `replay.go`。G08 先通过验收，G05 沿用其取消回归用例，两项分别记录验证结果。
 
@@ -188,7 +188,7 @@ flowchart LR
 |---|---|---|---|
 | 工具后异步续轮（G01–G03、G05、G08） | 起点分别暴露三个主恢复字段。现在同轮 Provider 身份先核对，[续轮接纳与 EOF 分类](../../internal/session/replay_turn.go)将完整续轮转成待采样，末尾只给出一个主结论。已配对不确定结果保留失败原因 | 完整和元数据回放共用判定，响应取消。App 在原 lease 内验证再接管，writer 只补缺失事实，不重跑已执行工具 | R03 本地身份与 R04 独立收尾义务 |
 | 结果额度与补偿（G06、G07、G10、G15、G16、G19） | 原有 Runtime 额度分支和虚构调用已移除。先绑定实际 Provider 操作，`turnRun` 持账本，`toolGroup` 顺序安装，[Tool 票据](../../internal/tool/result_ticket.go)核算基础与反馈额度 | 已接纳的只读任务等 worker 退出，结果按调用顺序 Sync。调用负责关闭票据，Session 核对真实来源与已冻结计划。无 Post 计划的补偿额度为 1 KiB。四项无用工具 API 已删除 | R02 组收尾和 R06 清理结果 |
-| Hook 面板刷新（G13、G14、G18） | 原匹配范围依赖字符串，声明消失可能留下确认。外部解析归扩展，领域持有结构化作用域，Plan 指令归上下文。[面板安装视图](../../internal/tui/hook_browser.go)按声明身份重定位并撤销失效确认 | 根模型分派和仲裁焦点，面板更新局部选择，宿主停止接纳、撤销并等待命令，退役后旧结果不得改写新实例 | R05 根模型仍跨面板判断忙碌与交接 |
+| Hook 面板刷新（G13、G14、G18） | 原匹配范围依赖字符串，声明消失可能留下确认。外部解析归扩展，领域持有结构化作用域，Plan 指令归上下文。[面板安装视图](../../internal/tui/hook_declarations.go)按声明身份重定位并撤销失效确认 | 根模型分派和仲裁焦点，面板更新局部选择，宿主停止接纳、撤销并等待命令，退役后旧结果不得改写新实例 | [G26](#g26-独立实施) 已修复 R05。面板负责浏览期状态，根只组合真实操作与切换条件 |
 
 ### 故障、依赖与成本
 
@@ -200,7 +200,7 @@ flowchart LR
 
 ## 复审后的治理计划
 
-已优先复现 G20。隔离首版超出比例门 6 行测试，按预案先独立验收 [G21](../../openspec/changes/archive/2026-12-19-reduce-redundant-test-cost/verification.md)，首轮净减 66 行测试。实现复审补齐缓存策略、压缩和恢复投影检查，独立净减 103 行，余量从 92 增至 401。[G20](../../openspec/changes/archive/2026-12-19-cancel-single-headless-io/verification.md) 随后完成，R01 复现路径已修复，两项联合回归通过，已于 2026-12-19 同步[单次 Headless 输出](../../openspec/specs/headless/text-output/spec.md)与[测试执行](../../openspec/specs/engineering/test-execution/spec.md)主规格并归档。G22–G26 基于合入后的 `f8e66ef8` 分别提出，已完成联合设计复审。已按 G22、G23、G24、G25 顺序完成实施、验收和归档，G26 独立安排。下表记录实际状态。
+已优先复现 G20。隔离首版超出比例门 6 行测试，按预案先独立验收 [G21](../../openspec/changes/archive/2026-12-19-reduce-redundant-test-cost/verification.md)，首轮净减 66 行测试。实现复审补齐缓存策略、压缩和恢复投影检查，独立净减 103 行，余量从 92 增至 401。[G20](../../openspec/changes/archive/2026-12-19-cancel-single-headless-io/verification.md) 随后完成，R01 复现路径已修复，两项联合回归通过，已于 2026-12-19 同步[单次 Headless 输出](../../openspec/specs/headless/text-output/spec.md)与[测试执行](../../openspec/specs/engineering/test-execution/spec.md)主规格并归档。G22–G26 基于合入后的 `f8e66ef8` 分别提出，已完成联合设计复审。已按 G22、G23、G24、G25 顺序完成实施、验收和归档。G26 在此基础上独立完成实施、复审、验收和归档。下表记录实际状态。
 
 | 事项与来源 | 前置与职责 | 退出证据 |
 |---|---|---|
@@ -210,7 +210,7 @@ flowchart LR
 | **P2 G23 / R02 已归档** [centralize-runtime-failure-decisions](../../openspec/changes/archive/2026-12-20-centralize-runtime-failure-decisions/proposal.md) · [设计](../../openspec/changes/archive/2026-12-20-centralize-runtime-failure-decisions/design.md) · [任务 14/14](../../openspec/changes/archive/2026-12-20-centralize-runtime-failure-decisions/tasks.md) | 在 G22 后收敛 G03、G06、G07 的失败判断。区分执行封锁、writer 健康、调用安装及组配对，由回合消费一次终态决定 | 故障覆盖结果、Post、原生配对和终态间隙。附加错误不能继承记账许可，不重复追加、执行或通知 |
 | **P2 G24 / R04 已归档** [encapsulate-session-recovery-obligations](../../openspec/changes/archive/2026-12-20-encapsulate-session-recovery-obligations/proposal.md) · [设计](../../openspec/changes/archive/2026-12-20-encapsulate-session-recovery-obligations/design.md) · [任务 14/14](../../openspec/changes/archive/2026-12-20-encapsulate-session-recovery-obligations/tasks.md) | 在 G23 后对齐失败前缀，沿用 G05、G08。Session 汇总主结论和独立义务，App 按原顺序接管，分别报告可能修改、实际提交、不确定和清理结果 | 只有压缩后 SessionStart 未完成时预览仍准确。完整与元数据回放判定一致，候选取消和部分成功后再次恢复不漏报、不重做 |
 | **P2 G25 / R06 已归档** [complete-resource-close-reporting](../../openspec/changes/archive/2026-12-20-complete-resource-close-reporting/proposal.md) · [设计](../../openspec/changes/archive/2026-12-20-complete-resource-close-reporting/design.md) · [任务 16/16](../../openspec/changes/archive/2026-12-20-complete-resource-close-reporting/tasks.md) | 承接 G11、G20。WSClient 汇总退役连接的关闭结果。Exec 与搜索在发布前结算数据，Store 汇总资源清理。尚无泄漏实证 | 确定性故障下每个失败有明确接收者，数据未确认不给引用，资源归还不改写业务结果。其余资源继续清理，最终报告安全可见 |
-| **P2 G26 / R05 独立排期** `narrow-tui-root-coordination` | 承接 G13、G14、G18。以 Hook 浏览器为例收回刷新、管理请求及退出状态，根模型保留焦点和跨面板协调 | 关闭后旧 Busy 不再影响交接和来源查看，真实限制仍有效。覆盖审批抢占、插件返回、迟到消息、草稿与终端恢复 |
+| **P2 G26 / R05 已归档** [narrow-tui-root-coordination](../../openspec/changes/archive/2026-12-20-narrow-tui-root-coordination/proposal.md) · [设计](../../openspec/changes/archive/2026-12-20-narrow-tui-root-coordination/design.md) · [任务 13/13](../../openspec/changes/archive/2026-12-20-narrow-tui-root-coordination/tasks.md) | 承接 G13、G14、G18。以 Hook 浏览器为例收回刷新、管理请求及退出状态，根模型保留焦点和跨面板协调 | 关闭后旧 Busy 不再影响交接和来源查看，真实限制仍有效。覆盖审批抢占、插件返回、迟到消息、草稿与终端恢复 |
 
 **首批复审实测。** 起点 P=97,960、T=65,276，`2P−3T=92`。G21 独立 ΔP=0、ΔT=−103。G20 增加 388 行业务和 359 行测试。合计 P=98,348、T=65,532，余量 100，脚本仍为 4,933/4,933。回退时必须重新计算整树，单独撤回 G21 会使比例不达标。未削弱回归或调整门槛。详见[联合验收](../../openspec/changes/archive/2026-12-19-cancel-single-headless-io/verification.md#联合回归)。
 
@@ -218,7 +218,7 @@ flowchart LR
 
 - **G22 → G23 → G24 顺序交付。** G22 在恢复和分支首次激活时都交付历史身份，验证整组拒绝、Sync 未确认、Finalize 失败、已安装后投影失败。G23 区分当前调用的必要 Post 收尾和全组配对资格，交付 Ready 未配对、结果已提交待 Post、已配对待封存和已有终态四类真实日志前缀。G24 只从日志重建义务，不能复用上一实例的失败判断。完成恢复不清空 G22 的身份。
 - **G25 分两条路径验收。** WebSocket 退役可独立推进。只读批次的派发和等待由 G23 负责，G25 保留提交者对捕获器的所有权，区分发布前保存失败和独立清理失败。若需同改 `readonly_batch.go`，先落定 G23 的退出顺序。G24 负责解释交接结果，G25 交付关闭事实。接收前验证候选清理和回源，接收后验证实际来源退役失败时不挂载目标。后完成的一方补联测，不要求未激活候选执行外部请求。
-- **G26 独立排期。** G24 负责让匹配的恢复取消回执保留目标修改与不确定性说明。G26 只收拢 Hook 面板状态、请求关联、交接发起与 `PickerFresh` 接收前的忙碌判断。即使 G26 延期，G24 也须能验证实际显示结果。App 保留接管决策，Runtime 保留最终许可。
+- **G26 独立实施。** G24 负责让匹配的恢复取消回执保留目标修改与不确定性说明。G26 只收拢 Hook 面板状态、请求关联、交接发起与 `PickerFresh` 接收前的忙碌判断。G24 已独立验证提示，G26 复用相同交接路径联测。App 保留接管决策，Runtime 保留最终许可。
 - **每项单独核算成本。** 在当时整树上用 `make test-ratio` 复测。按四项实施前的余量计算，实施后须满足 `100 + 2ΔP − 3ΔT ≥ 0`。相对起点，若业务行数不变，五项合计最多净增 33 行 Go 测试，脚本无余量。优先复用现有故障注入、真实前缀和双协议回归，不为满足比例增加无关代码。每项保留净成本、实际耗时与未覆盖环境。
 - **分项记录进度。** 各项通过独立验收后再同步对应主规格。归档时同时更新本表、其他变更中的相互引用和剩余联测项。仅有提案、设计或既有代码的测试通过记录不能作为实施完成证据。
 
@@ -245,15 +245,29 @@ flowchart LR
 
 **测试成本。** 四项及复审累计业务净增 434 行、测试净增 313 行，最终 P=98,782、T=65,845。复审新增两个顶层测试，其他断言扩入原用例。业务行数不变时最多再增加 9 行 Go 测试。脚本 4,933/4,933，fixture 324 件共 5,177,412 字节，均未增加。后续优先复用现有场景，先测整树余量再安排新增覆盖。不得用无关实现或弱化断言换取预算。
 
-**2026-12-20 归档。** 四项均采用 spec-driven，56/56 项任务完成。G22 同步[会话日志](../../openspec/specs/session/jsonl-store/spec.md)和[工具循环](../../openspec/specs/tool/invocation-loop/spec.md)，G23 同步[回合执行](../../openspec/specs/runtime/chat-turn/spec.md)，G24 同步[预览](../../openspec/specs/session/preview/spec.md)和[恢复](../../openspec/specs/session/resume/spec.md)，G25 同步[连接退役](../../openspec/specs/provider/openai-websocket/spec.md)和[输出存储](../../openspec/specs/session/output-artifacts/spec.md)。共新增 7 条要求和 35 个场景，修订 1 条跨进程配额要求，保留该要求原有的 4 个场景。归档前严格校验通过 87 项，归档后 82 份主规格全部通过。G26 独立排期，尚未实施。
+**2026-12-20 归档。** 四项均采用 spec-driven，56/56 项任务完成。G22 同步[会话日志](../../openspec/specs/session/jsonl-store/spec.md)和[工具循环](../../openspec/specs/tool/invocation-loop/spec.md)，G23 同步[回合执行](../../openspec/specs/runtime/chat-turn/spec.md)，G24 同步[预览](../../openspec/specs/session/preview/spec.md)和[恢复](../../openspec/specs/session/resume/spec.md)，G25 同步[连接退役](../../openspec/specs/provider/openai-websocket/spec.md)和[输出存储](../../openspec/specs/session/output-artifacts/spec.md)。共新增 7 条要求和 35 个场景，修订 1 条跨进程配额要求，保留该要求原有的 4 个场景。归档前严格校验通过 87 项，归档后 82 份主规格全部通过。该批归档仅包含 G22–G25。
 
-**恢复建议。** 已达到本次复审的技术条件，可以单独决定恢复新功能开发。当前仍执行暂停决定，G22–G25 均已归档。G26 和以下 P3 独立排期，不作为恢复前置。
+**恢复建议。** 已达到本次复审的技术条件，可以单独决定恢复新功能开发。当前仍执行暂停决定，G22–G25 已联合归档，G26 已独立归档。以下 P3 另行排期，均不作为恢复前置。
 
 | 延后项 | 处理依据 |
 |---|---|
 | R08　Stop 投影 | 两家 `ProjectAssistantSample` 仍经 `Entries()` 深拷贝完整历史。先量化同步和异步 Stop 的长会话成本，保留任意历史样本语义 |
 | R09　公开 API | `ParseContentDigest`、`NewInputFileMetadata`、`NewHookRunResult`、`NewAssistantSampleReference`、`ParseSessionID`、`NewSemanticAssistantMessage` 缺少实际引用。逐项区分必要的 typed constructor、应接入的校验入口和可删包装，另审仅测试使用的入口 |
 | R10　门禁与文档 | 本次已校正性能起点与 PR #69 状态。后续补查 domain、protocol 直接依赖副作用入口的门禁和正负例，区分包依赖与构造器 I/O |
+
+### G26 独立实施
+
+2026-12-20 基于 `50ed9aaa`，通过真实按键顺序复现 R05。关闭忙碌的 Hook 浏览器后，即使后台工作已结束，Ctrl+G 和 `/resume` 仍被阻止。修复后两个入口无需重开面板，退回输入仍阻止切换。浏览期、请求和挂载代次分别由面板、管理操作和外壳核对。未改变 G24 的恢复提示、G25 的退役责任或 Runtime 许可。
+
+[首轮分项验收](../../openspec/changes/archive/2026-12-20-narrow-tui-root-coordination/verification.md)完成 13/13 项。OpenSpec 严格校验通过 83 项。`make verify` 用时 72.758 秒，797 项普通测试、73 项选定 race 通过。原生 macOS arm64 `make smoke` 用时 35.879 秒，56 项终端恢复、5 项非终端插件场景均通过。另行复验 TUI、Runtime、App 29 项，均通过。
+
+首轮业务 Go 净增 163 行，测试净增 93 行。整树 P=98,945、T=65,938，`2P−3T` 从 29 增至 76。脚本、固定样本与默认 race 清单未变。
+
+**[实现复审](../../openspec/changes/archive/2026-12-20-narrow-tui-root-coordination/verification.md#实现复审)。** 补齐推理设置与反馈的独立结算、插件重载后声明与摘要的定位、未命名新根的接收。三个问题均已复现并修复。G26 累计业务 Go 净增 260 行、测试净增 140 行，整树 P=99,042、T=65,985，余量 129。脚本、固定样本和 race 清单不变。
+
+复审后严格校验 83/83。`make verify` 通过 798 项普通测试和 73 项选定 race，耗时 69.951 秒。原生 macOS `make smoke` 通过 61/61，耗时 35.605 秒。TUI、Runtime 与 App 联合回归通过 35/35。DeepSeek 两种兼容协议各完成一个真实回合，覆盖新建、忙碌时浏览 Hook、返回草稿、查看来源及双向恢复。
+
+**2026-12-20 归档。** G26 采用 spec-driven，13/13 项任务完成。[基础聊天](../../openspec/specs/tui/basic-chat/spec.md)新增 1 条要求、3 个场景，约束面板失效后的控制、切换和焦点恢复。[Hook 浏览器](../../openspec/specs/tui/hooks/spec.md)新增 1 条要求、4 个场景，明确刷新、操作回执、导航和管理限制。两份主规格原有条款均保留。归档前严格校验通过 83 项，归档后通过 82 份主规格，活动变更为 0。
 
 ## P1　实施、验收与归档
 

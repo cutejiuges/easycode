@@ -93,6 +93,9 @@ func TestFileCompletionInvalidSubmitAndLateEffortDoNotTouchNewDraft(t *testing.T
 	id := m.effort.feedback.requestID
 	m = effortAck(t, m)
 	m.restoreComposer(composerWithText(t, "@a"))
+	if !m.handoffBusy() {
+		t.Fatal("editing released an accepted effort change before its snapshot")
+	}
 	m.prepareCompletion(true)
 	m = fileReply(t, m, m.editor.files.identity, 1, []string{"a b"}, domain.FileSearchComplete, domain.FileDiscoveryReport{})
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyTab})
@@ -103,7 +106,7 @@ func TestFileCompletionInvalidSubmitAndLateEffortDoNotTouchNewDraft(t *testing.T
 	p.SelectionRevision = 1
 	m = effortEvent(t, m, id, p)
 	m.prepareCompletion(true)
-	if !reflect.DeepEqual(before, m.editor.composer) || len(m.effort.notice) != 0 || m.editor.files.rows != 0 || m.effort.selection.selected.Value != "low" {
+	if m.handoffBusy() || !reflect.DeepEqual(before, m.editor.composer) || len(m.effort.notice) != 0 || m.editor.files.rows != 0 || m.effort.selection.selected.Value != "low" {
 		t.Fatal("late effort feedback cleared file draft or reopened focus")
 	}
 }

@@ -42,7 +42,7 @@ func (model Model) planReviewReady() bool {
 	return supported && model.outputs != nil && model.planReview.offer.Ref.Sample.TurnID.Valid() &&
 		model.workMode.mode == domain.WorkModePlan && model.chatComposerEditable() &&
 		!model.hasActiveOperation() && model.queue.pendingContext == "" &&
-		!model.planReview.waiting() && len(model.queue.inputs) == 0
+		!model.planReview.waiting() && !model.queue.hasUnresolvedInputs()
 }
 
 func (model *Model) projectPlanReviewOffer(offer protocol.PlanReviewOffer) bool {
