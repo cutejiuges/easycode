@@ -200,7 +200,18 @@ func TestNarrowReviewAndLateRunStayBoundToTheDeclaration(t *testing.T) {
 	}
 	review := func() { m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("v")}) }
 	key(tea.KeyEnter)
+	write, err := domain.NewHookDeclaration(d.Reference.Source, d.Reference.Event, d.Reference.Feedback, d.Reference.Revision, "write", domain.HookMatchWrite, "true", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.entries = append([]domain.HookListEntry{{Declaration: write, State: "untrusted"}}, h.entries...)
+	m = updateModel(t, m, hookRefreshMsg{m.hooks.epoch})
+	if m.hooks.selected != 1 || m.hooks.rows()[1].label != "fs.patch|fs.write|process.exec (3)" {
+		t.Fatal("refresh changed the selected scope")
+	}
 	key(tea.KeyEnter)
+	h.entries = h.entries[1:]
+	m = updateModel(t, m, hookRefreshMsg{m.hooks.epoch})
 	key(tea.KeyPgDown)
 	key(tea.KeyUp)
 	if !strings.Contains(m.View(), "> project · second") {
@@ -236,6 +247,11 @@ func TestNarrowReviewAndLateRunStayBoundToTheDeclaration(t *testing.T) {
 	review()
 	key(tea.KeyTab)
 	key(tea.KeyPgDown)
+	removed := m.hooks
+	removed.install(protocol.HookView{Version: removed.version, Entries: h.entries[:1]})
+	if removed.detail || removed.action != "" {
+		t.Fatal("review survived removal of its target")
+	}
 	commit := key(tea.KeyEnter)
 	if commit == nil {
 		t.Fatal("missing review")

@@ -104,16 +104,12 @@ func TestPreCompactOpenAIHandshakeFallbackKeepsOneGateDecision(t *testing.T) {
 	seed := mustOpenChatResources(t, ctx, cfg, root, "", workspace)
 	submitAppTurn(t, seed, strings.Repeat("archived task details ", 1000))
 	thread := seed.identity.ThreadID
-	if err := seed.close(ctx); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, seed.close(ctx))
 	cfg = cacheFixtureConfigMode(t, cfg, true, "websocket_auto")
 	runner := &compactionFixtureRunner{t: t, blockFirst: true, post: true}
 	res := mustOpenChatResourcesWithHooks(t, ctx, cfg, dataPaths{sessionRoot: root}, string(thread), false, workspace, compactionFixtureHooks(t, runner, "manual"))
 	defer res.close(context.Background())
-	if err := res.session.StartInteractive(ctx); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, res.session.StartInteractive(ctx))
 	for _, want := range []protocol.CompactionFailureCode{protocol.CompactionFailureHookDenied, ""} {
 		result, err := res.session.CompactContext(ctx, "preserve unfinished tests")
 		if err != nil || result.Status() != protocol.CommandStatusAccepted {
@@ -133,12 +129,8 @@ func TestPreCompactOpenAIHandshakeFallbackKeepsOneGateDecision(t *testing.T) {
 				switch event.Kind {
 				case protocol.EventHookTrustRequested:
 					request, err := protocol.DecodeHookTrustRequested(event)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := res.session.ResolveHookTrust(ctx, "", request, protocol.HookTrustSession); err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
+					requireNoError(t, res.session.ResolveHookTrust(ctx, "", request, protocol.HookTrustSession))
 				case protocol.EventCompactionCompleted:
 					if want != "" {
 						t.Fatal("blocked summary completed")
@@ -173,7 +165,7 @@ func compactionFixtureHooks(t *testing.T, runner *compactionFixtureRunner, match
 			if matcher == "" {
 				return domain.NewHookSnapshot(nil, nil)
 			}
-			scope, err := domain.ParsePreCompactHookScope(matcher)
+			scope, err := domain.ParseCompactionHookScope(matcher)
 			if err != nil {
 				return domain.HookSnapshot{}, err
 			}
@@ -242,13 +234,9 @@ func TestManualCompactionProvidersResumeEquivalent(t *testing.T) {
 				paths := dataPaths{sessionRoot: root}
 				runner := &compactionFixtureRunner{t: t, post: scenario.matcher == "manual"}
 				resources := mustOpenChatResourcesWithHooks(t, context.Background(), cfg, paths, "", false, cwd, compactionFixtureHooks(t, runner, scenario.matcher))
-				if err := resources.session.StartInteractive(context.Background()); err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, resources.session.StartInteractive(context.Background()))
 				events, err := submitInteractiveFixture(t, resources.session, context.Background(), strings.Repeat("archived task details ", 1000))
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				for event := range events {
 					if event.Kind == protocol.EventTurnFailed {
 						t.Fatalf("initial turn failed: %s", event.Payload)
@@ -313,9 +301,7 @@ func TestManualCompactionProvidersResumeEquivalent(t *testing.T) {
 					}
 					if event.Kind == protocol.EventHookTrustRequested {
 						request, err := protocol.DecodeHookTrustRequested(event)
-						if err != nil {
-							t.Fatal(err)
-						}
+						requireNoError(t, err)
 						if request.Declaration.Reference.Event == domain.HookPostCompact {
 							cacheCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 							cache := queryFixtureCacheSnapshot(t, cacheCtx, resources, "post-compact-review-cache")
@@ -327,9 +313,7 @@ func TestManualCompactionProvidersResumeEquivalent(t *testing.T) {
 								t.Fatal("post review did not observe committed cache and original sample baseline")
 							}
 						}
-						if err := resources.session.ResolveHookTrust(context.Background(), event.TurnID, request, protocol.HookTrustSession); err != nil {
-							t.Fatal(err)
-						}
+						requireNoError(t, resources.session.ResolveHookTrust(context.Background(), event.TurnID, request, protocol.HookTrustSession))
 					}
 					if event.Kind == protocol.EventPostCompactClosed {
 						result, err := protocol.DecodePostCompactClosed(event)
@@ -355,9 +339,7 @@ func TestManualCompactionProvidersResumeEquivalent(t *testing.T) {
 				}
 				waitCompactionIdle(t, resources)
 				page, err := resources.transcriptQueries.ListTranscript(context.Background(), protocol.TranscriptListQuery{Mode: protocol.TranscriptDetail, ThreadID: resources.identity.ThreadID, Limit: 50})
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				if len(page.Items) != 3 || page.Items[0].Kind != domain.TranscriptCompaction || page.Items[1].Kind != domain.TranscriptAssistant || page.Items[2].Kind != domain.TranscriptUser {
 					t.Fatalf("full transcript lost: %#v", page.Items)
 				}
@@ -367,28 +349,20 @@ func TestManualCompactionProvidersResumeEquivalent(t *testing.T) {
 				}
 				thread := resources.identity.ThreadID
 				journalPath, err := resources.service.repository.JournalPath(thread)
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				if scenario.resume {
 					closeAppTestResources(t, resources)
 					journal := readAppTestFile(t, journalPath)
 					writeJournalPrefix(t, journalPath, journal, checkpointSequence+1)
 					resources, err = openChatResourcesWithHooks(context.Background(), context.Background(), headless.ModeInteractive, cfg, paths, string(thread), false, cwd, compactionFixtureHooks(t, runner, scenario.matcher))
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					if len(resources.history.Turns) != 1 || !strings.Contains(resources.history.Turns[0].Messages[0].Text, "archived task details") {
 						t.Fatal("resume lost original user input")
 					}
-					if err := resources.session.StartInteractive(context.Background()); err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, resources.session.StartInteractive(context.Background()))
 				}
 				events, err = submitInteractiveFixture(t, resources.session, context.Background(), "continue explicitly")
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				for event := range events {
 					if event.Kind == protocol.EventTurnFailed {
 						t.Fatalf("continuation failed: %s", event.Payload)
@@ -499,9 +473,7 @@ func waitCompactionIdle(t *testing.T, resources *chatResources) {
 	defer cancel()
 	for {
 		requestID, err := domain.GenerateInputID()
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		if _, err := resources.session.QueryContext(ctx, protocol.RequestID("test-context-"+string(requestID))); err != nil {
 			t.Fatal(err)
 		}
@@ -513,9 +485,7 @@ func waitCompactionIdle(t *testing.T, resources *chatResources) {
 					continue
 				}
 				snapshot, err := protocol.DecodeContextSnapshot(event)
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				if snapshot.Activity == "idle" {
 					return
 				}

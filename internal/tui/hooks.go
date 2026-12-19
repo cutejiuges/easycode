@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
@@ -181,7 +182,8 @@ func (m Model) hookReviewUnavailable() bool {
 }
 
 func sessionStartHookTiming(scope domain.HookScope) string {
-	switch scope.String() {
+	source, _ := scope.SessionStartMatcher()
+	switch source {
 	case string(domain.SessionStartStartup):
 		return "Runs during the first prompt in a new session."
 	case string(domain.SessionStartResume):
@@ -364,6 +366,27 @@ func (m Model) projectHookTrustResolution(event protocol.Event) (tea.Model, tea.
 	return m, nil
 }
 
+// hookMatcherLabel 只负责有过滤范围的显示；导航直接使用规范范围。
+func hookMatcherLabel(scope domain.HookScope) string {
+	if matcher, ok := scope.ToolMatcher(); ok {
+		var names []string
+		for _, capability := range []domain.HookCapability{domain.HookPatch, domain.HookWrite, domain.HookExec} {
+			if matcher.Matches(capability) {
+				names = append(names, string(capability))
+			}
+		}
+		return strings.Join(names, "|")
+	}
+	if trigger, ok := scope.CompactionMatcher(); ok {
+		return trigger
+	}
+	if source, ok := scope.SessionStartMatcher(); ok {
+		return source
+	}
+	filter, _ := scope.ObservationMatcher()
+	return filter
+}
+
 func hookScopeLabel(d domain.HookDeclaration) string {
 	switch d.Reference.Event {
 	case domain.HookStop:
@@ -371,8 +394,9 @@ func hookScopeLabel(d domain.HookDeclaration) string {
 	case domain.HookUserPromptSubmit:
 		return "Scope: Each submitted prompt"
 	}
-	label := "Matcher: " + d.Scope.String()
-	if d.Scope.String() != "*" {
+	matcher := hookMatcherLabel(d.Scope)
+	label := "Matcher: " + matcher
+	if matcher != "*" {
 		return label
 	}
 	switch d.Reference.Event {

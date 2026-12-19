@@ -91,7 +91,7 @@ func TestPreCompactReviewsAllAndStartsOnlyContinuingPrefix(t *testing.T) {
 
 func installPreCompactFixture(t *testing.T, runtime *Runtime, runner HookRunner, interactive bool) domain.HookDeclaration {
 	t.Helper()
-	scope, err := domain.ParsePreCompactHookScope("*")
+	scope, err := domain.ParseCompactionHookScope("*")
 	requireNoError(t, err)
 	declaration, err := domain.NewPreCompactHookDeclaration(domain.HookSourceProject, domain.HookFeedbackModel, domain.HookDigest([]byte("compact-fixture")), "check", scope, "true", 5)
 	requireNoError(t, err)

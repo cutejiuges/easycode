@@ -92,7 +92,7 @@ func TestPreRewriteDurableInstallAndSyncFailuresPoisonBeforeOrdinaryEffects(t *t
 }
 
 func TestPermissionChecksResolveOnlyFrozenCandidate(t *testing.T) {
-	match, _ := domain.ParseHookMatcher("Edit|apply_patch")
+	const match = domain.HookMatchPatch
 	check, _ := domain.NewHookDeclaration(domain.HookSourceUser, domain.HookPermissionRequest, domain.HookFeedbackNone, domain.HookDigest(nil), "review", match, "true", 5)
 	check.Delegatable = true
 	project, _ := domain.NewHookDeclaration(domain.HookSourceProject, domain.HookPermissionRequest, domain.HookFeedbackNone, domain.HookDigest(nil), "restrict", match, "true", 5)

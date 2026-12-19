@@ -1,10 +1,8 @@
 package testsupport
 
 import (
-	"strings"
 	"testing"
 
-	"easycode/internal/domain"
 	"easycode/internal/tool"
 )
 
@@ -39,12 +37,11 @@ func ExecRestoreResults(t *testing.T) []NamedResult {
 	} {
 
 		text := "frozen " + test.name + "\n你好\n"
-		if strings.HasPrefix(test.name, "hook-") {
-			d, err := domain.NewHookDeclaration(domain.HookSourceProject, domain.HookPreToolUse, domain.HookFeedbackNone, strings.Repeat("a", 64), "check", 7, "true", 5)
-			if err != nil {
-				t.Fatal(err)
-			}
-			text = domain.HookSummary(d.Reference, domain.HookExec, domain.HookCode(test.code))
+		switch test.code {
+		case "hook_denied":
+			text = "Hook project:check stopped process.exec: hook_denied. Detailed hook output was not recorded."
+		case "hook_outcome_uncertain":
+			text = "Hook project:check stopped process.exec: hook_outcome_uncertain. Detailed hook output was not recorded."
 		}
 		preview, _ := tool.NewModelPreview(text)
 		metadata, err := tool.NewExecResultMetadata("src", test.exit, test.known, 0, tool.ExecStreamStats{}, tool.ExecStreamStats{}, test.timeout, test.cancelled, false)

@@ -44,13 +44,12 @@ func runHookFixtureForEvent(t *testing.T, root, command string, event domain.Hoo
 	var d domain.HookDeclaration
 	switch event {
 	case domain.HookPermissionRequest:
-		matcher, _ := domain.ParseHookMatcher("Write")
-		d, err = domain.NewHookDeclaration(domain.HookSourceUser, event, domain.HookFeedbackNone, domain.HookDigest(nil), "delegate", matcher, command, 5)
+		d, err = domain.NewHookDeclaration(domain.HookSourceUser, event, domain.HookFeedbackNone, domain.HookDigest(nil), "delegate", domain.HookMatchWrite, command, 5)
 		d.Delegatable = true
 	case domain.HookStop:
 		d, err = domain.NewStopHookDeclaration(domain.HookSourceProject, domain.HookFeedbackNone, strings.Repeat("a", 64), "check", command, 5)
 	case domain.HookPreCompact:
-		scope, scopeErr := domain.ParsePreCompactHookScope("manual")
+		scope, scopeErr := domain.ParseCompactionHookScope("manual")
 		if scopeErr != nil {
 			t.Fatal(scopeErr)
 		}

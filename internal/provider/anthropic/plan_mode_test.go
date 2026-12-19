@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"easycode/internal/codec"
+	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
 	"easycode/internal/provider"
 	"easycode/internal/provider/testsupport"
@@ -81,7 +82,7 @@ func assertPlanExecRestore(t *testing.T, live, restored *Conversation) {
 			System string       `json:"system"`
 			Tools  []cachedTool `json:"tools"`
 		}
-		if err := codec.Unmarshal(compiled.body.Bytes(), &wire); err != nil || wire.System != domain.WorkModePlan.Instructions() || len(wire.Tools) != 7 {
+		if err := codec.Unmarshal(compiled.body.Bytes(), &wire); err != nil || wire.System != contextplan.WorkModeInstructions(domain.WorkModePlan) || len(wire.Tools) != 7 {
 			t.Fatalf("%s lost planning instructions or tool catalog: %v", tc.mode, err)
 		}
 		for i, item := range wire.Tools {

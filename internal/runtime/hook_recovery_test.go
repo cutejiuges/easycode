@@ -20,13 +20,16 @@ func TestHookRecoveryMatrixNeverCallsExternalCapabilities(t *testing.T) {
 			p, _ := domain.NewHookPlan(string(inv.InvocationID()), domain.HookPatch, refs)
 			g := &session.ReplayedHookGate{Plan: p, PlanSequence: 5}
 			call := session.ReplayedToolCall{Origin: tg.toolCalls[inv.InvocationID()].origin, ReadySequence: 4, Invocation: inv, State: session.ReplayedToolCallReady, Hooks: g}
-			if phase == "prefix" || phase == "continued" || phase == "result" {
-				id, _ := domain.NewHookRunIdentity(p, 0)
+			finish := func(ordinal int) {
+				id, _ := domain.NewHookRunIdentity(p, ordinal)
 				input, _ := tool.HookInputForInvocation(inv)
 				effect, _ := domain.NewUnchangedHookInputEffect(input)
-				frozen, err := domain.NewPreHookFinished(domain.HookRunResult{Identity: id, Status: domain.HookContinue, Code: domain.HookOK, ExitKnown: true, CleanupConfirmed: true, Origin: "execution"}, refs[0], effect)
+				frozen, err := domain.NewPreHookFinished(domain.HookRunResult{Identity: id, Status: domain.HookContinue, Code: domain.HookOK, ExitKnown: true, CleanupConfirmed: true, Origin: "execution"}, refs[ordinal], effect)
 				requireNoError(t, err)
 				g.Finished = append(g.Finished, frozen)
+			}
+			if phase == "prefix" || phase == "continued" || phase == "result" {
+				finish(0)
 			}
 			if phase == "started" {
 				id, _ := domain.NewHookRunIdentity(p, 0)
@@ -34,12 +37,7 @@ func TestHookRecoveryMatrixNeverCallsExternalCapabilities(t *testing.T) {
 				g.StartedSequence = 6
 			}
 			if phase == "continued" {
-				id, _ := domain.NewHookRunIdentity(p, 1)
-				input, _ := tool.HookInputForInvocation(inv)
-				effect, _ := domain.NewUnchangedHookInputEffect(input)
-				frozen, err := domain.NewPreHookFinished(domain.HookRunResult{Identity: id, Status: domain.HookContinue, Code: domain.HookOK, ExitKnown: true, CleanupConfirmed: true, Origin: "execution"}, refs[1], effect)
-				requireNoError(t, err)
-				g.Finished = append(g.Finished, frozen)
+				finish(1)
 				d, _ := domain.NewHookGateDecision(p, domain.HookContinue, domain.HookOK, 2, -1)
 				g.Decision = &d
 				g.DecisionSequence = 10
@@ -94,18 +92,18 @@ func TestHookRecoveryMatrixNeverCallsExternalCapabilities(t *testing.T) {
 				if phase == "started" {
 					code = string(domain.HookOutcomeUncertain)
 				}
-				if result.Status() != tool.ResultCancelled || result.Code() != code {
-					t.Fatal(result.Status(), result.Code())
+				id := "check-a"
+				if phase == "prefix" {
+					id = "check-b"
+				}
+				wantPreview := "Hook project:" + id + " stopped fs.patch: " + code + ". Detailed hook output was not recorded."
+				if result.Status() != tool.ResultCancelled || result.Code() != code || result.Preview().Text() != wantPreview {
+					t.Fatal(result.Status(), result.Code(), result.Preview().Text())
 				}
 			}
-			if phase == "result" {
-				for _, batch := range batches {
-					for _, d := range batch {
-						if d.EventKind() == session.EventToolCallResult {
-							t.Fatal("rewrote frozen result")
-						}
-					}
-				}
+			if phase == "result" && (countRewriteFact(t, journal, session.EventToolCallResult) != 0 ||
+				len(conversation.results) != 1 || conversation.results[0].Preview() != call.Result.Preview()) {
+				t.Fatal("recovery rewrote the frozen result")
 			}
 		})
 	}

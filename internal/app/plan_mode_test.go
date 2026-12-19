@@ -36,9 +36,7 @@ func TestPlanModeHeadlessKeepsExplicitSkills(t *testing.T) {
 	workspace, emptyWorkspace := t.TempDir(), t.TempDir()
 	for _, name := range []string{"plan", "usage"} {
 		skill := filepath.Join(workspace, ".easycode", "skills", name, "SKILL.md")
-		if err := os.MkdirAll(filepath.Dir(skill), 0700); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, os.MkdirAll(filepath.Dir(skill), 0700))
 		writeAppTestFile(t, skill, []byte("---\ndescription: Plan fixture\n---\n"+skillBody+" $ARGUMENTS\n"), 0600)
 	}
 	bodies := make(chan []byte, 1)
@@ -79,9 +77,7 @@ func TestPlanModeHeadlessKeepsExplicitSkills(t *testing.T) {
 		resources, err := openChatResourcesWithHooks(ctx, ctx, mode, cfg, dataPaths{sessionRoot: filepath.Join(t.TempDir(), "sessions")}, "", false, scenario.workspace, chatResourceHooks{})
 		requireNoError(t, err)
 		if !scenario.streaming {
-			if err := resources.session.Start(ctx); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, resources.session.Start(ctx))
 			result := headless.Run(ctx, resources.session, headless.RunConfig{Mode: headless.ModeText, Prompt: scenario.input,
 				SessionID: resources.identity.SessionID, ThreadID: resources.identity.ThreadID, Output: io.Discard})
 			if !result.Completed {
@@ -95,9 +91,7 @@ func TestPlanModeHeadlessKeepsExplicitSkills(t *testing.T) {
 				t.Fatalf("headless stream input: %#v %s", outcome, output.String())
 			}
 		}
-		if err := resources.close(ctx); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, resources.close(ctx))
 		select {
 		case body := <-bodies:
 			prepared := bytes.Contains(body, []byte(strings.TrimSpace(skillBody+" "+scenario.skillArgs)))
@@ -141,9 +135,7 @@ func TestPlanModeHostDiagnostics(t *testing.T) {
 	cfg := config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, BaseURL: server.URL, Model: "fixture-model", APIKey: secret.New("plan-fixture")}}
 	resources := mustOpenChatResources(t, ctx, cfg, filepath.Join(t.TempDir(), "sessions"), "", t.TempDir())
 	defer resources.close(context.Background())
-	if err := resources.session.StartInteractive(ctx); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, resources.session.StartInteractive(ctx))
 	contextSources := func(id protocol.RequestID) []protocol.ContextSourcePayload {
 		t.Helper()
 		if result, err := resources.session.QueryContext(ctx, id); err != nil || result.Status() != protocol.CommandStatusAccepted {
@@ -162,7 +154,7 @@ func TestPlanModeHostDiagnostics(t *testing.T) {
 	setAppWorkMode(t, ctx, resources, domain.WorkModePlan, "select-plan")
 	plan := contextSources("context-plan")
 	got, err := plan[0].Estimate.Domain()
-	if err != nil || got != estimate.String(domain.WorkModePlan.Instructions()) ||
+	if err != nil || got != estimate.String(contextplan.WorkModeInstructions(domain.WorkModePlan)) ||
 		plan[1].Revision == ordinary[1].Revision {
 		t.Fatalf("idle context did not update to Plan instructions and catalog: %v %v", plan, err)
 	}
@@ -265,9 +257,7 @@ func TestPlanModeCompactionAndRestore(t *testing.T) {
 			}
 			live := mustOpenChatResourcesWithHooks(t, ctx, cfg, dataPaths{sessionRoot: root}, "", false, workspace, hooks)
 			defer live.close(context.Background())
-			if err := live.session.StartInteractive(ctx); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, live.session.StartInteractive(ctx))
 			setAppWorkMode(t, ctx, live, domain.WorkModePlan, "plan")
 			if count.Load() != 0 {
 				t.Fatal("mode selection made a request")
@@ -389,9 +379,7 @@ func approveAppPlan(t *testing.T, ctx context.Context, live *chatResources, ref 
 					if err != nil || event.TurnID != started || !event.CompactionID.Valid() {
 						t.Fatalf("automatic PreCompact review lost scope: %v", err)
 					}
-					if err := live.session.ResolveHookTrust(ctx, event.TurnID, request, protocol.HookTrustSession); err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, live.session.ResolveHookTrust(ctx, event.TurnID, request, protocol.HookTrustSession))
 				case protocol.EventPostCompactClosed:
 					result, err := protocol.DecodePostCompactClosed(event)
 					if err != nil || postClosed || event.TurnID != started || result.State != protocol.PostCompactFailed || result.Code != domain.HookExitFailed {
@@ -422,9 +410,7 @@ func approveAppPlan(t *testing.T, ctx context.Context, live *chatResources, ref 
 					if _, err := os.Stat(outputPath); !os.IsNotExist(err) {
 						t.Fatal("plan confirmation authorized the write before ordinary approval", err)
 					}
-					if err := live.session.ResolveApproval(ctx, event.TurnID, request, protocol.ApprovalAllowOnce, ""); err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, live.session.ResolveApproval(ctx, event.TurnID, request, protocol.ApprovalAllowOnce, ""))
 					approvals++
 				case protocol.EventTurnFailed:
 					t.Fatalf("implementation failed: %s", event.Payload)
@@ -446,9 +432,7 @@ func assertApprovedPlanResume(t *testing.T, ctx context.Context, cfg config.Conf
 	t.Helper()
 	thread := live.identity.ThreadID
 	path, err := live.service.repository.JournalPath(thread)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	journal := readSwitchJournal(t, path)
 	if bytes.Contains(journal, []byte(`"work_mode_snapshot"`)) || bytes.Contains(journal, []byte(`"approve-reviewed-plan"`)) {
 		t.Fatal("process-only confirmation is present in the journal")
@@ -478,9 +462,7 @@ func assertApprovedPlanResume(t *testing.T, ctx context.Context, cfg config.Conf
 	if seenPlan != 1 || seenInput != 1 {
 		t.Fatal("resume did not preserve the single approved input and original proposal", seenPlan, seenInput)
 	}
-	if err := resumed.session.StartInteractive(ctx); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, resumed.session.StartInteractive(ctx))
 	appEffortTurn(t, live, "Verify the approved change", false)
 	appEffortTurn(t, resumed, "Verify the approved change", false)
 	left, right := <-bodies, <-bodies
@@ -501,9 +483,7 @@ func assertCompactedPlanReadable(t *testing.T, ctx context.Context, live *chatRe
 	t.Helper()
 	thread := live.identity.ThreadID
 	page, err := live.transcriptQueries.ListTranscript(ctx, protocol.TranscriptListQuery{ThreadID: thread, Mode: protocol.TranscriptDetail, Limit: 20})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	for _, item := range page.Items {
 		if item.Kind != domain.TranscriptAssistant || !strings.Contains(item.Text, "Reviewed plan") {
 			continue
@@ -523,18 +503,14 @@ func assertPlanCheckpointResume(t *testing.T, ctx context.Context, cfg config.Co
 	t.Helper()
 	thread := live.identity.ThreadID
 	journal, err := live.service.repository.JournalPath(thread)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	checkpoint := readSwitchJournal(t, journal)
 	if bytes.Contains(checkpoint, []byte(`"work_mode"`)) || bytes.Contains(checkpoint, []byte(`"work_mode_snapshot"`)) {
 		t.Fatal("process mode leaked into checkpoint")
 	}
 	restored := mustOpenChatResources(t, ctx, cfg, copyCompletionJournal(t, thread, checkpoint), string(thread), workspace)
 	defer restored.close(context.Background())
-	if err := restored.session.StartInteractive(ctx); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, restored.session.StartInteractive(ctx))
 	setAppWorkMode(t, ctx, restored, domain.WorkModePlan, "restore-plan")
 	if count.Load() != 2 {
 		t.Fatal("restore or mode re-selection made a request")

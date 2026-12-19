@@ -44,7 +44,7 @@ func TestPlanModeStableSourcesAndCatalog(t *testing.T) {
 		}
 		return planned, sources
 	}
-	_, baseSources := makePlan(profile, full)
+	base, baseSources := makePlan(profile, full)
 	filtered, planSources := makePlan(selected, plan)
 	reverted, err := selected.WithWorkMode(domain.WorkModeDefault)
 	if err != nil {
@@ -63,13 +63,19 @@ func TestPlanModeStableSourcesAndCatalog(t *testing.T) {
 			t.Fatalf("unrelated source changed on Plan mode: %+v", source)
 		}
 	}
-	instructions := domain.WorkModePlan.Instructions()
+	const digest = "1f12ca556656133166a2f1fc8e7352eb166d286c6e704f0a61491a411f3995e1"
+	instructions := WorkModeInstructions(domain.WorkModePlan)
+	if domain.ContentFingerprint([]byte(instructions)) != digest || WorkModeInstructions(domain.WorkModeDefault) != "" {
+		t.Fatal("ordinary mode instructions changed")
+	}
 	sources := filtered.Sources()
-	if sources[0].Estimate() != estimate.String(instructions) || sources[1].Estimate() != estimate.Bytes(planView.CanonicalJSON()) || sources[1].Revision() != planView.Fingerprint() {
+	if tokens, known := sources[0].Estimate().Tokens(); !known || tokens != 316 || sources[0].Estimate() != estimate.String(instructions) ||
+		sources[1].Estimate() != estimate.Bytes(planView.CanonicalJSON()) || sources[1].Revision() != planView.Fingerprint() {
 		t.Fatal("planning estimate differs from actual instructions or advertised catalog")
 	}
 	profileIdentity := filtered.CachePlan().Segments()[0].CanonicalJSON()
-	if !bytes.Contains(profileIdentity, []byte(domain.ContentFingerprint([]byte(instructions)))) || bytes.Contains(profileIdentity, []byte(instructions)) {
+	if !bytes.Contains(profileIdentity, []byte(`"planning_instructions_digest":"`+digest+`"`)) || bytes.Contains(profileIdentity, []byte(instructions)) ||
+		bytes.Contains(base.CachePlan().Segments()[0].CanonicalJSON(), []byte(`"planning_instructions_digest"`)) {
 		t.Fatal("profile evidence differs from the actual planning instruction digest")
 	}
 	if planSources.Sources[1].Fingerprint == baseSources.Sources[1].Fingerprint {

@@ -67,7 +67,7 @@ func TestPreCompactResumeClosesBeforePendingStopContinuation(t *testing.T) {
 	}
 	cfg := cacheFixtureConfig(t, config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, BaseURL: server.URL, APIKey: secret.New("fixture-key"), Model: "fixture-model"}, ContextBudget: budget}, false)
 	root, workspace := filepath.Join(t.TempDir(), "sessions"), t.TempDir()
-	scope, err := domain.ParsePreCompactHookScope("auto")
+	scope, err := domain.ParseCompactionHookScope("auto")
 	if err != nil {
 		t.Fatal(err)
 	}

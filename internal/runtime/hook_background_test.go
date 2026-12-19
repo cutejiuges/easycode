@@ -29,11 +29,20 @@ func probeSuccess(id domain.HookRunIdentity) domain.HookExecution {
 }
 func probeDeclaration(t *testing.T, event domain.HookEvent, async bool) domain.HookDeclaration {
 	t.Helper()
-	matcher := "*"
-	if event == domain.HookStop || event == domain.HookUserPromptSubmit {
-		matcher = ""
+	var scope domain.HookScope
+	var err error
+	switch {
+	case event.Tool():
+		scope, err = domain.NewToolHookScope(domain.HookMatchAll)
+	case event.Observer():
+		scope, err = domain.NewObservationHookScope(event, "*")
+	case event == domain.HookUserPromptSubmit:
+		scope = domain.NewUserPromptSubmitHookScope()
+	case event == domain.HookSessionStart:
+		scope, err = domain.ParseSessionStartHookScope("*")
+	case event == domain.HookPreCompact || event == domain.HookPostCompact:
+		scope, err = domain.ParseCompactionHookScope("*")
 	}
-	scope, err := domain.ParseHookScope(event, matcher)
 	requireNoError(t, err)
 	ref := domain.HookReference{Event: event, Source: domain.HookSourceUser, Feedback: domain.HookFeedbackNone, Async: async, ID: "observe-" + strings.ToLower(string(event)), Revision: domain.HookDigest(nil), TimeoutSeconds: 5}
 	d, err := domain.NewHookCommand(ref, scope, "true")
@@ -103,9 +112,18 @@ func TestAsyncHookAdmissionAndShutdown(t *testing.T) {
 	}
 	r, _, _, _ = hookRuntimeFixture(t, j, 1)
 	installProbes(t, r, runner, excess...)
+	if checks, err := r.captureHookExecution().snapshot.Match(domain.HookPreToolUse, domain.HookPatch); err != nil || len(checks) != 0 {
+		t.Fatal("background limit changed foreground checks", err)
+	}
 	requireNoError(t, dispatch())
 	if len(j.snapshot()) != 8 || r.hookWorkBusy() || r.hookActivity(excess[0].Reference).Code != domain.HookMatchLimit {
 		t.Fatal("over-limit background group ran a prefix or lost its diagnostic")
+	}
+	excess[0] = probeDeclaration(t, domain.HookPreToolUse, false)
+	mixed, err := domain.NewHookSnapshot(excess, nil)
+	requireNoError(t, err)
+	if checks, err := mixed.Match(domain.HookPreToolUse, domain.HookPatch); err != domain.HookMatchLimit || len(checks) != 0 {
+		t.Fatal("mixed group split the match limit", err)
 	}
 	r, _, _, _ = hookRuntimeFixture(t, &fakeJournal{failAt: 1}, 1)
 	installProbes(t, r, runner, d)

@@ -33,6 +33,121 @@ type observationScopeWire struct {
 	Matcher string         `json:"matcher"`
 }
 
+// HookDiagnostic 只携带来源身份和安全分类。
+type HookDiagnostic struct {
+	Source HookSource
+	Code   HookCode
+}
+
+// HookListEntry 是不触发 I/O 的本地检查状态投影。
+type HookListEntry struct {
+	Declaration HookDeclaration
+	State       string
+	Code        HookCode
+	Delegated   bool
+	Activity    HookActivitySummary
+}
+
+// HookSnapshot 持有不可变配置；授权由 Runtime 另行持有。
+type HookSnapshot struct {
+	declarations []HookDeclaration
+	diagnostics  []HookDiagnostic
+}
+
+func NewHookSnapshot(ds []HookDeclaration, diagnostics []HookDiagnostic) (HookSnapshot, error) {
+	if len(ds) > MaxHooks || len(diagnostics) > 2 {
+		return HookSnapshot{}, HookConfigInvalid
+	}
+	var order hookOrder
+	counts := make(map[HookSource]int)
+	for _, d := range ds {
+		if d.Validate() != nil || !order.accept(d.Reference) {
+			return HookSnapshot{}, HookConfigInvalid
+		}
+		counts[d.Reference.Source]++
+	}
+	diagnosticSeen := make(map[HookSource]bool)
+	for _, d := range diagnostics {
+		if !d.Source.Valid() || d.Source == HookSourcePlugin || d.Code != HookConfigInvalid || diagnosticSeen[d.Source] || counts[d.Source] != 0 {
+			return HookSnapshot{}, HookConfigInvalid
+		}
+		diagnosticSeen[d.Source] = true
+	}
+	return HookSnapshot{append([]HookDeclaration(nil), ds...), append([]HookDiagnostic(nil), diagnostics...)}, nil
+}
+func (s HookSnapshot) Declarations() []HookDeclaration {
+	return append([]HookDeclaration(nil), s.declarations...)
+}
+func (s HookSnapshot) Diagnostics() []HookDiagnostic {
+	return append([]HookDiagnostic(nil), s.diagnostics...)
+}
+func (s HookSnapshot) Clone() HookSnapshot {
+	s.declarations = s.Declarations()
+	s.diagnostics = s.Diagnostics()
+	return s
+}
+
+// Enabled 按本次激活的停用项过滤，完整快照仍供审查与恢复使用。
+func (s HookSnapshot) Enabled(disabled map[string]bool) HookSnapshot {
+	if len(disabled) == 0 {
+		return s
+	}
+	ds := make([]HookDeclaration, 0, len(s.declarations))
+	for _, d := range s.declarations {
+		if !disabled[d.Reference.Key()] {
+			ds = append(ds, d)
+		}
+	}
+	s.declarations = ds
+	return s
+}
+func (s HookSnapshot) Match(event HookEvent, cap HookCapability) ([]HookDeclaration, error) {
+	if event.targetKind() != HookTargetToolCall || !cap.Valid() {
+		return nil, HookConfigInvalid
+	}
+	return s.match(event, func(scope HookScope) bool { return scope.Matches(cap) })
+}
+
+// StopChecks 返回完整冻结的完成检查；坏来源不能以部分配置放行。
+func (s HookSnapshot) StopChecks() ([]HookDeclaration, error) {
+	return s.match(HookStop, nil)
+}
+
+// UserPromptSubmitChecks 选择完整冻结的对话提交检查，不按正文匹配。
+func (s HookSnapshot) UserPromptSubmitChecks() ([]HookDeclaration, error) {
+	return s.match(HookUserPromptSubmit, nil)
+}
+
+// PreCompactChecks 只选择对应触发方式的声明，沿用冻结来源与共享匹配上限。
+func (s HookSnapshot) PreCompactChecks(trigger CompactionTrigger) ([]HookDeclaration, error) {
+	return s.compactionChecks(HookPreCompact, trigger)
+}
+
+// PostCompactChecks 只选择成功检查点所属触发方式的冻结声明。
+func (s HookSnapshot) PostCompactChecks(trigger CompactionTrigger) ([]HookDeclaration, error) {
+	return s.compactionChecks(HookPostCompact, trigger)
+}
+
+// SessionStartChecks 按实际会话来源选择完整的冻结命令。
+func (s HookSnapshot) SessionStartChecks(source SessionStartSource) ([]HookDeclaration, error) {
+	if !source.Valid() {
+		return nil, HookConfigInvalid
+	}
+	return s.match(HookSessionStart, func(scope HookScope) bool { return scope.MatchesSessionStart(source) })
+}
+
+func (s HookSnapshot) compactionChecks(event HookEvent, trigger CompactionTrigger) ([]HookDeclaration, error) {
+	if trigger != CompactionManual && trigger != CompactionAuto {
+		return nil, HookConfigInvalid
+	}
+	return s.match(event, func(scope HookScope) bool { return scope.MatchesCompaction(trigger) })
+}
+
+func (s HookSnapshot) match(event HookEvent, matches func(HookScope) bool) ([]HookDeclaration, error) {
+	checks, _, err := s.selectModes(event, matches, true)
+	return checks, err
+}
+
 func (s HookSnapshot) HasAsync(event HookEvent) bool {
 	for _, d := range s.declarations {
 		if d.Reference.Event == event && d.Reference.Async {
@@ -105,14 +220,4 @@ func (s HookSnapshot) selectModes(event HookEvent, matches func(HookScope) bool,
 		return nil, nil, HookMatchLimit
 	}
 	return syncChecks, asyncChecks, nil
-}
-
-// NewIndependentHookIdentity 只为单独接纳的后台命令或实例观察生成身份。
-func NewIndependentHookIdentity(target HookTarget, ref HookReference, activation string, ordinal int) (HookRunIdentity, error) {
-	if ref.Validate() != nil || !ref.Async && !ref.Event.Observer() || activation == "" {
-		return HookRunIdentity{}, HookConfigInvalid
-	}
-	id, err := newHookRunIdentity(target, ref.Event, HookDigest([]byte(activation+":"+ref.Key())), ordinal)
-	id.Async = ref.Async
-	return id, err
 }

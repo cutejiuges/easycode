@@ -4,7 +4,6 @@ package tool
 import (
 	"context"
 	"errors"
-	"fmt"
 	"unicode/utf8"
 )
 
@@ -30,15 +29,6 @@ const (
 
 // CapabilityID 是与 Provider facade 名称解耦的能力标识。
 type CapabilityID string
-
-// ParseCapabilityID 只接受当前已实现且可执行的能力。
-func ParseCapabilityID(value string) (CapabilityID, error) {
-	id := CapabilityID(value)
-	if !id.Valid() {
-		return "", errors.New("unsupported tool capability")
-	}
-	return id, nil
-}
 
 // Valid 判断能力是否由当前实现支持。
 func (id CapabilityID) Valid() bool {
@@ -656,31 +646,18 @@ func (decision PolicyDecision) Valid() bool {
 	}
 }
 
-// Policy 对完整typed call给出封闭准入决定。
+// Policy 对完整调用给出准入分类，采样预检只拦截明确拒绝。
 type Policy interface {
 	Decide(ReadyCall) PolicyDecision
 }
 
-// ReadOnlyPolicy 只允许 catalog 中真实绑定的三种只读能力。
-type ReadOnlyPolicy struct{}
-
-func NewReadOnlyPolicy() ReadOnlyPolicy { return ReadOnlyPolicy{} }
-
-// Decide 对完整 typed 调用做固定决策，不公开 ask 状态。
-func (ReadOnlyPolicy) Decide(call ReadyCall) PolicyDecision {
-	if call.Validate() == nil && (call.Capability() == CapabilityRead || call.Capability() == CapabilityGlob || call.Capability() == CapabilityGrep || call.Capability() == CapabilityReadArtifact || call.Capability() == CapabilitySkill) {
-		return PolicyAllow
-	}
-	return PolicyDeny
-}
-
-// ApprovalPolicy 自动允许只读调用，并要求Patch进入批准流程。
+// ApprovalPolicy 允许读取、问答与任务更新，将文件变更和命令归入需要批准的类别。
 type ApprovalPolicy struct{}
 
-// NewApprovalPolicy 创建无进程级grant的默认策略。
+// NewApprovalPolicy 创建不持有会话授权的默认策略。
 func NewApprovalPolicy() ApprovalPolicy { return ApprovalPolicy{} }
 
-// Decide 对十能力执行默认安全策略。
+// Decide 只分类，不产生审批请求或执行授权。
 func (ApprovalPolicy) Decide(call ReadyCall) PolicyDecision {
 	if call.Validate() != nil {
 		return PolicyDeny
@@ -693,9 +670,4 @@ func (ApprovalPolicy) Decide(call ReadyCall) PolicyDecision {
 	default:
 		return PolicyDeny
 	}
-}
-
-// CapabilityMismatchError 返回不泄露输入正文的稳定错误。
-func CapabilityMismatchError(capability CapabilityID) error {
-	return fmt.Errorf("tool capability %q does not match typed payload", capability)
 }

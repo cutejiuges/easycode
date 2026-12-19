@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"easycode/internal/domain"
 	"easycode/internal/extension/plugin"
-	"slices"
 )
 
 func hookConfig(id, matcher, command string) string {
@@ -379,8 +379,24 @@ func TestConfigNormalizesModeAndEnd(t *testing.T) {
 	mixed := `{"hooks":{"SessionEnd":[{"matcher":"exit","hooks":[{"id":"end","type":"command","command":"true"}]}],"PreToolUse":[{"matcher":"*","hooks":[{"id":"pre","type":"command","command":"true","feedback":"model","async":true}]}]}}`
 	a, err := decodeConfig(domain.HookSourceUser, []byte(mixed))
 	b, other := decodeConfig(domain.HookSourceUser, []byte(strings.Replace(mixed, `"async":true`, `"async":false`, 1)))
-	if err != nil || other != nil || len(a) != 2 || len(b) != 2 || !a[0].Reference.Async || a[1].Reference.TimeoutSeconds != 1 || a[0].Reference.Fingerprint == b[0].Reference.Fingerprint || a[1].Reference.Revision == b[1].Reference.Revision {
+	if err != nil || other != nil || len(a) != 2 || len(b) != 2 || !a[0].Reference.Async || a[1].Reference.TimeoutSeconds != 1 ||
+		a[0].Reference.Fingerprint == b[0].Reference.Fingerprint || a[1].Reference.Revision == b[1].Reference.Revision {
 		t.Fatal("mode not bound", err, other)
+	}
+	if a[0].Reference.Revision != "2ea14bfe7cb174f79e60092691bd905ec700f8e166ec944794288b2034a5388f" {
+		t.Fatal("mixed event order or source revision changed")
+	}
+	for _, matcher := range []string{"Edit", "apply_patch", "Edit|apply_patch"} {
+		ds, err := decodeConfig(domain.HookSourceUser, []byte(hookConfig("user-check", matcher, "true")))
+		if err != nil || len(ds) != 1 || ds[0].Reference.Revision != "3a98fa52fa8bafc7c3410d715619f2131f3d59cef75ab78c63ad2c91845325cf" ||
+			ds[0].Reference.Fingerprint != "d25184556819f7d6e64c63f12c1f34222626d259311d3919bc3c002ce3623c1a" {
+			t.Fatal("tool spelling changed canonical identity", matcher, err)
+		}
+	}
+	for _, matcher := range []string{"Edit|Edit", "*|Write", "fs.patch", "Bash|", " Edit"} {
+		if _, err := decodeConfig(domain.HookSourceUser, []byte(hookConfig("user-check", matcher, "true"))); err == nil {
+			t.Fatal("invalid matcher accepted", matcher)
+		}
 	}
 	for _, change := range [][2]string{{`"end"`, `"end","async":false`}, {`"async":true`, `"async":null`}, {"PreToolUse", "PermissionRequest"}, {"PreToolUse", "Stop"}} {
 		if _, err := decodeConfig(domain.HookSourceUser, []byte(strings.Replace(mixed, change[0], change[1], 1))); err == nil {

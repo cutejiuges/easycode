@@ -5,7 +5,8 @@
 ## 当前决策
 
 - 第一阶段 G08、G05 已通过 [PR #63](https://github.com/cutejiuges/easycode/pull/63) 合入 `main`。第二阶段 G10、G06 已归档并通过 [PR #64](https://github.com/cutejiuges/easycode/pull/64) 合入 `main`。第三阶段 G07、G15、G16 已完成联合验收、主规格同步与归档，并通过 [PR #65](https://github.com/cutejiuges/easycode/pull/65) 合入。[第四阶段](#第四阶段资源生命周期治理) G09、G11 已按顺序实施，通过独立自检、实现复核与联合回归，已同步两份主规格、归档并通过 [PR #66](https://github.com/cutejiuges/easycode/pull/66) 合入。
-- 十九项治理事项中十七项已归档。[第五阶段 TUI 状态治理](#第五阶段-tui-状态治理) G13、G14 已通过独立验收、实现复核与联合回归，按顺序同步主规格、归档并通过 [PR #67](https://github.com/cutejiuges/easycode/pull/67) 合入。[第六阶段历史与事件成本](#第六阶段历史与事件成本) G12、G17 已通过独立验收、实现复核和联合回归，两份主规格已同步，两个变更已归档。
+- [第五阶段 TUI 状态治理](#第五阶段-tui-状态治理) G13、G14 已通过独立验收、实现复核与联合回归，按顺序同步主规格、归档并通过 [PR #67](https://github.com/cutejiuges/easycode/pull/67) 合入。[第六阶段历史与事件成本](#第六阶段历史与事件成本) G12、G17 已通过独立验收、实现复核和联合回归，两份主规格已同步，两个变更已归档并通过 [PR #68](https://github.com/cutejiuges/easycode/pull/68) 合入。
+- [第七阶段职责与 API 清理](#第七阶段职责与-api-清理)的 G18、G19 已通过独立自检、实现复核和联合回归，已同步主规格并归档。至此 G01–G19 全部归档，第八阶段全仓复审尚未开始。
 - 一次集中解决一个所有权问题。保留单 writer、单回合提交者、双 Provider 原生历史和单向投影。每次拆分都要能说明谁接纳、谁写状态、谁处理失败、谁完成清理。仅移动文件、增加接口或改变包名不能作为完成依据。
 - 暂停期间只安排治理及其所需的正确性修复、验证和文档工作。新能力需求留在[产品路线图](product-roadmap.md)。第八阶段根据复审结论决定何时恢复功能迭代。遇到新问题，记录证据、责任边界与依赖，先修订计划和对应变更。
 
@@ -29,7 +30,7 @@
 | 四　资源生命周期（已归档） | G09 → G11 | 区分建立流、使用和关闭，明确会话资源的取得、移交、回滚及超时后清理 | 无响应、取消和切换失败均可确认最终关闭，交接前保留源会话及单 writer |
 | 五　TUI 状态（已归档） | G13 → G14 | 宿主掌握操作生命周期，子模型拥有局部状态，根模型保留焦点和事件仲裁 | 切换后迟到结果被丢弃，审批抢占、草稿恢复、取消和原生终端恢复通过 |
 | 六　历史与事件成本（已归档） | G12、G17 独立 | 限制原生历史复制范围，复用与当前正文绑定的强类型值 | 对照规范请求、缓存指纹、用量、事件顺序和非法输入拒绝，记录测量结果和取舍 |
-| 七　职责与 API 清理 | G18、G19 | 复核领域策略消费者与依赖方向，清理无职责的 API | 跨平台引用和真实装配已核对，无反向依赖，权限、指令与工具声明保持一致 |
+| 七　职责与 API 清理（已归档） | G18、G19 独立 | 明确 Hook 和 Plan 指令的归属，清理无消费者的工具 API | 核对全平台引用与真实绑定，无反向依赖，权限、指令与工具声明保持一致 |
 | 八　全仓复审 | 汇总 G01–G19，核对新增发现 | 用同一口径复查全部生产包、关键链路与变更集中点，逐项列出已解决、保留理由或待处理风险 | 复核下文的完成标准和回归证据，明确剩余阻断项与恢复功能开发的决定 |
 
 阶段顺序适配单人连续开发。下图只画技术前置，同一阶段中可独立评审的变更仍各自验收。第一阶段的两个变更都涉及 `replay.go`。G08 先通过验收，G05 沿用其取消回归用例，两项分别记录验证结果。
@@ -58,6 +59,29 @@ flowchart LR
   G08["G08 回放取消"]
   G12["G12 有效窗口复制"]
 ```
+
+## 第七阶段职责与 API 清理
+
+2026-12-19 基于 `main@f96e6bc7` 依次完成 [G18 的 14 项任务](../../openspec/changes/archive/2026-12-19-clarify-domain-policy-ownership/verification.md)和 [G19 的 12 项任务](../../openspec/changes/archive/2026-12-19-remove-unused-tool-apis/verification.md)。先固定模式指令、请求与工具目录，再检查权限和删除成本。通过仓库外 overlay 分别还原另一项的源码，验证两项可独立实施。
+
+按 G18、G19 顺序同步主规格并归档。[单一当前契约](../../openspec/specs/architecture/single-current-contract/spec.md)新增 3 条要求、10 个场景，[工具调用](../../openspec/specs/tool/invocation-loop/spec.md)新增 2 条要求、6 个场景。原有要求和场景均保留。严格校验归档前通过 82 份规格和 2 个变更，归档后通过 82 份规格，活动变更为 0。
+
+| 变更 | 技术前置与增量规格 | 负责范围 | 保持不变 |
+|---|---|---|---|
+| [G18 设计](../../openspec/changes/archive/2026-12-19-clarify-domain-policy-ownership/design.md) | G04，`architecture/single-current-contract` | 配置入口解析工具别名，领域持有规范身份与匹配。Runtime 根据冻结引用生成阻断摘要，TUI 按规范范围定位。上下文规划与普通采样共用固定指令 | Hook 触发与执行范围、指纹、恢复、项目指令、工具目录、压缩摘要及缓存 |
+| [G19 设计](../../openspec/changes/archive/2026-12-19-remove-unused-tool-apis/design.md) | G10，`tool/invocation-loop` | 清理旧只读策略及无调用方的解析和错误辅助，验证真实策略。区分模式拒绝、后项策略拒绝和持久化后的任务拒绝 | 能力集合、默认权限、调度屏障、批准和任务结果。直接对照阶段起点的请求 |
+
+**实现复核**　G18 修复 Hook 声明消失后仍保留旧确认的问题，固定来源 revision 和默认模式摘要字段的省略行为。G19 核对任务执行开始、持久化结果和进度通知的身份与来源，校正输入限制和预算失败的验证条件。
+
+**联合回归**　全仓检查、全量 race 和 macOS 原生 smoke 通过。九个包的 46 个顶层用例无跳过，六份固定请求和 Plan 原文与 `f96e6bc7` 一致。真实双协议兼容端点通过 Plan 读取、任务更新与跨进程恢复，详见[验收记录](../../openspec/changes/archive/2026-12-19-remove-unused-tool-apis/verification.md#实现复核与最终联合回归)。
+
+| 交叉点 | 验收依据 |
+|---|---|
+| 目录与模式 | 双协议默认十项、Plan 七项的顺序和指纹保持。工具、Stop 和自动压缩后继续原 Plan 操作，摘要单独使用禁用调用的完整目录。批准方案后的新操作回到默认模式，仍需独立批准工具 |
+| 恢复与传输 | 同一协议按相同模式和历史比较完整规范请求、原生项、配对和缓存内容。单独检查连接复用时的增量和重连后的完整输入。历史变更调用可恢复，不能扩大当前 Plan 的能力 |
+| Hook 与权限 | 进程内信任、执行范围、文件委托和工具审批分别验证。工具计划按冻结引用补偿，已有结果原样复用，第二次恢复不追加相同事实或重跑脚本 |
+| 拒绝与任务投影 | Plan 模式拒绝和默认模式后项策略拒绝均无部分提交。已持久化的任务被拒绝时，正常写入下只有一次配对输出，先前任务内容和来源序号保持 |
+| 成本与收尾 | `2P−3T` 起点 49，复核后 G18 单独为 136，G19 单独为 5，两项合并实测 92。`make test-ratio` 通过。第八阶段仍需全仓复审 |
 
 ## 第六阶段历史与事件成本
 
@@ -337,17 +361,21 @@ G10 和 G06 分别通过全仓质量门和 61 项原生冒烟。复核修正了�
 
 ### G18　`clarify-domain-policy-ownership`
 
+**已归档，实施 14/14，[独立验收与实现复核通过](../../openspec/changes/archive/2026-12-19-clarify-domain-policy-ownership/verification.md)**　[提案](../../openspec/changes/archive/2026-12-19-clarify-domain-policy-ownership/proposal.md) · [设计](../../openspec/changes/archive/2026-12-19-clarify-domain-policy-ownership/design.md) · [增量规格](../../openspec/changes/archive/2026-12-19-clarify-domain-policy-ownership/specs/architecture/single-current-contract/spec.md) · [任务](../../openspec/changes/archive/2026-12-19-clarify-domain-policy-ownership/tasks.md)
+
 **前置**　G04。核对 `runtime/plan-mode`、`extension/command-hooks` 与 `provider/prompt-caching`。
 
 - 逐项核对 `domain/hooks.go` 及其关联文件的真实消费者。跨包所需的纯值、身份与封闭不变量保留在领域边界。仅由触发、执行或展示入口消费的规则回到对应所有者。
-- 单独追踪 `domain/work_mode.go` 的 Plan 指令如何形成两家请求及稳定前缀，选择依赖方向正确且同时服务两个协议的现有策略位置。没有清晰收益的代码留在原处。
+- Plan 固定指令由现有 `internal/context` 提供，Provider 公共采样来源根据冻结模式派生原文。领域层保留模式值与校验。
 - **验收**　导入图无环且下层不依赖上层，命令 Hook 严格解码和实际调用范围不变。Plan 指令逐字节相同，两家请求、工具声明、缓存 fingerprint 与恢复对照不变。禁止再建无业务边界的共享包。
 
 ### G19　`remove-unused-tool-apis`
 
+**已归档，实施 12/12，[独立验收、实现复核与联合回归通过](../../openspec/changes/archive/2026-12-19-remove-unused-tool-apis/verification.md)**　[提案](../../openspec/changes/archive/2026-12-19-remove-unused-tool-apis/proposal.md) · [设计](../../openspec/changes/archive/2026-12-19-remove-unused-tool-apis/design.md) · [增量规格](../../openspec/changes/archive/2026-12-19-remove-unused-tool-apis/specs/tool/invocation-loop/spec.md) · [任务](../../openspec/changes/archive/2026-12-19-remove-unused-tool-apis/tasks.md)
+
 **前置**　G10 明确能力与策略的实际绑定。核对 `tool/invocation-loop` 与 `runtime/plan-mode`。
 
-- 在全部平台文件、接口实现、装配点、文档和测试中复核 `ReadOnlyPolicy`、`ParseCapabilityID`、`CapabilityMismatchError`。删除没有生产职责的入口，修正过期权限说明。`task_test.go` 中真实要保护的权限断言转向当前实际策略或声明快照。
+- 在全部平台文件、接口实现、装配点、文档和测试中复核 `ReadOnlyPolicy`、`ParseCapabilityID`、`CapabilityMismatchError`。删除没有生产职责的入口，修正过期权限说明。`task_test.go` 改用当前策略与 Plan 准入断言，分别核对 Runtime 的样本拒绝、已就绪任务的结果提交及 Session 回放。
 - **验收**　无遗留引用，Plan 可用能力、默认权限、任务工具授权和拒绝路径不变。不得以删除断言、恢复旧策略或增加未使用的替代接口通过质量门。
 
 ## Review 覆盖索引

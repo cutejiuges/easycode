@@ -179,7 +179,7 @@ domain <- protocol
 domain <- provider <- provider/anthropic
                    <- provider/openai
 domain <- tool <- tool/builtin
-domain <- context
+domain <- context <- provider （普通采样的模式指令）
 domain <- session
 domain <- extension
 domain <- subagent
@@ -383,7 +383,7 @@ OpenAI 当前 native payload 保存用户 Responses item、有序 output items �
 
 ### 6.2 上下文分段
 
-当前已实现不可变、强类型且可验证的 `CachePlan`、stable-prefix fingerprint 和 ContextPlanner。计划依次输出 `provider_profile`、`tool_catalog`、可选 `project_instructions`、可选 `skill_catalog`、`committed_history`、`current_input`；十项真实工具的稳定 facade/schema 进入 catalog segment、估算与 fingerprint，实际 command、workdir、approval 和宿主环境不得污染稳定前缀。项目快照非空时以 `replace + project-stable` 进入稳定前缀，history 为 turn-stable，当前输入为 volatile。当前分段如下：
+当前已实现不可变、强类型且可验证的 `CachePlan`、stable-prefix fingerprint 和 ContextPlanner。计划依次输出 `provider_profile`、`tool_catalog`、可选 `project_instructions`、可选 `skill_catalog`、`committed_history`、`current_input`；当前操作所选工具的稳定 facade/schema 进入 catalog segment、估算与 fingerprint，实际 command、workdir、approval 和宿主环境不得污染稳定前缀。项目快照非空时以 `replace + project-stable` 进入稳定前缀，history 为 turn-stable，当前输入为 volatile。当前分段如下：
 
 ```text
 provider_profile       replace / stable
@@ -405,7 +405,9 @@ current_input          replace / volatile
 - 工具描述、system prompt 和 catalog 的变更必须显式提高 revision 或改变 fingerprint。
 - Provider request golden test 应覆盖最终 wire JSON，而不仅是中间领域对象。
 
-当前 ContextPlanner 的 `provider_profile` 包含 family、model、既有固定 schema revision 和可省略的非默认 request_policy 身份，不包含 API key、base URL、预算、cwd、Session identity 或其他动态状态。`project_instructions` 使用结构化快照的内容派生 revision 和 canonical bytes，不包含绝对项目根、mtime、inode 或 Session identity；正文或项目根相对来源变化才改变该 segment。`committed_history` 的 source revision 来自 Provider committed native revision，而不是语义 turn 数；Provider footprint 与语义历史估算是包含关系，使用 `max(semantic_visible, provider_native)` 合并，禁止相加造成可见文本重复计数。
+[模式指令](../../internal/context/work_mode.go)是普通采样的单一文本来源。`domain.WorkMode` 只定义选择值与合法性。ContextPlanner 从冻结模式估算原文并计算摘要。Provider 的 `SamplingSources.ModeInstructions()` 从同一模式派生原文，分别写入 Responses 的 `instructions` 和 Messages 的 `system`。项目指令与 Skill 顺序保持独立。工具、Stop 和自动压缩后继续同一操作时保留选择。压缩摘要只接收独立关注点，使用完整目录并禁用工具调用。批准方案后新开的实施操作、恢复后的初始选择均为默认模式。
+
+当前 ContextPlanner 的 `provider_profile` 包含 family、model、既有固定 schema revision 和可省略的非默认 request_policy 身份。仅 Plan 增加 `planning_instructions_digest`，默认模式省略指令及其摘要。该段不包含 API key、base URL、预算、cwd、Session identity 或其他动态状态。`project_instructions` 使用结构化快照的内容派生 revision 和 canonical bytes，不包含绝对项目根、mtime、inode 或 Session identity；正文或项目根相对来源变化才改变该 segment。`committed_history` 的 source revision 来自 Provider committed native revision，而不是语义 turn 数；Provider footprint 与语义历史估算是包含关系，使用 `max(semantic_visible, provider_native)` 合并，禁止相加造成可见文本重复计数。
 
 ContextPlanner 的语义视图、原生体量和 revision 从一次已提交窗口捕获派生。摘要预检冻结同一窗口，先验证请求预算，再读取该窗口的语义投影。各适配器复用自身原生条目的遍历来编译请求、估算体量及核对摘要来源。OpenAI 从同一冻结计划生成完整 HTTP 请求与 WebSocket 后缀，传输选择和收据共用一次 canonical 前缀比较。Anthropic 在编译期取得 marker 的位置及计数，沿用自己的 TTL 和 scope 规则。
 
@@ -636,7 +638,7 @@ P3 当前已实现 Read、Glob、Grep、Anthropic structured Edit/OpenAI custom 
 当前已接入 Runtime 的来源只有：
 
 - `provider_profile`：family、model、schema revision、非默认 request_policy，`replace + stable`。
-- `tool_catalog`：十项工具的确定性 schema，`replace + stable`。
+- `tool_catalog`：默认十项、Plan 七项的确定性 schema，`replace + stable`。
 - `project_instructions`：启动时发现的有界结构化快照，存在文档时为 `replace + project-stable`，空快照省略。
 - `skill_catalog`：冻结的本地与插件 Skill metadata，非空时为 `replace + project-stable`；正文不进入此来源。
 - `committed_history`：`ActiveContextView` 中的独立摘要与增量历史，结合不含 opaque 正文的 Provider footprint，`append + turn-stable`。
@@ -858,7 +860,9 @@ Session 的 compaction_started/completed/failed 具有强类型 scope（manual�
 
 ### 12.1 当前 PreToolUse 命令 Hook
 
-`extension/hook.Loader.Capture` 按用户、项目、显式插件依次捕获有界严格 JSON。`extension/localfile` 与 Skills 共享逐段 no-follow 和打开后的 FD 校验，保留各自的来源权限规则。每份来源最多 64 KiB、32 项，合计最多 64 项。每个事件在同一目标上同步与异步合计最多 8 项。`domain.HookEvents` 和 `ParseHookScope` 统一事件顺序和匹配语法。工具 matcher 只映射 Patch、Write、Exec。来源 revision 包含规范配置，声明身份还绑定来源、插件 ID、执行模式、模型披露、命令与沙箱策略。授权状态和宿主路径不参与来源身份。
+`extension/hook.Loader.Capture` 按用户、项目、显式插件依次捕获有界严格 JSON。`extension/localfile` 与 Skills 共享逐段 no-follow 和打开后的 FD 校验，保留各自的来源权限规则。每份来源最多 64 KiB、32 项，合计最多 64 项。每个事件在同一目标上同步与异步合计最多 8 项。`domain.HookEvents` 固定十五项事件的顺序。[声明入口](../../internal/extension/hook/matcher.go)将配置别名合并到 Patch、Write、Exec 的能力位。领域层校验事件、范围和目标。同步与异步混合超额时拒绝整组。纯异步超额在派发时跳过并诊断，非交互宿主仍按命中状态执行信任门禁。来源 revision 包含规范配置，声明身份还绑定来源、插件 ID、执行模式、模型披露、命令与沙箱策略。授权状态和宿主路径不参与来源身份。
+
+进程内信任请求携带规范声明与目标，不传递本地委托资格。观察事件与异步声明不进入交互信任请求。TUI 按事件、`HookScope` 值和声明引用定位，标签只供展示。刷新时按原引用保留仍存在的详情。若声明消失，先撤销其待确认操作，再退回列表。工具检查计划只冻结调用身份、事件、能力、引用和计划摘要。Runtime 依冻结的阻断项和结果码生成模型预览，补偿未决计划时按已完成前缀或未完成检查的序号定位。已提交的结果沿用原字节。压缩检查与会话启动仍各自核对触发范围和启动来源。
 
 同步门禁在 exclusive 屏障内、候选准备前冻结计划并 Sync。AgentLoop 接受真实触发时的信任响应。用户、项目和原生插件均默认拒绝，授权只在本 Runtime 的 Session 和工作区内生效，按来源 revision 与声明指纹隔离。headless 匹配同步 Pre 时以 `hook_trust_required` 关闭，无匹配不增添门禁记录。
 

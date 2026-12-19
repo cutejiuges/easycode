@@ -202,6 +202,44 @@ type normalizedGroup struct {
 	Hooks []normalizedCommand `json:"hooks"`
 }
 
+// groups 只负责把封闭事件映射到对应的强类型配置字段。遍历顺序由领域事件列表决定。
+func (c *configEvents) groups(event domain.HookEvent) ([]configGroup, error) {
+	switch event {
+	case domain.HookPreToolUse:
+		return c.PreToolUse, nil
+	case domain.HookPostToolUse:
+		return c.PostToolUse, nil
+	case domain.HookPostToolUseFailure:
+		return c.PostToolUseFailure, nil
+	case domain.HookStop:
+		return unfilteredGroups(c.Stop), nil
+	case domain.HookPreCompact:
+		return c.PreCompact, nil
+	case domain.HookPostCompact:
+		return c.PostCompact, nil
+	case domain.HookSessionStart:
+		return c.SessionStart, nil
+	case domain.HookUserPromptSubmit:
+		return unfilteredGroups(c.UserPromptSubmit), nil
+	case domain.HookPermissionRequest:
+		return c.PermissionRequest, nil
+	case domain.HookSessionEnd:
+		return c.SessionEnd, nil
+	case domain.HookNotification:
+		return c.Notification, nil
+	case domain.HookStopFailure:
+		return c.StopFailure, nil
+	case domain.HookInterrupt:
+		return c.Interrupt, nil
+	case domain.HookPreModelRequest:
+		return c.PreModelRequest, nil
+	case domain.HookPostModelRequest:
+		return c.PostModelRequest, nil
+	default:
+		return nil, domain.HookConfigInvalid
+	}
+}
+
 func decodeConfig(source domain.HookSource, b []byte) ([]domain.HookDeclaration, error) {
 	return decodeSource(source, "", b)
 }
@@ -217,36 +255,21 @@ func decodeSource(source domain.HookSource, pluginID string, b []byte) ([]domain
 	normalized := make([]normalizedGroup, 0, len(f.Hooks.PreToolUse))
 	seen := make(map[string]bool)
 	count := 0
-	for _, phase := range []struct {
-		event  domain.HookEvent
-		groups []configGroup
-	}{
-		{domain.HookPreToolUse, f.Hooks.PreToolUse},
-		{domain.HookPostToolUse, f.Hooks.PostToolUse},
-		{domain.HookPostToolUseFailure, f.Hooks.PostToolUseFailure},
-		{domain.HookStop, unfilteredGroups(f.Hooks.Stop)},
-		{domain.HookPreCompact, f.Hooks.PreCompact},
-		{domain.HookPostCompact, f.Hooks.PostCompact},
-		{domain.HookSessionStart, f.Hooks.SessionStart},
-		{domain.HookUserPromptSubmit, unfilteredGroups(f.Hooks.UserPromptSubmit)},
-		{domain.HookPermissionRequest, f.Hooks.PermissionRequest},
-		{domain.HookSessionEnd, f.Hooks.SessionEnd},
-		{domain.HookNotification, f.Hooks.Notification},
-		{domain.HookStopFailure, f.Hooks.StopFailure},
-		{domain.HookInterrupt, f.Hooks.Interrupt},
-		{domain.HookPreModelRequest, f.Hooks.PreModelRequest},
-		{domain.HookPostModelRequest, f.Hooks.PostModelRequest},
-	} {
-		for _, g := range phase.groups {
-			scope, err := domain.ParseHookScope(phase.event, g.Matcher)
+	for _, event := range domain.HookEvents() {
+		groups, err := f.Hooks.groups(event)
+		if err != nil {
+			return nil, err
+		}
+		for _, g := range groups {
+			scope, err := declarationScope(event, g.Matcher)
 			if err != nil {
 				return nil, err
 			}
-			n := normalizedGroup{Event: phase.event, Scope: scope, Hooks: make([]normalizedCommand, 0, len(g.Hooks))}
+			n := normalizedGroup{Event: event, Scope: scope, Hooks: make([]normalizedCommand, 0, len(g.Hooks))}
 			for _, h := range g.Hooks {
 				count++
 				timeout := 5
-				if phase.event == domain.HookSessionEnd {
+				if event == domain.HookSessionEnd {
 					if h.Async != nil {
 						return nil, domain.HookConfigInvalid
 					}

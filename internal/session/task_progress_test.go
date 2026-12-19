@@ -12,25 +12,19 @@ import (
 	"easycode/internal/tool"
 )
 
-func sessionTaskInvocation(t *testing.T, index int, profile tool.TaskProfile, content string, status domain.TaskStatus) tool.Invocation {
+func sessionTaskInvocation(t *testing.T, index int, content string, status domain.TaskStatus) tool.Invocation {
 	t.Helper()
-	items := make([]domain.TaskStep, 0, 1)
+	var items []domain.TaskStep
+	var explanation string
 	if content != "" {
-		active := ""
-		if profile == tool.TaskProfileTodoWrite {
-			active = "正在" + content
-		}
-		step, err := domain.NewTaskStep(content, active, status)
+		step, err := domain.NewTaskStep(content, "", status)
 		requireNoError(t, err)
-		items = append(items, step)
-	}
-	explanation := ""
-	if profile == tool.TaskProfileUpdatePlan && content != "" {
+		items = []domain.TaskStep{step}
 		explanation = "保留完整说明\n\t逐项验证"
 	}
 	update, err := domain.NewTaskUpdate(items, explanation)
 	requireNoError(t, err)
-	input, err := tool.NewTaskInput(profile, update)
+	input, err := tool.NewTaskInput(tool.TaskProfileUpdatePlan, update)
 	requireNoError(t, err)
 	ready, err := tool.NewTaskReadyCall(tool.ProviderCallID(fmt.Sprintf("task-call-%d", index)), input)
 	requireNoError(t, err)
@@ -57,7 +51,7 @@ func taskResultDraft(t *testing.T, inv tool.Invocation) RecordDraft {
 }
 
 func TestTaskPayloadsRejectUnknownMissingNullAndMixedUnions(t *testing.T) {
-	inv := sessionTaskInvocation(t, 2, tool.TaskProfileUpdatePlan, "检查实现", domain.TaskInProgress)
+	inv := sessionTaskInvocation(t, 2, "检查实现", domain.TaskInProgress)
 	ready, _ := NewToolCallReadyDraft(testTurnID, inv, 0, 0)
 	result := taskResultDraft(t, inv)
 	for _, test := range []struct {
@@ -161,13 +155,13 @@ func TestTaskResultMetadataRemainsCompleteBeyondConfirmationCap(t *testing.T) {
 }
 
 func TestTaskReplayEnforcesExclusiveNoApprovalAndNoHookGrammar(t *testing.T) {
-	for _, phase := range []string{"ready", "started", "result", "failure_before_start", "cancel_before_start", "uncertain_started", "success_before_start", "uncertain_before_start", "duplicate_start", "duplicate_result", "forged_input", "approval", "pre_hook", "post_hook", "later_started", "earlier_unfinished", "call_index", "non_atomic_sample", "terminal_before_result"} {
+	for _, phase := range []string{"ready", "started", "result", "failure_before_start", "denied_before_start", "cancel_before_start", "uncertain_started", "success_before_start", "uncertain_before_start", "duplicate_start", "duplicate_result", "forged_input", "approval", "pre_hook", "post_hook", "later_started", "earlier_unfinished", "call_index", "non_atomic_sample", "terminal_before_result"} {
 		t.Run(phase, func(t *testing.T) {
 			f := newReplayFixture(t)
 			f.appendMetadata()
 			f.appendBatch(mustDraft(t, EventTurnStarted, testTurnID, TurnStartedPayload{}))
 			f.appendInitialInputs(testTurnID)
-			inv := sessionTaskInvocation(t, 3, tool.TaskProfileUpdatePlan, "检查实现", domain.TaskInProgress)
+			inv := sessionTaskInvocation(t, 3, "检查实现", domain.TaskInProgress)
 			read := testReplayInvocation(t, "01890f3e-7bcd-7abc-8abc-0123456789ae", "other-call")
 			index := uint32(0)
 			if phase == "call_index" {
@@ -198,9 +192,11 @@ func TestTaskReplayEnforcesExclusiveNoApprovalAndNoHookGrammar(t *testing.T) {
 				if phase == "duplicate_result" {
 					f.appendBatch(taskResultDraft(t, inv))
 				}
-			case "failure_before_start", "cancel_before_start", "uncertain_started", "uncertain_before_start":
+			case "failure_before_start", "denied_before_start", "cancel_before_start", "uncertain_started", "uncertain_before_start":
 				status, code := tool.ResultError, "result_budget_exceeded"
-				if phase == "cancel_before_start" {
+				if phase == "denied_before_start" {
+					status, code = tool.ResultDenied, "permission_denied"
+				} else if phase == "cancel_before_start" {
 					status, code = tool.ResultCancelled, "session_interrupted_before_execution"
 				} else if phase != "failure_before_start" {
 					status, code = tool.ResultOutcomeUncertain, "outcome_uncertain"
@@ -211,7 +207,7 @@ func TestTaskReplayEnforcesExclusiveNoApprovalAndNoHookGrammar(t *testing.T) {
 			case "duplicate_start":
 				f.appendBatch(mustStartedDraftForReplay(t, inv))
 			case "forged_input":
-				foreign := sessionTaskInvocation(t, 3, tool.TaskProfileUpdatePlan, "伪造候选", domain.TaskInProgress)
+				foreign := sessionTaskInvocation(t, 3, "伪造候选", domain.TaskInProgress)
 				f.appendBatch(taskResultDraft(t, foreign))
 			case "later_started":
 				f.appendBatch(mustStartedDraftForReplay(t, read))
@@ -253,7 +249,7 @@ func TestTaskReplayEnforcesExclusiveNoApprovalAndNoHookGrammar(t *testing.T) {
 				f.appendBatch(draft)
 			}
 			plan, err := NewReplayPlanner().Plan(t.Context(), f.loaded())
-			valid := phase == "ready" || phase == "started" || phase == "result" || phase == "failure_before_start" || phase == "cancel_before_start" || phase == "uncertain_started"
+			valid := phase == "ready" || phase == "started" || phase == "result" || phase == "failure_before_start" || phase == "denied_before_start" || phase == "cancel_before_start" || phase == "uncertain_started"
 			if !valid {
 				if err == nil {
 					t.Fatal("illegal task replay accepted")
@@ -263,6 +259,13 @@ func TestTaskReplayEnforcesExclusiveNoApprovalAndNoHookGrammar(t *testing.T) {
 			group, hasGroup := plan.TurnRecovery().(ToolRecoveryPlan)
 			if err != nil || len(plan.Tools) != 1 || !hasGroup || group.Calls()[0].ApprovalSequence != 0 || plan.Tools[0].PreHooks != nil || plan.Tools[0].PostHooks != nil {
 				t.Fatal("valid task no-approval ledger rejected", err)
+			}
+			if phase == "denied_before_start" {
+				call := group.Calls()[0]
+				if _, applied := call.Result.TaskUpdate(); applied || call.StartedSequence != 0 || call.Result.Status() != tool.ResultDenied ||
+					call.Result.InvocationID() != inv.InvocationID() || call.Result.Code() != "permission_denied" {
+					t.Fatal("denial lost its identity or installed progress")
+				}
 			}
 		})
 	}
@@ -274,10 +277,10 @@ func TestTaskProgressUsesActualResultPrefixAcrossReplacementsAndFailedTurns(t *t
 	f.appendBatch(mustDraft(t, EventTurnStarted, testTurnID, TurnStartedPayload{}))
 	f.appendInitialInputs(testTurnID)
 	invocations := []tool.Invocation{
-		sessionTaskInvocation(t, 10, tool.TaskProfileUpdatePlan, "第一项", domain.TaskCompleted),
-		sessionTaskInvocation(t, 11, tool.TaskProfileUpdatePlan, "第二项", domain.TaskInProgress),
-		sessionTaskInvocation(t, 12, tool.TaskProfileUpdatePlan, "第一项", domain.TaskPending),
-		sessionTaskInvocation(t, 13, tool.TaskProfileUpdatePlan, "", domain.TaskPending),
+		sessionTaskInvocation(t, 10, "第一项", domain.TaskCompleted),
+		sessionTaskInvocation(t, 11, "第二项", domain.TaskInProgress),
+		sessionTaskInvocation(t, 12, "第一项", domain.TaskPending),
+		sessionTaskInvocation(t, 13, "", domain.TaskPending),
 	}
 	batch := []RecordDraft{mustDraft(t, EventProviderNativeCommit, testTurnID, validNativeCommit()), mustDraft(t, EventSampleUsage, testTurnID, testSampleUsage(t))}
 	for i, inv := range invocations {
@@ -292,46 +295,56 @@ func TestTaskProgressUsesActualResultPrefixAcrossReplacementsAndFailedTurns(t *t
 	}
 	f.appendBatch(mustDraft(t, EventProviderNativeCommit, testTurnID, validToolOutputsCommit()))
 	f.appendBatch(mustDraft(t, EventTurnFailed, testTurnID, TurnFailedPayload{Code: "user_cancelled"}))
-	f.appendBatch(mustDraft(t, EventTurnStarted, domain.TurnID("018f1d8a-7b5c-7def-8123-456789abcded"), TurnStartedPayload{}))
-	f.appendInitialInputs(domain.TurnID("018f1d8a-7b5c-7def-8123-456789abcded"))
-	last := sessionTaskInvocation(t, 14, tool.TaskProfileUpdatePlan, "不得应用", domain.TaskInProgress)
-	ready, _ := NewToolCallReadyDraft(domain.TurnID("018f1d8a-7b5c-7def-8123-456789abcded"), last, 0, 0)
-	f.appendBatch(mustDraft(t, EventProviderNativeCommit, domain.TurnID("018f1d8a-7b5c-7def-8123-456789abcded"), validNativeCommit()), mustDraft(t, EventSampleUsage, domain.TurnID("018f1d8a-7b5c-7def-8123-456789abcded"), testSampleUsage(t)), ready)
-	failure := tool.NewInvocationErrorResult(last, tool.ResultError, "result_budget_exceeded", "Task not updated")
-	failedDraft, _ := NewToolCallResultDraft(domain.TurnID("018f1d8a-7b5c-7def-8123-456789abcded"), failure)
-	f.appendBatch(failedDraft)
-	f.appendBatch(mustDraft(t, EventProviderNativeCommit, domain.TurnID("018f1d8a-7b5c-7def-8123-456789abcded"), validToolOutputsCommit()))
-	f.appendBatch(mustDraft(t, EventTurnFailed, domain.TurnID("018f1d8a-7b5c-7def-8123-456789abcded"), TurnFailedPayload{Code: "user_cancelled"}))
-	plan, err := NewReplayPlanner().Plan(t.Context(), f.loaded())
+	const turn domain.TurnID = "018f1d8a-7b5c-7def-8123-456789abcded"
+	f.appendBatch(mustDraft(t, EventTurnStarted, turn, TurnStartedPayload{}))
+	f.appendInitialInputs(turn)
+	last := sessionTaskInvocation(t, 14, "不得应用", domain.TaskInProgress)
+	ready, err := NewToolCallReadyDraft(turn, last, 0, 0)
 	requireNoError(t, err)
-	if len(plan.Tools) != 5 || len(plan.Turns) != 2 {
-		t.Fatal("task replacements lost failed-turn history")
+	f.appendBatch(mustDraft(t, EventProviderNativeCommit, turn, validNativeCommit()), mustDraft(t, EventSampleUsage, turn, testSampleUsage(t)), ready)
+	for _, failure := range []tool.InvocationResult{
+		tool.NewInvocationErrorResult(last, tool.ResultError, "result_budget_exceeded", "Task not updated"),
+		tool.NewInvocationErrorResult(last, tool.ResultDenied, "permission_denied", "Task updates are not allowed"),
+	} {
+		tail := *f
+		draft, err := NewToolCallResultDraft(turn, failure)
+		requireNoError(t, err)
+		tail.appendBatch(draft)
+		tail.appendBatch(mustDraft(t, EventProviderNativeCommit, turn, validToolOutputsCommit()))
+		tail.appendBatch(mustDraft(t, EventTurnFailed, turn, TurnFailedPayload{Code: "user_cancelled"}))
+		plan, err := NewReplayPlanner().Plan(t.Context(), tail.loaded())
+		requireNoError(t, err)
+		current, err := plan.TaskProgress()
+		source, _ := current.Source()
+		if err != nil || len(plan.Tools) != 5 || len(plan.Turns) != 2 ||
+			current.Kind() != domain.TaskProgressClear || source.ResultSequence() != resultSequences[3] ||
+			source.InvocationID() != string(invocations[3].InvocationID()) || source.TurnID() != testTurnID {
+			t.Fatal("failed later turn changed history or earlier explicit clear", failure.Code(), err)
+		}
 	}
-	progressAt := func(sequence uint64) domain.TaskProgressState {
+	progressAt := func(sequence uint64) (domain.TaskProgressState, []ToolHistoryEntry) {
 		t.Helper()
 		loaded := f.loaded()
 		loaded.Records = loaded.Records[:sequence]
 		loaded.NextSequence = sequence + 1
 		prefix, err := NewReplayPlanner().Plan(t.Context(), loaded)
-		if err != nil {
-			t.Fatal("valid record prefix rejected", sequence, err)
-		}
+		requireNoError(t, err)
 		state, err := prefix.TaskProgress()
-		if err != nil {
-			t.Fatal("committed task prefix rejected", sequence, err)
-		}
-		return state
+		requireNoError(t, err)
+		return state, prefix.Tools
 	}
-	none := progressAt(resultSequences[0] - 1)
+	none, _ := progressAt(resultSequences[0] - 1)
 	if none.Kind() != domain.TaskProgressNone {
 		t.Fatal("success source was included in its own preceding prefix")
 	}
 	for i, sequence := range resultSequences {
-		state := progressAt(sequence)
+		state, calls := progressAt(sequence)
 		source, found := state.Source()
 		update, applied := state.Update()
 		inv, _ := invocations[i].Task()
-		if !found || !applied || source.ResultSequence() != sequence || source.ResultSequence() == plan.Tools[i].Sequence || source.ResultSequence() == plan.Tools[i].NativeSequence || source.InvocationID() != string(invocations[i].InvocationID()) || !update.Equal(inv.Input().Update()) {
+		if !found || !applied || source.ResultSequence() != sequence || len(calls) <= i ||
+			sequence == calls[i].Sequence || sequence == calls[i].NativeSequence ||
+			source.InvocationID() != string(invocations[i].InvocationID()) || !update.Equal(inv.Input().Update()) {
 			t.Fatal("task prefix did not select exact full replacement", i)
 		}
 		if i == 0 && (state.Kind() != domain.TaskProgressSnapshot || state.Counts().Completed != 1) {
@@ -343,11 +356,6 @@ func TestTaskProgressUsesActualResultPrefixAcrossReplacementsAndFailedTurns(t *t
 		if bytes.Contains(state.CanonicalJSON(), []byte(`"profile"`)) {
 			t.Fatal("tool facade profile leaked into domain task state")
 		}
-	}
-	current, err := plan.TaskProgress()
-	source, _ := current.Source()
-	if err != nil || current.Kind() != domain.TaskProgressClear || source.ResultSequence() != resultSequences[3] || source.TurnID() != testTurnID {
-		t.Fatal("failed later turn changed earlier explicit clear", err)
 	}
 }
 

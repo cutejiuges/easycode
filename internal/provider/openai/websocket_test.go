@@ -255,7 +255,7 @@ func assertPlanWebSocketTransitions(t *testing.T, c *Conversation, requests <-ch
 			t.Fatalf("step %d returned the wrong continuation evidence: %+v %v", i+1, receipt, err)
 		}
 		var wire websocketCreate
-		if err := codec.Unmarshal(<-requests, &wire); err != nil || wire.Instructions != test.mode.Instructions() || wire.PreviousResponseID != test.previous || wire.PromptCacheKey != threadKey || len(wire.Tools) != wantedTools || len(wire.Input) != wantItems {
+		if err := codec.Unmarshal(<-requests, &wire); err != nil || wire.Instructions != contextplan.WorkModeInstructions(test.mode) || wire.PreviousResponseID != test.previous || wire.PromptCacheKey != threadKey || len(wire.Tools) != wantedTools || len(wire.Input) != wantItems {
 			t.Fatalf("step %d changed transport, instructions, or input suffix: %+v %v", i+1, wire, err)
 		}
 		if test.previous == "" && wire.Input[1].Phase != "final_answer" {
@@ -488,7 +488,7 @@ func TestWebSocketSummaryUsesSeparateFullConnectionAndResets(t *testing.T) {
 			}
 			var normal websocketCreate
 			normalWire := <-bodies
-			if codec.Unmarshal(normalWire, &normal) != nil || normal.PreviousResponseID != "" || normal.ToolChoice != "" || normal.Instructions != domain.WorkModePlan.Instructions() || len(normal.Tools) != 7 || connects.Load() != 3 {
+			if codec.Unmarshal(normalWire, &normal) != nil || normal.PreviousResponseID != "" || normal.ToolChoice != "" || normal.Instructions != contextplan.WorkModeInstructions(domain.WorkModePlan) || len(normal.Tools) != 7 || connects.Load() != 3 {
 				t.Fatal("summary left a reusable continuation connection")
 			}
 			if !failure {
