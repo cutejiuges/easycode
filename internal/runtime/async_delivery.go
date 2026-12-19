@@ -146,9 +146,9 @@ func (op *operation) commitAsyncBatch(ctx context.Context, turn domain.TurnID, s
 			if batch != nil {
 				batch.sampleWriteFailed()
 			}
-			r.poisoned.Store(true)
+			r.blockExecution()
 		}
-		if ctx.Err() != nil && !r.poisoned.Load() {
+		if ctx.Err() != nil && !r.executionBlocked.Load() {
 			return ctx.Err()
 		}
 		return fault.Wrap(fault.CodeSessionWrite, "persist async context failed", err)
@@ -159,12 +159,12 @@ func (op *operation) commitAsyncBatch(ctx context.Context, turn domain.TurnID, s
 			return err
 		}
 	} else if err := selection.change.Finalize(); err != nil || len(records) != len(selection.drafts) {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return fault.New(fault.CodeStreamProtocol, "finalize async context failed")
 	}
 	if r.nativeBatchHistory != nil {
 		if err := r.nativeBatchHistory.NativeBatchCommitted(nativeSequences(records)); err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return err
 		}
 	}

@@ -65,7 +65,7 @@ type Config struct {
 	Journal                   Journal
 	GenerateTurnID            TurnIDGenerator
 	GenerateInvocationID      InvocationIDGenerator
-	InterruptedTail           bool
+	InvocationHistory         session.InvocationHistory
 	RestoredCacheBaseline     bool
 	ContextProfile            contextplan.ProviderProfile
 	ProviderWire              string
@@ -117,6 +117,7 @@ type Runtime struct {
 	threadUsage                  *domain.ThreadUsage
 	newTurnID                    TurnIDGenerator
 	newInvocationID              InvocationIDGenerator
+	invocations                  invocationLedger
 	profile                      contextplan.ProviderProfile
 	tools                        tool.Components
 	toolCatalog                  tool.CatalogSnapshot
@@ -130,7 +131,7 @@ type Runtime struct {
 	planner                      ContextPlanner
 	control                      atomic.Uint32
 	active                       atomic.Bool
-	poisoned                     atomic.Bool
+	executionBlocked             atomic.Bool
 }
 
 // New 创建已绑定稳定 Session 身份的共享 Runtime。
@@ -148,9 +149,6 @@ func New(bound BoundConversation, config Config) (*Runtime, error) {
 	}
 	if config.Journal == nil {
 		return nil, fault.New(fault.CodeSessionWrite, "session journal is not configured")
-	}
-	if config.InterruptedTail {
-		return nil, fault.New(fault.CodeSessionCorruption, "interrupted session turn must be closed before runtime starts")
 	}
 	if err := config.ContextProfile.Validate(); err != nil {
 		return nil, fault.Wrap(fault.CodeInvalidConfiguration, "runtime context profile is invalid", err)
@@ -235,6 +233,7 @@ func New(bound BoundConversation, config Config) (*Runtime, error) {
 		conversation:       conversation, providerOperations: bound.operations, providerWire: config.ProviderWire, journal: config.Journal,
 		sessionID: config.SessionID, threadID: config.ThreadID, newTurnID: config.GenerateTurnID,
 		newInvocationID: config.GenerateInvocationID,
+		invocations:     invocationLedger{history: config.InvocationHistory, committed: make(map[tool.InvocationID]struct{})},
 		cachePolicy:     bound.cache, restoredCacheBaseline: config.RestoredCacheBaseline,
 		profile:     config.ContextProfile,
 		toolCatalog: catalog, planToolCatalog: planCatalog, tools: config.ToolBinding.Components(),
@@ -264,7 +263,7 @@ func (runtime *Runtime) validateTurnRequest(ctx context.Context, emit Emitter) e
 	if runtime == nil || runtime.conversation == nil {
 		return fault.New(fault.CodeProviderUnavailable, "provider conversation is not configured")
 	}
-	if runtime.poisoned.Load() || runtime.journal.Poisoned() {
+	if runtime.executionUnavailable() {
 		return fault.New(fault.CodeSessionWrite, "session journal is poisoned")
 	}
 	return nil
@@ -298,7 +297,7 @@ func (runtime *Runtime) beginTurn(ctx context.Context, emit Emitter) (domain.Tur
 			return turnID, failure
 		}
 		failure := fault.Wrap(fault.CodeSessionWrite, "persist turn start failed", err)
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		runtime.emitFailure(emit, turnID, failure, nil)
 		return turnID, failure
 	}
@@ -308,20 +307,20 @@ func (runtime *Runtime) beginTurn(ctx context.Context, emit Emitter) (domain.Tur
 
 func (runtime *Runtime) failTurn(ctx context.Context, emit Emitter, turnID domain.TurnID, cause error, presentation *samplePresentationState) error {
 	code, message, cancelled := failureSummary(cause)
-	if !runtime.poisoned.Load() && !runtime.journal.Poisoned() {
+	if !runtime.executionUnavailable() {
 		failureDraft, draftErr := session.NewTurnFailedDraft(turnID, session.TurnFailedPayload{
 			Code: string(code), Message: message, Cancelled: cancelled,
 		})
 		if draftErr != nil {
 			failure := fault.Wrap(fault.CodeSessionWrite, "build turn failure failed", draftErr)
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			runtime.emitFailure(emit, turnID, failure, presentation)
 			return failure
 		}
 		_, err := runtime.journal.AppendBatch(ctx, []session.RecordDraft{failureDraft})
 		if err != nil {
 			failure := fault.Wrap(fault.CodeSessionWrite, "persist turn failure failed", err)
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			runtime.emitFailure(emit, turnID, failure, presentation)
 			return failure
 		}

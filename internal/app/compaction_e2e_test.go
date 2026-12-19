@@ -391,7 +391,7 @@ func TestManualCompactionProvidersResumeEquivalent(t *testing.T) {
 				}
 				if scenario.resume {
 					loaded, plan := loadToolLoopPlan(t, root, thread)
-					if len(plan.Compactions) != 1 || plan.Compactions[0].TerminalSequence != checkpointSequence || plan.InterruptedPostCompact != nil ||
+					if len(plan.Compactions) != 1 || plan.Compactions[0].TerminalSequence != checkpointSequence || plan.HasIndependentRecovery() ||
 						loaded.Records[checkpointSequence+1].EventKind != session.EventPostCompactHookClosed {
 						t.Fatal("resume did not close the observed prefix at the original checkpoint")
 					}

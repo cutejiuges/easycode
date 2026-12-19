@@ -79,7 +79,7 @@ func (op *operation) commitCompactSessionStart(ctx context.Context, admission co
 	}
 	records, err := r.commitHookFacts(ctx, []session.RecordDraft{draft})
 	if err != nil {
-		if !r.poisoned.Load() && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		if !r.executionBlocked.Load() && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 			attempt.cancel()
 			return r.closeSessionStart(ctx, emit, attempt)
 		}

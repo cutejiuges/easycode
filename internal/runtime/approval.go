@@ -149,6 +149,9 @@ func (tg *toolGroup) waitForApproval(ctx context.Context, emit Emitter, request 
 	if err != nil {
 		return approvalResolution{}, fault.New(fault.CodeTurnFailed, "approval event is invalid")
 	}
+	if err := runtime.requireExecution(); err != nil {
+		return approvalResolution{}, err
+	}
 	active := &runtimeApproval{request: request, decisions: offered, cancelled: ctx.Done(), done: make(chan struct{})}
 	runtime.approvals.mu.Lock()
 	if runtime.approvals.active != nil {
@@ -179,6 +182,9 @@ func (tg *toolGroup) waitForApproval(ctx context.Context, emit Emitter, request 
 
 func (tg *toolGroup) decideApproval(ctx context.Context, emit Emitter, request tool.ApprovalRequest, invocation tool.Invocation, policy tool.PolicyDecision) (approvalResolution, error) {
 	runtime := tg.session
+	if err := runtime.requireExecution(); err != nil {
+		return approvalResolution{}, err
+	}
 	state := tg.toolCalls[request.InvocationID()]
 	forced := state != nil && state.pre != nil && domain.HookRequiresReview(state.pre.Finished)
 	if forced && policy == tool.PolicyAllow {

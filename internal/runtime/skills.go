@@ -31,7 +31,7 @@ func (runtime *Runtime) InstallInputSources(catalog domain.SkillCatalog, prepare
 	poisoned := runtime.journal.Poisoned()
 	runtime.skillInstallation.mu.Lock()
 	defer runtime.skillInstallation.mu.Unlock()
-	if runtime.skillInstallation.installed || runtime.skillInstallation.started || runtime.active.Load() || runtime.poisoned.Load() || poisoned {
+	if runtime.skillInstallation.installed || runtime.skillInstallation.started || runtime.active.Load() || runtime.executionBlocked.Load() || poisoned {
 		return fault.New(fault.CodeInvalidConfiguration, "skill installation is closed")
 	}
 	runtime.skillCatalog, runtime.inputPreparer = copy, preparer

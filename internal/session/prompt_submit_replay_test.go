@@ -31,7 +31,7 @@ func TestPromptSubmitReplayBindsSessionStartAndStopInput(t *testing.T) {
 				t.Fatalf("load complete prompt fixture: %v", err)
 			}
 			plan := replayBoth(t, loaded)
-			if plan.InterruptedPromptSubmit != nil || len(plan.NativeCommits) < 2 {
+			if plan.independent.promptSubmit != nil || len(plan.NativeCommits) < 2 {
 				t.Fatalf("verify prompt delivery: %v", err)
 			}
 			commits := plan.NativeCommits[len(plan.NativeCommits)-2:]
@@ -96,7 +96,7 @@ func TestPromptSubmitRecoveryClosesStartedRunOnce(t *testing.T) {
 		}
 		plan, err := planner.Plan(t.Context(), loaded)
 		stop, hasStop := plan.TurnRecovery().(StopRecoveryPlan)
-		if err != nil || plan.InterruptedPromptSubmit == nil || !hasStop ||
+		if err != nil || plan.independent.promptSubmit == nil || !hasStop ||
 			!stop.State().PendingFeedback() || len(plan.NativeCommits) != 2 {
 			t.Fatalf("recover prompt and preserve saved Stop obligation: %v", err)
 		}
@@ -106,7 +106,7 @@ func TestPromptSubmitRecoveryClosesStartedRunOnce(t *testing.T) {
 		if !ok || !again.State().PendingFeedback() || !plan.Stops[0].PendingFeedback() {
 			t.Fatal("Stop decision leaked into recovery or history")
 		}
-		drafts, err := plan.InterruptedPromptSubmit.CloseDrafts()
+		drafts, err := plan.independent.promptSubmit.CloseDrafts()
 		if err != nil || len(drafts) != 2 {
 			t.Fatalf("expected first recovery to close execution and plan: %v", err)
 		}
@@ -129,17 +129,17 @@ func TestPromptSubmitRecoveryClosesStartedRunOnce(t *testing.T) {
 		partial := appendRecovery(loaded, drafts[0])
 		plan, err = planner.Plan(t.Context(), partial)
 		_, hasStop = plan.TurnRecovery().(StopRecoveryPlan)
-		if err != nil || plan.InterruptedPromptSubmit == nil || !hasStop {
+		if err != nil || plan.independent.promptSubmit == nil || !hasStop {
 			t.Fatalf("second crash changed pending ownership: %v", err)
 		}
-		drafts, err = plan.InterruptedPromptSubmit.CloseDrafts()
+		drafts, err = plan.independent.promptSubmit.CloseDrafts()
 		if err != nil || len(drafts) != 1 {
 			t.Fatalf("second recovery attempted to repeat a finished run: %v", err)
 		}
 		partial = appendRecovery(partial, drafts[0])
 		plan, err = planner.Plan(t.Context(), partial)
 		stop, hasStop = plan.TurnRecovery().(StopRecoveryPlan)
-		if err != nil || plan.InterruptedPromptSubmit != nil || !hasStop ||
+		if err != nil || plan.independent.promptSubmit != nil || !hasStop ||
 			!stop.State().PendingFeedback() || len(plan.NativeCommits) != 2 {
 			t.Fatalf("recovery altered the Stop obligation or synthesized input: %v", err)
 		}

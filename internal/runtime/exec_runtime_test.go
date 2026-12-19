@@ -116,7 +116,7 @@ func TestExecAdmissionCancellationLinearization(t *testing.T) {
 		var events []protocol.Event
 		result, _, err := executeExecActivityTest(t, runtime, ctx, execApprovalEmitter(t, runtime, tool.ApprovalAllowOnce, &events), runtimeTurnID, invocation)
 		cancel()
-		if err != nil || runtime.poisoned.Load() {
+		if err != nil || runtime.executionBlocked.Load() {
 			t.Fatalf("known cancellation poisoned execution: %v", err)
 		}
 		if accepted {

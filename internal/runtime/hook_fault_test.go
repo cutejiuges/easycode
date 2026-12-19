@@ -22,7 +22,7 @@ func TestHookEveryDurableBoundaryStopsAfterUnconfirmedSync(t *testing.T) {
 		tg := &toolGroup{session: r}
 		seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 0, 0)
 		_, _, err := tg.checkToolHooks(context.Background(), hookTrustEmitter(t, r, "trust_session", nil), runtimeTurnID, inv)
-		if err == nil || !r.poisoned.Load() || tg.complete() || tg.ordered[0].resultSequence != 0 || countRewriteFact(t, j, session.EventToolCallResult) != 1 {
+		if err == nil || !r.executionBlocked.Load() || tg.complete() || tg.ordered[0].resultSequence != 0 || countRewriteFact(t, j, session.EventToolCallResult) != 1 {
 			t.Fatal("partial gate projection exposed a result", gate)
 		}
 	}
@@ -40,7 +40,7 @@ func TestHookEveryDurableBoundaryStopsAfterUnconfirmedSync(t *testing.T) {
 				if kind == session.EventToolHookGatePlanned || kind == session.EventHookExecutionStarted {
 					wantRuns = 0
 				}
-				if err == nil || !r.poisoned.Load() || runner.runs != wantRuns {
+				if err == nil || !r.executionBlocked.Load() || runner.runs != wantRuns {
 					t.Fatal("unconfirmed Sync crossed execution boundary", kind, after, err, runner.runs)
 				}
 				var starts, finishes int

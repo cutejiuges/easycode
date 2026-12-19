@@ -131,6 +131,9 @@ func (tg *toolGroup) resultEvidence(result tool.InvocationResult) (tool.InputRes
 // admitToolExecution 在 started 持久化后才开放执行，明确区分接收前取消与写入故障。
 func (tg *toolGroup) admitToolExecution(ctx context.Context, turnID domain.TurnID, inv tool.Invocation) (bool, error) {
 	r := tg.session
+	if err := r.requireExecution(); err != nil {
+		return false, err
+	}
 	if ctx.Err() != nil {
 		return false, nil
 	}
@@ -153,31 +156,32 @@ func (tg *toolGroup) admitToolExecution(ctx context.Context, turnID domain.TurnI
 	records, err := r.journal.AppendBatch(ctx, []session.RecordDraft{started})
 	if err != nil {
 		if r.journal.Poisoned() {
-			r.poisoned.Store(true)
+			r.blockExecution()
 		} else if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return false, nil
 		}
 		return false, fault.Wrap(fault.CodeSessionWrite, "persist tool execution start failed", err)
 	}
 	if !receiptsAfter(records, 1, tg.lastSequence()) {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return false, fault.New(fault.CodeSessionWrite, "tool execution start has no durable sequence")
 	}
 	admission, err := tool.NewExecutionAdmission(inv.InvocationID(), records[0].Sequence)
 	if err != nil {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return false, err
 	}
 	state.admission = admission
 	if r.toolHistory != nil {
 		if err := r.toolHistory.ToolStarted(inv.InvocationID(), admission); err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			// 接纳已经生效。错误只阻止后续发布，不能免除这次派发。
 			return true, err
 		}
 	}
 	tg.emitToolStarted(turnID, inv)
-	return true, nil
+	// 同步写入和通知期间可能发生独立故障。已接纳的位置仍须派发一次，交给调用方取消。
+	return true, r.requireExecution()
 }
 
 // lastSequence 只从已确认的组内事实推导。下一张回执不能复用其他位置的序号。
@@ -211,7 +215,7 @@ func (tg *toolGroup) installResult(turn domain.TurnID, result tool.InvocationRes
 	r := tg.session
 	defer func() {
 		if err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 		}
 	}()
 	call := tg.toolCalls[result.InvocationID()]

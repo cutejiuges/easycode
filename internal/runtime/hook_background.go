@@ -107,6 +107,9 @@ func (b *hookBackground) syncStatus(j *hookJob, phase string, code domain.HookCo
 }
 
 func (r *Runtime) admitHookRun(ctx context.Context, turn domain.TurnID, id domain.HookRunIdentity, ref domain.HookReference, approval *session.HookApprovalTarget) (uint64, error) {
+	if err := r.requireExecution(); err != nil {
+		return 0, err
+	}
 	activation, err := r.hookActivation()
 	if err != nil {
 		return 0, err
@@ -120,10 +123,6 @@ func (r *Runtime) admitHookRun(ctx context.Context, turn domain.TurnID, id domai
 		return 0, err
 	}
 	return records[0].Sequence, nil
-}
-func (r *Runtime) startHookRun(ctx context.Context, turn domain.TurnID, id domain.HookRunIdentity, ref domain.HookReference, approval *session.HookApprovalTarget) error {
-	_, err := r.admitHookRun(ctx, turn, id, ref, approval)
-	return err
 }
 func (r *Runtime) finishHookRun(ctx context.Context, turn domain.TurnID, result domain.HookRunResult, feedback domain.HookFeedbackCandidate) error {
 	activation, err := r.hookActivation()
@@ -153,7 +152,7 @@ func (b *hookBackground) skipExcess(snapshot domain.HookSnapshot, input domain.H
 }
 
 func (r *Runtime) dispatchAsync(ctx context.Context, config hookExecutionConfig, target domain.HookTarget, input domain.HookInput, approval *session.HookApprovalTarget) error {
-	if !r.interactiveApprovals || ctx.Err() != nil || r.poisoned.Load() {
+	if !r.interactiveApprovals || ctx.Err() != nil || r.executionUnavailable() {
 		return nil
 	}
 	snapshot := config.snapshot
@@ -216,7 +215,7 @@ func (r *Runtime) prepareHookJob(ctx context.Context, j *hookJob) (time.Duration
 	if code := j.config.preflight(ctx); code != domain.HookOK {
 		return 0, code
 	}
-	if ctx.Err() != nil || r.poisoned.Load() || r.journal.Poisoned() || j.notice != nil && !r.noticeCurrent(j.notice) {
+	if ctx.Err() != nil || r.executionUnavailable() || j.notice != nil && !r.noticeCurrent(j.notice) {
 		return 0, domain.HookCancelled
 	}
 	budget := time.Duration(j.declaration.Reference.TimeoutSeconds) * time.Second
@@ -238,7 +237,7 @@ func (r *Runtime) launchHookJob(ctx context.Context, j *hookJob) error {
 		b.mu.Unlock()
 		return err
 	}
-	if r.poisoned.Load() || ctx.Err() != nil || !r.hookTrusted(j.declaration) {
+	if r.executionBlocked.Load() || ctx.Err() != nil || !r.hookTrusted(j.declaration) {
 		return skip(domain.HookCancelled, nil)
 	}
 	budget, code := r.prepareHookJob(ctx, j)
@@ -262,6 +261,10 @@ func (r *Runtime) launchHookJob(ctx context.Context, j *hookJob) error {
 		}
 		j.sequence = sequence
 	}
+	if err := r.requireExecution(); err != nil {
+		cancel()
+		return skip(domain.HookCancelled, err)
+	}
 	b.mu.Lock()
 	b.update(j, "running", domain.HookOK)
 	b.mu.Unlock()
@@ -277,11 +280,11 @@ func (r *Runtime) settleHook(ctx context.Context, completion hookCompletion) err
 	j, execution := completion.job, completion.execution
 	b := &r.background
 	var err error
-	if !j.id.Event.Observer() && !r.poisoned.Load() {
+	if !j.id.Event.Observer() && !r.executionBlocked.Load() {
 		err = r.finishHookRun(context.WithoutCancel(ctx), j.turn, execution.Result, execution.Feedback)
 		if err == nil && execution.Result.Status == domain.HookUncertain {
 			// 未确认清理的后台任务先结清原身份，再停止业务接纳。纯观察只关闭命令准入。
-			r.poisoned.Store(true)
+			r.blockExecution()
 			err = fault.New(fault.CodeSessionWrite, "background hook cleanup is uncertain")
 		}
 	}
@@ -289,7 +292,7 @@ func (r *Runtime) settleHook(ctx context.Context, completion hookCompletion) err
 	defer b.mu.Unlock()
 	delete(b.running, j.id.RunID)
 	switch {
-	case err != nil || r.poisoned.Load():
+	case err != nil || r.executionBlocked.Load():
 		b.update(j, "failed", domain.HookOutcomeUncertain)
 	case j.invalid:
 		b.update(j, "invalidated", domain.HookCancelled)

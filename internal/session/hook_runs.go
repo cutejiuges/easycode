@@ -115,13 +115,10 @@ type hookRun struct {
 	consumed bool
 }
 
-// HasOpenHookRuns 报告是否有必须在恢复时结算的独立运行。
-func (p ReplayPlan) HasOpenHookRuns() bool { return len(p.pendingHookRuns) != 0 }
-
 // InterruptedHookRuns 按同步审批和异步任务的恢复时机分别生成未知结算。
 func (p ReplayPlan) InterruptedHookRuns(async bool) ([]RecordDraft, error) {
 	var out []RecordDraft
-	for _, r := range p.pendingHookRuns {
+	for _, r := range p.independent.runs {
 		if r.Start.Reference.Async != async {
 			continue
 		}

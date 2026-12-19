@@ -109,6 +109,13 @@ func TestInChatResumePreservesCompletedDraftAndPortOnFailure(t *testing.T) {
 	if model.phase != shellChat || len(host.accepted) != 0 {
 		t.Fatal("late result reopened a failed switch")
 	}
+	model.chat.editor.composer.clear()
+	model = resumeDirect(model, resumeThreadB)
+	model = pickerUpdate(model, PickerResult{Request: model.request, Stage: PickerPrepared})
+	model = pickerUpdate(model, PickerResult{Request: model.request, Stage: PickerCancelled, Error: "Completed target recovery changes were retained."})
+	if model.phase != shellChat || !strings.Contains(model.chat.errorSummary, "retained") || !strings.Contains(model.chat.errorSummary, "history is invalid") || model.chat.editor.composer.text != "/resume "+string(resumeThreadB) {
+		t.Fatal("rejected candidate lost the target recovery outcome or source draft", model.chat.errorSummary)
+	}
 }
 
 func TestInChatCommandsKeepPreCompactCancellationInChat(t *testing.T) {

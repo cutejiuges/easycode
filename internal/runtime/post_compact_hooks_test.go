@@ -46,7 +46,7 @@ func TestPostCompactPoisonStopsToolContinuation(t *testing.T) {
 	control := &stopInputFixture{inputs: []domain.UserInput{correction}}
 	trust := hookTrustEmitter(t, runtime, protocol.HookTrustSession, nil)
 	err = runtime.runTestTurn(context.Background(), runtimeInputs("start"), runtime.profile, control, trust)
-	if err == nil || !runtime.poisoned.Load() || runtime.autoCompactionFailures != 0 || conversation.calls.Load() != 1 ||
+	if err == nil || !runtime.executionBlocked.Load() || runtime.autoCompactionFailures != 0 || conversation.calls.Load() != 1 ||
 		!conversation.installed.Load() || len(control.states) != 2 || control.states[1] != protocol.InputReturned {
 		t.Fatalf("tool continuation was not safely stopped: %v, samples=%d, input states=%v", err, conversation.calls.Load(), control.states)
 	}
@@ -135,7 +135,7 @@ func TestPostCompactAutomaticCompletionAndCancellation(t *testing.T) {
 			})
 			wantPoison := test.state == protocol.PostCompactUncertain
 			if (err == nil) != test.exhausted || errors.Is(err, context.Canceled) != (!wantPoison && !test.exhausted) ||
-				runtime.poisoned.Load() != wantPoison || runtime.autoCompactionFailures != 0 ||
+				runtime.executionBlocked.Load() != wantPoison || runtime.autoCompactionFailures != 0 ||
 				closed.State != test.state || (closed.CloseSequence == 0) != (test.failAt != 0) ||
 				runs != test.runs || completions != 1 || !conversation.installed.Load() {
 				t.Fatalf("err=%v status=%+v runs=%d completions=%d failures=%d", err, closed, runs, completions, runtime.autoCompactionFailures)

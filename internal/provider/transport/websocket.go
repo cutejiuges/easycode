@@ -137,7 +137,6 @@ func (client *WSClient) Open(ctx context.Context, headers http.Header) (*WSConne
 	conn.mu.Unlock()
 	if closed || ctx.Err() != nil {
 		conn.stop()
-		conn.closeSocket()
 		conn.finish()
 		return nil, context.Canceled
 	}
@@ -145,10 +144,21 @@ func (client *WSClient) Open(ctx context.Context, headers http.Header) (*WSConne
 }
 func (conn *WSConnection) finish() {
 	conn.finishOnce.Do(func() {
-		conn.client.mu.Lock()
-		delete(conn.client.entries, conn)
-		conn.client.mu.Unlock()
+		conn.mu.Lock()
+		err := conn.closeErr
+		conn.mu.Unlock()
+
+		// 先交付安全结果再通知。即使关闭快照已看不到该连接，结果也不会丢失。
+		client := conn.client
+		client.mu.Lock()
+		if client.err == nil {
+			client.err = err
+		}
+		client.mu.Unlock()
 		close(conn.done)
+		client.mu.Lock()
+		delete(client.entries, conn)
+		client.mu.Unlock()
 	})
 }
 func (conn *WSConnection) closeSocket() {
@@ -159,18 +169,31 @@ func (conn *WSConnection) closeSocket() {
 		return
 	}
 	conn.socketOnce.Do(func() {
-		if err := raw.CloseNow(); err != nil {
+		if err := raw.CloseNow(); err != nil && !alreadyClosedSocket(err) {
 			conn.mu.Lock()
 			conn.closeErr = fmt.Errorf("websocket close failed")
 			conn.mu.Unlock()
 		}
 	})
 }
-func (conn *WSConnection) stop() {
+
+// 对端已发关闭帧时 CloseNow 可能只返回带包装的 net.ErrClosed。
+// 只穿透单因包装，组合错误仍须报告。
+func alreadyClosedSocket(err error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		if err == net.ErrClosed {
+			return true
+		}
+	}
+	return false
+}
+
+// requestStop 只发取消并判定空闲连接的退役责任，物理关闭可在整批取消后执行。
+func (conn *WSConnection) requestStop() bool {
 	conn.mu.Lock()
 	if conn.closed {
 		conn.mu.Unlock()
-		return
+		return false
 	}
 	conn.closed = true
 	opening, cancel, active := conn.opening, conn.cancel, conn.activeDone
@@ -181,8 +204,13 @@ func (conn *WSConnection) stop() {
 	if cancel != nil {
 		cancel()
 	}
+	return opening == nil && active == nil
+}
+
+func (conn *WSConnection) stop() {
+	idle := conn.requestStop()
 	conn.closeSocket()
-	if opening == nil && active == nil {
+	if idle {
 		conn.finish()
 	}
 }
@@ -220,24 +248,29 @@ func (client *WSClient) Close() error {
 		return client.err
 	}
 	client.closed = true
-	entries := make([]*WSConnection, 0, len(client.entries))
+	type entry struct {
+		conn *WSConnection
+		idle bool
+	}
+	entries := make([]entry, 0, len(client.entries))
 	for conn := range client.entries {
-		entries = append(entries, conn)
+		entries = append(entries, entry{conn: conn})
 	}
 	client.mu.Unlock()
-	for _, conn := range entries {
-		conn.stop()
+	for i := range entries {
+		entries[i].idle = entries[i].conn.requestStop()
 	}
-	var result error
-	for _, conn := range entries {
-		<-conn.done
-		conn.mu.Lock()
-		result = errors.Join(result, conn.closeErr)
-		conn.mu.Unlock()
+	for _, e := range entries {
+		e.conn.closeSocket()
+		if e.idle {
+			e.conn.finish()
+		}
 	}
-	client.err = result
+	for _, e := range entries {
+		<-e.conn.done
+	}
 	close(client.done)
-	return result
+	return client.err
 }
 
 // Stream 由唯一请求 owner 发送一条生成请求并读取到原生终态。

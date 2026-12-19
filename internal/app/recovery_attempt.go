@@ -44,9 +44,9 @@ func (a *recoveryAttempt) cleanup(err error) {
 	}
 }
 
-// fatal 保留建立初始聊天时的失败判据。
+// fatal 仅用于初次启动。孤儿维护即使尚未同步也可能已改变目标目录。
 func (a *recoveryAttempt) fatal() bool {
-	return a != nil && (a.startupMutation || a.committed || a.uncertain || a.cleanupErr != nil)
+	return a != nil && (a.startupMutation || a.committed || a.uncertain || a.artifacts.Changed || a.cleanupErr != nil)
 }
 
 func (a *recoveryAttempt) finishStartupWriter(ctx context.Context, writer managedJournal) error {
@@ -96,6 +96,9 @@ func (journal *recoveryJournal) AppendBatch(ctx context.Context, drafts []sessio
 // appendHookClosures 逐条提交独立终态，中途失败仍能识别已持久化的前缀。
 func appendHookClosures(ctx context.Context, journal chatRuntimeJournal, drafts []session.RecordDraft) error {
 	for _, draft := range drafts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if _, err := journal.AppendBatch(ctx, []session.RecordDraft{draft}); err != nil {
 			return err
 		}

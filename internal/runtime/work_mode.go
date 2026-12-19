@@ -81,11 +81,6 @@ func (state *agentLoopRunState) canChangeWorkMode(request loopCommandRequest) bo
 		state.reject(request, protocol.ControlErrorSessionBusy, true)
 		return false
 	}
-	runtime := state.loop.runtime
-	if runtime.poisoned.Load() || runtime.journal.Poisoned() {
-		state.reject(request, protocol.ControlErrorSessionFailed, true)
-		return false
-	}
 	return true
 }
 

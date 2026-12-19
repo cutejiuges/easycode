@@ -413,9 +413,19 @@ func assertInterruptedCompactSessionStart(t *testing.T, ctx context.Context, cfg
 	resumeRoot, resumePath, _ := installPreviewFixture(t, prefix)
 	pending, before := loadToolLoopPlan(t, resumeRoot, thread)
 	_, hasStop := before.TurnRecovery().(session.StopRecoveryPlan)
-	if _, err := session.NewReplayPlanner().PlanMetadata(ctx, pending); err != nil || before.InterruptedSessionStart == nil ||
+	_, activation := before.PendingSessionStart()
+	if _, err := session.NewReplayPlanner().PlanMetadata(ctx, pending); err != nil || !activation ||
 		(stop != nil) != hasStop || stop == nil && before.TurnRecovery() != nil {
 		t.Fatal("wrong compact activation obligations", err)
+	}
+	if stop == nil {
+		preview, cleanup, err := previewSession(ctx, resumeRoot, thread, defaultPreviewDependencies())
+		if err != nil || cleanup || pending.NeedsRepair() || !bytes.Equal(prefix, readAppTestFile(t, resumePath)) {
+			t.Fatal("expected a read-only preview of an isolated compact activation", err)
+		}
+		if !preview.Incomplete {
+			t.Fatal("preview omitted unfinished idle activation")
+		}
 	}
 	runner := &appHookRunner{}
 	var recovered []byte
@@ -435,7 +445,7 @@ func assertInterruptedCompactSessionStart(t *testing.T, ctx context.Context, cfg
 		recovered = current
 	}
 	result, plan := loadToolLoopPlan(t, resumeRoot, thread)
-	if runner.runs.Load() != 0 || len(result.Records) <= int(interrupted) || plan.TurnRecovery() != nil || plan.InterruptedSessionStart != nil {
+	if runner.runs.Load() != 0 || len(result.Records) <= int(interrupted) || plan.HasRecoveryWork() {
 		t.Fatal("recovery executed a Hook or left unfinished work")
 	}
 	closed, err := session.DecodeSessionStartHookClosed(result.Records[interrupted])
@@ -445,6 +455,10 @@ func assertInterruptedCompactSessionStart(t *testing.T, ctx context.Context, cfg
 	if stop == nil {
 		if len(result.Records) != int(interrupted)+1 || len(plan.NativeCommits) != len(before.NativeCommits) {
 			t.Fatal("idle compact recovery wrote more than the activation closure")
+		}
+		preview, cleanup, err := previewSession(ctx, resumeRoot, thread, defaultPreviewDependencies())
+		if err != nil || cleanup || preview.Incomplete || !bytes.Equal(recovered, readAppTestFile(t, resumePath)) {
+			t.Fatal("preview retained closed obligations", err)
 		}
 		return
 	}

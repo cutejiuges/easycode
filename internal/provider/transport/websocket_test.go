@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/base64"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -40,6 +41,7 @@ func TestWSClientFramesLimitsAndClose(t *testing.T) {
 	}{
 		{"text", websocket.MessageText, []byte(`{"text":"中文"}`), true, false},
 		{"fragmented", websocket.MessageText, []byte(`{"text":"中文"}`), true, true},
+		{name: "peer-close"},
 		{"binary", websocket.MessageBinary, []byte(`{}`), false, false},
 		{"utf8", websocket.MessageText, []byte{'"', 0xff, '"'}, false, false},
 		{"json", websocket.MessageText, []byte(`{"a":`), false, false},
@@ -56,7 +58,9 @@ func TestWSClientFramesLimitsAndClose(t *testing.T) {
 				if _, _, err := conn.Read(r.Context()); err != nil {
 					return
 				}
-				if test.fragment {
+				if test.name == "peer-close" {
+					_ = conn.Close(websocket.StatusNormalClosure, "")
+				} else if test.fragment {
 					writer, err := conn.Writer(r.Context(), test.kind)
 					if err == nil {
 						for _, b := range test.data {
@@ -99,8 +103,9 @@ func TestWSClientFramesLimitsAndClose(t *testing.T) {
 			if !test.valid && (failure == nil || !conn.Closed()) {
 				t.Fatal("invalid frame was accepted")
 			}
-			_ = conn.Close()
-			_ = conn.Close()
+			if first := conn.Close(); first != nil || conn.Close() != first || client.Close() != nil {
+				t.Fatal("normal retirement reported a cleanup failure")
+			}
 		})
 	}
 }
@@ -219,6 +224,8 @@ type blockedUpgrade struct {
 	closed    chan struct{}
 	writeOnce sync.Once
 	closeOnce sync.Once
+	failure   error
+	closes    int
 }
 
 func (b *blockedUpgrade) Read([]byte) (int, error) { <-b.closed; return 0, net.ErrClosed }
@@ -227,7 +234,11 @@ func (b *blockedUpgrade) Write([]byte) (int, error) {
 	<-b.closed
 	return 0, net.ErrClosed
 }
-func (b *blockedUpgrade) Close() error { b.closeOnce.Do(func() { close(b.closed) }); return nil }
+func (b *blockedUpgrade) Close() error {
+	b.closeOnce.Do(func() { close(b.closed) })
+	b.closes++
+	return b.failure
+}
 
 type upgradeRoundTrip struct{ body *blockedUpgrade }
 
@@ -239,6 +250,26 @@ func (r upgradeRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) {
 	headers.Set("Sec-WebSocket-Accept", base64.StdEncoding.EncodeToString(sum[:]))
 	return &http.Response{StatusCode: 101, Header: headers, Body: r.body}, nil
 }
+func TestWSClientRetiredCloseFailure(t *testing.T) {
+	client, _ := NewWSClient("https://example.invalid")
+	for _, failure := range []error{errors.New("private"), nil} {
+		body := &blockedUpgrade{closed: make(chan struct{}), failure: failure}
+		client.httpClient = &http.Client{Transport: upgradeRoundTrip{body}}
+		conn, err := client.Open(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = conn.Close()
+		if (err == nil) != (failure == nil) || err != nil && err.Error() != "websocket close failed" || conn.Close() != err || body.closes != 1 {
+			t.Fatal("unstable or unsafe connection close")
+		}
+	}
+	err := client.Close()
+	if err == nil || err.Error() != "websocket close failed" || client.Close() != err || len(client.entries) != 0 {
+		t.Fatal("retired close failure was lost")
+	}
+}
+
 func TestWSClientCloseUnblocksOriginalWriteOwner(t *testing.T) {
 	body := &blockedUpgrade{entered: make(chan struct{}), closed: make(chan struct{})}
 	client, _ := NewWSClient("https://example.invalid")

@@ -84,7 +84,7 @@ func (table *readObservations) clear() { *table = readObservations{} }
 
 // clearTurnObservations 由唯一 turn owner 在退出时清理失效的会话证据。
 func (runtime *Runtime) clearTurnObservations() {
-	if runtime.poisoned.Load() || runtime.journal.Poisoned() {
+	if runtime.executionUnavailable() {
 		runtime.readObservations.clear()
 	}
 }

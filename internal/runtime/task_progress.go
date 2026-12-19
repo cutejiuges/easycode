@@ -37,12 +37,12 @@ func (tg *toolGroup) installTaskProgress(turn domain.TurnID, result tool.Invocat
 	}
 	source, err := domain.NewTaskProgressSource(sequence, turn, string(result.InvocationID()))
 	if err != nil {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return err
 	}
 	state, err := domain.NewTaskProgressState(source, update)
 	if err != nil {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return err
 	}
 	r.tasks.mu.Lock()
@@ -53,14 +53,14 @@ func (tg *toolGroup) installTaskProgress(turn domain.TurnID, result tool.Invocat
 		if identical {
 			return nil
 		}
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return fault.New(fault.CodeStreamProtocol, "task result sequence did not advance")
 	}
 	r.tasks.state = state
 	r.tasks.mu.Unlock()
 	event, err := protocol.NewTaskProgressUpdated(r.sessionID, r.threadID, turn, state)
 	if err != nil {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return err
 	}
 	if tg.emit != nil {

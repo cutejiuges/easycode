@@ -11,7 +11,7 @@ import (
 )
 
 func TestRenameSessionAdmissionAndPoisoning(t *testing.T) {
-	for _, stop := range []string{"caller", "host", "runtime", "active", "compacting", "queued", "poisoned"} {
+	for _, stop := range []string{"caller", "host", "runtime", "active", "compacting", "queued", "blocked", "poisoned"} {
 		t.Run(stop, func(t *testing.T) {
 			journal := &fakeJournal{}
 			loop := newControlledAgentLoop(t, newControlledConversation(), journal)
@@ -41,6 +41,9 @@ func TestRenameSessionAdmissionAndPoisoning(t *testing.T) {
 			case "queued":
 				state.queue = append(state.queue, queuedInput{})
 				want = protocol.ControlErrorSessionBusy
+			case "blocked":
+				loop.runtime.blockExecution()
+				want = protocol.ControlErrorSessionFailed
 			case "poisoned":
 				journal.failAt = 1
 				want = protocol.ControlErrorSessionFailed

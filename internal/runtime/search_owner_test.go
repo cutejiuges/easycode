@@ -80,9 +80,9 @@ func TestGrepModeMismatchDoesNotPublishCapture(t *testing.T) {
 }
 
 func TestSearchOwnerRetainsCaptureAcrossCancellationAndBlockedPublication(t *testing.T) {
-	for _, atFinish := range []bool{false, true} {
-		t.Run(map[bool]string{false: "write", true: "finish"}[atFinish], func(t *testing.T) {
-			capture := &heldTextCapture{entered: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{}), atFinish: atFinish}
+	for _, phase := range []string{"write", "finish", "blocked"} {
+		t.Run(phase, func(t *testing.T) {
+			capture := &heldTextCapture{entered: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{}), atFinish: phase != "write"}
 			journal := &fakeJournal{failAt: 2, definiteFailure: true}
 			rt := newTestRuntime(t, &fakeConversation{}, journal)
 			rt.textOutputStore = heldTextStore{capture}
@@ -99,6 +99,9 @@ func TestSearchOwnerRetainsCaptureAcrossCancellationAndBlockedPublication(t *tes
 				done <- err
 			}()
 			<-capture.entered
+			if phase == "blocked" {
+				rt.blockExecution()
+			}
 			cancel()
 			select {
 			case <-capture.closed:
@@ -113,6 +116,9 @@ func TestSearchOwnerRetainsCaptureAcrossCancellationAndBlockedPublication(t *tes
 			close(capture.release)
 			if err := <-done; err == nil || errors.Is(err, context.Canceled) {
 				t.Fatal("durable failure was hidden")
+			}
+			if phase == "blocked" && journal.calls != 1 {
+				t.Fatal("appended a result after execution was blocked during publication")
 			}
 			select {
 			case <-capture.closed:

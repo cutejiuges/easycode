@@ -69,7 +69,7 @@ func TestPostCompactRecoverySyncFailureKeepsCommittedCheckpoint(t *testing.T) {
 		}
 	}
 	recovered, plan := loadToolLoopPlan(t, root, thread)
-	if len(recovered.Records) != 14 || plan.InterruptedPostCompact != nil || plan.InterruptedCompaction != nil ||
+	if len(recovered.Records) != 14 || plan.HasRecoveryWork() ||
 		len(plan.Compactions) != 1 || plan.Compactions[0].Completed == nil || recovered.Records[13].EventKind != session.EventTurnFailed {
 		t.Fatal("recovery did not close only the observer and interrupted turn")
 	}

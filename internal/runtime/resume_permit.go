@@ -70,7 +70,7 @@ func (session *ChatSession) Live() bool {
 	session.mu.Lock()
 	live := session.runningLocked() && session.interactive
 	session.mu.Unlock()
-	return live && !session.runtime.poisoned.Load() && !session.runtime.journal.Poisoned()
+	return live && !session.runtime.executionUnavailable()
 }
 
 // ReserveHandoff 在处理输入或接纳指定交接之间确定唯一顺序。
@@ -174,7 +174,7 @@ func (state *agentLoopRunState) handleResume(request resumeRequest) error {
 		}
 		return nil
 	}
-	if state.mode != loopModeAccepting || state.loop.runtime.poisoned.Load() || state.loop.runtime.journal.Poisoned() {
+	if state.mode != loopModeAccepting || state.loop.runtime.executionUnavailable() {
 		return fault.New(fault.CodeTurnFailed, "interactive session is not available")
 	}
 	if state.resumePermit != nil || state.active != nil || state.compaction != nil || len(state.queue) != 0 {

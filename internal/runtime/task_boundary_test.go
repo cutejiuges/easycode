@@ -42,7 +42,7 @@ func checkTaskBudgetFailure(t *testing.T, tg *toolGroup, inv tool.Invocation, co
 		t.Fatal("task did not produce a paired budget failure", err)
 	}
 	result := results[0]
-	if _, applied := result.TaskUpdate(); applied || result.TaskInput().IsZero() || !tg.session.TaskProgress().Equal(saved) || tg.session.poisoned.Load() {
+	if _, applied := result.TaskUpdate(); applied || result.TaskInput().IsZero() || !tg.session.TaskProgress().Equal(saved) || tg.session.executionBlocked.Load() {
 		t.Fatal("budget failure changed task state or lost input")
 	}
 	if tg.ordered[0].ticket != nil || tg.resultBudget.TurnUsed() != used+result.Budget().ActualBytes() {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"easycode/internal/protocol"
 	"easycode/internal/session"
 	"easycode/internal/tool"
 )
@@ -124,19 +125,21 @@ func TestWriteUncertainStopsSiblingsButPersistsFrozenOutput(t *testing.T) {
 		reader := &recordingReadExecutor{}
 		runtime.tools.Read = reader
 		read := testRuntimeInvocations(t, 1)[0]
-		tg := &toolGroup{session: runtime}
-		results, err := executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{invocation, read})
+		tg := &toolGroup{session: runtime, emit: func(protocol.Event) {}, resultBudget: tool.NewResultBudget()}
+		seedRuntimeToolCall(t, tg, runtimeTurnID, invocation, 0, 0)
+		seedRuntimeToolCall(t, tg, runtimeTurnID, read, 0, 1)
+		decision := tg.run(t.Context(), runtimeTurnID)
+		if decision.cause == nil || !runtime.executionBlocked.Load() || reader.calls.Load() != 0 || tg.ordered[0].result.Status() != tool.ResultOutcomeUncertain {
+			t.Fatal("uncertain 未停止后续执行", decision)
+		}
 		if failure != 0 {
-			if _, confirmed := err.(confirmedToolUncertainty); err == nil || confirmed || tg.complete() || len(journal.snapshot()) != 3 || reader.calls.Load() != 0 || runtime.conversation.(*fakeConversation).prepareCalls.Load() != 0 {
-				t.Fatal("suffix failure retained closure authority", err)
+			if decision.action != keepToolPrefix || tg.phase != groupIncomplete || tg.complete() || len(journal.snapshot()) != 3 || runtime.conversation.(*fakeConversation).prepareCalls.Load() != 0 {
+				t.Fatal("suffix failure retained closure authority", decision)
 			}
 			continue
 		}
-		if err == nil || len(results) != 2 || !runtime.poisoned.Load() || reader.calls.Load() != 0 || results[0].Status() != tool.ResultOutcomeUncertain || results[1].Status() != tool.ResultCancelled {
-			t.Fatal("uncertain 未停止后续执行", err)
-		}
-		if err := tg.commitToolOutputs(context.Background(), runtimeTurnID); err != nil {
-			t.Fatal("健康 journal 未保存配对 output", err)
+		if decision.action != sealUncertainTurn || tg.ordered[1].result.Status() != tool.ResultCancelled || tg.phase != groupPaired {
+			t.Fatal("健康 journal 未保存配对 output", decision)
 		}
 		if tg.commitToolOutputs(context.Background(), runtimeTurnID) == nil || runtime.conversation.(*fakeConversation).prepareCalls.Load() != 1 {
 			t.Fatal("未形成唯一配对输出")

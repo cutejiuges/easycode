@@ -203,7 +203,12 @@ func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
 		}
 		notice := result.Error
 		if m.cancelNotice != "" {
-			notice = m.cancelNotice
+			if !result.Request.Operation.CreatesJournal() && notice != "" {
+				// 宿主可能已确认修改目标或报告写入不明。优先保留这些事实，再说明本地拒绝原因。
+				notice += " " + m.cancelNotice
+			} else {
+				notice = m.cancelNotice
+			}
 		}
 		if result.Request.Operation.CreatesJournal() {
 			m.returnFromCreation(result, notice)

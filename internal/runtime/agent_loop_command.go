@@ -109,6 +109,16 @@ func (state *agentLoopRunState) handleCommand(ctx context.Context, request loopC
 		return
 	}
 
+	// 原 worker 可能仍在结算和通知。封锁后拒绝新工作，查询、取消和退出仍按原路径处理。
+	switch request.command.Kind() {
+	case protocol.CommandSubmitInput, protocol.CommandSubmitConversationalInput, protocol.CommandCompactContext,
+		protocol.CommandRenameSession, protocol.CommandSetWorkMode, protocol.CommandApprovePlan, protocol.CommandSetEffort, protocol.CommandManageHooks:
+		if state.loop.runtime.executionUnavailable() {
+			state.reject(request, protocol.ControlErrorSessionFailed, true)
+			return
+		}
+	}
+
 	switch request.command.Kind() {
 	case protocol.CommandSetWorkMode:
 		state.setWorkMode(request)
