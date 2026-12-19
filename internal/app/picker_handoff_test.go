@@ -54,12 +54,12 @@ func TestInChatResumeOwnerKeepsSourceUntilCandidateIsAccepted(t *testing.T) {
 		t.Fatal("assembly replaced the session that owns the control loop")
 	}
 	execute := newPickerOperations(cfg, paths, cwd, nil, environment).execute
-	prepared := make(chan struct{})
+	prepared := make(chan context.Context, 1)
 	adopted := make(chan *chatResources, 1)
 	owner := newPickerOwner(func(opCtx, life context.Context, request tui.PickerRequest) pickerExecution {
 		execution := execute(opCtx, life, request)
 		if request.ID == 2 {
-			close(prepared)
+			prepared <- opCtx
 			<-opCtx.Done()
 		}
 		if request.ID == 5 {
@@ -92,7 +92,11 @@ func TestInChatResumeOwnerKeepsSourceUntilCandidateIsAccepted(t *testing.T) {
 	request.ID = 2
 	submitPickerRequest(t, owner, request)
 	select {
-	case <-prepared:
+	case preparing := <-prepared:
+		owner.CancelPending()
+		if preparing.Err() != nil {
+			t.Fatal("preview cancellation reached the current handoff")
+		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}

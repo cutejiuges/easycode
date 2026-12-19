@@ -142,7 +142,7 @@ func (service *sessionService) resume(
 		if lease != nil {
 			closeErr := lease.Close()
 			service.recovery.cleanup(closeErr)
-			resultErr = errors.Join(resultErr, closeErr)
+			resultErr = withCleanup(resultErr, closeErr)
 		}
 	}()
 	loaded, err := service.load(ctx, lease)
@@ -197,7 +197,7 @@ func (service *sessionService) resume(
 	}
 	defer func() {
 		if resultErr != nil {
-			resultErr = errors.Join(resultErr, service.recovery.closeJournal(writer))
+			resultErr = withCleanup(resultErr, service.recovery.closeJournal(writer))
 		}
 	}()
 	if started.transferred {
@@ -343,13 +343,6 @@ func (service *sessionService) restore(
 		history:       conversation.ProjectHistory(),
 		tasks:         tasks,
 	}, plan, nil
-}
-
-func (service *sessionService) close() error {
-	if service == nil || service.repository == nil {
-		return nil
-	}
-	return service.repository.Close()
 }
 
 func resumeValidationError(message string, err error) error {

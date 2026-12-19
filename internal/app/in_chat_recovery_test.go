@@ -52,7 +52,7 @@ func TestCancelledCandidateRetainsTargetArtifactMaintenanceAndSource(t *testing.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = target.writer.Close(context.Background()) })
-	targetStore, err := artifact.Open(ctx, source.artifactLayout, target.identity.ThreadID)
+	targetStore, err := artifact.Open(ctx, source.roots.layout, target.identity.ThreadID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,11 +2,10 @@ package app
 
 import (
 	"context"
+
 	"easycode/internal/domain"
 	"easycode/internal/extension/skill"
 	"easycode/internal/fault"
-	"easycode/internal/protocol"
-	chatRuntime "easycode/internal/runtime"
 	"easycode/internal/tool"
 )
 
@@ -28,23 +27,6 @@ func (e skillExecutor) Execute(ctx context.Context, v tool.SkillInvocation, sele
 	p, _ := tool.NewModelPreview(text)
 	r, _ := tool.NewSkillInvocationResult(v, status, code, p, a)
 	return r
-}
-
-// preparedControl 保持 stream reader 的串行所有权，在纯 admission 之前读取附件。
-type preparedControl struct {
-	*chatRuntime.AgentLoop
-	runtime *chatRuntime.Runtime
-}
-
-func (p preparedControl) Submit(ctx context.Context, c protocol.Command) (protocol.CommandResult, error) {
-	prepared, err := p.runtime.PrepareInput(ctx, c)
-	if err != nil {
-		if fault.Project(err).Code == fault.CodeInvalidInput {
-			return p.AgentLoop.RejectInputPreparation(ctx, c)
-		}
-		return protocol.CommandResult{}, err
-	}
-	return p.AgentLoop.Submit(ctx, prepared)
 }
 
 // skillInputPreparer 只把来源安全分类投影为宿主可显示错误。

@@ -51,7 +51,7 @@ func TestFrozenFileAndTaskProgressRestoreTogetherWithCanonicalRequests(t *testin
 	cfg := cacheFixtureConfig(t, config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, BaseURL: server.URL, Model: "fixture-model", APIKey: secret.New("task-file-fixture")}}, true)
 	live := mustOpenChatResources(t, ctx, cfg, filepath.Join(privateAppTempDir(t), "sessions"), "", workspace)
 	defer live.close(context.Background())
-	boundary := &countingFileBoundary{workspaceFileBoundary: live.workspace}
+	boundary := &countingFileBoundary{workspaceFileBoundary: live.roots.workspace}
 	live.fileSource.workspace = boundary
 	mustStartTUIControlSession(t, ctx, live)
 	const raw = "inspect @source#L2-2"

@@ -1,8 +1,8 @@
 package app
 
 import (
-	"easycode/internal/domain"
 	"easycode/internal/fault"
+	"easycode/internal/session"
 	"easycode/internal/tui"
 )
 
@@ -36,16 +36,16 @@ type Outcome struct {
 // CreationNotice 携带终端未确认交付的已发布或状态不确定的新根或分支。
 type CreationNotice struct {
 	operation   tui.PickerOperation
-	threadID    domain.ThreadID
+	target      session.Identity
 	publication tui.CreationPublication
 }
 
 // Message 仅使用持久化分类和通过校验的 canonical ID 生成 CLI 诊断。
 func (notice CreationNotice) Message() string {
-	if !notice.threadID.Valid() {
+	if !notice.target.ThreadID.Valid() {
 		return ""
 	}
-	id := string(notice.threadID)
+	id := string(notice.target.ThreadID)
 	kind := "Session branch"
 	if notice.operation == tui.PickerFresh {
 		kind = "New session"
@@ -75,7 +75,7 @@ func (outcome Outcome) ExitCode() int {
 }
 
 func runtimeFailure(err error) Outcome {
-	return Outcome{Class: ExitRuntimeFailure, Report: ReportPending, Failure: fault.Project(err)}
+	return Outcome{Class: ExitRuntimeFailure, Report: ReportPending, Failure: fault.Project(primaryFailure(err))}
 }
 
 func usageFailure(message string) Outcome {

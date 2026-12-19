@@ -100,7 +100,7 @@ func TestFreshSessionFirstRequestAndRecovery(t *testing.T) {
 			<-candidates
 			owner.CancelResume(request)
 			returned := awaitPickerStage(t, ctx, owner, tui.PickerCancelled)
-			if returned.CreatedThreadID != ready.CreatedThreadID || returned.CreationPublication != tui.CreationPublished || !b.session.Live() {
+			if returned.CreatedSessionID != ready.CreatedSessionID || returned.CreatedThreadID != ready.CreatedThreadID || returned.CreationPublication != tui.CreationPublished || !b.session.Live() {
 				t.Fatal("discarded candidate lost the saved root")
 			}
 			owner.Stop()

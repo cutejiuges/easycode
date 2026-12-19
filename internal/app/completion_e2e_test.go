@@ -15,6 +15,7 @@ import (
 
 	"easycode/internal/config"
 	"easycode/internal/domain"
+	"easycode/internal/headless"
 	"easycode/internal/protocol"
 	"easycode/internal/provider"
 	"easycode/internal/secret"
@@ -195,7 +196,7 @@ func testCompletionRequestCases(t *testing.T, pluginPackage bool, selection stri
 			defer server.Close()
 			cfg := cacheFixtureConfig(t, config.Config{Provider: config.Provider{Family: family, BaseURL: server.URL, APIKey: secret.New("completion-fixture"), Model: "fixture-model"}}, true)
 			open := func(root, thread string) (*chatResources, error) {
-				return openChatResourcesWithHooks(ctx, cfg, dataPaths{sessionRoot: root}, thread, false, workspace, chatResourceHooks{pluginDirs: pluginDirs})
+				return openChatResourcesWithHooks(ctx, ctx, headless.ModeInteractive, cfg, dataPaths{sessionRoot: root}, thread, false, workspace, chatResourceHooks{pluginDirs: pluginDirs})
 			}
 			seed, err := open(filepath.Join(t.TempDir(), "sessions"), "")
 			if err != nil {

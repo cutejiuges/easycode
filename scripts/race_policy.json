@@ -11,7 +11,7 @@
     "tests": [
       "TestStreamEscalationClosesProviderBeforeLoopAndJournal"
     ],
-    "reason": "阻塞 stream 的取消和依赖关闭顺序"
+    "reason": "单次断管、父取消及已接纳关闭的升级顺序，最终写入与关闭等待者共享结果"
   },
   {
     "package": "easycode/internal/app",
@@ -160,9 +160,11 @@
   {
     "package": "easycode/internal/headless",
     "tests": [
-      "TestStreamRunnerCancellationUnblocksInitialOutputAndStdin"
+      "TestStreamRunnerCancellationUnblocksInitialOutputAndStdin",
+      "TestStreamRunnerCancellationUnblocksFinalError",
+      "TestStreamRunnerBrokenOutputStopsWithoutAppendingError"
     ],
-    "reason": "取消打断阻塞输出和输入的双向 owner"
+    "reason": "父取消解除阻塞读写。输入关闭受阻时仍须解阻最终错误帧，断管时仍须取消附件准备并排空控制输出"
   },
   {
     "package": "easycode/internal/headless",

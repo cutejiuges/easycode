@@ -72,7 +72,12 @@ func TestPlanModeHeadlessKeepsExplicitSkills(t *testing.T) {
 		{input: "/status", workspace: emptyWorkspace},
 		{input: "/usage exact", workspace: workspace, skillArgs: "exact", streaming: true},
 	} {
-		resources := mustOpenChatResources(t, ctx, cfg, filepath.Join(t.TempDir(), "sessions"), "", scenario.workspace)
+		mode := headless.ModeText
+		if scenario.streaming {
+			mode = headless.ModeStreamJSON
+		}
+		resources, err := openChatResourcesWithHooks(ctx, ctx, mode, cfg, dataPaths{sessionRoot: filepath.Join(t.TempDir(), "sessions")}, "", false, scenario.workspace, chatResourceHooks{})
+		requireNoError(t, err)
 		if !scenario.streaming {
 			if err := resources.session.Start(ctx); err != nil {
 				t.Fatal(err)
@@ -86,7 +91,7 @@ func TestPlanModeHeadlessKeepsExplicitSkills(t *testing.T) {
 			request, _ := json.Marshal(scenario.input)
 			text := `{"version":1,"type":"input.submit","request_id":"plan-text","text":` + string(request) + "}\n"
 			output := &appWriteCloser{}
-			if outcome := runStreamJSON(ctx, Options{Input: io.NopCloser(strings.NewReader(text)), Output: output}, resources); outcome.Class != ExitSuccess {
+			if outcome := runStreamJSON(ctx, Options{Input: io.NopCloser(strings.NewReader(text)), Output: output}, resources, shutdownTimeout); outcome.Class != ExitSuccess {
 				t.Fatalf("headless stream input: %#v %s", outcome, output.String())
 			}
 		}

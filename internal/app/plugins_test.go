@@ -7,6 +7,7 @@ import (
 	"easycode/internal/config"
 	"easycode/internal/domain"
 	"easycode/internal/extension/plugin"
+	"easycode/internal/headless"
 	"easycode/internal/secret"
 	"easycode/internal/session"
 	"easycode/internal/tool"
@@ -76,14 +77,15 @@ func TestPluginSkillLifecycleBothProviders(t *testing.T) {
 				}))
 				defer server.Close()
 				cfg := config.Config{Provider: config.Provider{Family: family, Model: "fixture-model", BaseURL: server.URL, APIKey: secret.New("plugin-fixture-key")}}
-				resources := mustOpenChatResourcesWithHooks(t, context.Background(), cfg, dataPaths{sessionRoot: dataRoot}, "", false, workspace, chatResourceHooks{pluginDirs: []string{root}})
+				resources, err := openChatResourcesWithHooks(context.Background(), context.Background(), headless.ModeStreamJSON, cfg, dataPaths{sessionRoot: dataRoot}, "", false, workspace, chatResourceHooks{pluginDirs: []string{root}})
+				requireNoError(t, err)
 				t.Cleanup(func() { _ = resources.close(context.Background()) })
 				if len(resources.plugins) != 1 || resources.plugins[0].Available != 1 || resources.plugins[0].Status != domain.PluginAvailable {
 					t.Fatal("stale plugin view", resources.plugins)
 				}
 				input := `{"version":1,"type":"input.submit","request_id":"plugin","text":"$` + name + ` exact args"}` + "\n"
 				output := &appWriteCloser{}
-				outcome := runStreamJSON(context.Background(), Options{Input: io.NopCloser(strings.NewReader(input)), Output: output}, resources)
+				outcome := runStreamJSON(context.Background(), Options{Input: io.NopCloser(strings.NewReader(input)), Output: output}, resources, shutdownTimeout)
 				if outcome.Class != ExitSuccess || strings.Contains(output.String(), "plugin.install") {
 					t.Fatalf("stream: %#v %s", outcome, output.String())
 				}
@@ -213,7 +215,7 @@ func TestSourceCloseWaitsForPreadmissionPluginPreparation(t *testing.T) {
 		t.Fatal("preparation ownership lost")
 	default:
 	}
-	if err := resources.artifactLayout.CheckSource(context.Background(), nil); err == nil {
+	if err := resources.roots.layout.CheckSource(context.Background(), nil); err == nil {
 		t.Fatal("invalid source accepted")
 	}
 	release()
@@ -223,7 +225,7 @@ func TestSourceCloseWaitsForPreadmissionPluginPreparation(t *testing.T) {
 	if err := resources.pluginSources.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := resources.artifactLayout.Check(context.Background()); err != nil {
+	if err := resources.roots.layout.Check(context.Background()); err != nil {
 		t.Fatal("storage boundary released before sources", err)
 	}
 	if !bytes.Equal(before, readAppTestFile(t, path)) {

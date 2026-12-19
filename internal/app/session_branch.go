@@ -58,7 +58,7 @@ func (service *sessionService) createStaged(
 		if stage != nil {
 			closeErr := stage.Close()
 			service.recovery.cleanup(closeErr)
-			resultErr = errors.Join(resultErr, closeErr)
+			resultErr = withCleanup(resultErr, closeErr)
 		}
 	}()
 
@@ -109,7 +109,7 @@ func (service *sessionService) createStaged(
 	if err != nil {
 		closeErr := lease.Close()
 		service.recovery.cleanup(closeErr)
-		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "start session journal writer failed", errors.Join(err, closeErr))
+		return assembledSession{}, withCleanup(fault.Wrap(fault.CodeSessionWrite, "start session journal writer failed", err), closeErr)
 	}
 	validated.writer = writer
 	return validated, nil

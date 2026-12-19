@@ -37,7 +37,7 @@ func newRewindPickerExecutor(binding providerBinding, model, cwd string) pickerR
 			result.Fatal = session.IsBranchSourceUnsafe(err)
 			return result, nil
 		}
-		if err := source.artifactLayout.Check(ctx); err != nil {
+		if err := source.roots.layout.Check(ctx); err != nil {
 			return fail(fault.Wrap(fault.CodeInvalidConfiguration, "session workspace or storage is unavailable", err))
 		}
 		loaded, err := writer.ReadHistorySnapshot(ctx)

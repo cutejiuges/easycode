@@ -95,11 +95,19 @@ func (r *chatRoots) close() error {
 	return errors.Join(r.workspace.Close(), r.layout.Close(), r.repository.Close())
 }
 
+// 借用终端已发布的扩展。首次装配让工具和输入共享尚未加载的同一个技能源。
+func (e *chatEnvironment) chatSources() (*chatExtensions, *skill.Local) {
+	if e != nil && e.extensions != nil {
+		return e.extensions, e.extensions.skills
+	}
+	return nil, skill.NewLocal()
+}
+
 func loadChatExtensions(ctx context.Context, source *skill.Local, layout *artifact.Layout, cwd string, options chatResourceHooks, cleanup *resourceCleanup) (*chatExtensions, error) {
 	pluginOptions := options.pluginOptions
 	pluginOptions.Boundary = layout.CheckSource
 	pluginSources := plugin.NewSources(pluginOptions)
-	cleanup.add(func() error { return pluginSources.Close(context.Background()) })
+	cleanup.addWait(pluginSources.Close)
 	pluginCWD := options.pluginCWD
 	if pluginCWD == "" {
 		pluginCWD = cwd
