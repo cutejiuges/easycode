@@ -193,7 +193,7 @@ func (p NativeInputPreparation[E]) prepareSessionStart(value domain.SessionStart
 		if err != nil {
 			return nil, err
 		}
-		window := p.History.Snapshot()
+		window := p.History.ActiveSnapshot()
 		if !initial && !matchesSessionStartCheckpoint(window, value.Target) {
 			return nil, fmt.Errorf("session start context requires the installed checkpoint")
 		}

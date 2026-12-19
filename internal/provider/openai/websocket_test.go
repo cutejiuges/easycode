@@ -57,7 +57,7 @@ func TestWebSocketDurableIncrementalAndReset(t *testing.T) {
 	defer instance.Close()
 	conversation := testConversation(t, instance)
 	firstInput := testOpenAITurnInput(t, conversation, "first")
-	firstFull, _ := conversation.compileSamplingRequest(conversation.history.Entries(), firstInput)
+	firstFull, _ := conversation.TestRequest(firstInput)
 	stream, err := conversation.Stream(context.Background(), firstInput)
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +87,7 @@ func TestWebSocketDurableIncrementalAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	secondInput := testOpenAITurnInput(t, conversation, "second")
-	full, err := conversation.compileSamplingRequest(conversation.history.Entries(), secondInput)
+	full, err := conversation.TestRequest(secondInput)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,11 +159,11 @@ func TestWebSocketDurableIncrementalAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored := restoredValue.(*Conversation)
-	liveFull, err := conversation.compileSamplingRequest(conversation.history.Entries(), restoredInput)
+	liveFull, err := conversation.TestRequest(restoredInput)
 	if err != nil {
 		t.Fatal(err)
 	}
-	restoredFull, err := restored.compileSamplingRequest(restored.history.Entries(), restoredInput)
+	restoredFull, err := restored.TestRequest(restoredInput)
 	if err != nil || !bytes.Equal(liveFull.Bytes(), restoredFull.Bytes()) {
 		t.Fatal("restored full logical canonical bytes differ", err)
 	}
@@ -224,7 +224,7 @@ func assertPlanWebSocketTransitions(t *testing.T, c *Conversation, requests <-ch
 		input := testOpenAITurnInput(t, c, fmt.Sprintf("mode step %d", i+1))
 		if i == 0 {
 			// 未发送的计划请求不能影响随后普通请求的续写资格。
-			if _, err := c.compileSamplingRequest(c.history.Entries(), testPlanModeInput(t, input)); err != nil {
+			if _, err := c.TestRequest(testPlanModeInput(t, input)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -233,7 +233,7 @@ func assertPlanWebSocketTransitions(t *testing.T, c *Conversation, requests <-ch
 			input = testPlanModeInput(t, input)
 			wantedTools = 7
 		}
-		full, err := c.compileSamplingRequest(c.history.Entries(), input)
+		full, err := c.TestRequest(input)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -571,7 +571,7 @@ func assertSessionStartWebSocketRestore(t *testing.T, instance *Provider, thread
 			defer conversation.closeWebsocket()
 		}
 		input := testPlanModeInput(t, testOpenAITurnInput(t, conversation, step.text))
-		logical, err := conversation.compileSamplingRequest(conversation.history.Entries(), input)
+		logical, err := conversation.TestRequest(input)
 		if err != nil || bytes.Count(logical.Bytes(), []byte(websocketCompactContext)) != 1 {
 			t.Fatal("restored logical history did not include the applied context exactly once", err)
 		}

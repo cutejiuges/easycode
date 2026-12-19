@@ -116,11 +116,11 @@ func assertCompactionAfterToolSteering(t *testing.T, instance *Provider, convers
 		t.Fatal(err)
 	}
 	restored := restoredValue.(*Conversation)
-	live, err := conversation.compileSamplingRequest(conversation.history.Entries(), sampling)
+	live, err := conversation.TestRequest(sampling)
 	if err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := restored.compileSamplingRequest(restored.history.Entries(), sampling)
+	recovered, err := restored.TestRequest(sampling)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,5 +131,64 @@ func assertCompactionAfterToolSteering(t *testing.T, instance *Provider, convers
 	restoredTranscript, _, _ := restored.ProjectTranscriptFrom(0)
 	if !reflect.DeepEqual(liveTranscript, restoredTranscript) {
 		t.Fatal("post-checkpoint native ordinal changed")
+	}
+}
+
+func TestStopLimitAcrossPublishedWindows(t *testing.T) {
+	c, _, _ := stopTestConversation(t)
+	var previous nativeWindowSnapshot
+	for i, text := range []string{"first", "second"} {
+		source, err := nativeCompactionSource(c.history.Snapshot(), "model")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cp, err := c.TestCheckpoint(domain.ManualCompactionScope(), domain.CompactionID(testInputID(text)), source, text, "opaque", domain.NewNoTaskProgress())
+		if err != nil || cp.Finalize() != nil {
+			t.Fatal("checkpoint failed", err)
+		}
+		if _, ok := c.samplingHistory(); ok {
+			t.Fatal("completed sample became eligible after compaction")
+		}
+		stop, _ := domain.NewStopFeedbackOnly(testsupport.StopFeedback(t, uint32(i)))
+		prepared, err := c.PrepareStopContinuation(stop)
+		if err != nil || prepared.Finalize() != nil {
+			t.Fatal("lost Stop position", err)
+		}
+		if i == 0 {
+			previous = c.history.ActiveSnapshot()
+		}
+		c.history.Append(stopTestSample(stopTestTurn, text))
+	}
+	current := c.history.ActiveSnapshot()
+	check := func(w nativeWindowSnapshot) error { return provider.ValidateNativeWindow(w, nativeSequenceRules()) }
+	if check(previous) != nil || check(current) != nil || previous.Offset != 0 || previous.Revision != 3 || previous.Count != 1 ||
+		current.Revision != 6 || current.Count != 2 || previous.Summary.Text() != "first" || current.Summary.Text() != "second" {
+		t.Fatal("mixed checkpoint versions")
+	}
+	full := c.history.Snapshot()
+	if full.Offset != 4 || check(full) == nil {
+		t.Fatal("accepted full history as an active suffix")
+	}
+	if _, _, err := projectContextWindow(full); err != nil || !reflect.DeepEqual(full.RequestEntries(), current.RequestEntries()) {
+		t.Fatal("full and active windows produced different requests", err)
+	}
+	full.Entries, full.Offset = current.Entries, 0
+	if check(full) == nil {
+		t.Fatal("accepted unverified boundary")
+	}
+	previous.Checkpoint = current.Checkpoint
+	if _, _, err := projectContextWindow(previous); err == nil || check(previous) == nil {
+		t.Fatal("accepted a checkpoint from another publication")
+	}
+	current.RequestEntries()[0].UserInputs[0].Role = "changed"
+	current.Entries[1].Outputs[0].EncryptedContent = "changed"
+	if next := c.history.ActiveSnapshot(); next.RequestEntries()[0].UserInputs[0].Role == "changed" || next.Entries[1].Outputs[0].EncryptedContent == "changed" {
+		t.Fatal("window mutated shared native state")
+	}
+	for _, index := range []uint32{0, 2} {
+		stop, _ := domain.NewStopFeedbackOnly(testsupport.StopFeedback(t, index))
+		if _, err := c.PrepareStopContinuation(stop); err == nil {
+			t.Fatal("stale or excessive Stop accepted")
+		}
 	}
 }

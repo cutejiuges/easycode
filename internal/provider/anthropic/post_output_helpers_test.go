@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"easycode/internal/domain"
+	"easycode/internal/provider"
 	"easycode/internal/provider/testsupport"
 	"easycode/internal/tool"
 )
@@ -22,7 +23,7 @@ func testNativeInvocation(t *testing.T, item NativeItem, id tool.InvocationID, c
 }
 func testModelOutputs(t *testing.T, history []nativeHistoryEntry, results ...tool.InvocationResult) []tool.ModelOutput {
 	t.Helper()
-	calls, err := pendingToolUses(history)
+	_, calls, err := provider.PendingNativeCalls(testHistoryWindow(history), nativeSequenceRules(), pendingCallsUnavailable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,4 +36,12 @@ func testModelOutputs(t *testing.T, history []nativeHistoryEntry, results ...too
 		out[i] = testsupport.ExecutedModelOutput(t, invocation, result, uint64(i+1))
 	}
 	return out
+}
+
+func testHistoryWindow(entries []nativeHistoryEntry) nativeWindowSnapshot {
+	return nativeWindowSnapshot{Entries: entries, Revision: uint64(len(entries))}
+}
+
+func prepareToolOutputsEntry(history []nativeHistoryEntry, results []tool.ModelOutput) (nativeHistoryEntry, error) {
+	return prepareToolOutputs(testHistoryWindow(history), results)
 }

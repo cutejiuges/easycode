@@ -14,10 +14,15 @@ type nativeClone[E any] interface {
 
 // NativeHistory 持有已提交且不可变的原生条目。适配器决定条目的具体 wire 结构。
 type NativeHistory[E nativeClone[E]] struct {
-	mu         sync.RWMutex
+	mu sync.RWMutex
+	nativeHistoryState[E]
+}
+
+// 回放在私有状态中构建条目与分界，成功后一次移交，读者只捕获已发布的状态。
+type nativeHistoryState[E nativeClone[E]] struct {
 	entries    []E
 	revision   uint64
-	checkpoint *CheckpointEnvelope
+	checkpoint *NativeCheckpoint
 	offset     int
 	count      uint64
 	summary    domain.ContextSummary
@@ -32,6 +37,7 @@ type NativeWindow[E nativeClone[E]] struct {
 	Offset     int
 	Count      uint64
 	Summary    domain.ContextSummary
+	boundary   *NativeCheckpoint
 	native     E
 }
 
@@ -56,32 +62,34 @@ func (h *NativeHistory[E]) EntriesFrom(ordinal uint64) ([]E, error) {
 
 // Snapshot 一次捕获完整窗口，再在锁外复制条目。
 func (h *NativeHistory[E]) Snapshot() NativeWindow[E] {
-	return h.window().clone()
+	window := h.capture().window()
+	window.Entries = cloneNativeEntries(window.Entries)
+	return window
 }
 
 // ActiveSnapshot 只复制 checkpoint 后的条目，并保留同次捕获的修订号与摘要。
 func (h *NativeHistory[E]) ActiveSnapshot() NativeWindow[E] {
-	window := h.window()
-	window.Entries = window.Entries[window.Offset:]
+	state := h.capture()
+	window := state.window()
+	window.boundary = state.checkpoint
+	window.Entries = cloneNativeEntries(window.Entries[window.Offset:])
 	window.Offset = 0
-	return window.clone()
+	return window
 }
 
-func (w NativeWindow[E]) clone() NativeWindow[E] {
-	w.Entries = cloneNativeEntries(w.Entries)
-	w.native = w.native.CloneNativeEntry()
-	return w
-}
-
-func (h *NativeHistory[E]) window() NativeWindow[E] {
+func (h *NativeHistory[E]) capture() nativeHistoryState[E] {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	return h.nativeHistoryState
+}
+
+func (h nativeHistoryState[E]) window() NativeWindow[E] {
 	window := NativeWindow[E]{
 		Entries: h.entries, Revision: h.revision, Offset: h.offset,
 		Count: h.count, Summary: h.summary, native: h.native,
 	}
 	if h.checkpoint != nil {
-		checkpoint := *h.checkpoint
+		checkpoint := h.checkpoint.envelope
 		window.Checkpoint = &checkpoint
 	}
 	return window
@@ -116,10 +124,14 @@ func (h *NativeHistory[E]) AppendBatch(entries []E) {
 }
 
 // InstallCheckpoint 在当前位置安装已验证的摘要及窗口边界。
-func (h *NativeHistory[E]) InstallCheckpoint(checkpoint CheckpointEnvelope, native E, summary domain.ContextSummary) {
+func (h *NativeHistory[E]) InstallCheckpoint(checkpoint NativeCheckpoint, native E, summary domain.ContextSummary) {
 	native = native.CloneNativeEntry()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.setCheckpoint(checkpoint, native, summary)
+}
+
+func (h *nativeHistoryState[E]) setCheckpoint(checkpoint NativeCheckpoint, native E, summary domain.ContextSummary) {
 	h.checkpoint, h.native, h.summary = &checkpoint, native, summary
 	h.offset = len(h.entries)
 	h.count++
@@ -130,17 +142,18 @@ func (w NativeWindow[E]) RequestEntries() []E {
 	if w.Checkpoint == nil {
 		return w.Entries
 	}
-	if w.Offset > len(w.Entries) {
+	if w.Offset < 0 || w.Offset > len(w.Entries) {
 		return nil
 	}
 	entries := make([]E, 0, len(w.Entries)-w.Offset+1)
-	entries = append(entries, w.native)
+	// 原生摘要在窗口内只读，交给请求编译器时才复制。工具配对无需物化摘要。
+	entries = append(entries, w.native.CloneNativeEntry())
 	return append(entries, w.Entries[w.Offset:]...)
 }
 
 // ProjectNativeWindow 投影已发布窗口的正文；摘要仅作为独立的展示值。
 func ProjectNativeWindow[E nativeClone[E]](w NativeWindow[E], project func([]E) domain.SemanticHistoryView) (domain.ActiveContextView, error) {
-	if w.Offset > len(w.Entries) || w.Revision > math.MaxUint64-w.Count {
+	if !w.validBoundary() || w.Revision > math.MaxUint64-w.Count {
 		return domain.ActiveContextView{}, fmt.Errorf("context window boundary is invalid")
 	}
 	return domain.NewActiveContextView(project(w.Entries[w.Offset:]), w.Summary, w.Revision+w.Count)

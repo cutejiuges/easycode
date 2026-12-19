@@ -82,7 +82,7 @@ func (p NativeInputPreparation[E]) extend(entries []E, sample bool, resolution *
 			candidate = append(candidate, async)
 			candidate = append(candidate, entries...)
 		}
-		window := p.History.Snapshot()
+		window := p.History.ActiveSnapshot()
 		if err := p.appendCandidate(&window, candidate); err != nil {
 			return nil, err
 		}
@@ -105,7 +105,7 @@ func (p NativeInputPreparation[E]) PrepareAsyncContext(value domain.AsyncHookCon
 		if err != nil {
 			return nil, err
 		}
-		window := p.History.Snapshot()
+		window := p.History.ActiveSnapshot()
 		if err := p.appendCandidate(&window, []E{entry}); err != nil {
 			return nil, err
 		}

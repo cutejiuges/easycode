@@ -108,7 +108,6 @@ func TestTaskNativeResultsRestoreExactly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	before := c.historySnapshot()
 	admission, err := tool.NewExecutionAdmission(inv.InvocationID(), 3)
 	if err != nil {
 		t.Fatal(err)
@@ -127,13 +126,11 @@ func TestTaskNativeResultsRestoreExactly(t *testing.T) {
 	if _, err := c.PrepareToolOutputPreflight(badInv); err == nil {
 		t.Fatal("task preflight accepted forged input")
 	}
-	entry, err := prepareToolOutputsEntry(before, outputs)
-	if err != nil {
-		t.Fatal(err)
+	prepared, err := c.PrepareToolOutputs(outputs)
+	if err != nil || prepared.Finalize() != nil {
+		t.Fatal("task result commit failed", err)
 	}
-	entry.TurnID = entries[0].TurnID
-	c.history.Append(entry)
-	entries = append(entries, entry)
+	entries = c.historySnapshot()
 	var records []provider.RestoreRecord
 	for index, entry := range entries {
 		envelope, err := encodeNativeCommit(entry)

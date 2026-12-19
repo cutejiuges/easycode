@@ -13,6 +13,11 @@ import (
 )
 
 func TestReasoningPublisherBackpressureCancellation(t *testing.T) {
+	t.Run("reasoning", func(t *testing.T) { testBlockedSamplePublisher(t, false) })
+	t.Run("text after reasoning", func(t *testing.T) { testBlockedSamplePublisher(t, true) })
+}
+
+func testBlockedSamplePublisher(t *testing.T, switchToText bool) {
 	timeout, stopTimeout := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stopTimeout()
 	ctx, cancel := context.WithCancel(timeout)
@@ -48,6 +53,10 @@ func TestReasoningPublisherBackpressureCancellation(t *testing.T) {
 			case sampleProgressCapacity + 2:
 				close(advanced)
 			}
+			if switchToText && frames > sampleProgressCapacity {
+				event, err := protocol.NewAssistantTextDelta("after reasoning")
+				return SampleReduction{Semantic: &event}, err
+			}
 			delta, _ := NewReasoningTextDraft(0, domain.ReasoningOpenAISummary, uint64((frames-1)*len(text)), text)
 			drafts, err := NewReasoningDrafts(delta)
 			return SampleReduction{Reasoning: drafts}, err
@@ -75,6 +84,12 @@ func TestReasoningPublisherBackpressureCancellation(t *testing.T) {
 	wait(full, "publication capacity")
 	checkDelta := func(event StreamEvent, index int) {
 		t.Helper()
+		if switchToText && index == sampleProgressCapacity {
+			if p, err := protocol.DecodeAssistantTextDelta(event.Semantic()); err != nil || p.Text != "after reasoning" {
+				t.Fatal("lost text before cancellation")
+			}
+			return
+		}
 		p, err := protocol.DecodeAssistantReasoning(event.Semantic())
 		if err != nil || p.Delta == nil || len(p.Delta.Text) != len(text) || p.Delta.Offset != uint64(index*len(text)) {
 			t.Fatalf("unexpected reasoning chunk %d: %v", index, err)

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"easycode/internal/domain"
+	"easycode/internal/provider"
 	"easycode/internal/tool"
 )
 
@@ -283,4 +284,21 @@ func FileInput(t *testing.T, skill bool) domain.UserInput {
 		requireNoError(t, err)
 	}
 	return u
+}
+
+// CheckOrderedReadOutputs 核对单次预检不占用提交权，整组拒绝后仍可按模型顺序提交。
+func CheckOrderedReadOutputs(t *testing.T, c provider.ToolResultPreparer, inv tool.Invocation, first tool.ModelOutput) {
+	t.Helper()
+	second := ReadOutput(t, "call-2", "README.md", "done")
+	preflight, err := c.PrepareToolOutputPreflight(inv)
+	if err != nil || preflight.Validate(first) != nil || preflight.Validate(second) == nil {
+		t.Fatal("preflight ignored call identity", err)
+	}
+	if _, err := c.PrepareToolOutputs([]tool.ModelOutput{second, first}); err == nil {
+		t.Fatal("committed reordered outputs")
+	}
+	prepared, err := c.PrepareToolOutputs([]tool.ModelOutput{first, second})
+	if err != nil || prepared.Finalize() != nil {
+		t.Fatal("ordered outputs did not commit", err)
+	}
 }

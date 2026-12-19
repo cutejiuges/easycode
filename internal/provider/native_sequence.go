@@ -2,6 +2,7 @@ package provider
 
 import (
 	"fmt"
+	"maps"
 
 	"easycode/internal/domain"
 	"easycode/internal/tool"
@@ -23,29 +24,63 @@ type NativeSequenceRules[E nativeSequenceEntry, C any] struct {
 	Feedback      func(E) (domain.StopFeedback, error)
 }
 
+// nativePosition 只保留跨摘要仍决定下一条是否合法的事实。
+type nativePosition struct {
+	index           int
+	turn            domain.TurnID
+	lastRole        domain.NativeCommitRole
+	nextSample      uint32
+	stopCount       int
+	sampleAllowed   bool
+	steeringAllowed bool
+	asyncContinued  bool
+}
+
+type nativeIdentities struct {
+	inputs map[domain.InputID]bool
+	turns  map[domain.TurnID]bool
+	runs   map[string]bool
+}
+
+type nativePrefix struct {
+	position nativePosition
+	ids      nativeIdentities
+}
+
 type nativeSequence[E nativeSequenceEntry, C any] struct {
+	nativePosition
 	rules                NativeSequenceRules[E, C]
 	err                  error
 	pending              []C
-	turn                 domain.TurnID
 	awaitingInitial      domain.TurnID
 	awaitingAsyncInitial bool
-	asyncContinued       bool
-	seenRuns             map[string]bool
-	lastRole             domain.NativeCommitRole
-	index                int
-	nextSample           uint32
-	stopCount            int
-	sampleAllowed        bool
-	steeringAllowed      bool
-	seenInputs           map[domain.InputID]struct{}
-	seenTurns            map[domain.TurnID]struct{}
+	prior                nativeIdentities
+	local                nativeIdentities
 }
 
 func newNativeSequence[E nativeSequenceEntry, C any](rules NativeSequenceRules[E, C]) *nativeSequence[E, C] {
-	return &nativeSequence[E, C]{
-		rules: rules, seenInputs: make(map[domain.InputID]struct{}), seenTurns: make(map[domain.TurnID]struct{}),
+	return &nativeSequence[E, C]{rules: rules}
+}
+
+func (s *nativeSequence[E, C]) hasTurn(turn domain.TurnID) bool {
+	return s.prior.turns[turn] || s.local.turns[turn]
+}
+
+// replayPrefix 仅在尚未发布的顺序回放中合入新增身份。在线读者始终只读旧表。
+func (s *nativeSequence[E, C]) replayPrefix() nativePrefix {
+	s.prior.inputs = mergeIdentities(s.prior.inputs, s.local.inputs)
+	s.prior.turns = mergeIdentities(s.prior.turns, s.local.turns)
+	s.prior.runs = mergeIdentities(s.prior.runs, s.local.runs)
+	s.local = nativeIdentities{}
+	return nativePrefix{position: s.nativePosition, ids: s.prior}
+}
+
+func mergeIdentities[K comparable](prior, local map[K]bool) map[K]bool {
+	if prior == nil {
+		return local
 	}
+	maps.Copy(prior, local)
+	return prior
 }
 
 func (s *nativeSequence[E, C]) observe(entry E) {
@@ -118,17 +153,17 @@ func (s *nativeSequence[E, C]) acceptAsyncContext(entry E) error {
 	if len(s.pending) != 0 || entry.NativeTurn() != delivery.TurnID {
 		return fmt.Errorf("async context has invalid turn or pending calls")
 	}
-	if s.seenRuns == nil {
-		s.seenRuns = make(map[string]bool)
+	if s.local.runs == nil {
+		s.local.runs = make(map[string]bool)
 	}
 	for _, proof := range delivery.Receipts {
-		if s.seenRuns[proof.RunID] {
+		if s.prior.runs[proof.RunID] || s.local.runs[proof.RunID] {
 			return fmt.Errorf("async context has already been delivered")
 		}
-		s.seenRuns[proof.RunID] = true
+		s.local.runs[proof.RunID] = true
 	}
 	if delivery.Placement == domain.AsyncInitial {
-		if _, ok := s.seenTurns[delivery.TurnID]; ok {
+		if s.hasTurn(delivery.TurnID) {
 			return fmt.Errorf("async context has stale initial turn")
 		}
 		s.awaitingAsyncInitial = true
@@ -172,20 +207,26 @@ func (s *nativeSequence[E, C]) acceptInputs(entry E) error {
 		s.awaitingAsyncInitial = false
 	}
 	if association.Placement() == domain.InputInitial {
-		if _, exists := s.seenTurns[association.TurnID()]; exists {
+		if s.hasTurn(association.TurnID()) {
 			return fmt.Errorf("initial input is duplicated")
 		}
-		s.seenTurns[association.TurnID()] = struct{}{}
+		if s.local.turns == nil {
+			s.local.turns = make(map[domain.TurnID]bool)
+		}
+		s.local.turns[association.TurnID()] = true
 		s.asyncContinued = false
 		s.turn, s.nextSample, s.stopCount = association.TurnID(), 0, 0
 	} else if !s.steeringAllowed || s.turn != association.TurnID() || s.nextSample != association.SampleIndex() {
 		return fmt.Errorf("steering input position is invalid")
 	}
+	if s.local.inputs == nil {
+		s.local.inputs = make(map[domain.InputID]bool)
+	}
 	for _, id := range association.IDs() {
-		if _, exists := s.seenInputs[id]; exists {
+		if s.prior.inputs[id] || s.local.inputs[id] {
 			return fmt.Errorf("input ID is duplicated")
 		}
-		s.seenInputs[id] = struct{}{}
+		s.local.inputs[id] = true
 	}
 	s.sampleAllowed, s.steeringAllowed = true, false
 	return nil
@@ -199,7 +240,7 @@ func (s *nativeSequence[E, C]) acceptSessionStart(target domain.SessionStartTarg
 		scope := target.Scope
 		if scope.Trigger == domain.CompactionAuto {
 			if scope.SampleIndex == 0 {
-				if _, alreadyStarted := s.seenTurns[scope.TurnID]; alreadyStarted {
+				if s.hasTurn(scope.TurnID) {
 					return fmt.Errorf("compact context has a stale initial sample")
 				}
 			} else if scope.TurnID != s.turn || scope.SampleIndex != s.nextSample {
@@ -208,7 +249,7 @@ func (s *nativeSequence[E, C]) acceptSessionStart(target domain.SessionStartTarg
 		}
 		return nil
 	}
-	if _, exists := s.seenTurns[target.TurnID]; exists {
+	if s.hasTurn(target.TurnID) {
 		return fmt.Errorf("session start context applies to an existing turn")
 	}
 	s.awaitingInitial = target.TurnID
@@ -225,20 +266,20 @@ func (s *nativeSequence[E, C]) complete() error {
 	return nil
 }
 
-func validateNativeSequence[E nativeSequenceEntry, C any](entries []E, rules NativeSequenceRules[E, C]) *nativeSequence[E, C] {
-	sequence := newNativeSequence(rules)
+func (sequence *nativeSequence[E, C]) observeAll(entries []E) {
 	for _, entry := range entries {
 		sequence.observe(entry)
 		if sequence.err != nil {
 			break
 		}
 	}
-	return sequence
 }
 
 // ValidateNativeSequence 按当前顺序验证条目和工具闭合关系。
 func ValidateNativeSequence[E nativeSequenceEntry, C any](entries []E, rules NativeSequenceRules[E, C]) error {
-	return validateNativeSequence(entries, rules).complete()
+	sequence := newNativeSequence(rules)
+	sequence.observeAll(entries)
+	return sequence.complete()
 }
 
 // LastNativeConversationEntry 找到决定实际回合与采样资格的原生前驱。
@@ -257,11 +298,6 @@ func lastNativeConversationIndex[E nativeSequenceEntry](entries []E) int {
 		}
 	}
 	return -1
-}
-
-// PendingNativeCalls 返回最后一个原生 sample 中仍待配对的调用。
-func PendingNativeCalls[E nativeSequenceEntry, C any](entries []E, rules NativeSequenceRules[E, C], unavailable string) ([]C, error) {
-	return validateNativeSequence(entries, rules).pendingCalls(unavailable)
 }
 
 func (s *nativeSequence[E, C]) pendingCalls(unavailable string) ([]C, error) {

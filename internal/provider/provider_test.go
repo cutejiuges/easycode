@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"easycode/internal/domain"
+	"easycode/internal/protocol"
 )
 
 func TestPreparedSampleFinalizesExactlyOnceConcurrently(t *testing.T) {
@@ -106,4 +107,34 @@ func testSampleUsage(t *testing.T) domain.SampleUsage {
 		t.Fatal(err)
 	}
 	return usage
+}
+
+func TestTextHandoffOwnsPayload(t *testing.T) {
+	for _, raw := range []bool{false, true} {
+		event, _ := protocol.NewAssistantTextDelta("abc")
+		if raw {
+			event = protocol.Event{Kind: event.Kind, Timestamp: event.Timestamp, Payload: event.Payload}
+		}
+		stream, err := NewSemanticStreamEvent(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event.Payload[0] = '!'
+		owned := stream.Semantic()
+		const id = "01900000-0000-7000-8000-000000000001"
+		owned.SessionID, owned.ThreadID, owned.TurnID = id, id, id
+		item, err := protocol.NewCorrelatedTurnItem("request", owned)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owned.Payload[0] = '!'
+		got, _ := item.TurnEvent()
+		if got.Validate() != nil || stream.Validate() != nil {
+			t.Fatal("producer changed an accepted payload")
+		}
+		got.Payload[1] = '!'
+		if item.Validate() != nil {
+			t.Fatal("consumer changed an accepted payload")
+		}
+	}
 }

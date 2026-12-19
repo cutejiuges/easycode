@@ -467,6 +467,14 @@ func TestOrderedTurnScopeAndSingleSubscription(t *testing.T) {
 		t.Fatal("lost failure before turn start")
 	}
 	deliver(planReviewTurnItem(t, "run", ref, protocol.NewTurnStarted()))
+	first, _ := protocol.NewAssistantTextDelta("第一")
+	last, _ := protocol.NewAssistantTextDelta("段")
+	deliver(planReviewTurnItem(t, "run", ref, first))
+	deliver(planReviewTurnItem(t, "old", ref, first))
+	deliver(planReviewTurnItem(t, "run", ref, last))
+	if m.history.assistantItem < 0 || m.history.transcript[m.history.assistantItem].text != "第一段" {
+		t.Fatal("ordered text lost or included stale output")
+	}
 	deliver(planReviewTurnItem(t, "run", ref, mustExecApproval(t)))
 	generation := m.effort.operationGeneration
 	stop := &operationHandle{}
@@ -482,6 +490,12 @@ func TestOrderedTurnScopeAndSingleSubscription(t *testing.T) {
 	if m.approval != nil || m.activeTurnID.Valid() {
 		t.Fatal("matching terminal did not release approval")
 	}
+	deliver(planReviewTurnItem(t, "next", foreign, protocol.NewTurnStarted()))
+	deliver(planReviewTurnItem(t, "run", ref, last))
+	if m.activeRequest != "next" || m.activeTurnID != foreign.Sample.TurnID || m.history.assistantItem >= 0 {
+		t.Fatal("previous text entered next turn")
+	}
+	deliver(planReviewTurnItem(t, "next", foreign, mustRuntimeCompleted(t)))
 	close(session.outputs)
 	m, wait = updateModelWithCommand(t, m, wait())
 	if m.outputs != nil || wait != nil {

@@ -2,6 +2,7 @@ package testsupport
 
 import (
 	"bytes"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,8 +15,9 @@ import (
 // CheckpointConversation 的额外方法只由家族包的测试文件实现。
 type CheckpointConversation interface {
 	RequestConversation
+	provider.UserInputPreparer
 	provider.TranscriptProjector
-	PreflightCompaction(provider.CompactionInput) (provider.CompactionPreview, provider.ContextWindowProjection, error)
+	provider.CompactionKernel
 	TestCheckpoint(domain.CompactionScope, domain.CompactionID, provider.CompactionSource, string, string, domain.TaskProgressState) (*provider.PreparedCompaction, error)
 	TestAppendInput(*testing.T, string) provider.RestoreRecord
 	TestRestore(*testing.T, []provider.RestoreRecord) (CheckpointConversation, error)
@@ -70,7 +72,12 @@ func CheckCheckpointWindow(t *testing.T, conversation CheckpointConversation, sc
 		t.Fatal(err)
 	}
 	records = append(records, record)
-	records = append(records, conversation.TestAppendInput(t, "continue"))
+	next := conversation.TestAppendInput(t, "continue")
+	records = append(records, next)
+	var changed *provider.CompactionError
+	if _, err := conversation.RunCompaction(t.Context(), "01900000-0000-7000-8000-000000000099", preview); !errors.As(err, &changed) || changed.Code() != provider.CompactionSourceChanged {
+		t.Fatal("stale preview did not fail at source validation", err)
+	}
 	restoredValue, err := conversation.TestRestore(t, records)
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +133,12 @@ func CheckCheckpointWindow(t *testing.T, conversation CheckpointConversation, sc
 		t.Fatal(err)
 	}
 	secondRecord, _ := provider.NewCheckpointRestoreRecord(secondCheckpoint, domain.NewNoTaskProgress())
-	records = append(records, secondRecord)
+	// 失败尝试只有来源，后续成功压缩仍引用同一个分界。
+	attempt, err := provider.NewCompactionSourceRestoreRecord(secondPreview.Source())
+	if err != nil {
+		t.Fatal(err)
+	}
+	records = append(records, attempt, secondRecord)
 	restoredValue, err = conversation.TestRestore(t, records)
 	if err != nil {
 		t.Fatal(err)
@@ -135,6 +147,30 @@ func CheckCheckpointWindow(t *testing.T, conversation CheckpointConversation, sc
 	_, bf, _ = restoredValue.ProjectContextWindow()
 	if af != bf || af.Revision() != 5 {
 		t.Fatal("second checkpoint revision mismatch")
+	}
+	first, _ := records[0].Association()
+	last, _ := next.Association()
+	const fresh = "01900000-0000-7000-8000-000000000056"
+	for _, c := range []CheckpointConversation{conversation, restoredValue} {
+		// 两代前缀分别验证回合和输入去重。失败和丢弃均不消耗新身份。
+		for _, old := range []domain.InputAssociation{first, last} {
+			duplicateTurn, _ := domain.NewInputAssociation(old.TurnID(), domain.InputInitial, 0, []domain.InputID{fresh})
+			duplicateInput, _ := domain.NewInputAssociation(fresh, domain.InputInitial, 0, old.IDs())
+			for _, a := range []domain.InputAssociation{duplicateTurn, duplicateInput} {
+				user, _ := domain.NewUserInput(a.IDs()[0], "retry")
+				if _, err := c.PrepareUserInputs(a, []domain.UserInput{user}); err == nil {
+					t.Fatal("reused archived identity")
+				}
+			}
+		}
+		user, _ := domain.NewUserInput(fresh, "retry")
+		a, _ := domain.NewInputAssociation(fresh, domain.InputInitial, 0, []domain.InputID{fresh})
+		for range 2 {
+			p, err := c.PrepareUserInputs(a, []domain.UserInput{user})
+			if err != nil || p.CheckRequest(input) != nil || p.Discard() != nil {
+				t.Fatal("preview consumed a new identity", err)
+			}
+		}
 	}
 	bad := append([]provider.RestoreRecord{}, records...)
 	bad[len(bad)-1] = record

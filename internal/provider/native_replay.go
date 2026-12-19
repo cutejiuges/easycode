@@ -11,8 +11,7 @@ import (
 )
 
 type nativeReplayEntry[E any] interface {
-	nativeClone[E]
-	nativeSequenceEntry
+	nativeWindowEntry[E]
 	WithNativeTurn(domain.TurnID) E
 }
 
@@ -31,7 +30,7 @@ type NativeReplayCodec[E nativeReplayEntry[E], C any] struct {
 }
 
 type nativeReplay[E nativeReplayEntry[E], C any] struct {
-	history      *NativeHistory[E]
+	history      *nativeHistoryState[E]
 	sequence     *nativeSequence[E, C]
 	codec        NativeReplayCodec[E, C]
 	checkpoints  *checkpointReplay[E]
@@ -41,13 +40,17 @@ type nativeReplay[E nativeReplayEntry[E], C any] struct {
 // RestoreNativeHistory 回放尚未发布的新历史。各检查点保留既有的错误优先顺序。
 func RestoreNativeHistory[E nativeReplayEntry[E], C any](ctx context.Context, model string, records []RestoreRecord, history *NativeHistory[E], rules NativeSequenceRules[E, C], codec NativeReplayCodec[E, C]) (CheckpointReader, error) {
 	checkpoints := &checkpointReplay[E]{model: model, decode: codec.DecodeCheckpoint}
-	if err := restoreNativeHistory(ctx, model, records, history, rules, codec, checkpoints); err != nil {
+	var staged nativeHistoryState[E]
+	if err := restoreNativeHistory(ctx, model, records, &staged, rules, codec, checkpoints); err != nil {
 		return nil, err
 	}
+	history.mu.Lock()
+	history.nativeHistoryState = staged
+	history.mu.Unlock()
 	return checkpoints, nil
 }
 
-func restoreNativeHistory[E nativeReplayEntry[E], C any](ctx context.Context, model string, records []RestoreRecord, history *NativeHistory[E], rules NativeSequenceRules[E, C], codec NativeReplayCodec[E, C], checkpoints *checkpointReplay[E]) error {
+func restoreNativeHistory[E nativeReplayEntry[E], C any](ctx context.Context, model string, records []RestoreRecord, history *nativeHistoryState[E], rules NativeSequenceRules[E, C], codec NativeReplayCodec[E, C], checkpoints *checkpointReplay[E]) error {
 	history.entries = make([]E, 0, len(records))
 	replay := nativeReplay[E, C]{history: history, sequence: newNativeSequence(rules), codec: codec, checkpoints: checkpoints}
 	seenCheckpoints := make(map[domain.CompactionID]struct{})
@@ -108,7 +111,8 @@ func (r *nativeReplay[E, C]) checkpoint(model string, record RestoreRecord, chec
 	if err != nil {
 		return err
 	}
-	r.history.InstallCheckpoint(checkpoint, decoded.Replacement, decoded.Summary)
+	installed := NativeCheckpoint{envelope: checkpoint, prefix: r.sequence.replayPrefix()}
+	r.history.setCheckpoint(installed, decoded.Replacement.CloneNativeEntry(), decoded.Summary)
 	return nil
 }
 
@@ -218,7 +222,7 @@ func ProjectStoredNativeHistory[E nativeReplayEntry[E], C any](ctx context.Conte
 	if err := ctx.Err(); err != nil {
 		return domain.SemanticHistoryView{}, err
 	}
-	var history NativeHistory[E]
+	var history nativeHistoryState[E]
 	if err := restoreNativeHistory(ctx, source.Model, records, &history, rules, codec, checkpoints); err != nil {
 		return domain.SemanticHistoryView{}, err
 	}

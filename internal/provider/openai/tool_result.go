@@ -15,12 +15,12 @@ type functionOutputPayload struct {
 	Content string            `json:"content"`
 }
 
-func prepareToolOutputsEntry(history []nativeHistoryEntry, results []tool.ModelOutput) (nativeHistoryEntry, error) {
-	calls, err := pendingFunctionCalls(history)
+func prepareToolOutputs(window nativeWindowSnapshot, results []tool.ModelOutput) (nativeHistoryEntry, error) {
+	turn, calls, err := provider.PendingNativeCalls(window, nativeSequenceRules(), pendingCallsUnavailable)
 	if err != nil {
 		return nativeHistoryEntry{}, err
 	}
-	return toolOutputsEntry(history[len(history)-1].TurnID, calls, results)
+	return toolOutputsEntry(turn, calls, results)
 }
 
 func toolOutputsEntry(turn domain.TurnID, calls []NativeItem, results []tool.ModelOutput) (nativeHistoryEntry, error) {
@@ -51,10 +51,6 @@ func validateNativeHistory(entries []nativeHistoryEntry) error {
 }
 
 const pendingCallsUnavailable = "OpenAI native history has no pending tool calls"
-
-func pendingFunctionCalls(history []nativeHistoryEntry) ([]NativeItem, error) {
-	return provider.PendingNativeCalls(history, nativeSequenceRules(), pendingCallsUnavailable)
-}
 
 func functionCalls(items []NativeItem) []NativeItem {
 	calls := make([]NativeItem, 0)

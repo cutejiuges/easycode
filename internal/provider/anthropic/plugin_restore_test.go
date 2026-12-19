@@ -36,11 +36,11 @@ func TestPluginFixedNativeRestorePreservesOpaqueOrderCacheAndPrivateRevision(t *
 	catalog, _ := domain.NewSkillCatalog([]domain.SkillMetadata{metadata})
 	sampling, _ := testSamplingInput(t, restored.provider.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
 	sampling, _ = sampling.WithSkillCatalog(catalog)
-	before, err := live.compileSamplingRequest(live.history.Entries(), sampling)
+	before, err := live.TestRequest(sampling)
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, err := restored.compileSamplingRequest(restored.history.Entries(), sampling)
+	after, err := restored.TestRequest(sampling)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestPluginFixedNativeRestorePreservesOpaqueOrderCacheAndPrivateRevision(t *
 		}
 		changed.history.Append(entry)
 	}
-	private, _ := changed.compileSamplingRequest(changed.history.Entries(), sampling)
+	private, _ := changed.TestRequest(sampling)
 	_, footprint, _ := changed.ProjectContextWindow()
 	if !bytes.Equal(before.Bytes(), private.Bytes()) || !reflect.DeepEqual(fa, footprint) || live.TestCacheSources(t) != changed.TestCacheSources(t) {
 		t.Fatal("private attachment revision polluted model-visible bytes")

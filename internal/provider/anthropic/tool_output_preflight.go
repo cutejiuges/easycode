@@ -29,7 +29,7 @@ func (c *Conversation) PrepareToolOutputPreflight(inv tool.Invocation) (provider
 	if c == nil || c.operations.Busy() || inv.Validate() != nil {
 		return nil, fmt.Errorf("anthropic tool output preflight is unavailable")
 	}
-	calls, err := pendingToolUses(c.history.Entries())
+	_, calls, err := provider.PendingNativeCalls(c.history.ActiveSnapshot(), nativeSequenceRules(), pendingCallsUnavailable)
 	if err != nil {
 		return nil, err
 	}

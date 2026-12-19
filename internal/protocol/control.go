@@ -227,7 +227,17 @@ func NewCorrelatedTurnItem(requestID RequestID, event Event) (ControlItem, error
 	if err := item.Validate(); err != nil {
 		return ControlItem{}, err
 	}
+	item.event = copyTurnText(event)
 	return item, nil
+}
+
+// 控制队列和每次读取各自拥有一份正文，调用方可以独立改写载荷。
+func copyTurnText(event Event) Event {
+	if event.Kind == EventAssistantTextDelta {
+		return event.Clone()
+	}
+	event.textDelta = nil
+	return event
 }
 
 // NewInputDiscardItem 创建尚未启动输入的明确终止输出。
@@ -259,7 +269,10 @@ func (item ControlItem) CommandResult() (CommandResult, bool) {
 
 // TurnEvent 返回 RuntimeEvent 及存在标记。
 func (item ControlItem) TurnEvent() (Event, bool) {
-	return item.event, item.kind == ControlItemTurnEvent
+	if item.kind != ControlItemTurnEvent {
+		return Event{}, false
+	}
+	return copyTurnText(item.event), true
 }
 
 // DiscardError 返回 input discard 摘要及存在标记。
@@ -434,8 +447,7 @@ func (result CommandResult) CompactionID() domain.CompactionID { return result.c
 
 // NewCorrelatedContextItem 创建 thread 查询或压缩事件的关联输出。
 func NewCorrelatedContextItem(requestID RequestID, event Event) (ControlItem, error) {
-	event.Payload = append([]byte(nil), event.Payload...)
-	item := ControlItem{kind: ControlItemContextEvent, requestID: requestID, event: event}
+	item := ControlItem{kind: ControlItemContextEvent, requestID: requestID, event: event.Clone()}
 	return item, item.Validate()
 }
 
@@ -444,7 +456,5 @@ func (item ControlItem) ContextEvent() (Event, bool) {
 	if item.kind != ControlItemContextEvent {
 		return Event{}, false
 	}
-	event := item.event
-	event.Payload = append([]byte(nil), event.Payload...)
-	return event, true
+	return item.event.Clone(), true
 }
