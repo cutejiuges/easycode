@@ -60,11 +60,9 @@ func TestReadArtifactNativeResultsRestoreExactly(t *testing.T) {
 				t.Fatal("ReadArtifact frozen result or pairing changed")
 			}
 			history = append(history, output)
-			uninterrupted, restored := restoreToolHistory(t, instance, history, evidence)
-			sampling, err := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-			if err != nil {
-				t.Fatal(err)
-			}
+			uninterrupted := &Conversation{provider: instance}
+			restored, _ := restoreToolHistory(t, uninterrupted, history, evidence)
+			sampling := testsupport.DefaultSamplingInput(t, instance.config.Inference)
 			first := testsupport.RestoredRequest(t, uninterrupted, restored, sampling)
 			if test.name == "complete" {
 				want, err := os.ReadFile("testdata/artifact_continuation.golden.json")

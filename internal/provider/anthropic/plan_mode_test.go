@@ -24,7 +24,7 @@ func assertPlanExecRestore(t *testing.T, live, restored *Conversation) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := testSamplingInput(t, live.provider.config.Inference)
+	base := testsupport.BareSamplingInput(t, live.provider.config.Inference)
 	if _, err := base.WithPlanMode(full); err == nil {
 		t.Fatal("Plan mode accepted the complete catalog")
 	}

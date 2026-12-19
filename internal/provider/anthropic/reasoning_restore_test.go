@@ -16,7 +16,7 @@ func TestReasoningFixedNativeRestoreAndCacheBytesIgnoreReading(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mode := range []domain.AnthropicCacheMode{domain.AnthropicCacheDisabled, domain.AnthropicCache5m, domain.AnthropicCache1h} {
-		policy, _ := domain.NewCachePolicy(mode, domain.OpenAICacheOmit, domain.OpenAIHTTPSSE)
+		policy := testCachePolicy(t, mode)
 		instance, err := New(Config{BaseURL: "https://example.invalid", Model: "claude-test", APIKey: secret.New("fixture-key"), CachePolicy: policy, Inference: reasoningRestoreSettings(t)})
 		if err != nil {
 			t.Fatal(err)
@@ -30,10 +30,7 @@ func TestReasoningFixedNativeRestoreAndCacheBytesIgnoreReading(t *testing.T) {
 				t.Fatal(err)
 			}
 			restored := restoredValue.(*Conversation)
-			input, err := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-			if err != nil {
-				t.Fatal(err)
-			}
+			input := testsupport.DefaultSamplingInput(t, instance.config.Inference)
 			testsupport.CheckReasoningRestore(t, live, restored, input, 4)
 		}()
 	}

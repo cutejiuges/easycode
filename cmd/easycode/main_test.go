@@ -4,16 +4,24 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
+	"github.com/charmbracelet/x/term"
+
+	"easycode/internal/app"
 	"easycode/internal/codec"
+	"easycode/internal/fault"
+	"easycode/internal/headless"
 )
 
 const cliHeadlessHelperEnv = "EASYCODE_TEST_CLI_HEADLESS_HELPER"
@@ -63,6 +71,26 @@ func TestRunValidatesStreamJSONMatrixBeforeApplicationSideEffects(t *testing.T) 
 	}
 }
 
+func TestSingleCompletionCleanupDiagnostic(t *testing.T) {
+	var output, diagnostic bytes.Buffer
+	outcome := app.Outcome{Class: app.ExitRuntimeFailure, Report: app.ReportDiagnosticOnly,
+		Failure: fault.Summary{Code: fault.CodeTurnFailed, Message: "cleanup failed"}}
+	if renderOutcome(outcome, headless.ModeJSON, &output, &diagnostic) != 1 ||
+		output.Len() != 0 || diagnostic.String() != "error: turn_failed: cleanup failed\n" {
+		t.Fatal("cleanup error changed completed stream or lost diagnostic")
+	}
+	merged, err := os.CreateTemp(t.TempDir(), "result")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer merged.Close()
+	var pipes singlePipes
+	code := renderOutcome(outcome, headless.ModeJSON, merged, pipes.diagnostic(t.Context(), merged, merged))
+	if info, err := merged.Stat(); err != nil || info.Size() != 0 || code != 1 {
+		t.Fatal("merged file contains a diagnostic after completion", err)
+	}
+}
+
 func TestHeadlessProcessExitCodesAndJSONStdout(t *testing.T) {
 	successServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writeCLISuccessResponse(writer)
@@ -91,15 +119,7 @@ func TestHeadlessProcessExitCodesAndJSONStdout(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			command := exec.Command(os.Args[0], "-test.run=^TestCLIHeadlessHelperProcess$")
-			home := t.TempDir()
-			command.Env = append(os.Environ(),
-				"HOME="+home,
-				"EASYCODE_PROVIDER=", "EASYCODE_BASE_URL=", "EASYCODE_API_KEY=", "EASYCODE_MODEL=",
-				cliHeadlessHelperEnv+"=1",
-				"EASYCODE_TEST_CLI_HEADLESS_MODE="+test.mode,
-				"EASYCODE_TEST_CLI_HEADLESS_CONFIG="+test.configPath,
-			)
+			command := headlessProcess(t.Context(), t.TempDir(), test.mode, test.configPath)
 			var stdout bytes.Buffer
 			var stderr bytes.Buffer
 			command.Stdout = &stdout
@@ -182,6 +202,19 @@ func assertCLICompletionUsage(t *testing.T, output string) {
 	t.Fatal("turn.completed event is missing")
 }
 
+func headlessProcess(ctx context.Context, home, mode, config string) *exec.Cmd {
+	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCLIHeadlessHelperProcess$")
+
+	command.Env = append(os.Environ(),
+		"HOME="+home,
+		"EASYCODE_PROVIDER=", "EASYCODE_BASE_URL=", "EASYCODE_API_KEY=", "EASYCODE_MODEL=",
+		cliHeadlessHelperEnv+"=1",
+		"EASYCODE_TEST_CLI_HEADLESS_MODE="+mode,
+		"EASYCODE_TEST_CLI_HEADLESS_CONFIG="+config,
+	)
+	return command
+}
+
 func TestCLIHeadlessHelperProcess(t *testing.T) {
 	if os.Getenv(cliHeadlessHelperEnv) != "1" {
 		return
@@ -190,6 +223,20 @@ func TestCLIHeadlessHelperProcess(t *testing.T) {
 	arguments := []string{"--json", "--config", os.Getenv("EASYCODE_TEST_CLI_HEADLESS_CONFIG"), "hello"}
 	input := io.Reader(strings.NewReader(""))
 	stdinIsTerminal := true
+	if strings.HasPrefix(mode, "pipe-") {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		notify := os.NewFile(3, "ready-returned")
+		_, _ = notify.Write([]byte{'R'})
+		if mode == "pipe-print" {
+			arguments[0] = "--print"
+		}
+		code := run(ctx, arguments, os.Stdin, os.Stdout, os.Stderr, term.IsTerminal(os.Stdin.Fd()))
+		stop()
+		// 进程仍存活时让父进程确认 run 已真实归还租约。
+		_, _ = notify.Write([]byte{byte(code)})
+		_, _ = os.NewFile(4, "exit").Read(make([]byte, 1))
+		os.Exit(code)
+	}
 	if mode == "usage" {
 		arguments = []string{"--print", "--json", "hello"}
 	} else if strings.HasPrefix(mode, "stream-") {
@@ -212,9 +259,17 @@ func writeCLIConfig(t *testing.T, baseURL string) string {
 }
 
 func writeCLISuccessResponse(writer http.ResponseWriter) {
+	writeCLIAnswer(writer, "answer", true)
+}
+
+func writeCLIAnswer(writer http.ResponseWriter, answer string, complete bool) {
 	writer.Header().Set("Content-Type", "text/event-stream")
 	_, _ = io.WriteString(writer, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-1\"}}\n\n")
-	_, _ = io.WriteString(writer, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"answer\"}\n\n")
-	_, _ = io.WriteString(writer, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"id\":\"msg-1\",\"role\":\"assistant\",\"phase\":\"final\",\"content\":[{\"type\":\"output_text\",\"text\":\"answer\"}]}}\n\n")
+	_, _ = fmt.Fprintf(writer, "data: {\"type\":\"response.output_text.delta\",\"delta\":%q}\n\n", answer)
+	if !complete {
+		writer.(http.Flusher).Flush()
+		return
+	}
+	_, _ = fmt.Fprintf(writer, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"id\":\"msg-1\",\"role\":\"assistant\",\"phase\":\"final\",\"content\":[{\"type\":\"output_text\",\"text\":%q}]}}\n\n", answer)
 	_, _ = io.WriteString(writer, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-1\",\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":2},\"cache_write_tokens\":0,\"output_tokens\":5,\"output_tokens_details\":{\"reasoning_tokens\":0}}}}\n\n")
 }

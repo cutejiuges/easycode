@@ -21,11 +21,7 @@ func testOpenAIToolView(t *testing.T) tool.FacadeView {
 func testOpenAITurnInput(t *testing.T, conversation provider.Conversation, text string) provider.TurnInput {
 	t.Helper()
 	testCommitUserInput(t, conversation.(*Conversation), text)
-	input, err := testSamplingInput(t, conversation.(*Conversation).provider.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return input
+	return testsupport.DefaultSamplingInput(t, conversation.(*Conversation).provider.config.Inference)
 }
 
 func nativeItemPointer(item NativeItem) *NativeItem {
@@ -43,11 +39,12 @@ func testConversation(t *testing.T, instance *Provider) *Conversation {
 	return value.(*Conversation)
 }
 
-func testSamplingInput(t *testing.T, settings domain.InferenceSettings) provider.TurnInput {
+// testCachePolicy 防止显式策略构造失败后，被实例当作未配置并采用默认策略。
+func testCachePolicy(t *testing.T, key domain.OpenAICacheKeyMode, transport domain.OpenAITransportMode) domain.CachePolicy {
 	t.Helper()
-	input, err := provider.NewSamplingInput(settings)
+	policy, err := domain.NewCachePolicy(domain.AnthropicCacheDisabled, key, transport)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("create cache policy: %v", err)
 	}
-	return input
+	return policy
 }

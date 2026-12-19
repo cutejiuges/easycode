@@ -19,10 +19,7 @@ func TestFileInputFixedNativeBlocksPrepareDiscardFinalizeAndRestore(t *testing.T
 			}
 			defer instance.Close()
 			c := testConversation(t, instance)
-			sampling, err := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-			if err != nil {
-				t.Fatal(err)
-			}
+			sampling := testsupport.DefaultSamplingInput(t, instance.config.Inference)
 			restored := testsupport.CheckFileInput(t, c, sampling, skill, func(envelopes []provider.NativeCommitEnvelope) (*Conversation, error) {
 				value, err := testRestoreAfterPreview(t, instance, "01900000-0000-7000-8000-000000000001", testRestoreRecords(t, envelopes))
 				if err != nil {

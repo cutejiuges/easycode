@@ -3,7 +3,6 @@ package anthropic
 import (
 	"bytes"
 	"os"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -16,10 +15,10 @@ import (
 )
 
 func TestCheckpointWindowAndRestoredRequest(t *testing.T) {
-	auto, _ := domain.NewAutoCompactionScope("01900000-0000-7000-8000-000000000099", 1)
+	auto := testsupport.AutoCompactionScope(t, "01900000-0000-7000-8000-000000000099", 1)
 	for _, scope := range []domain.CompactionScope{domain.ManualCompactionScope(), auto} {
 		for _, mode := range []domain.AnthropicCacheMode{domain.AnthropicCacheDisabled, domain.AnthropicCache5m, domain.AnthropicCache1h} {
-			policy, _ := domain.NewCachePolicy(mode, domain.OpenAICacheOmit, domain.OpenAIHTTPSSE)
+			policy := testCachePolicy(t, mode)
 			t.Run(string(scope.Trigger)+"/"+string(mode), func(t *testing.T) { testCheckpointWindowAndRestoredRequest(t, scope, policy) })
 		}
 	}
@@ -43,14 +42,8 @@ func testCheckpointWindowAndRestoredRequest(t *testing.T, scope domain.Compactio
 		envelopes = append(envelopes, envelope)
 	}
 	records := testRestoreRecords(t, envelopes)
-	input, err := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	compactInput, err := provider.NewCompactionInput(input, "preserve test failures", 4096)
-	if err != nil {
-		t.Fatal(err)
-	}
+	input := testsupport.DefaultSamplingInput(t, instance.config.Inference)
+	compactInput := testsupport.CompactionInput(t, input, "preserve test failures", 4096)
 	request, err := conversation.compileCompactionRequest(conversation.history.Snapshot(), compactInput)
 	if err != nil {
 		t.Fatal(err)
@@ -83,9 +76,8 @@ func compactionTestGeneration(text, opaque string) nativeHistoryEntry {
 	return nativeHistoryEntry{Kind: nativeHistorySample, Assistant: nativeMessage{Role: roleAssistant, Content: []NativeItem{{Type: blockTypeThinking, Thinking: "thinking", Signature: opaque}, {Type: blockTypeRedactedThinking, RedactedData: "redacted"}, {Type: blockTypeText, Text: text}}}, Metadata: messageMetadata{ID: "message-summary", Model: "model", StopReason: optionalString{Known: true, Value: "end_turn"}}}
 }
 
-func assertCompactionAfterToolSteering(t *testing.T, instance *Provider, conversation *Conversation, sampling provider.TurnInput, envelopes []provider.NativeCommitEnvelope, outputs []tool.ModelOutput) {
+func assertCompactionAfterToolSteering(t *testing.T, conversation *Conversation, sampling provider.TurnInput, records []provider.RestoreRecord) {
 	t.Helper()
-	records := testRestoreRecords(t, envelopes, outputs)
 	records = testsupport.CompactToolHistory(t, conversation, sampling, records)
 
 	// 两次压缩之后，工具闭环的同轮 steering 仍按原生顺序追加。
@@ -95,8 +87,11 @@ func assertCompactionAfterToolSteering(t *testing.T, instance *Provider, convers
 		conversation.history.Append(entry)
 	}
 	inputID := domain.InputID("01900000-0000-7000-8000-000000000090")
-	association, _ := domain.NewInputAssociation(initial.TurnID, domain.InputSteering, 1, []domain.InputID{inputID})
-	value, _ := domain.NewUserInput(inputID, "post checkpoint steering")
+	association := testsupport.InputAssociation(t, initial.TurnID, domain.InputSteering, 1, []domain.InputID{inputID})
+	value, err := domain.NewUserInput(inputID, "post checkpoint steering")
+	if err != nil {
+		t.Fatal(err)
+	}
 	prepared, err := conversation.PrepareUserInputs(association, []domain.UserInput{value})
 	if err != nil {
 		t.Fatal(err)
@@ -115,25 +110,5 @@ func assertCompactionAfterToolSteering(t *testing.T, instance *Provider, convers
 		tailEnvelopes = append(tailEnvelopes, envelope)
 	}
 	records = append(records, testRestoreRecords(t, tailEnvelopes, []tool.ModelOutput{testsupport.ReadOutput(t, "call-next", "next", `{"status":"success","code":"ok","content":"done"}`)})...)
-	restoredValue, err := testRestoreAfterPreview(t, instance, "01900000-0000-7000-8000-000000000001", records)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restored := restoredValue.(*Conversation)
-	live, err := conversation.TestRequest(sampling)
-	if err != nil {
-		t.Fatal(err)
-	}
-	recovered, err := restored.TestRequest(sampling)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(live.Bytes(), recovered.Bytes()) || !bytes.Contains(live.Bytes(), []byte("post checkpoint steering")) {
-		t.Fatal("post-checkpoint steering request changed")
-	}
-	liveTranscript, _, _ := conversation.ProjectTranscriptFrom(0)
-	restoredTranscript, _, _ := restored.ProjectTranscriptFrom(0)
-	if !reflect.DeepEqual(liveTranscript, restoredTranscript) {
-		t.Fatal("post-checkpoint native ordinal changed")
-	}
+	testsupport.CheckPostCheckpointSteering(t, conversation, sampling, records)
 }

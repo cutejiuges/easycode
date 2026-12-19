@@ -11,7 +11,7 @@ import (
 )
 
 func TestOpenAICacheRequestGolden(t *testing.T) {
-	policy, _ := domain.NewCachePolicy(domain.AnthropicCacheDisabled, domain.OpenAICacheThread, domain.OpenAIHTTPSSE)
+	policy := testCachePolicy(t, domain.OpenAICacheThread, domain.OpenAIHTTPSSE)
 	instance, err := New(Config{Model: "gpt-test", BaseURL: "https://example.invalid", APIKey: secret.New("fixture-key"), CachePolicy: policy})
 	if err != nil {
 		t.Fatal(err)
@@ -19,10 +19,7 @@ func TestOpenAICacheRequestGolden(t *testing.T) {
 	defer instance.Close()
 	conversation := testConversation(t, instance)
 	testCommitUserInput(t, conversation, "hello")
-	input, err := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	input := testsupport.DefaultSamplingInput(t, instance.config.Inference)
 	got, err := conversation.TestRequest(input)
 	if err != nil {
 		t.Fatal(err)

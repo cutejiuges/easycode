@@ -23,6 +23,8 @@ const (
 	ReportPending ReportState = iota
 	ReportComplete
 	ReportOutputUnavailable
+	// ReportDiagnosticOnly 表示单次成功结果已交付，后续清理错误只能写入诊断流。
+	ReportDiagnosticOnly
 )
 
 // Outcome 携带退出分类和安全错误，不保留底层 cause。

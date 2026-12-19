@@ -113,31 +113,18 @@ func run(
 		mode = headless.ModeJSON
 	}
 
-	prompt := ""
-	if mode == headless.ModeText || mode == headless.ModeJSON {
-		resolved, err := headless.ResolvePrompt(flags.Args(), input, stdinIsTerminal)
-		if err != nil {
-			var inputError *headless.InputError
-			if errors.As(err, &inputError) && inputError.Kind == headless.InputErrorUsage {
-				_, _ = fmt.Fprintf(errorOutput, "error: %s: %s\n", fault.CodeInvalidInput, err)
-				return 2
-			}
-			_, _ = fmt.Fprintf(errorOutput, "error: %s: %s\n", fault.CodeInputRead, err)
-			return 1
-		}
-		prompt = resolved
-	}
-
 	options := app.Options{
 		ShowVersion:     *showVersion,
 		Mode:            mode,
-		Prompt:          prompt,
 		ConfigPath:      *configPath,
 		PluginDirs:      pluginDirs.Values(),
 		ResumeThreadID:  *resumeThreadID,
 		ContinueSession: *continueSession,
 		Input:           input,
 		Output:          output,
+	}
+	if mode == headless.ModeText || mode == headless.ModeJSON {
+		return runSingleCommand(ctx, options, flags.Args(), stdinIsTerminal, errorOutput)
 	}
 	if mode == headless.ModeStreamJSON {
 		return runStreamCommand(ctx, options, errorOutput)
@@ -159,7 +146,7 @@ func renderOutcome(outcome app.Outcome, mode headless.Mode, output io.Writer, er
 		outcome.Report = app.ReportOutputUnavailable
 		outcome.Failure = fault.Summary{Code: fault.CodeOutput, Message: "write headless output failed"}
 	}
-	if outcome.Report == app.ReportPending || outcome.Report == app.ReportOutputUnavailable {
+	if outcome.Report == app.ReportPending || outcome.Report == app.ReportOutputUnavailable || outcome.Report == app.ReportDiagnosticOnly {
 		_, _ = fmt.Fprintf(
 			errorOutput, "error: %s: %s\n", outcome.Failure.Code, outcome.Failure.Message,
 		)

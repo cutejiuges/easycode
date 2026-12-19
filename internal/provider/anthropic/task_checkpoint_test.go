@@ -26,10 +26,7 @@ func TestTaskCheckpointPreservesExactStateAndSource(t *testing.T) {
 		}
 		envelopes = append(envelopes, v)
 	}
-	input, err := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	input := testsupport.DefaultSamplingInput(t, instance.config.Inference)
 	testsupport.CheckTaskCheckpoint(t, c, input, entries[0].TurnID, testRestoreRecords(t, envelopes), func(value provider.CheckpointEnvelope) (domain.ContextSummary, error) {
 		decoded, err := decodeCheckpoint(value)
 		return decoded.Summary, err

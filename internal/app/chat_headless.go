@@ -83,7 +83,7 @@ func runSingle(ctx context.Context, options Options, resources *chatResources, t
 		return resources.startupFailed(err)
 	}
 	control := &singleControl{session: resources.session, stopped: make(stopNotice, 1)}
-	return resources.runHeadless(ctx, control.stopped, nil, resources.session.Done(), timeout, func() headless.Result {
+	return resources.runHeadless(ctx, options.Mode, control.stopped, nil, resources.session.Done(), timeout, func() headless.Result {
 		return headless.Run(ctx, control, headless.RunConfig{
 			Mode: options.Mode, Prompt: options.Prompt,
 			SessionID: resources.identity.SessionID, ThreadID: resources.identity.ThreadID,
@@ -110,13 +110,13 @@ func runStreamJSON(ctx context.Context, options Options, resources *chatResource
 	if err != nil {
 		return resources.startupFailed(fault.New(fault.CodeTurnFailed, "stream runner is not configured"))
 	}
-	return resources.runHeadless(ctx, control.stopped, loop.Ready(), loop.Done(), timeout, func() headless.Result {
+	return resources.runHeadless(ctx, headless.ModeStreamJSON, control.stopped, loop.Ready(), loop.Done(), timeout, func() headless.Result {
 		return runner.Run(ctx)
 	})
 }
 
 // 运行器保留输出和排空责任。宿主在启动前取得关闭权，其他关闭者只能等最终结果。
-func (resources *chatResources) runHeadless(ctx context.Context, stopped stopNotice, ready, done <-chan struct{},
+func (resources *chatResources) runHeadless(ctx context.Context, mode headless.Mode, stopped stopNotice, ready, done <-chan struct{},
 	timeout time.Duration, run func() headless.Result,
 ) Outcome {
 	owner := resources.claimShutdown()
@@ -171,7 +171,7 @@ func (resources *chatResources) runHeadless(ctx context.Context, stopped stopNot
 	if result.TransportCloseFailed {
 		early = errors.Join(early, fault.New(fault.CodeTurnFailed, "close headless transport failed"))
 	}
-	return outcomeFromHeadless(result, owner.finish(cleanup, early))
+	return outcomeFromHeadless(mode, result, owner.finish(cleanup, early))
 }
 
 func controlRunning(ready, done <-chan struct{}) bool {
@@ -190,10 +190,15 @@ func controlRunning(ready, done <-chan struct{}) bool {
 	}
 }
 
-func outcomeFromHeadless(result headless.Result, cleanup error) Outcome {
+func outcomeFromHeadless(mode headless.Mode, result headless.Result, cleanup error) Outcome {
 	if result.Completed {
 		if cleanup != nil {
-			return runtimeFailure(cleanup)
+			outcome := runtimeFailure(cleanup)
+			// 流式正常排空可能未输出终态，仍按原协议报告清理故障。
+			if mode == headless.ModeJSON || mode == headless.ModeText {
+				outcome.Report = ReportDiagnosticOnly
+			}
+			return outcome
 		}
 		return Outcome{Class: ExitSuccess}
 	}

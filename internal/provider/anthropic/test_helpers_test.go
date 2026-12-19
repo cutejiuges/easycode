@@ -21,11 +21,7 @@ func testAnthropicToolView(t *testing.T) tool.FacadeView {
 func testAnthropicTurnInput(t *testing.T, conversation provider.Conversation, text string) provider.TurnInput {
 	t.Helper()
 	testCommitUserInput(t, conversation.(*Conversation), text)
-	input, err := testSamplingInput(t, conversation.(*Conversation).provider.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return input
+	return testsupport.DefaultSamplingInput(t, conversation.(*Conversation).provider.config.Inference)
 }
 
 func nativeMessagePointer(message nativeMessage) *nativeMessage {
@@ -43,11 +39,12 @@ func testConversation(t *testing.T, instance *Provider) *Conversation {
 	return value.(*Conversation)
 }
 
-func testSamplingInput(t *testing.T, settings domain.InferenceSettings) provider.TurnInput {
+// testCachePolicy 防止显式策略构造失败后，被实例当作未配置并采用默认策略。
+func testCachePolicy(t *testing.T, mode domain.AnthropicCacheMode) domain.CachePolicy {
 	t.Helper()
-	input, err := provider.NewSamplingInput(settings)
+	policy, err := domain.NewCachePolicy(mode, domain.OpenAICacheOmit, domain.OpenAIHTTPSSE)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("create cache policy: %v", err)
 	}
-	return input
+	return policy
 }

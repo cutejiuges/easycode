@@ -16,8 +16,8 @@ func TestReasoningFixedNativeRestoreAndCacheBytesIgnoreReading(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, key := range []domain.OpenAICacheKeyMode{domain.OpenAICacheOmit, domain.OpenAICacheThread} {
-		policy, _ := domain.NewCachePolicy(domain.AnthropicCacheDisabled, key, domain.OpenAIHTTPSSE)
-		settings, _ := domain.NewOpenAIInference("high", "auto", 16384)
+		policy := testCachePolicy(t, key, domain.OpenAIHTTPSSE)
+		settings := reasoningRestoreSettings(t)
 		instance, err := New(Config{Inference: settings, BaseURL: "https://example.invalid", Model: "gpt-test", APIKey: secret.New("fixture-key"), CachePolicy: policy})
 		if err != nil {
 			t.Fatal(err)
@@ -31,10 +31,7 @@ func TestReasoningFixedNativeRestoreAndCacheBytesIgnoreReading(t *testing.T) {
 				t.Fatal(err)
 			}
 			restored := restoredValue.(*Conversation)
-			input, err := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-			if err != nil {
-				t.Fatal(err)
-			}
+			input := testsupport.DefaultSamplingInput(t, instance.config.Inference)
 			testsupport.CheckReasoningRestore(t, live, restored, input, 3)
 		}()
 	}
@@ -43,4 +40,14 @@ func TestReasoningFixedNativeRestoreAndCacheBytesIgnoreReading(t *testing.T) {
 func (c *Conversation) TestCacheSources(t *testing.T) contextplan.CacheSources {
 	t.Helper()
 	return websocketCacheSources(t, c)
+}
+
+// reasoningRestoreSettings 固定需要保留推理摘要的恢复与续写设置。
+func reasoningRestoreSettings(t *testing.T) domain.InferenceSettings {
+	t.Helper()
+	settings, err := domain.NewOpenAIInference("high", "auto", 16384)
+	if err != nil {
+		t.Fatalf("create restore inference: %v", err)
+	}
+	return settings
 }

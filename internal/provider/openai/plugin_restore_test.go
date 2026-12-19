@@ -3,10 +3,8 @@ package openai
 import (
 	"bytes"
 	"os"
-	"reflect"
 	"testing"
 
-	"easycode/internal/codec"
 	"easycode/internal/domain"
 	"easycode/internal/provider"
 	"easycode/internal/provider/testsupport"
@@ -18,7 +16,7 @@ func TestPluginFixedNativeRestorePreservesOpaqueOrderCacheAndPrivateRevision(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, _ := domain.NewOpenAIInference("high", "auto", 16384)
+	settings := reasoningRestoreSettings(t)
 	instance, err := New(Config{BaseURL: "https://example.invalid", Model: "fixture-model", APIKey: secret.New("fixture-key"), Inference: settings})
 	if err != nil {
 		t.Fatal(err)
@@ -31,25 +29,14 @@ func TestPluginFixedNativeRestorePreservesOpaqueOrderCacheAndPrivateRevision(t *
 		t.Fatal(err)
 	}
 	restored := value.(*Conversation)
-	source, _ := domain.NewSkillSource("plugin", "qa", "codex")
-	metadata, _ := domain.NewSkillMetadata(source, "qa:demo", "on demand", "", true, false)
-	catalog, _ := domain.NewSkillCatalog([]domain.SkillMetadata{metadata})
-	sampling, _ := testSamplingInput(t, restored.provider.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-	sampling, _ = sampling.WithSkillCatalog(catalog)
-	before, err := live.TestRequest(sampling)
+	sampling := testsupport.DefaultSamplingInput(t, restored.provider.config.Inference)
+	sampling, err = sampling.WithSkillCatalog(testsupport.PluginSkillCatalog(t))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("bind plugin skill catalog: %v", err)
 	}
-	after, err := restored.TestRequest(sampling)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, _ := codec.MarshalStable(live.history.Entries())
-	b, _ := codec.MarshalStable(restored.history.Entries())
-	_, fa, ea := live.ProjectContextWindow()
-	_, fb, eb := restored.ProjectContextWindow()
-	if !bytes.Equal(a, b) || !bytes.Equal(before.Bytes(), after.Bytes()) || ea != nil || eb != nil || !reflect.DeepEqual(fa, fb) || live.TestCacheSources(t) != restored.TestCacheSources(t) {
-		t.Fatal("plugin restore changed request, native order, footprint or fingerprints")
+	before := testsupport.RestoredRequest(t, live, restored, sampling)
+	if !bytes.Equal(live.TestNativeJSON(t), restored.TestNativeJSON(t)) || live.TestCacheSources(t) != restored.TestCacheSources(t) {
+		t.Fatal("plugin restore changed native order or cache sources")
 	}
 	for _, content := range []string{"Frozen skill instructions", "opaque-sentinel", "future-sentinel"} {
 		if !bytes.Contains(before.Bytes(), []byte(content)) {
@@ -63,16 +50,16 @@ func TestPluginFixedNativeRestorePreservesOpaqueOrderCacheAndPrivateRevision(t *
 		}
 		changed.history.Append(entry)
 	}
-	private, _ := changed.TestRequest(sampling)
-	_, footprint, _ := changed.ProjectContextWindow()
-	if !bytes.Equal(before.Bytes(), private.Bytes()) || !reflect.DeepEqual(fa, footprint) || live.TestCacheSources(t) != changed.TestCacheSources(t) {
+	private := testsupport.RestoredRequest(t, live, changed, sampling)
+	if !bytes.Equal(before.Bytes(), private.Bytes()) || live.TestCacheSources(t) != changed.TestCacheSources(t) {
 		t.Fatal("private attachment revision polluted model-visible bytes")
 	}
 	forged := bytes.Replace(bytes.Split(bytes.TrimSpace(fixture), []byte("\n"))[0], []byte(`"directory":"qa"`), []byte(`"directory":"docs"`), 1)
 	envelope, err := provider.NewNativeCommitEnvelope(domain.ProviderOpenAI, "responses", forged)
-	if err == nil {
-		if _, err = decodeNativeCommit(envelope); err == nil {
-			t.Fatal("forged plugin namespace accepted")
-		}
+	if err != nil {
+		t.Fatal("construct forged plugin envelope", err)
+	}
+	if _, err = decodeNativeCommit(envelope); err == nil {
+		t.Fatal("forged plugin namespace accepted")
 	}
 }

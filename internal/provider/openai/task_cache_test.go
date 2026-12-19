@@ -122,11 +122,8 @@ func assertTaskCacheEquivalent(t *testing.T, left, right *Conversation, input pr
 
 func taskCacheCheckpoint(t *testing.T, c *Conversation, input provider.TurnInput, state domain.TaskProgressState) provider.CheckpointEnvelope {
 	t.Helper()
-	compact, err := provider.NewCompactionInput(input, "retain exact task progress", 4096)
-	if err != nil {
-		t.Fatal(err)
-	}
-	compact, err = compact.WithTaskProgress(state)
+	compact := testsupport.CompactionInput(t, input, "retain exact task progress", 4096)
+	compact, err := compact.WithTaskProgress(state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,10 +199,7 @@ func TestTaskCacheWebSocketSuffixCheckpointFailureAndRestore(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	policy, err := domain.NewCachePolicy(domain.AnthropicCacheDisabled, key, domain.OpenAIWebSocketAuto)
-	if err != nil {
-		t.Fatal(err)
-	}
+	policy := testCachePolicy(t, key, domain.OpenAIWebSocketAuto)
 	instance, err := New(Config{BaseURL: server.URL, APIKey: secret.New("fixture-key"), Model: "gpt-test", CachePolicy: policy})
 	if err != nil {
 		t.Fatal(err)
@@ -250,10 +244,7 @@ func TestTaskCacheWebSocketSuffixCheckpointFailureAndRestore(t *testing.T) {
 	if err := preparedOutput.Finalize(); err != nil {
 		t.Fatal(err)
 	}
-	input, err = testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	input = testsupport.DefaultSamplingInput(t, instance.config.Inference)
 	logical, err := live.TestRequest(input)
 	if err != nil {
 		t.Fatal(err)

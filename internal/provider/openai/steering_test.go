@@ -2,7 +2,7 @@ package openai
 
 import (
 	"bytes"
-	"reflect"
+	"slices"
 	"testing"
 
 	"easycode/internal/domain"
@@ -29,7 +29,7 @@ func TestSteeringInputsPreviewCommitRestoreAndRequestEquivalence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	initial, _ := domain.NewInputAssociation(turnID, domain.InputInitial, 0, ids[:1])
+	initial := testsupport.InputAssociation(t, turnID, domain.InputInitial, 0, ids[:1])
 	prepared, err := conversation.PrepareUserInputs(initial, values[:1])
 	if err != nil {
 		t.Fatal(err)
@@ -57,21 +57,18 @@ func TestSteeringInputsPreviewCommitRestoreAndRequestEquivalence(t *testing.T) {
 		{Type: "function_call", CallID: "call-read", Name: "Read", Arguments: `{ "file_path": "a" }`},
 	}}
 	conversation.history.Append(sample)
-	steering, _ := domain.NewInputAssociation(turnID, domain.InputSteering, 1, ids[1:])
+	steering := testsupport.InputAssociation(t, turnID, domain.InputSteering, 1, ids[1:])
 	if candidate, err := conversation.PrepareUserInputs(steering, values[1:]); err == nil {
 		candidate.Discard()
 		t.Fatal("steering accepted before complete tool outputs")
 	}
 	conversation.history.Append(nativeHistoryEntry{Kind: nativeHistoryToolOutputs, TurnID: turnID, ToolOutputs: []NativeItem{{Type: "function_call_output", CallID: "call-read", Output: `{"status":"success","code":"ok","content":"done"}`}}})
-	_, before, _ := conversation.ProjectContextWindow()
+	before := testsupport.Footprint(t, conversation)
 	prepared, err = conversation.PrepareUserInputs(steering, values[1:])
 	if err != nil {
 		t.Fatal(err)
 	}
-	sampling, err := testSamplingInput(t, conversation.provider.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	sampling := testsupport.DefaultSamplingInput(t, conversation.provider.config.Inference)
 	if err := prepared.CheckRequest(sampling); err != nil {
 		t.Fatal(err)
 	}
@@ -93,22 +90,13 @@ func TestSteeringInputsPreviewCommitRestoreAndRequestEquivalence(t *testing.T) {
 		}
 		envelopes = append(envelopes, envelope)
 	}
-	restoredValue, err := testRestoreAfterPreview(t, instance, "01900000-0000-7000-8000-000000000001", testRestoreRecords(t, envelopes, []tool.ModelOutput{testsupport.ReadOutput(t, "call-read", "a", "done")}))
+	records := testRestoreRecords(t, envelopes, []tool.ModelOutput{testsupport.ReadOutput(t, "call-read", "a", "done")})
+	restoredValue, err := testRestoreAfterPreview(t, instance, "01900000-0000-7000-8000-000000000001", records)
 	if err != nil {
 		t.Fatal(err)
 	}
 	restored := restoredValue.(*Conversation)
-	liveTranscript, _, err := conversation.ProjectTranscriptFrom(0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restoredTranscript, _, err := restored.ProjectTranscriptFrom(0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(liveTranscript, restoredTranscript) {
-		t.Fatal("restored transcript differs")
-	}
+	liveTranscript := testsupport.RestoredTranscript(t, conversation, restored)
 	if len(liveTranscript.Items) != 6 || liveTranscript.Items[1].Kind != domain.TranscriptReasoning || liveTranscript.Items[3].Kind != domain.TranscriptCall || liveTranscript.Items[4].InputID != ids[1] || liveTranscript.Items[5].InputID != ids[2] || liveTranscript.Items[4].Position.Entry != 3 || liveTranscript.Items[4].TurnID != turnID {
 		t.Fatalf("steering transcript order changed: %#v", liveTranscript)
 	}
@@ -124,9 +112,7 @@ func TestSteeringInputsPreviewCommitRestoreAndRequestEquivalence(t *testing.T) {
 	if !bytes.Equal(liveBytes.Bytes(), restoredBytes.Bytes()) {
 		t.Fatal("restored request differs from uninterrupted request")
 	}
-	_, liveFootprint, _ := conversation.ProjectContextWindow()
-	_, restoredFootprint, _ := restored.ProjectContextWindow()
-	if liveFootprint != restoredFootprint {
+	if testsupport.Footprint(t, conversation) != testsupport.Footprint(t, restored) {
 		t.Fatal("restored footprint changed")
 	}
 	shape := buildResponsesRequest("fixture-model", conversation.historySnapshot(), nil, testOpenAIToolView(t))
@@ -143,11 +129,17 @@ func TestSteeringInputsPreviewCommitRestoreAndRequestEquivalence(t *testing.T) {
 	if !bytes.Equal(liveBytes.Bytes(), changedBytes.Bytes()) {
 		t.Fatal("input identity polluted request bytes")
 	}
-	assertCompactionAfterToolSteering(t, instance, conversation, sampling, envelopes, []tool.ModelOutput{testsupport.ReadOutput(t, "call-read", "a", "done")})
-	records := testRestoreRecords(t, envelopes, []tool.ModelOutput{testsupport.ReadOutput(t, "call-read", "a", "done")})
-	wrong, _ := domain.NewInputAssociation(turnID, domain.InputSteering, 2, ids[1:])
-	records[len(records)-1], _ = provider.NewInputRestoreRecord(wrong, envelopes[len(envelopes)-1])
-	if _, err := testRestoreAfterPreview(t, instance, "01900000-0000-7000-8000-000000000001", records); err == nil {
+	assertCompactionAfterToolSteering(t, conversation, sampling, records)
+	wrong, err := domain.NewInputAssociation(turnID, domain.InputSteering, 2, ids[1:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged := slices.Clone(records)
+	forged[len(forged)-1], err = provider.NewInputRestoreRecord(wrong, envelopes[len(envelopes)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value, err := testRestoreAfterPreview(t, instance, "01900000-0000-7000-8000-000000000001", forged); err == nil || value != nil {
 		t.Fatal("mismatched restore association accepted")
 	}
 }

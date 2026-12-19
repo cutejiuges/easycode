@@ -88,10 +88,7 @@ func taskCacheFixture(t *testing.T, instance *Provider) (*Conversation, []provid
 	if err != nil {
 		t.Fatal(err)
 	}
-	sampling, err := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	sampling := testsupport.DefaultSamplingInput(t, instance.config.Inference)
 	return c, records, state, sampling
 }
 
@@ -143,10 +140,7 @@ func assertTaskCacheEquivalent(t *testing.T, left, right *Conversation, input pr
 func TestTaskCacheTTLNativeCheckpointAndRestore(t *testing.T) {
 	mode := domain.AnthropicCache5m
 
-	policy, err := domain.NewCachePolicy(mode, domain.OpenAICacheOmit, domain.OpenAIHTTPSSE)
-	if err != nil {
-		t.Fatal(err)
-	}
+	policy := testCachePolicy(t, mode)
 	instance, err := New(Config{BaseURL: "https://example.invalid", APIKey: secret.New("fixture-key"), Model: "claude-test", CachePolicy: policy})
 	if err != nil {
 		t.Fatal(err)
@@ -185,10 +179,7 @@ func TestTaskCacheTTLNativeCheckpointAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	compact, err := provider.NewCompactionInput(input, "retain exact task progress", 4096)
-	if err != nil {
-		t.Fatal(err)
-	}
+	compact := testsupport.CompactionInput(t, input, "retain exact task progress", 4096)
 	compact, err = compact.WithTaskProgress(state)
 	if err != nil {
 		t.Fatal(err)

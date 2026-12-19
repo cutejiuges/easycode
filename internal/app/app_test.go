@@ -176,7 +176,11 @@ func TestHeadlessFailureSurvivesCleanupCancellation(t *testing.T) {
 		t.Fatalf("startup cause or cleanup lost: %#v, %v", out, r.closeErr)
 	}
 	failure := fault.Summary{Code: fault.CodeProviderRequest, Message: "provider request failed"}
-	reported := outcomeFromHeadless(headless.Result{Reported: true, Failure: failure}, r.closeErr)
+	completed := outcomeFromHeadless(headless.ModeJSON, headless.Result{Completed: true}, r.closeErr)
+	if completed.Report != ReportDiagnosticOnly || completed.ExitCode() != 1 {
+		t.Fatalf("completed output reopened on cleanup: %#v", completed)
+	}
+	reported := outcomeFromHeadless(headless.ModeJSON, headless.Result{Reported: true, Failure: failure}, r.closeErr)
 	if reported.Report != ReportComplete || reported.Failure != failure || reported.ExitCode() != 1 {
 		t.Fatalf("reported failure replaced: %#v", reported)
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,28 +38,11 @@ func TestPreInputRewriteNativeGoldenRestoreAndCache(t *testing.T) {
 				}
 				defer instance.Close()
 				live := &Conversation{provider: instance, threadID: "01900000-0000-7000-8000-000000000001"}
-				var envelopes []provider.NativeCommitEnvelope
-				for _, e := range append(history, entry) {
-					live.history.Append(e)
-					native, err := encodeNativeCommit(e)
-					if err != nil {
-						t.Fatal(err)
-					}
-					envelopes = append(envelopes, native)
-				}
-				records := testRestoreRecords(t, envelopes, []tool.ModelOutput{output})
-				restoredValue, err := testRestoreAfterPreview(t, instance, "01900000-0000-7000-8000-000000000001", records)
-				if err != nil {
-					t.Fatal(err)
-				}
-				restored := restoredValue.(*Conversation)
-				sampling, err := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-				if err != nil {
-					t.Fatal(err)
-				}
+				restored, records := restoreToolHistory(t, live, append(history, entry), []tool.ModelOutput{output})
+				sampling := testsupport.DefaultSamplingInput(t, instance.config.Inference)
 				policies := []domain.CachePolicy{domain.DefaultCachePolicy()}
 				if mode == "selected" {
-					policies = []domain.CachePolicy{domain.DefaultCachePolicy(), mustStopCachePolicy(t, domain.AnthropicCache5m), mustStopCachePolicy(t, domain.AnthropicCache1h)}
+					policies = []domain.CachePolicy{domain.DefaultCachePolicy(), testCachePolicy(t, domain.AnthropicCache5m), testCachePolicy(t, domain.AnthropicCache1h)}
 				}
 				for _, policy := range policies {
 					instance.config.CachePolicy = policy
@@ -103,27 +87,31 @@ func TestPreInputRewriteNativeGoldenRestoreAndCache(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				records[len(records)-1], err = provider.NewToolOutputRestoreRecord(records[len(records)-1].TurnID(), changed, []tool.ModelOutput{output})
+				forgedBody := slices.Clone(records)
+				forgedBody[len(forgedBody)-1], err = provider.NewToolOutputRestoreRecord(records[len(records)-1].TurnID(), changed, []tool.ModelOutput{output})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if value, _, err := instance.RestoreConversation(context.Background(), "01900000-0000-7000-8000-000000000001", records); err == nil || value != nil {
+				if value, _, err := instance.RestoreConversation(context.Background(), "01900000-0000-7000-8000-000000000001", forgedBody); err == nil || value != nil {
 					t.Fatal("forged effective input/output accepted")
 				}
 				// ready 必须仍为 O；把 E 塞进原始 sample 关联也必须拒绝。
-				records = testRestoreRecords(t, envelopes, []tool.ModelOutput{output})
 				if output.Evidence().Selection().Changed() {
-					effective, _ := output.Evidence().Selection().ResultInvocation()
-					records[1], err = records[1].WithReadyFacts([]tool.Invocation{effective}, nil)
+					effective, err := output.Evidence().Selection().ResultInvocation()
 					if err != nil {
 						t.Fatal(err)
 					}
-					if value, _, err := instance.RestoreConversation(context.Background(), "01900000-0000-7000-8000-000000000001", records); err == nil || value != nil {
+					forgedReady := slices.Clone(records)
+					forgedReady[1], err = records[1].WithReadyFacts([]tool.Invocation{effective}, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if value, _, err := instance.RestoreConversation(context.Background(), "01900000-0000-7000-8000-000000000001", forgedReady); err == nil || value != nil {
 						t.Fatal("effective input impersonated original native call")
 					}
 				}
 				if mode == "selected" {
-					assertCompactionAfterToolSteering(t, instance, live, sampling, envelopes, []tool.ModelOutput{output})
+					assertCompactionAfterToolSteering(t, live, sampling, records)
 				}
 			})
 		}

@@ -56,10 +56,14 @@ func CheckCompactionStreams(t *testing.T, create CompactionFactory, frames func(
 			}))
 			t.Cleanup(server.Close)
 			conversation, compact := create(t, server.URL)
-			_, before, _ := conversation.ProjectContextWindow()
+			before := Footprint(t, conversation)
 			if mode == "auto-success" {
-				scope, _ := domain.NewAutoCompactionScope("01900000-0000-7000-8000-000000000099", 1)
-				compact, _ = compact.WithScope(scope)
+				scope := AutoCompactionScope(t, "01900000-0000-7000-8000-000000000099", 1)
+				var err error
+				compact, err = compact.WithScope(scope)
+				if err != nil {
+					t.Fatalf("bind auto compaction scope: %v", err)
+				}
 			}
 			preview, _, err := conversation.PreflightCompaction(compact)
 			if err != nil {
@@ -69,7 +73,7 @@ func CheckCompactionStreams(t *testing.T, create CompactionFactory, frames func(
 			if requests.Load() != 1 {
 				t.Fatalf("request retry: %d", requests.Load())
 			}
-			_, after, _ := conversation.ProjectContextWindow()
+			after := Footprint(t, conversation)
 			if before != after {
 				t.Fatal("generation changed committed window")
 			}
@@ -77,9 +81,12 @@ func CheckCompactionStreams(t *testing.T, create CompactionFactory, frames func(
 				if err != nil {
 					t.Fatal(err)
 				}
-				view, _, _ := prepared.Preview()
-				summary, _ := view.Summary()
-				if summary.Text() != "修复 Error 后继续" {
+				view, _, err := prepared.Preview()
+				if err != nil {
+					t.Fatal(err)
+				}
+				summary, ok := view.Summary()
+				if !ok || summary.Text() != "修复 Error 后继续" {
 					t.Fatal("UTF-8 summary lost")
 				}
 				if err := prepared.Discard(); err != nil {
@@ -117,7 +124,11 @@ func CheckCompactionCancellation(t *testing.T, create CompactionFactory) {
 		_, err := conversation.RunCompaction(ctx, "01900000-0000-7000-8000-000000000009", preview)
 		done <- err
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatal("compaction ended before the request reached the server", err)
+	}
 	cancel()
 	if err := <-done; err == nil {
 		t.Fatal("cancellation accepted")

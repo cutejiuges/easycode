@@ -1,5 +1,16 @@
 [
   {
+    "package": "easycode/cmd/easycode",
+    "tests": [
+      "TestSinglePipeCancellationAndOwnership"
+    ],
+    "reason": "单次管道取消通知与归还交接，回调退出后才可复原借入的端点",
+    "platforms": [
+      "darwin",
+      "linux"
+    ]
+  },
+  {
     "package": "easycode/internal/app",
     "tests": [
       "TestChatResourcesShutdownTimeoutEscalatesAndClosesDependencies"

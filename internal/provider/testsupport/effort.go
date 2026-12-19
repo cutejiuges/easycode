@@ -60,3 +60,17 @@ func CheckEffortGolden(t *testing.T, actual []byte) {
 		t.Fatal("runtime policy body/properties/native golden mismatch", err)
 	}
 }
+
+// EffortChoices 按固定样本的顺序生成重置、自动和两档显式选择。
+func EffortChoices(t *testing.T) []domain.EffortChoice {
+	t.Helper()
+	choices := []domain.EffortChoice{domain.NewResetEffortChoice(), domain.NewAutomaticEffortChoice()}
+	for _, level := range []domain.EffortLevel{"low", "high"} {
+		choice, err := domain.NewExplicitEffortChoice(level)
+		if err != nil {
+			t.Fatalf("create explicit effort %s: %v", level, err)
+		}
+		choices = append(choices, choice)
+	}
+	return choices
+}

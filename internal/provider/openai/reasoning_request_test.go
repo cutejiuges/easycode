@@ -33,84 +33,84 @@ func TestReasoningRequestsSummaryAndWebsocketGolden(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := testConversation(t, instance)
-		c.history.Append(testInputEntry(t, NewUserItem("hello")))
-		sampling, _ := testSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.ToolCatalog(t))
-		ordinary, err := c.planSamplingRequest(c.history.Snapshot(), sampling)
-		if err != nil {
-			t.Fatal(err)
-		}
-		compact, _ := provider.NewCompactionInput(sampling, "preserve test failures", 4096)
-		summary, err := c.planCompactionRequest(c.history.Snapshot(), compact)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, plan := range []samplingRequestPlan{ordinary, summary} {
-			body, err := plan.body()
+		func() {
+			defer closeProvider(t, instance)
+			c := testConversation(t, instance)
+			c.history.Append(testInputEntry(t, NewUserItem("hello")))
+			sampling := testsupport.DefaultSamplingInput(t, instance.config.Inference)
+			ordinary, err := c.planSamplingRequest(c.history.Snapshot(), sampling)
 			if err != nil {
 				t.Fatal(err)
 			}
-			e, err := plan.evidence()
+			compact := testsupport.CompactionInput(t, sampling, "preserve test failures", 4096)
+			summary, err := c.planCompactionRequest(c.history.Snapshot(), compact)
 			if err != nil {
 				t.Fatal(err)
 			}
-			receipt, err := c.describeRequest(body, e, e.Compare(c.baseline), plan.purpose)
-			if err != nil {
-				t.Fatal(err)
-			}
-			native, _ := codec.MarshalCanonical(plan.request.Input, provider.MaxNativeCommitBytes)
-			if e.NativeFingerprint() != domain.ContentFingerprint(native.Bytes()) || receipt.NativeFingerprint != e.NativeFingerprint() || receipt.RequestFingerprint != domain.ContentFingerprint(body.Bytes()) {
-				t.Fatal("receipt evidence mismatch")
-			}
-			var properties responsesRequest
-			if codec.Unmarshal(e.Properties().Bytes(), &properties) != nil || properties.MaxOutputTokens != plan.request.MaxOutputTokens || properties.Input != nil {
-				t.Fatal("incorrect properties")
-			}
-			if plan.purpose == domain.RequestSummary {
-				if properties.ToolChoice != "none" || properties.MaxOutputTokens != 4096 || !bytes.Contains(native.Bytes(), []byte("preserve test failures")) {
-					t.Fatal("ordinary evidence substituted for summary")
-				}
-				preview, _, err := c.PreflightCompaction(compact)
+			for _, plan := range []samplingRequestPlan{ordinary, summary} {
+				body, err := plan.body()
 				if err != nil {
 					t.Fatal(err)
 				}
-				if preview.Source().Digest() == e.NativeFingerprint() {
-					t.Fatal("source digest confused with guided input")
+				e, err := plan.evidence()
+				if err != nil {
+					t.Fatal(err)
 				}
-				preflight, _ := c.compileCompactionRequest(c.history.Snapshot(), preview.Input())
-				if !bytes.Equal(preflight.Bytes(), body.Bytes()) {
-					t.Fatal("preflight differs from execution")
+				receipt, err := c.describeRequest(body, e, e.Compare(c.baseline), plan.purpose)
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			for _, transport := range []string{"http", "ws-full", "ws-incremental"} {
-				wire := body
-				if transport != "http" {
-					id, offset := "", 0
-					if transport == "ws-incremental" {
-						id, offset = "response-fixture", 1
+				native, _ := codec.MarshalCanonical(plan.request.Input, provider.MaxNativeCommitBytes)
+				if e.NativeFingerprint() != domain.ContentFingerprint(native.Bytes()) || receipt.NativeFingerprint != e.NativeFingerprint() || receipt.RequestFingerprint != domain.ContentFingerprint(body.Bytes()) {
+					t.Fatal("receipt evidence mismatch")
+				}
+				var properties responsesRequest
+				if codec.Unmarshal(e.Properties().Bytes(), &properties) != nil || properties.MaxOutputTokens != plan.request.MaxOutputTokens || properties.Input != nil {
+					t.Fatal("incorrect properties")
+				}
+				if plan.purpose == domain.RequestSummary {
+					if properties.ToolChoice != "none" || properties.MaxOutputTokens != 4096 || !bytes.Contains(native.Bytes(), []byte("preserve test failures")) {
+						t.Fatal("ordinary evidence substituted for summary")
 					}
-					wire, err = plan.websocketBody(id, offset)
+					preview, _, err := c.PreflightCompaction(compact)
 					if err != nil {
 						t.Fatal(err)
 					}
+					if preview.Source().Digest() == e.NativeFingerprint() {
+						t.Fatal("source digest confused with guided input")
+					}
+					preflight, _ := c.compileCompactionRequest(c.history.Snapshot(), preview.Input())
+					if !bytes.Equal(preflight.Bytes(), body.Bytes()) {
+						t.Fatal("preflight differs from execution")
+					}
 				}
-				record, err := codec.MarshalStable(struct {
-					Name    string          `json:"name"`
-					Request json.RawMessage `json:"request"`
-				}{fmt.Sprintf("%s/%s/%s", tc.name, plan.purpose, transport), wire.Bytes()})
-				if err != nil {
-					t.Fatal(err)
+				for _, transport := range []string{"http", "ws-full", "ws-incremental"} {
+					wire := body
+					if transport != "http" {
+						id, offset := "", 0
+						if transport == "ws-incremental" {
+							id, offset = "response-fixture", 1
+						}
+						wire, err = plan.websocketBody(id, offset)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					record, err := codec.MarshalStable(struct {
+						Name    string          `json:"name"`
+						Request json.RawMessage `json:"request"`
+					}{fmt.Sprintf("%s/%s/%s", tc.name, plan.purpose, transport), wire.Bytes()})
+					if err != nil {
+						t.Fatal(err)
+					}
+					actual.Write(record)
+					actual.WriteByte('\n')
 				}
-				actual.Write(record)
-				actual.WriteByte('\n')
 			}
-		}
-		if instance.Capabilities().ReasoningSummary != (tc.summary != "") || instance.Capabilities().RawReasoning {
-			t.Fatal("capability does not match enabled compiler")
-		}
-		if err := instance.Close(); err != nil {
-			t.Fatal(err)
-		}
+			if instance.Capabilities().ReasoningSummary != (tc.summary != "") || instance.Capabilities().RawReasoning {
+				t.Fatal("capability does not match enabled compiler")
+			}
+		}()
 	}
 	want, err := os.ReadFile("testdata/reasoning_requests.golden.jsonl")
 	if err != nil {
