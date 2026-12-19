@@ -16,33 +16,6 @@ func encodeTaskResult(result tool.InvocationResult) *TaskResultPayload {
 	return m
 }
 
-func validateTaskResultPayload(p ToolCallResultPayload) error {
-	if p.TaskMetadata == nil || p.Capability != tool.CapabilityTaskProgress || p.WireKind != tool.WireStructured || p.QuestionMetadata != nil || p.SkillMetadata != nil || p.ReadArtifactMetadata != nil || p.ReadMetadata != nil || p.GlobMetadata != nil || p.GrepMetadata != nil || p.PatchMetadata != nil || p.WriteMetadata != nil || p.ExecMetadata != nil {
-		return fmt.Errorf("invalid task result union")
-	}
-	inv, err := validationInvocation(p)
-	if err != nil {
-		return err
-	}
-	_, err = decodeResultPayload(p, inv)
-	return err
-}
-
-func decodeTaskResult(p ToolCallResultPayload, inv tool.Invocation, preview tool.ModelPreview) (tool.InvocationResult, error) {
-	if p.TaskMetadata == nil || p.QuestionMetadata != nil || p.SkillMetadata != nil || p.ReadArtifactMetadata != nil || p.ReadMetadata != nil || p.GlobMetadata != nil || p.GrepMetadata != nil || p.PatchMetadata != nil || p.WriteMetadata != nil || p.ExecMetadata != nil {
-		return tool.InvocationResult{}, fmt.Errorf("invalid task result union")
-	}
-	v, ok := inv.Task()
-	if !ok || !v.Input().Equal(p.TaskMetadata.Input) {
-		return tool.InvocationResult{}, fmt.Errorf("task result input mismatch")
-	}
-	var applied domain.TaskUpdate
-	if p.TaskMetadata.Update != nil {
-		applied = p.TaskMetadata.Update.Clone()
-	}
-	return tool.RestoreTaskInvocationResult(v, p.Status, p.Code, preview, applied)
-}
-
 // PreflightTaskResult 纯内存检查真实结果在最大信封宽度下仍可编码。
 func PreflightTaskResult(identity Identity, turnID domain.TurnID, result tool.InvocationResult) error {
 	if result.Capability() != tool.CapabilityTaskProgress {

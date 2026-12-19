@@ -356,12 +356,7 @@ func TestInvalidTaskResultWithValidChecksumFailsBeforeTailRepair(t *testing.T) {
 	lines := bytes.Split(bytes.TrimSuffix(fixture, []byte{'\n'}), []byte{'\n'})
 	record := decodeFixtureRecord(t, lines[12])
 	record.Payload = bytes.Replace(record.Payload, []byte(`"content":"读取代码"`), []byte(`"content":"伪造正文"`), 1)
-	checksum, err := recordChecksum(record)
-	requireNoError(t, err)
-	record.Checksum = checksum
-	encoded, err := codec.MarshalStable(record)
-	requireNoError(t, err)
-	lines[12] = encoded
+	lines[12] = withResultChecksum(t, record)
 	content := append(bytes.Join(lines, []byte{'\n'}), []byte("\n{\"seq\":")...)
 	repo, lease := installCurrentFixture(t, content)
 	defer repo.Close()

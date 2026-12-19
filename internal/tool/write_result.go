@@ -51,6 +51,14 @@ func (m WriteResultMetadata) Validate() error {
 	return nil
 }
 
+// ValidateOutcome 只核对结果自身是否包含成功写入所需的事实。
+func (m WriteResultMetadata) ValidateOutcome(status ResultStatus) error {
+	if status == ResultSuccess && m.operation == WriteOperationUnavailable {
+		return errors.New("successful Write requires an operation")
+	}
+	return m.Validate()
+}
+
 // WriteLineCount 将末尾换行作为终止符，空内容为零行。
 func WriteLineCount(content string) int {
 	if content == "" {
@@ -67,9 +75,6 @@ func WriteLineCount(content string) int {
 func NewWriteInvocationResult(v WriteInvocation, status ResultStatus, code string, preview ModelPreview, m WriteResultMetadata) (InvocationResult, error) {
 	if v.Validate() != nil || m.relativePath != v.input.filePath {
 		return InvocationResult{}, errors.New("Write result does not match invocation")
-	}
-	if status == ResultSuccess && (m.operation == WriteOperationUnavailable) {
-		return InvocationResult{}, errors.New("Write success counts do not match input")
 	}
 	r := InvocationResult{invocationID: v.invocationID, providerCallID: v.providerCallID, capability: CapabilityWrite, wireKind: WireStructured, status: status, code: code, preview: preview, writeMetadata: m}
 	return initializeResultBudget(r)

@@ -106,15 +106,17 @@ func (r InvocationResult) SkillInput() SkillInput { return r.skillInput }
 func (r InvocationResult) SkillAttachment() (domain.SkillAttachment, bool) {
 	return r.skillAttachment, r.capability == CapabilitySkill && r.status == ResultSuccess
 }
-func (r InvocationResult) validateSkillResult() error {
-	if r.budget.allowance > domain.MaxSkillContentBytes || r.wireKind != WireStructured || r.skillInput.Validate() != nil || r.readMetadata != (ReadResultMetadata{}) || !r.globMetadata.zero() || !r.grepMetadata.zero() || !r.patchMetadata.zero() || len(r.preview.text) > domain.MaxSkillContentBytes {
+
+// ValidateSkillResultShape 核对行内技能输入、附件及完整正文，不读取技能文件。
+func ValidateSkillResultShape(input SkillInput, attachment domain.SkillAttachment, status ResultStatus, preview ModelPreview) error {
+	if input.Validate() != nil {
 		return fmt.Errorf("invalid Skill result")
 	}
-	if r.status == ResultSuccess {
-		if r.skillAttachment.Validate() != nil || r.skillAttachment.Name != r.skillInput.name || r.skillAttachment.Arguments != r.skillInput.args || r.skillAttachment.Content != r.preview.text {
+	if status == ResultSuccess {
+		if attachment.Validate() != nil || attachment.Name != input.name || attachment.Arguments != input.args || attachment.Content != preview.text {
 			return fmt.Errorf("skill result content mismatch")
 		}
-	} else if r.skillAttachment != (domain.SkillAttachment{}) {
+	} else if attachment != (domain.SkillAttachment{}) {
 		return fmt.Errorf("unexpected Skill attachment")
 	}
 	return nil

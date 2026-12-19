@@ -87,9 +87,7 @@ func TestFailureBothProvidersRealHookSandboxAndFrozenRestore(t *testing.T) {
 					control := mustStartTUIControlSession(t, context.Background(), resources)
 					defer control.Shutdown(context.Background())
 					events, err := submitInteractiveFixture(t, control, context.Background(), "diagnose failure")
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					for e := range events {
 						switch e.Kind {
 						case protocol.EventHookTrustRequested:
@@ -98,9 +96,7 @@ func TestFailureBothProvidersRealHookSandboxAndFrozenRestore(t *testing.T) {
 							if mode == "deny" {
 								decision = protocol.HookTrustDeny
 							}
-							if err := control.ResolveHookTrust(context.Background(), e.TurnID, p, decision); err != nil {
-								t.Fatal(err)
-							}
+							requireNoError(t, control.ResolveHookTrust(context.Background(), e.TurnID, p, decision))
 						case protocol.EventToolApprovalRequested:
 							if cap != domain.HookExec && mode != "ordinary-deny" {
 								path := "main.go"
@@ -114,16 +110,12 @@ func TestFailureBothProvidersRealHookSandboxAndFrozenRestore(t *testing.T) {
 							if mode == "ordinary-deny" {
 								decision = protocol.ApprovalDeny
 							}
-							if err := control.ResolveApproval(context.Background(), e.TurnID, p, decision, ""); err != nil {
-								t.Fatal(err)
-							}
+							requireNoError(t, control.ResolveApproval(context.Background(), e.TurnID, p, decision, ""))
 						case protocol.EventTurnFailed:
 							t.Fatalf("failure check broke turn: %s", e.Payload)
 						}
 					}
-					if err := control.Shutdown(context.Background()); err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, control.Shutdown(context.Background()))
 					thread := resources.identity.ThreadID
 					path, _ := resources.service.repository.JournalPath(thread)
 					closeAppTestResources(t, resources)
@@ -201,18 +193,12 @@ func TestFailureBothProvidersRealHookSandboxAndFrozenRestore(t *testing.T) {
 						}
 					}
 					if mode == "model" {
-						if err := os.Remove(filepath.Join(workspace, ".easycode", "hooks.json")); err != nil {
-							t.Fatal(err)
-						}
+						requireNoError(t, os.Remove(filepath.Join(workspace, ".easycode", "hooks.json")))
 						copyRoot := filepath.Join(t.TempDir(), "sessions")
 						repo, err := session.OpenOrCreateRepository(copyRoot)
-						if err != nil {
-							t.Fatal(err)
-						}
+						requireNoError(t, err)
 						lease, err := repo.Create(context.Background(), thread)
-						if err != nil {
-							t.Fatal(err)
-						}
+						requireNoError(t, err)
 						lease.Close()
 						copyPath, _ := repo.JournalPath(thread)
 						writeAppTestFile(t, copyPath, raw, 0600)

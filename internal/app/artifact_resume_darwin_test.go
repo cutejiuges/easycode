@@ -26,20 +26,14 @@ func runArtifactTestTurn(t *testing.T, resources *chatResources, prompt string) 
 	t.Helper()
 	control := resources.session
 	events, err := submitInteractiveFixture(t, control, context.Background(), prompt)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	completed := false
 	for event := range events {
 		switch event.Kind {
 		case protocol.EventToolApprovalRequested:
 			p, err := protocol.DecodeToolApprovalRequested(event)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := control.ResolveApproval(context.Background(), event.TurnID, p, protocol.ApprovalAllowOnce, ""); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
+			requireNoError(t, control.ResolveApproval(context.Background(), event.TurnID, p, protocol.ApprovalAllowOnce, ""))
 		case protocol.EventTurnCompleted:
 			completed = true
 		case protocol.EventTurnFailed:
@@ -131,14 +125,10 @@ func TestArtifactResumeKeepsNativeRequestAndReadOnlyHistory(t *testing.T) {
 			}
 			invocationDir := filepath.Join(root, "artifacts", string(thread), item.Activity.InvocationID)
 			objects, err := os.ReadDir(invocationDir)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			for _, object := range objects {
 				info, err := object.Info()
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				if object.Name() != "reservation" && info.Size() == 7 {
 					path := filepath.Join(invocationDir, object.Name())
 					writeAppTestFile(t, path, []byte("changed"), 0o600)
@@ -150,14 +140,10 @@ func TestArtifactResumeKeepsNativeRequestAndReadOnlyHistory(t *testing.T) {
 			}
 			runArtifactTestTurn(t, resources, "next")
 			uninterrupted := <-requests
-			if err := resources.close(ctx); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, resources.close(ctx))
 			orphanID, _ := tool.GenerateInvocationID()
 			orphan := filepath.Join(root, "artifacts", string(thread), string(orphanID), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.stage")
-			if err := os.MkdirAll(filepath.Dir(orphan), 0o700); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, os.MkdirAll(filepath.Dir(orphan), 0o700))
 			writeAppTestFile(t, orphan, []byte("orphan evidence"), 0o600)
 			corrupt := append([]byte(nil), baseline...)
 			corrupt[0] = '!'
@@ -174,14 +160,10 @@ func TestArtifactResumeKeepsNativeRequestAndReadOnlyHistory(t *testing.T) {
 			}
 			writeAppTestFile(t, journalPath, baseline, 0o600)
 			entries, err := os.ReadDir(invocationDir)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			for _, entry := range entries {
 				if entry.Name() != "reservation" {
-					if err := os.Remove(filepath.Join(invocationDir, entry.Name())); err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, os.Remove(filepath.Join(invocationDir, entry.Name())))
 				}
 			}
 			resumed := mustOpenChatResources(t, ctx, cfg, root, string(thread), workspace)

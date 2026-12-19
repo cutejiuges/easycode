@@ -26,14 +26,7 @@ func (r *Runtime) TaskProgress() domain.TaskProgressState {
 	return state
 }
 
-func resultRecordSequence(records []session.Record) uint64 {
-	if len(records) == 0 {
-		return 0
-	}
-	return records[len(records)-1].Sequence
-}
-
-func (tg *toolTurnState) installTaskProgress(turn domain.TurnID, result tool.InvocationResult, sequence uint64) error {
+func (tg *toolGroup) installTaskProgress(turn domain.TurnID, result tool.InvocationResult, sequence uint64) error {
 	r := tg.session
 	if result.Capability() != tool.CapabilityTaskProgress {
 		return nil
@@ -76,21 +69,8 @@ func (tg *toolTurnState) installTaskProgress(turn domain.TurnID, result tool.Inv
 	return nil
 }
 
-func (tg *toolTurnState) executeTaskCall(ctx context.Context, turn domain.TurnID, inv tool.Invocation) (tool.InvocationResult, bool, error) {
+func (tg *toolGroup) executeTaskCall(ctx context.Context, turn domain.TurnID, inv tool.Invocation, allowance int) (tool.InvocationResult, bool, error) {
 	r := tg.session
-	call, err := tg.executionCall(turn, inv)
-	if err != nil {
-		return tool.InvocationResult{}, false, err
-	}
-	if call.hasResult {
-		result, err := call.cachedResult()
-		return result, false, err
-	}
-	if call.running {
-		return tool.InvocationResult{}, false, fault.New(fault.CodeStreamProtocol, "task invocation is already running")
-	}
-	call.running = true
-	defer func() { call.running = false }()
 	fail := func(status tool.ResultStatus, code, message string) (tool.InvocationResult, bool, error) {
 		result := tool.NewInvocationErrorResult(inv, status, code, message)
 		err := tg.persistToolResult(context.WithoutCancel(ctx), turn, &result)
@@ -103,10 +83,6 @@ func (tg *toolTurnState) executeTaskCall(ctx context.Context, turn domain.TurnID
 	if err != nil || r.tools.Policy.Decide(ready) != tool.PolicyAllow {
 		return fail(tool.ResultDenied, "permission_denied", "Task updates are not allowed")
 	}
-	allowance, err := tg.resultAllowance(inv.Capability())
-	if err != nil {
-		return tool.InvocationResult{}, false, err
-	}
 	preparer := r.providerOperations.toolOutputs
 	preflight, err := preparer.PrepareToolOutputPreflight(inv)
 	if err != nil || preflight == nil {
@@ -116,7 +92,7 @@ func (tg *toolTurnState) executeTaskCall(ctx context.Context, turn domain.TurnID
 	result, err := tg.executeExclusive(ctx, turn, inv, exclusiveAction{
 		execute: func(ctx context.Context) tool.InvocationResult {
 			result := r.tools.Task.Execute(ctx, v)
-			if result.Status() != tool.ResultSuccess {
+			if result.Status() != tool.ResultSuccess || tool.ValidateResultInput(inv, result) != nil {
 				return result
 			}
 			frozen, freezeErr := tool.FinalizeResult(result, allowance, tool.BudgetPreserved)
@@ -133,7 +109,6 @@ func (tg *toolTurnState) executeTaskCall(ctx context.Context, turn domain.TurnID
 			}
 			return result
 		},
-		matches: func(result tool.InvocationResult) bool { return tool.ValidateResultInput(inv, result) == nil },
 	})
 	return result, false, err
 }

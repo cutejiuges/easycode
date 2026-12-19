@@ -16,7 +16,8 @@ type turnRun struct {
 	op             *operation
 	id             domain.TurnID
 	control        turnInputControl
-	tools          toolTurnState
+	skills         []domain.SkillAttachment
+	resultBudget   *tool.ResultBudget
 	identities     tool.TurnCallIDs
 	invocations    map[tool.InvocationID]struct{}
 	usages         []domain.SampleUsage
@@ -44,7 +45,7 @@ func (op *operation) runTurn(ctx context.Context, inputs []domain.UserInput, con
 	}
 	tr := turnRun{
 		op: op, id: id, control: control,
-		tools:        toolTurnState{session: r, emit: op.emit, resultBudget: tool.NewResultBudget()},
+		resultBudget: tool.NewResultBudget(),
 		invocations:  make(map[tool.InvocationID]struct{}),
 		usages:       make([]domain.SampleUsage, 0, maxSamplesPerTurn),
 		promptBudget: 30 * time.Second,
@@ -121,7 +122,7 @@ const (
 
 type sampleResult struct {
 	action sampleAction
-	calls  []tool.Invocation
+	group  *toolGroup
 	check  *stopCheck
 }
 
@@ -165,7 +166,7 @@ func (tr *turnRun) runSamples(ctx context.Context) error {
 				return tr.fail(ctx, err, nil)
 			}
 		case sampleTools:
-			if err := tr.executeCalls(ctx, step.calls); err != nil {
+			if err := tr.executeCalls(ctx, step.group); err != nil {
 				return err
 			}
 			if tr.canContinue() {
@@ -228,7 +229,7 @@ func (tr *turnRun) sampleOnce(ctx context.Context, batch *sampleBatch) (next sam
 			return next, fault.New(fault.CodeTurnFailed, "tool_loop_limit_exceeded")
 		}
 		next.action = sampleTools
-		next.calls, err = tr.commitCallSample(ctx, batch, ready)
+		next.group, err = tr.commitCallSample(ctx, batch, ready)
 	} else {
 		if err := batch.prepare(tr.id, 1); err != nil {
 			return next, err
@@ -260,24 +261,17 @@ func (tr *turnRun) commitAnswer(ctx context.Context, batch *sampleBatch) (sample
 	return sampleResult{action: sampleComplete}, batch.commitFinalSample(ctx, tr.id, append(tr.usages, batch.usage))
 }
 
-func (tr *turnRun) executeCalls(ctx context.Context, invocations []tool.Invocation) error {
+func (tr *turnRun) executeCalls(ctx context.Context, group *toolGroup) error {
 	r := tr.op.session
-	results, executeErr := tr.tools.executeToolCalls(ctx, tr.id, invocations)
-	if len(results) != len(invocations) {
+	outcome, executeErr := group.run(ctx, tr.id)
+	switch outcome {
+	case groupIncomplete:
 		// 尚未配对的工具组保留给恢复，禁止写普通失败终态。
 		r.poisoned.Store(true)
-		if executeErr == nil {
-			executeErr = fault.New(fault.CodeStreamProtocol, "tool results do not match the committed call group")
-		}
 		return tr.fail(ctx, executeErr, nil)
-	}
-	if err := tr.tools.commitToolOutputs(ctx, tr.id, results); err != nil {
-		r.poisoned.Store(true)
-		return tr.fail(ctx, err, nil)
-	}
-	if failure, confirmed := executeErr.(confirmedToolUncertainty); confirmed {
+	case groupPairedUncertain:
 		// G03 只有整组输出安装且写入健康才允许封存不确定结果。
-		var cause error = failure.cause
+		cause := executeErr
 		if !r.journal.Poisoned() {
 			if err := r.appendFailedToolTurn(context.WithoutCancel(ctx), tr.id, true); err != nil {
 				cause = err
@@ -286,7 +280,7 @@ func (tr *turnRun) executeCalls(ctx context.Context, invocations []tool.Invocati
 		r.emitFailure(tr.op.emit, tr.id, cause, nil)
 		return cause
 	}
-	if tr.tools.resultBudget.BodyExhausted() {
+	if tr.resultBudget.BodyExhausted() {
 		return tr.fail(ctx, fault.New(fault.CodeToolResultBudgetExceeded, "tool result budget exhausted"), nil)
 	}
 	if executeErr != nil {

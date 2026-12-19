@@ -15,15 +15,8 @@ type pendingReadObservation struct {
 
 // readObservations 只由 turn owner 访问；worker 仅返回自己的固定结果槽。
 type readObservations struct {
-	current     map[string]tool.ReadObservation
-	order       []string
-	generations map[string]uint64
-	pending     []pendingReadObservation
-}
-
-func (table *readObservations) beginGroup() {
-	table.generations = make(map[string]uint64)
-	table.pending = nil
+	current map[string]tool.ReadObservation
+	order   []string
 }
 
 func (table *readObservations) lookup(path string) tool.ReadObservation {
@@ -33,18 +26,19 @@ func (table *readObservations) lookup(path string) tool.ReadObservation {
 	return tool.UnavailableReadObservation()
 }
 
-func (table *readObservations) invalidate(path string) {
+func (tg *toolGroup) invalidate(path string) {
+	table := &tg.session.readObservations
 	delete(table.current, path)
 	if index := slices.Index(table.order, path); index >= 0 {
 		table.order = slices.Delete(table.order, index, index+1)
 	}
-	if table.generations == nil {
-		table.generations = make(map[string]uint64)
+	if tg.generations == nil {
+		tg.generations = make(map[string]uint64)
 	}
-	table.generations[path]++
+	tg.generations[path]++
 }
 
-func (table *readObservations) stage(result tool.InvocationResult, observation tool.ReadObservation) {
+func (tg *toolGroup) stage(result tool.InvocationResult, observation tool.ReadObservation) {
 	if result.Capability() != tool.CapabilityRead {
 		return
 	}
@@ -52,22 +46,24 @@ func (table *readObservations) stage(result tool.InvocationResult, observation t
 	if observation.Kind() != tool.ReadObservationComplete {
 		// 入口取消等失败没有可信规范路径，保守清空已有与待提交观察。
 		if path == "." {
-			table.clear()
+			tg.session.readObservations.clear()
+			tg.pending = nil
 			return
 		}
-		table.invalidate(path)
+		tg.invalidate(path)
 		return
 	}
-	table.pending = append(table.pending, pendingReadObservation{observation: observation, generation: table.generations[path]})
+	tg.pending = append(tg.pending, pendingReadObservation{observation: observation, generation: tg.generations[path]})
 }
 
-func (table *readObservations) activate() {
+func (tg *toolGroup) activate() {
+	table := &tg.session.readObservations
 	if table.current == nil {
 		table.current = make(map[string]tool.ReadObservation)
 	}
-	for _, pending := range table.pending {
+	for _, pending := range tg.pending {
 		path := pending.observation.RelativePath()
-		if table.generations[path] != pending.generation {
+		if tg.generations[path] != pending.generation {
 			continue
 		}
 		if index := slices.Index(table.order, path); index >= 0 {
@@ -80,20 +76,17 @@ func (table *readObservations) activate() {
 			table.order = table.order[1:]
 		}
 	}
-	table.pending = nil
-	table.generations = nil
+	tg.pending = nil
+	tg.generations = nil
 }
 
 func (table *readObservations) clear() { *table = readObservations{} }
 
-// clearTurnObservations 由唯一 turn owner 在退出时清理未提交与 poisoned 证据。
+// clearTurnObservations 由唯一 turn owner 在退出时清理失效的会话证据。
 func (runtime *Runtime) clearTurnObservations() {
 	if runtime.poisoned.Load() || runtime.journal.Poisoned() {
 		runtime.readObservations.clear()
-		return
 	}
-	runtime.readObservations.pending = nil
-	runtime.readObservations.generations = nil
 }
 
 // clearFileState 在会话 owner 完全停止后清空瞬态证据和能力授权。

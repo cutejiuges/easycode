@@ -32,7 +32,7 @@ func testModelOutputs(t *testing.T, history []nativeHistoryEntry, results ...too
 			t.Fatal("missing native fixture input")
 		}
 		invocation := testNativeInvocation(t, calls[i], result.InvocationID(), result.ProviderCallID())
-		out[i] = testsupport.DirectModelOutput(t, invocation, result, tool.ExecutionAdmission{})
+		out[i] = testsupport.ExecutedModelOutput(t, invocation, result, uint64(i+1))
 	}
 	return out
 }

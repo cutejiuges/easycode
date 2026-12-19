@@ -72,10 +72,14 @@ func (input ExecInput) Validate() error {
 	if strings.TrimSpace(input.command) == "" || len(input.command) > MaxExecCommandBytes || !utf8.ValidString(input.command) || bytes.IndexByte([]byte(input.command), 0) >= 0 {
 		return errors.New("Exec command must be non-empty UTF-8 and at most 64 KiB")
 	}
-	if err := validateSearchPath(input.workdir); err != nil {
+	return validateExecTarget(input.workdir, input.timeoutMillis)
+}
+
+func validateExecTarget(workdir string, timeoutMillis int) error {
+	if err := validateSearchPath(workdir); err != nil {
 		return fmt.Errorf("invalid Exec workdir: %w", err)
 	}
-	if input.timeoutMillis < MinExecTimeoutMillis || input.timeoutMillis > MaxExecTimeoutMillis {
+	if timeoutMillis < MinExecTimeoutMillis || timeoutMillis > MaxExecTimeoutMillis {
 		return errors.New("Exec timeout_ms must be between 1000 and 600000")
 	}
 	return nil

@@ -145,12 +145,33 @@ func inputRewriteNote(v InputResultEvidence, status ResultStatus) (string, error
 	return note, nil
 }
 
-// ValidateResultInput 核对三种 mutation 的实际 metadata，不从模型说明反推输入。
+// ValidateResultInput 根据真实调用核对可比较的结果字段，不从预览推测请求参数。
 func ValidateResultInput(inv Invocation, result InvocationResult) error {
 	if inv.Validate() != nil || result.Validate() != nil || inv.InvocationID() != result.InvocationID() || inv.ProviderCallID() != result.ProviderCallID() || inv.Capability() != result.Capability() || inv.WireKind() != result.WireKind() {
 		return errors.New("result input identity mismatch")
 	}
 	switch inv.Capability() {
+	case CapabilityRead:
+		m := result.ReadMetadata()
+		if m.RequestedOffset() != inv.read.Input().Offset() || m.RequestedLimit() != inv.read.Input().Limit() {
+			return errors.New("read result range mismatch")
+		}
+	case CapabilityGrep:
+		if result.GrepMetadata().Mode() != inv.grep.Input().OutputMode() {
+			return errors.New("grep result mode mismatch")
+		}
+	case CapabilitySkill:
+		if result.skillInput != inv.skill.Input() {
+			return errors.New("skill result input mismatch")
+		}
+	case CapabilityReadArtifact:
+		if result.artifactInput != inv.artifact.Input() {
+			return errors.New("artifact result range mismatch")
+		}
+	case CapabilityQuestion:
+		if result.questionInput != inv.question.Input() {
+			return errors.New("question result input mismatch")
+		}
 	case CapabilityTaskProgress:
 		if !inv.task.input.Equal(result.taskInput) {
 			return errors.New("task result input mismatch")
@@ -193,14 +214,28 @@ func validateRecoveryInputResult(result InvocationResult, admission ExecutionAdm
 	if !allowed {
 		return errors.New("invalid recovery input result terminal")
 	}
-	if result.Capability() == CapabilityExec {
-		m := result.ExecMetadata()
-		_, known := m.ExitCode()
-		if known || m.DurationMillis() != 0 || m.Stdout().ObservedBytes() != 0 || m.Stderr().ObservedBytes() != 0 || m.TimedOut() || len(result.ArtifactDescriptors()) != 0 {
-			return errors.New("recovery input result contains execution output")
-		}
-	}
 	return nil
+}
+
+// hasExecutionOutput 只核对由执行产生的字段。请求路径、模式和拒绝原因可在准入前确定。
+func (r InvocationResult) hasExecutionOutput() bool {
+	switch r.capability {
+	case CapabilityExec:
+		return r.execMetadata.hasExecutionOutput()
+	case CapabilityRead:
+		m := r.readMetadata
+		return m.startLine != 0 || m.reachedEOF || m.longLineTruncated || m.outputTruncated
+	case CapabilityGlob:
+		return !r.globMetadata.zero() || r.searchSaving.Status() != ArtifactNotNeeded
+	case CapabilityGrep:
+		return !r.grepMetadata.emptyScan() || r.searchSaving.Status() != ArtifactNotNeeded
+	case CapabilityPatch:
+		return r.patchMetadata.addedLines != 0 || r.patchMetadata.removedLines != 0
+	case CapabilityWrite:
+		return r.writeMetadata.operation != WriteOperationUnavailable
+	}
+	// 其他能力的结果自身已约束附件、页面、答案与任务更新只能随成功结果出现。
+	return false
 }
 
 func (v InputResultEvidence) ValidateResult(result InvocationResult) error {
@@ -227,8 +262,11 @@ func (v InputResultEvidence) ValidateResult(result InvocationResult) error {
 			return errors.New("input result does not match rejected gate")
 		}
 	}
-	if (v.selection.kind == InputGateSelected || result.Capability() == CapabilityTaskProgress) && v.admission.Sequence() == 0 && (result.Status() == ResultSuccess || result.Status() == ResultOutcomeUncertain) {
-		return errors.New("selected input result requires execution admission")
+	if v.admission.Sequence() == 0 && (result.Status() == ResultSuccess || result.Status() == ResultOutcomeUncertain) {
+		return errors.New("tool result requires execution admission")
+	}
+	if (v.admission.Sequence() == 0 || v.origin == InputResultRecovery) && result.hasExecutionOutput() {
+		return errors.New("unexecuted or recovered tool result contains execution output")
 	}
 	if v.origin == InputResultRecovery {
 		if err := validateRecoveryInputResult(result, v.admission); err != nil {

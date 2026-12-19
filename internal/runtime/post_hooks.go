@@ -23,7 +23,7 @@ type postHookCall struct {
 	detailSequence uint64
 }
 
-func (tg *toolTurnState) preparePostHooks(ctx context.Context, emit Emitter, turn domain.TurnID, inv tool.Invocation) (*postHookCall, domain.HookCode, error) {
+func (tg *toolGroup) preparePostHooks(ctx context.Context, emit Emitter, turn domain.TurnID, inv tool.Invocation) (*postHookCall, domain.HookCode, error) {
 	r := tg.session
 	call := tg.toolCalls[inv.InvocationID()]
 	ds := call.postChecks
@@ -43,24 +43,22 @@ func (tg *toolTurnState) preparePostHooks(ctx context.Context, emit Emitter, tur
 	for _, d := range ds {
 		model = model || d.Reference.Feedback == domain.HookFeedbackModel
 	}
-	allowance, err := tg.resultAllowance(inv.Capability())
-	if err != nil {
-		return nil, domain.HookConfigInvalid, err
-	}
-	if tg.resultBudget == nil {
-		return nil, domain.HookConfigInvalid, errors.New("post hooks require result budget owner")
-	}
 	ticket, err := tg.resultBudget.Reserve(inv.Capability(), model)
 	if err != nil {
 		return nil, domain.HookConfigInvalid, err
 	}
-	tg.resultTicket = ticket
-	tg.resultTicketInvocation = inv.InvocationID()
-	tg.resultTicketCapability = inv.Capability()
-	tg.resultTicketPost = len(ds) > 0
 	if len(ds) == 0 {
+		call.ticket = ticket
 		return nil, domain.HookOK, nil
 	}
+	// 计划未写入时撤销局部预留。已确认或写入不确定时不得重开票据。
+	defer func() {
+		if call.ticket == nil && !r.journal.Poisoned() {
+			if err := ticket.AbortReservation(); err != nil {
+				r.poisoned.Store(true)
+			}
+		}
+	}()
 	var branches []domain.PostHookBranch
 	for _, event := range []domain.HookEvent{domain.HookPostToolUse, domain.HookPostToolUseFailure} {
 		var refs []domain.HookReference
@@ -78,7 +76,7 @@ func (tg *toolTurnState) preparePostHooks(ctx context.Context, emit Emitter, tur
 		}
 		branches = append(branches, branch)
 	}
-	plan, err := domain.NewPostHookPlan(string(inv.InvocationID()), domain.HookCapability(inv.Capability()), branches, allowance, ticket.Reservation(), preSlots)
+	plan, err := domain.NewPostHookPlan(string(inv.InvocationID()), domain.HookCapability(inv.Capability()), branches, ticket.Allowance(), ticket.Reservation(), preSlots)
 	if err != nil {
 		return nil, domain.HookConfigInvalid, err
 	}
@@ -88,11 +86,8 @@ func (tg *toolTurnState) preparePostHooks(ctx context.Context, emit Emitter, tur
 	}
 	state := &postHookCall{plan: plan, declarations: append([]domain.HookDeclaration(nil), ds...)}
 	if err = tg.appendPostFacts(ctx, turn, state, protocol.PostHookPlanned, []session.RecordDraft{draft}); err != nil {
-		if !r.poisoned.Load() && !r.journal.Poisoned() {
-			if abortErr := ticket.AbortReservation(); abortErr != nil {
-				return nil, domain.HookConfigInvalid, abortErr
-			}
-			tg.resetResultTicket()
+		if call.post != nil {
+			call.ticket = ticket
 		}
 		code := domain.HookConfigInvalid
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -100,7 +95,7 @@ func (tg *toolTurnState) preparePostHooks(ctx context.Context, emit Emitter, tur
 		}
 		return nil, code, err
 	}
-	call.post = state
+	call.ticket = ticket
 	if !r.interactiveApprovals {
 		return state, domain.HookTrustRequired, nil
 	}
@@ -188,7 +183,7 @@ func postSuffix(state *postHookCall, code domain.HookCode, preBytes int) ([]doma
 	return suffix, nil
 }
 
-func (tg *toolTurnState) completePostHooks(ctx context.Context, turn domain.TurnID, result tool.InvocationResult, state *postHookCall, disposition domain.PostHookDisposition, code domain.HookCode, origin string, prefix []session.RecordDraft) error {
+func (tg *toolGroup) completePostHooks(ctx context.Context, turn domain.TurnID, result tool.InvocationResult, state *postHookCall, disposition domain.PostHookDisposition, code domain.HookCode, origin string, prefix []session.RecordDraft) error {
 	r := tg.session
 	suffix := []domain.FrozenHookFeedback{}
 	if origin == "execution" && state.branch().Event.Post() && state.trusted && state.branch().Delivery == domain.HookDeliveryAvailable {
@@ -218,7 +213,8 @@ func (tg *toolTurnState) completePostHooks(ctx context.Context, turn domain.Turn
 	if err = tg.appendPostFacts(context.WithoutCancel(ctx), turn, state, protocol.PostHookCompleted, append(prefix, draft)); err != nil {
 		return err
 	}
-	if tg.resultTicket != nil {
+	call := tg.toolCalls[result.InvocationID()]
+	if !tg.recovery {
 		delta := 0
 		if len(prefix) > 0 {
 			delta += state.finished[len(state.finished)-1].Feedback.BudgetDelta
@@ -226,11 +222,11 @@ func (tg *toolTurnState) completePostHooks(ctx context.Context, turn domain.Turn
 		for _, f := range suffix {
 			delta += f.BudgetDelta
 		}
-		if err = tg.resultTicket.CommitFeedback(state.detailSequence, delta); err != nil {
+		if err = call.ticket.CommitFeedback(state.detailSequence, delta); err != nil {
 			r.poisoned.Store(true)
 			return err
 		}
-		if err = tg.closeResultTicket(); err != nil {
+		if err = call.closeResultTicket(); err != nil {
 			r.poisoned.Store(true)
 			return err
 		}
@@ -263,7 +259,7 @@ func (tg *toolTurnState) completePostHooks(ctx context.Context, turn domain.Turn
 }
 
 // runPostHooks 只按已提交的准入和结果选择一次分支。同步与后台读取同一份冻结输入。
-func (tg *toolTurnState) runPostHooks(ctx context.Context, turn domain.TurnID, inv tool.Invocation, result tool.InvocationResult) error {
+func (tg *toolGroup) runPostHooks(ctx context.Context, turn domain.TurnID, inv tool.Invocation, result tool.InvocationResult) error {
 	r := tg.session
 	call := tg.toolCalls[inv.InvocationID()]
 	post := call.post
@@ -298,7 +294,7 @@ func (tg *toolTurnState) runPostHooks(ctx context.Context, turn domain.TurnID, i
 }
 
 // skipUnselectedPost 只结算已冻结的计划和预留额度，不启动同步或后台检查。
-func (tg *toolTurnState) skipUnselectedPost(ctx context.Context, turn domain.TurnID, result tool.InvocationResult, state *postHookCall) error {
+func (tg *toolGroup) skipUnselectedPost(ctx context.Context, turn domain.TurnID, result tool.InvocationResult, state *postHookCall) error {
 	code := domain.HookToolNotSuccessful
 	if state.stopCode == domain.HookTrustDenied || state.stopCode == domain.HookTrustRequired {
 		code = state.stopCode
@@ -306,7 +302,7 @@ func (tg *toolTurnState) skipUnselectedPost(ctx context.Context, turn domain.Tur
 	return tg.completePostHooks(ctx, turn, result, state, domain.PostHookSkipped, code, "execution", nil)
 }
 
-func (tg *toolTurnState) runSynchronousPost(ctx context.Context, turn domain.TurnID, result tool.InvocationResult, call *toolExecutionCall, input domain.HookInput, inputErr error) error {
+func (tg *toolGroup) runSynchronousPost(ctx context.Context, turn domain.TurnID, result tool.InvocationResult, call *toolExecutionCall, input domain.HookInput, inputErr error) error {
 	r := tg.session
 	state := call.post
 	complete := func(disposition domain.PostHookDisposition, code domain.HookCode, prefix []session.RecordDraft) error {
@@ -393,8 +389,8 @@ func (tg *toolTurnState) runSynchronousPost(ctx context.Context, turn domain.Tur
 			err = complete(disposition, code, []session.RecordDraft{finished})
 		} else {
 			err = tg.appendPostFacts(context.WithoutCancel(ctx), turn, state, protocol.PostHookFinished, []session.RecordDraft{finished})
-			if err == nil && tg.resultTicket != nil {
-				err = tg.resultTicket.CommitFeedback(state.detailSequence, frozen.Feedback.BudgetDelta)
+			if err == nil && !tg.recovery {
+				err = call.ticket.CommitFeedback(state.detailSequence, frozen.Feedback.BudgetDelta)
 			}
 		}
 		if err != nil {

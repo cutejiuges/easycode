@@ -13,10 +13,10 @@ import (
 	"easycode/internal/tool"
 )
 
-func singleRewriteRuntime(t *testing.T, j *fakeJournal, withPost bool) (*Runtime, *toolTurnState, tool.Invocation, tool.Invocation, *postTestRunner, func() int, func() int) {
+func singleRewriteRuntime(t *testing.T, j *fakeJournal, withPost bool) (*Runtime, *toolGroup, tool.Invocation, tool.Invocation, *postTestRunner, func() int, func() int) {
 	t.Helper()
 	r, original, _, _ := hookRuntimeFixture(t, j, 0)
-	tg := &toolTurnState{session: r}
+	tg := &toolGroup{session: r}
 	seedRuntimeToolCall(t, tg, runtimeTurnID, original, 0, 0)
 	input := rewrittenFixtureInput(t, original, false)
 	effective, err := tool.RewriteInvocation(original, input)
@@ -41,9 +41,7 @@ func singleRewriteRuntime(t *testing.T, j *fakeJournal, withPost bool) (*Runtime
 	}}
 	installRuntimeTestHooks(t, r, runner, "/workspace", ds)
 	tg.resultBudget = tool.NewResultBudget()
-	if err := tg.resultBudget.BeginSample(1); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, tg.resultBudget.BeginSample(1))
 	return r, tg, original, effective, runner, prepare, execute
 }
 
@@ -80,12 +78,12 @@ func TestPreRewriteDurableInstallAndSyncFailuresPoisonBeforeOrdinaryEffects(t *t
 				} else {
 					j.failAt = at
 				}
-				_, _, err := tg.executeApproved(context.Background(), postApprovalEmitter(t, r, original, protocol.HookTrustSession, tool.ApprovalAllowOnce), runtimeTurnID, original)
+				_, _, err := tg.executeExclusiveCall(context.Background(), postApprovalEmitter(t, r, original, protocol.HookTrustSession, tool.ApprovalAllowOnce), runtimeTurnID, original)
 				if err == nil || !r.poisoned.Load() || emissions != at-1 || prepare() != 0 || execute() != 0 || countRewriteFact(t, j, session.EventToolApprovalDecided) != 0 || countRewriteFact(t, j, session.EventToolExecutionStarted) != 0 {
 					t.Fatal("failed install continued", err)
 				}
 				before, runs := len(j.snapshot()), runner.calls
-				if _, _, err := tg.executeApproved(context.Background(), nil, runtimeTurnID, original); err == nil || runner.calls != runs || len(j.snapshot()) != before {
+				if _, _, err := tg.executeExclusiveCall(context.Background(), nil, runtimeTurnID, original); err == nil || runner.calls != runs || len(j.snapshot()) != before {
 					t.Fatal("poisoned rewrite reran")
 				}
 			})
@@ -154,7 +152,7 @@ func TestPermissionChecksResolveOnlyFrozenCandidate(t *testing.T) {
 				}
 				return domain.HookExecution{Result: result}
 			}
-			result, _, err := tg.executeApproved(context.Background(), emit, runtimeTurnID, inv)
+			result, _, err := tg.executeExclusiveCall(context.Background(), emit, runtimeTurnID, inv)
 			requireNoError(t, err)
 			if (requested == 1) != (test.decision == session.ApprovalSourceInteractive) || requested != resolved || r.approvals.patchGrant.Load() != test.grant || countRewriteFact(t, j, session.EventToolApprovalDecided) != 1 {
 				t.Fatal("unexpected prompt, grant or decision count", requested, resolved)
@@ -172,7 +170,7 @@ func TestPermissionChecksResolveOnlyFrozenCandidate(t *testing.T) {
 			if (checked == 0) != (test.name == "grant") || (result.Code() == string(domain.HookDenied)) != (test.name == "later-deny") || (executor.calls == 1) != (test.name != "later-deny") || (result.PreFeedbackBytes() > 0) != (test.name == "forced") {
 				t.Fatal("wrong effects", checked, executor.calls, result.Code(), result.PreFeedbackBytes())
 			}
-			_, _, err = tg.executeApproved(context.Background(), emit, runtimeTurnID, inv)
+			_, _, err = tg.executeExclusiveCall(context.Background(), emit, runtimeTurnID, inv)
 			if tg.resultBudget.TurnUsed() != result.Budget().ActualBytes()+result.PreFeedbackBytes() || tg.resultBudget.BeginSample(1) != nil {
 				t.Fatal("shared result ticket was charged twice or not closed")
 			}
@@ -185,10 +183,11 @@ func TestPermissionChecksResolveOnlyFrozenCandidate(t *testing.T) {
 				ready, _ := tool.NewPatchReadyCall("retry", inv.WireKind(), patch.Input())
 				inv, err = tool.NewInvocation("01890f3e-7bcd-7abc-8abc-0123456789ae", ready)
 				requireNoError(t, err)
+				tg = &toolGroup{session: r, resultBudget: tg.resultBudget, emit: tg.emit}
 				seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 1, 0)
 				_, attempts, _ := rewriteCandidateFixture(t, r, inv)
 				respond = postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalDeny)
-				result, _, err = tg.executeApproved(context.Background(), emit, runtimeTurnID, inv)
+				result, _, err = tg.executeExclusiveCall(context.Background(), emit, runtimeTurnID, inv)
 				if err != nil || result.Status() != tool.ResultDenied || attempts() != 0 || checked != 2 || requested != 1 || resolved != 1 {
 					t.Fatal("delegation reused across candidates", err, result.Code(), checked, requested)
 				}
@@ -236,7 +235,7 @@ func TestPermissionFailuresCannotFallThroughToHumanReview(t *testing.T) {
 				}
 				return domain.HookExecution{Result: result}
 			}
-			result, _, err := tg.executeApproved(ctx, func(e protocol.Event) { t.Fatalf("unexpected prompt: %s", e.Kind) }, runtimeTurnID, inv)
+			result, _, err := tg.executeExclusiveCall(ctx, func(e protocol.Event) { t.Fatalf("unexpected prompt: %s", e.Kind) }, runtimeTurnID, inv)
 			if (err != nil) != (fail != "") || r.poisoned.Load() != (fail != "") || execute.calls != 0 || runner.calls > 1 {
 				t.Fatal("failed permission check escaped", err, runner.calls, execute.calls)
 			}
@@ -262,7 +261,7 @@ func TestAsyncPermissionCannotReplaceOrUndoHumanDecision(t *testing.T) {
 		return exec
 	}, check)
 	ctx := context.Background()
-	result, _, err := tg.executeApproved(ctx, postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalAllowOnce), runtimeTurnID, inv)
+	result, _, err := tg.executeExclusiveCall(ctx, postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalAllowOnce), runtimeTurnID, inv)
 	close(release)
 	defer r.quiesceHookWork()
 	if err != nil || result.Status() != tool.ResultSuccess || executor.calls != 1 || countRewriteFact(t, j, session.EventHookRunStarted) != 1 || countRewriteFact(t, j, session.EventHookRunFinished) != 0 {

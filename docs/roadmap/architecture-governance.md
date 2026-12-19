@@ -4,7 +4,7 @@
 
 ## 当前决策
 
-- 第一阶段 G08、G05 已通过 [PR #63](https://github.com/cutejiuges/easycode/pull/63) 合入 `main`。第二阶段基于 `1cd420e`，G10、G06 已通过独立验收、实现复核与联合回归，两个变更均已归档。含 G01–G04 在内，十九项治理事项已归档八项，剩余十一项从第三阶段工具组治理开始。
+- 第一阶段 G08、G05 已通过 [PR #63](https://github.com/cutejiuges/easycode/pull/63) 合入 `main`。第二阶段 G10、G06 已归档并通过 [PR #64](https://github.com/cutejiuges/easycode/pull/64) 合入 `main`。第三阶段 G07、G15、G16 已完成联合验收、主规格同步与归档。十九项治理事项中十一项已归档，余下八项从第四阶段 G09、G11 的资源生命周期治理开始。
 - 一次集中解决一个所有权问题。保留单 writer、单回合提交者、双 Provider 原生历史和单向投影。每次拆分都要能说明谁接纳、谁写状态、谁处理失败、谁完成清理。仅移动文件、增加接口或改变包名不能作为完成依据。
 - 暂停期间只安排治理及其所需的正确性修复、验证和文档工作。新能力需求留在[产品路线图](product-roadmap.md)。第八阶段根据复审结论决定何时恢复功能迭代。遇到新问题，记录证据、责任边界与依赖，先修订计划和对应变更。
 
@@ -24,7 +24,7 @@
 |---|---|---|---|
 | 一　Session 回放（已归档） | G08、G05 | 先贯通回放取消，再分离批次验证、回合迁移、投影与恢复决策 | 取消可释放租约且不发布半成品。完整和元数据回放对合法性结论一致，重开只补缺失事实 |
 | 二　Runtime 与 Provider（已归档） | G10、G06 | 先核对已启用路径的 Provider 操作，再分离会话依赖与临时回合状态 | 连续回合不串状态，样本只有一次终结，缺少必要能力时在相关副作用发生前失败 |
-| 三　工具组 | G07、G15、G16 | 一处决定有序提交，分开结果本身与调用关联验证，收敛静态限额 | 乱序完成仍按原序配对，预算只扣一次，无虚构调用，故障后不重复执行 |
+| 三　工具组（已归档） | G07 → G15 → G16 | 一处决定有序提交，分开结果本身与调用关联验证，收敛静态限额 | 乱序完成仍按原序配对，预算只扣一次，无虚构调用，故障后不重复执行 |
 | 四　资源生命周期 | G09、G11 | 区分建立流、使用和关闭，明确会话资源的取得、移交、回滚及超时后清理 | 无响应、取消和切换失败均可确认最终关闭，交接前保留源会话及单 writer |
 | 五　TUI 状态 | G13、G14 | 宿主掌握操作生命周期，子模型拥有局部状态，根模型保留焦点和事件仲裁 | 切换后迟到结果被丢弃，审批抢占、草稿恢复、取消和原生终端恢复通过 |
 | 六　历史与事件成本 | G12、G17 | 先测量，再决定是否减少历史复制和重复解码 | 对照规范请求、缓存指纹、用量、事件顺序和非法输入拒绝，记录测量结果和取舍 |
@@ -57,6 +57,34 @@ flowchart LR
   G08["G08 回放取消"]
   G12["G12 有效窗口复制"]
 ```
+
+## 第三阶段工具组治理
+
+2026-12-18 创建三份提案。2026-12-19 基于 `62df5c9` 完成设计复核，按 G07、G15、G16 顺序实施并独立验收，49/49 项任务全部完成。实现复核和联合回归通过后，按相同顺序同步三份主规格并归档。G15 同时依赖已归档的 G05。
+
+| 交接 | 负责的决定 | 不得越过的边界 |
+|---|---|---|
+| [G07 工具组](../../openspec/changes/archive/2026-12-19-isolate-tool-group-commit/design.md) | 控制每个位置的准入、安装和票据生命周期。收齐同步终态才配对，原生输出安装成功后激活有效观察 | G06 保留回合推进和终态，G10 提供 Provider 绑定，G05 提供恢复计划。组不解释磁盘形状或计算静态上限 |
+| [G15 结果校验](../../openspec/changes/archive/2026-12-19-separate-tool-result-validation/design.md) | Session 验证完整行，Tool 核对真实输入。G07 的在线候选失配与 G05 的已存记录损坏分别收口 | 不推断执行事实，不接管票据、扣费、修尾或输出提交 |
+| [G16 结果限额](../../openspec/changes/archive/2026-12-19-centralize-tool-result-limits/design.md) | Tool 统一十项能力的预览上限。在线取当前票据或账本，回放按序核账，补偿使用原计划或安全额度 | 不改变 G07 的提交点、G15 的字段归属或已有额度。`internal/tool/result.go` 的在线和行内检查共用一个上限来源 |
+
+**主规格同步结果**　G07 向 [tool/invocation-loop](../../openspec/specs/tool/invocation-loop/spec.md) 新增 2 条要求和 11 个场景。G15 向 [session/jsonl-store](../../openspec/specs/session/jsonl-store/spec.md) 新增 2 条要求和 10 个场景。G16 向 [tool/result-budget](../../openspec/specs/tool/result-budget/spec.md) 新增 2 条要求和 9 个场景。共新增 6 条要求和 30 个场景，保留所有原有条款。严格校验归档前通过 82 份规格和 3 个变更，归档后通过 82 份规格，活动变更为 0。
+
+**设计复核结论**
+
+- G07 中门禁拒绝与结果可以同批确认，本地投影仍可能失败。区分回执、已安装结果和允许配对三个条件。文件读取证据按路径代次激活，禁止同组未发布的 Read 直接授权 Write。
+- G15 中 Grep 的 `content` 分支可能在转换时丢失非零 `count`，需要在完整行检查。一个合法模式与真实请求模式不符则要等到关联检查。已落盘的冲突不允许被在线错误结果替代。
+- G16 的 Skill 静态回退遗漏在当前生产调用链中未发现在线入口。恢复不能以空账本代替授权。回放时分别验证普通单段、仅 Pre、已有 Post 计划的结果。恢复补偿不得忽略冻结错误或重复添加说明。
+
+**实现与验收**
+
+- G07 将跨样本状态留给回合。每组只持有一份原序调用和一份定位索引。复现并修复 started 已持久化后投影失败导致的 Exec 漏派发及只读错误被覆盖。已接纳项各派发一次取消，未接纳项零执行。
+- G15 分开完整行与真实输入校验，移除虚构调用。重算 checksum 后的非法 Grep 内容计数在读取时拒绝，合法但与请求错配的模式在两种回放时拒绝。搜索结果不匹配时不能发布捕获。
+- G16 统一十项能力限额。缺少账本或票据失效时拒绝新调用。普通结果保留存量额度，同步反馈按实际增量结清，补偿沿用原计划且实际不超过 1 KiB。
+
+**[第三阶段联合验收](../../openspec/changes/archive/2026-12-19-centralize-tool-result-limits/verification.md#第三阶段联合验收)**
+
+复核修复了相邻调用重复回执仍能派发、结果行与真实执行事实不符、无 Post 计划的补偿额度可漂移等问题。普通测试与全量 race 各 769 项，原生 macOS 冒烟 61 项通过。183 份固定日志的读取和回放判断与起点一致，133 个结果的重编码前后逐字节相同。双协议本地服务核对原生顺序、规范请求和缓存指纹。DeepSeek 两个兼容端点验证同组 Read 和 Grep 在保存一项、两项结果后中断的恢复和重复重开。相对 `62df5c9`，业务 Go 由 96,342 行变为 96,401 行，测试 Go 由 64,225 行变为 64,226 行，`2P - 3T = 124`，脚本 4,933/4,933 行。
 
 ## 第八阶段的完成标准
 
@@ -101,7 +129,7 @@ G10 和 G06 分别通过全仓质量门和 61 项原生冒烟。复核修正了�
 
 **第二阶段验证成本**　相对 `1cd420e`，业务 Go 净增 482 行，测试 Go 净增 322 行，最终为 96342/64225，`2P - 3T = 9`。脚本仍为 4933 行，固定样本与默认 race 清单均未增加。
 
-G07 接续工具组内调度、提交与账本职责，不再从会话对象查找当前回合。
+[第三阶段](#第三阶段工具组治理)的 G07 已接管组内调度、提交与票据生命周期。回合账本和跨组调用身份继续由 G06 的回合持有。
 
 **结构复核**　相对 G10 完成时，Runtime 接收者从 207 个方法、50 个生产文件降到 122 个方法、34 个文件。回合接纳入口从 248 行缩到 29 行。采样、工具、控制及恢复各自持有明确的操作状态。后续治理继续看调用方需要哪些事实、谁负责提交与清理。
 
@@ -134,6 +162,8 @@ G07 接续工具组内调度、提交与账本职责，不再从会话对象查�
 - **验收**　用 `runtime_test.go`、`agent_loop_test.go` 和既有取消用例证明连续回合状态不串用，追加和中断仍绑定正确身份，每个样本唯一 finalize 或 discard，终态只发布一次，调用方取消不撤销已接纳输入。
 
 ### G07　`isolate-tool-group-commit`
+
+**已归档，实施 20/20**　[提案](../../openspec/changes/archive/2026-12-19-isolate-tool-group-commit/proposal.md) · [设计](../../openspec/changes/archive/2026-12-19-isolate-tool-group-commit/design.md) · [增量规格](../../openspec/changes/archive/2026-12-19-isolate-tool-group-commit/specs/tool/invocation-loop/spec.md) · [任务](../../openspec/changes/archive/2026-12-19-isolate-tool-group-commit/tasks.md) · [验收](../../openspec/changes/archive/2026-12-19-isolate-tool-group-commit/verification.md)
 
 **前置**　G05、G06、G10。核对 `tool/invocation-loop`、`tool/approval`、`runtime/chat-turn`。
 
@@ -208,16 +238,20 @@ G07 接续工具组内调度、提交与账本职责，不再从会话对象查�
 
 ### G15　`separate-tool-result-validation`
 
+**已归档，实施 15/15**　[提案](../../openspec/changes/archive/2026-12-19-separate-tool-result-validation/proposal.md) · [设计](../../openspec/changes/archive/2026-12-19-separate-tool-result-validation/design.md) · [增量规格](../../openspec/changes/archive/2026-12-19-separate-tool-result-validation/specs/session/jsonl-store/spec.md) · [任务](../../openspec/changes/archive/2026-12-19-separate-tool-result-validation/tasks.md) · [验收](../../openspec/changes/archive/2026-12-19-separate-tool-result-validation/verification.md)
+
 **前置**　G05、G07。核对 `session/jsonl-store` 与 `tool/invocation-loop`。
 
-- 把 `session/payload_codec.go` 的结果自身结构、内部语义和与真实 ready 调用的关联分开。在读取完整行时即可验证独立约束，取得真实调用和改参证据后再检查关联。移除 `payload-validation` 和虚构工具输入，核对 Task、Question 的专用分支。
+- `session/tool_result_payload.go` 分开结果自身结构、内部语义与真实 ready 调用的关联。在读取完整行时即可验证独立约束，取得真实调用和改参证据后再检查关联。移除 `payload-validation` 和虚构工具输入，核对 Task、Question 的专用分支。
 - **验收**　合法工具结果及其持久化字节保持一致。非法 metadata、状态冲突、入参改写错配及残批中的非法完整行仍在原安全边界拒绝。不得将严格验证推迟到副作用之后。
 
 ### G16　`centralize-tool-result-limits`
 
+**已归档，实施 14/14**　[提案](../../openspec/changes/archive/2026-12-19-centralize-tool-result-limits/proposal.md) · [设计](../../openspec/changes/archive/2026-12-19-centralize-tool-result-limits/design.md) · [增量规格](../../openspec/changes/archive/2026-12-19-centralize-tool-result-limits/specs/tool/result-budget/spec.md) · [任务](../../openspec/changes/archive/2026-12-19-centralize-tool-result-limits/tasks.md) · [验收](../../openspec/changes/archive/2026-12-19-centralize-tool-result-limits/verification.md)
+
 **前置**　G07。核对 `tool/result-budget`、`tool/task-progress` 和 `tool/user-question`。
 
-- 在 Tool 层统一静态结果上限，保留动态样本和回合预留、实际扣费、检查反馈与恢复各自的职责。对照 `tool/result_budget.go` 的初始额度与动态分配、`runtime/result_budget.go` 的空预算分支，先查明 Skill 分支可达性，再删除冗余或接入权威规则。
+- 在 Tool 层统一静态结果上限，保留动态样本和回合预留、实际扣费、检查反馈与恢复各自的职责。`tool/result_budget.go` 统一初始额度与动态分配，`runtime/result_budget.go` 只接纳该组真实调用的在线额度。已存结果与补偿结果分别处理。
 - **验收**　扩展 `result_budget_test.go` 的代表性边界。检查 Skill、Question、Task 与搜索结果的上限、冻结预览、截断、artifact、调用顺序与预算耗尽。恢复保持原有实际收费和已保存正文。
 
 ### G17　`reduce-stream-event-decoding`

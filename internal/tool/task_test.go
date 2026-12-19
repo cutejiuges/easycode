@@ -17,30 +17,20 @@ func taskTestInput(t *testing.T, profile TaskProfile) TaskInput {
 		active = "Implementing the unique task"
 	}
 	step, err := domain.NewTaskStep("Implement the unique task", active, domain.TaskInProgress)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	update, err := domain.NewTaskUpdate([]domain.TaskStep{step}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	input, err := NewTaskInput(profile, update)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	return input
 }
 
 func taskTestInvocation(t *testing.T, profile TaskProfile) Invocation {
 	t.Helper()
 	call, err := NewTaskReadyCall("task-call", taskTestInput(t, profile))
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	inv, err := NewInvocation("018f1d8a-7b5c-7def-8123-456789abcdef", call)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	return inv
 }
 
@@ -176,9 +166,7 @@ func TestTaskResultsAreCompleteBoundedAndRequireAdmission(t *testing.T) {
 func TestTaskCapDoesNotExhaustFollowingRead(t *testing.T) {
 	t.Parallel()
 	budget := NewResultBudget()
-	if err := budget.BeginSample(2); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, budget.BeginSample(2))
 	inv, _ := taskTestInvocation(t, TaskProfileUpdatePlan).Task()
 	result, _ := NewTaskInvocationResult(inv)
 	allowance, err := budget.Allowance(CapabilityTaskProgress)

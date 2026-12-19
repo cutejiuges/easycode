@@ -57,7 +57,7 @@ func TestArtifactSchedulerBoundsWorkersAndPreservesResultOrder(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				_, err := executeReadyFixtureCalls(t, &toolTurnState{session: runtime}, ctx, domain.TurnID("018f1d8a-7b5c-7def-8123-456789abcdef"), invocations)
+				_, err := executeReadyFixtureCalls(t, &toolGroup{session: runtime}, ctx, domain.TurnID("018f1d8a-7b5c-7def-8123-456789abcdef"), invocations)
 				done <- err
 			}()
 			for i := 0; i < maxParallelReadWorkers; i++ {
@@ -72,9 +72,7 @@ func TestArtifactSchedulerBoundsWorkersAndPreservesResultOrder(t *testing.T) {
 				cancel()
 			}
 			close(release)
-			if err := <-done; err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, <-done)
 			var results []tool.InvocationID
 			for _, batch := range journal.snapshot() {
 				for _, draft := range batch {

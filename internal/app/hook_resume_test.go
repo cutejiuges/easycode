@@ -69,9 +69,7 @@ func testHookResumeReconcilesEveryBatch(t *testing.T, event domain.HookEvent, re
 					} `json:"PreToolUse"`
 				} `json:"hooks"`
 			}
-			if err := json.Unmarshal(b, &cfgObject); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, json.Unmarshal(b, &cfgObject))
 			entry := cfgObject.Hooks.PreToolUse[0].Hooks[0]
 			second := bytes.Replace(entry, []byte(`"id":"first"`), []byte(`"id":"second"`), 1)
 			cfgObject.Hooks.PreToolUse[0].Hooks = append(cfgObject.Hooks.PreToolUse[0].Hooks, second)
@@ -109,31 +107,23 @@ func testHookResumeReconcilesEveryBatch(t *testing.T, event domain.HookEvent, re
 			resources := mustOpenChatResourcesWithHooks(t, context.Background(), cfg, dataPaths{sessionRoot: root}, "", false, workspace, chatResourceHooks{interactiveApprovals: true, newHookRunner: makeRunner})
 			control := mustStartTUIControlSession(t, context.Background(), resources)
 			events, err := submitInteractiveFixture(t, control, context.Background(), "seed")
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			for e := range events {
 				switch e.Kind {
 				case protocol.EventHookTrustRequested:
 					p, _ := protocol.DecodeHookTrustRequested(e)
-					if err := control.ResolveHookTrust(context.Background(), e.TurnID, p, protocol.HookTrustSession); err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, control.ResolveHookTrust(context.Background(), e.TurnID, p, protocol.HookTrustSession))
 				case protocol.EventToolApprovalRequested:
 					if event == domain.HookPostToolUseFailure {
 						writeAppTestFile(t, filepath.Join(workspace, "marker"), []byte("external change"), 0600)
 					}
 					p, _ := protocol.DecodeToolApprovalRequested(e)
-					if err := control.ResolveApproval(context.Background(), e.TurnID, p, protocol.ApprovalAllowOnce, ""); err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, control.ResolveApproval(context.Background(), e.TurnID, p, protocol.ApprovalAllowOnce, ""))
 				case protocol.EventTurnFailed:
 					t.Fatal(string(e.Payload))
 				}
 			}
-			if err := control.Shutdown(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, control.Shutdown(context.Background()))
 			thread := resources.identity.ThreadID
 			path, _ := resources.service.repository.JournalPath(thread)
 			closeAppTestResources(t, resources)
@@ -216,9 +206,7 @@ func testHookResumeReconcilesEveryBatch(t *testing.T, event domain.HookEvent, re
 					if checkpoint.EventKind == session.EventHookExecutionStarted {
 						for _, line := range bytes.Split(bytes.TrimSuffix(after, []byte("\n")), []byte("\n")) {
 							boundary, err := session.DecodeRecord(line)
-							if err != nil {
-								t.Fatal(err)
-							}
+							requireNoError(t, err)
 							if boundary.Sequence <= checkpoint.Sequence || boundary.BatchIndex+1 != boundary.BatchSize {
 								continue
 							}
@@ -255,9 +243,7 @@ func testHookResumeReconcilesEveryBatch(t *testing.T, event domain.HookEvent, re
 						}
 						future := mustOpenChatResources(t, context.Background(), cfg, root, string(thread), workspace)
 						_, footprint, err := future.transcriptQueries.projector.(provider.Conversation).ProjectContextWindow()
-						if err != nil {
-							t.Fatal(err)
-						}
+						requireNoError(t, err)
 						submitAppTurn(t, future, "continue after reconciled history")
 						closeAppTestResources(t, future)
 						requestMu.Lock()

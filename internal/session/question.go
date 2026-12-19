@@ -8,17 +8,6 @@ import (
 	"easycode/internal/tool"
 )
 
-func validateQuestionResultPayload(p ToolCallResultPayload) error {
-	if !p.InvocationID.Valid() || p.WireKind != tool.WireStructured || p.QuestionMetadata == nil || p.SkillMetadata != nil || p.ReadArtifactMetadata != nil || p.ReadMetadata != nil || p.GlobMetadata != nil || p.GrepMetadata != nil || p.PatchMetadata != nil || p.WriteMetadata != nil || p.ExecMetadata != nil {
-		return fmt.Errorf("invalid question result union")
-	}
-	preview, err := tool.NewModelPreview(p.Preview)
-	if err != nil {
-		return fmt.Errorf("invalid question result preview")
-	}
-	return tool.ValidateQuestionResultShape(p.Status, p.Code, preview, *p.QuestionMetadata, p.Budget)
-}
-
 // PreflightQuestionResult 验证将提交的真实结果与记录编码，不分配序号或访问 writer。
 func PreflightQuestionResult(identity Identity, turnID domain.TurnID, result tool.InvocationResult) error {
 	if result.Capability() != tool.CapabilityQuestion {

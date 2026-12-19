@@ -9,7 +9,7 @@ import (
 	"easycode/internal/tool"
 )
 
-func (tg *toolTurnState) executeWriteCall(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
+func (tg *toolGroup) executeWriteCall(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
 	runtime := tg.session
 	v, ok := invocation.Write()
 	if !ok || runtime.tools.PrepareWrite == nil || runtime.tools.Write == nil {
@@ -42,7 +42,7 @@ func (tg *toolTurnState) executeWriteCall(ctx context.Context, emit Emitter, tur
 			code = "write_prepare_failed"
 		}
 		if status == tool.ResultConflict {
-			runtime.readObservations.invalidate(v.Input().FilePath())
+			tg.invalidate(v.Input().FilePath())
 		}
 		return finish(tool.NewWriteErrorResult(v, status, code, "Write failed: "+code))
 	}
@@ -61,7 +61,7 @@ func (tg *toolTurnState) executeWriteCall(ctx context.Context, emit Emitter, tur
 	policy := runtime.tools.Policy.Decide(call)
 	return tg.executeWithApproval(ctx, emit, request, invocation, policy, "Write", exclusiveAction{
 		execute: func(ctx context.Context) tool.InvocationResult {
-			runtime.readObservations.invalidate(candidate.RelativePath())
+			tg.invalidate(candidate.RelativePath())
 			return runtime.tools.Write.Execute(ctx, candidate)
 		},
 		matches: func(result tool.InvocationResult) bool {

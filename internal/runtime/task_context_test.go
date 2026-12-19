@@ -46,7 +46,7 @@ func (p *taskRecordingPlanner) requireAll(t *testing.T, want string, minPlans in
 
 func TestTaskStampBindsOrdinaryInputCandidateQueryFailureAndRestoredPlanning(t *testing.T) {
 	r := taskRuntimeFixture(t, &fakeJournal{})
-	tg := &toolTurnState{session: r, resultBudget: tool.NewResultBudget()}
+	tg := &toolGroup{session: r, resultBudget: tool.NewResultBudget()}
 	recorder := &taskRecordingPlanner{}
 	r.planner = recorder
 	if _, err := r.contextPlanFor(r.profile); err != nil {
@@ -72,7 +72,7 @@ func TestTaskStampBindsOrdinaryInputCandidateQueryFailureAndRestoredPlanning(t *
 	}
 	r.tools.Policy = taskDenyPolicy{}
 	b := taskRuntimeInvocation(t, "失败内容 B", domain.TaskPending, "task-b")
-	if results, err := executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{b}); err != nil || results[0].Status() != tool.ResultDenied {
+	if results, err := executeReadyFixtureCalls(t, &toolGroup{session: r, resultBudget: tg.resultBudget}, context.Background(), runtimeTurnID, []tool.Invocation{b}); err != nil || results[0].Status() != tool.ResultDenied {
 		t.Fatal("failure path not exercised", err)
 	}
 	if _, err := r.contextSnapshotFor(r.profile); err != nil {
@@ -121,9 +121,7 @@ func TestTaskStampIsPreservedByManualAndAutomaticCompactionPlans(t *testing.T) {
 				budget, _ := contextplan.NewBudget(60000, 0, 0)
 				r.budget = budget
 				r.autoCompactionPolicy, _ = contextplan.NewAutoCompactionPolicy(true, budget, 4096)
-				if err := fixtureTurn(r, nil, nil).op.prepareAutomaticSample(context.Background(), runtimeTurnID, 1, nil, func(protocol.Event) {}); err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, fixtureTurn(r, nil, nil).op.prepareAutomaticSample(context.Background(), runtimeTurnID, 1, nil, func(protocol.Event) {}))
 			} else {
 				admission, code := r.preflightCompactionFor(r.profile, "")
 				if code != "" {
@@ -132,9 +130,7 @@ func TestTaskStampIsPreservedByManualAndAutomaticCompactionPlans(t *testing.T) {
 				if !admission.preview.Input().TaskProgress().Equal(saved) {
 					t.Fatal("compaction did not freeze exact task state")
 				}
-				if err := r.runTestCompaction(context.Background(), "01900000-0000-7000-8000-000000000099", admission, func(protocol.Event) {}); err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, r.runTestCompaction(context.Background(), "01900000-0000-7000-8000-000000000099", admission, func(protocol.Event) {}))
 			}
 			if !c.installed.Load() || !r.TaskProgress().Equal(saved) {
 				t.Fatal("summary reset task state")

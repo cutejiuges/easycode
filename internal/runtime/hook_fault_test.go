@@ -10,13 +10,29 @@ import (
 )
 
 func TestHookEveryDurableBoundaryStopsAfterUnconfirmedSync(t *testing.T) {
+	for _, gate := range []bool{false, true} {
+		j := &fakeJournal{}
+		r, inv, runner, _ := hookRuntimeFixture(t, j, 1)
+		if gate {
+			r.hookHistory = &failingPreHistory{failAt: 3}
+		} else {
+			r.toolHistory = failedResultObserver{}
+		}
+		runner.status, runner.code = domain.HookBlock, domain.HookDenied
+		tg := &toolGroup{session: r}
+		seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 0, 0)
+		_, _, err := tg.checkToolHooks(context.Background(), hookTrustEmitter(t, r, "trust_session", nil), runtimeTurnID, inv)
+		if err == nil || !r.poisoned.Load() || tg.complete() || tg.ordered[0].resultSequence != 0 || countRewriteFact(t, j, session.EventToolCallResult) != 1 {
+			t.Fatal("partial gate projection exposed a result", gate)
+		}
+	}
 	kinds := []session.EventKind{session.EventToolHookGatePlanned, session.EventHookExecutionStarted, session.EventHookExecutionFinished, session.EventToolHookGateDecided, session.EventToolCallResult}
 	for _, kind := range kinds {
 		for _, after := range []bool{false, true} {
 			t.Run(string(kind)+map[bool]string{false: "/before", true: "/after"}[after], func(t *testing.T) {
 				j := &hookFaultJournal{kind: kind, after: after, failure: errors.New("unconfirmed Sync")}
 				r, inv, runner, _ := hookRuntimeFixture(t, j, 1)
-				tg := &toolTurnState{session: r}
+				tg := &toolGroup{session: r}
 				seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 0, 0)
 				runner.status, runner.code = domain.HookBlock, domain.HookDenied
 				_, _, err := tg.checkToolHooks(context.Background(), hookTrustEmitter(t, r, "trust_session", nil), runtimeTurnID, inv)

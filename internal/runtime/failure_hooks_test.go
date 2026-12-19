@@ -34,9 +34,9 @@ func TestFailureCancellationAfterResultKeepsRouteAndStartsNoScript(t *testing.T)
 				installFailureBranches(t, r, runner, true)
 			}
 			r.tools.Patch = postPatchOutcome{tool.ResultError}
-			result, _, err := tg.executeApproved(ctx, postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalAllowOnce), runtimeTurnID, inv)
+			result, _, err := tg.executeExclusiveCall(ctx, postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalAllowOnce), runtimeTurnID, inv)
 			state := tg.toolCalls[inv.InvocationID()].post
-			if result.Status() != tool.ResultError || state.route != domain.PostHookRouteFailure || runner.calls != 0 || state.terminal == nil || tg.resultTicket != nil {
+			if result.Status() != tool.ResultError || state.route != domain.PostHookRouteFailure || runner.calls != 0 || state.terminal == nil || tg.ordered[0].ticket != nil {
 				t.Fatal("cancellation changed route or started script", err)
 			}
 			want := domain.HookEventUnmatched

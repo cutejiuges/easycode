@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"easycode/internal/domain"
-	"easycode/internal/fault"
 	"easycode/internal/protocol"
 	"easycode/internal/tool"
 )
@@ -11,7 +10,7 @@ func activityForInvocation(invocation tool.Invocation) protocol.ToolActivityPayl
 	return tool.ProjectActivity(invocation)
 }
 
-func (tg *toolTurnState) emitToolStarted(turn domain.TurnID, invocation tool.Invocation) {
+func (tg *toolGroup) emitToolStarted(turn domain.TurnID, invocation tool.Invocation) {
 	runtime := tg.session
 	if tg.emit == nil {
 		return
@@ -24,17 +23,8 @@ func (tg *toolTurnState) emitToolStarted(turn domain.TurnID, invocation tool.Inv
 }
 
 // notifyToolResult 只在 result Sync 成功后发布；进度永远不能替代此终态。
-func (tg *toolTurnState) notifyToolResult(turn domain.TurnID, result tool.InvocationResult, sequence uint64) error {
+func (tg *toolGroup) notifyToolResult(turn domain.TurnID, result tool.InvocationResult, sequence uint64, evidence tool.InputResultEvidence) error {
 	runtime := tg.session
-	if sequence == 0 {
-		runtime.poisoned.Store(true)
-		return fault.New(fault.CodeSessionWrite, "tool result has no durable sequence")
-	}
-	evidence, err := tg.rememberToolResult(turn, result)
-	if err != nil {
-		runtime.poisoned.Store(true)
-		return err
-	}
 	if err := tg.installTaskProgress(turn, result, sequence); err != nil {
 		return err
 	}
@@ -84,8 +74,10 @@ func (tg *toolTurnState) notifyToolResult(turn domain.TurnID, result tool.Invoca
 	case tool.CapabilityGlob, tool.CapabilityGrep:
 		terminal.Search = tool.ProjectOutputSaving(result.SearchSaving(), 0)
 	}
-	if event, err := protocol.NewToolTerminal(terminal); err == nil {
-		tg.emit(runtime.decorate(event, turn))
+	event, err := protocol.NewToolTerminal(terminal)
+	if err != nil {
+		return err
 	}
+	tg.emit(runtime.decorate(event, turn))
 	return nil
 }

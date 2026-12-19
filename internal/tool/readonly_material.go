@@ -22,10 +22,12 @@ func NewReadMaterial(execution ReadExecution) (ReadonlyMaterial, error) {
 // NewArtifactMaterial 接收范围窗口或明确失败，不提前生成最终预览。
 func NewArtifactMaterial(execution ReadArtifactExecution) (ReadonlyMaterial, error) {
 	if execution.failed {
-		if execution.failure.Validate() != nil {
+		if execution.failure.Capability() != CapabilityReadArtifact {
 			return ReadonlyMaterial{}, errors.New("invalid artifact failure")
 		}
-	} else if execution.invocation.Validate() != nil || execution.window.descriptor.Validate() != nil {
+		return NewReadonlyResultMaterial(execution.failure)
+	}
+	if execution.invocation.Validate() != nil || execution.window.descriptor.Validate() != nil {
 		return ReadonlyMaterial{}, errors.New("invalid artifact material")
 	}
 	return ReadonlyMaterial{capability: CapabilityReadArtifact, artifact: execution}, nil
@@ -37,6 +39,23 @@ func NewReadonlyResultMaterial(result InvocationResult) (ReadonlyMaterial, error
 		return ReadonlyMaterial{}, errors.New("invalid readonly result material")
 	}
 	return ReadonlyMaterial{capability: result.Capability(), result: result, observation: UnavailableReadObservation()}, nil
+}
+
+// ValidateInput 在发布搜索捕获之前核对实际请求。窗口尚未渲染，只比较真实调用。
+func (m ReadonlyMaterial) ValidateInput(inv Invocation) error {
+	if m.capability != inv.Capability() {
+		return errors.New("readonly material capability mismatch")
+	}
+	if m.result.invocationID != "" {
+		return ValidateResultInput(inv, m.result)
+	}
+	if m.capability == CapabilityReadArtifact {
+		if inv.artifact != m.artifact.invocation {
+			return errors.New("artifact window invocation mismatch")
+		}
+		return nil
+	}
+	return ValidateResultInput(inv, m.search.result)
 }
 
 // Finalize 只由顺序 owner 调用；返回不可用于重复执行的冻结结果。

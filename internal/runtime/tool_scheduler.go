@@ -17,67 +17,109 @@ type confirmedToolUncertainty struct{ cause *fault.Error }
 func (e confirmedToolUncertainty) Error() string { return e.cause.Error() }
 func (e confirmedToolUncertainty) Unwrap() error { return e.cause }
 
-// scheduleToolCalls 以只读批次和独占屏障调度同一 sample，按调用顺序提交结果。
-func (tg *toolTurnState) scheduleToolCalls(ctx context.Context, turnID domain.TurnID, invocations []tool.Invocation) ([]tool.InvocationResult, error) {
-	runtime := tg.session
-	runtime.readObservations.beginGroup()
-	results := make([]tool.InvocationResult, len(invocations))
-	for index := 0; index < len(invocations); {
-		invocation := invocations[index]
-		if invocation.Capability().Exclusive() {
-			result, aborted, err := tg.executeExclusiveCall(ctx, tg.emit, turnID, invocation)
-			results[index] = result
-			if err == nil && !aborted {
-				index++
-				continue
-			}
+// groupPhase 描述当前组的唯一推进位置。输出提交一旦开始，任何失败均交由重开处理。
+type groupPhase uint8
 
-			code, message := "cancelled", "Tool cancelled"
-			if err == nil {
-				code, message = "user_aborted", "Tool cancelled: user aborted tool approval"
-				err = fault.Wrap(fault.CodeUserCancelled, "turn was aborted", context.Canceled)
-			}
-			call := tg.toolCalls[invocation.InvocationID()]
-			// 前序尚未持久收口时，保留可恢复的前缀及触发失败的原始错误。
-			if _, confirmed := err.(confirmedToolUncertainty); runtime.poisoned.Load() && !confirmed {
-				return nil, err
-			}
-			if result.Validate() != nil || call == nil || !call.hasResult || (call.post != nil && call.post.terminal == nil) || runtime.journal.Poisoned() {
-				return nil, err
-			}
-			for next := index + 1; next < len(invocations); next++ {
-				results[next] = tool.NewInvocationErrorResult(invocations[next], tool.ResultCancelled, code, message)
-				if persistErr := tg.persistToolResult(context.WithoutCancel(ctx), turnID, &results[next]); persistErr != nil {
-					return nil, errors.Join(err, persistErr)
-				}
-			}
-			return results, err
-		}
-		end := index + 1
-		for end < len(invocations) && !invocations[end].Capability().Exclusive() {
-			end++
-		}
-		batch, err := tg.executeReadBatch(ctx, turnID, invocations[index:end])
-		if err != nil {
-			return nil, err
-		}
-		copy(results[index:end], batch)
-		index = end
+const (
+	groupReady groupPhase = iota
+	groupExecuting
+	groupSubmitting
+	groupPaired
+	groupPairedUncertain
+	groupIncomplete
+)
+
+func (tg *toolGroup) run(ctx context.Context, turn domain.TurnID) (groupPhase, error) {
+	err := tg.executeToolCalls(ctx, turn)
+	failure, uncertain := err.(confirmedToolUncertainty)
+	if err != nil && (!tg.complete() || tg.session.journal.Poisoned() || tg.session.poisoned.Load() && !uncertain) {
+		return groupIncomplete, err
 	}
-	return results, nil
+	if commitErr := tg.commitToolOutputs(ctx, turn); commitErr != nil {
+		return groupIncomplete, commitErr
+	}
+	if uncertain {
+		return groupPairedUncertain, failure.cause
+	}
+	return groupPaired, err
 }
 
-func (tg *toolTurnState) executeToolCalls(ctx context.Context, turnID domain.TurnID, invocations []tool.Invocation) ([]tool.InvocationResult, error) {
-	runtime := tg.session
-	if err := tg.resultBudget.BeginSample(len(invocations)); err != nil {
-		return nil, err
-	}
-	for _, invocation := range invocations {
-		event, err := protocol.NewToolReady(activityForInvocation(invocation))
-		if err != nil {
-			return nil, err
+func (tg *toolGroup) complete() bool {
+	for _, call := range tg.ordered {
+		if !call.complete() {
+			return false
 		}
-		tg.emit(runtime.decorate(event, turnID))
 	}
-	return tg.scheduleToolCalls(ctx, turnID, invocations)
+	return len(tg.ordered) > 0
+}
+
+func (call *toolExecutionCall) complete() bool {
+	return call.resultSequence != 0 && !call.running && call.ticket == nil && (call.post == nil || call.post.terminal != nil)
+}
+
+func (tg *toolGroup) executeToolCalls(ctx context.Context, turnID domain.TurnID) error {
+	if tg.phase != groupReady || tg.recovery || len(tg.ordered) == 0 || tg.ordered[0].origin.TurnID != turnID {
+		return fault.New(fault.CodeStreamProtocol, "invalid tool group dispatch")
+	}
+	tg.phase = groupExecuting
+	if err := tg.resultBudget.BeginSample(len(tg.ordered)); err != nil {
+		return err
+	}
+	for _, call := range tg.ordered {
+		event, err := protocol.NewToolReady(activityForInvocation(call.original))
+		if err != nil {
+			return err
+		}
+		tg.emit(tg.session.decorate(event, turnID))
+	}
+	return tg.scheduleToolCalls(ctx, turnID)
+}
+
+// scheduleToolCalls 只跨连续只读区间并发，独占位置完成收尾后才能开始下一个区间。
+func (tg *toolGroup) scheduleToolCalls(ctx context.Context, turnID domain.TurnID) error {
+	runtime := tg.session
+	for index := 0; index < len(tg.ordered); {
+		call := tg.ordered[index]
+		if !call.original.Capability().Exclusive() {
+			end := index + 1
+			for end < len(tg.ordered) && !tg.ordered[end].original.Capability().Exclusive() {
+				end++
+			}
+			if err := tg.executeReadBatch(ctx, turnID, tg.ordered[index:end]); err != nil {
+				return err
+			}
+			index = end
+			continue
+		}
+		_, aborted, err := tg.executeExclusiveCall(ctx, tg.emit, turnID, call.original)
+		if err == nil && !aborted {
+			index++
+			continue
+		}
+		code, message := "cancelled", "Tool cancelled"
+		if err == nil {
+			code, message = "user_aborted", "Tool cancelled: user aborted tool approval"
+			err = fault.Wrap(fault.CodeUserCancelled, "turn was aborted", context.Canceled)
+		}
+		// 仅已安装且收尾成功的不确定结果可以在禁止新副作用后继续记账。
+		_, confirmed := err.(confirmedToolUncertainty)
+		if !call.complete() || runtime.journal.Poisoned() || runtime.poisoned.Load() && !confirmed {
+			return err
+		}
+		for _, next := range tg.ordered[index+1:] {
+			result := tool.NewInvocationErrorResult(next.original, tool.ResultCancelled, code, message)
+			if persistErr := tg.persistToolResult(context.WithoutCancel(ctx), turnID, &result); persistErr != nil {
+				return errors.Join(err, persistErr)
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+// cancelledDispatch 保留当前操作的值，派发前即取消，不允许再启动任何外部效果。
+func cancelledDispatch(ctx context.Context) context.Context {
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	return cancelled
 }

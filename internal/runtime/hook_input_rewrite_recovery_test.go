@@ -14,9 +14,13 @@ import (
 )
 
 func TestPreRewriteRecoveryFromFixedCrashCutsNeverRerunsAndPreservesFrozenBytes(t *testing.T) {
-	for _, phase := range []string{"prefix", "next_started", "continued", "allowed", "started", "result", "recovery", "reverted", "rejected"} {
+	for _, phase := range []string{"prefix", "next_started", "continued", "allowed", "started", "result", "recovery", "reverted", "rejected", "post_hook_planned"} {
 		t.Run(phase, func(t *testing.T) {
-			fixture, err := os.ReadFile(filepath.Join("..", "session", "testdata", "current", "rewrite_"+phase+".jsonl"))
+			file, wantGates := "rewrite_"+phase, 1
+			if phase == "post_hook_planned" {
+				file, wantGates = phase, 0
+			}
+			fixture, err := os.ReadFile(filepath.Join("..", "session", "testdata", "current", file+".jsonl"))
 			requireNoError(t, err)
 			const thread = domain.ThreadID("00000000-0001-7000-8000-000000000002")
 			repo, err := session.OpenOrCreateRepository(filepath.Join(t.TempDir(), "sessions"))
@@ -26,9 +30,7 @@ func TestPreRewriteRecoveryFromFixedCrashCutsNeverRerunsAndPreservesFrozenBytes(
 			requireNoError(t, err)
 			path, err := repo.JournalPath(thread)
 			requireNoError(t, err)
-			if err := os.WriteFile(path, fixture, 0600); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, os.WriteFile(path, fixture, 0600))
 			loaded, err := session.NewLoader().Load(context.Background(), lease)
 			requireNoError(t, err)
 			plan, err := session.NewReplayPlanner().Plan(t.Context(), loaded)
@@ -36,11 +38,13 @@ func TestPreRewriteRecoveryFromFixedCrashCutsNeverRerunsAndPreservesFrozenBytes(
 			if err != nil || !ok {
 				t.Fatal("missing crash recovery", err)
 			}
-			calls := recovery.Calls()
-			calls[0].Hooks.PlanSequence = 0
-			again, ok := plan.TurnRecovery().(session.ToolRecoveryPlan)
-			if !ok || again.Calls()[0].Hooks.PlanSequence == 0 || plan.Tools[0].PreHooks.PlanSequence == 0 {
-				t.Fatal("caller mutated shared recovery evidence")
+			if wantGates == 1 {
+				calls := recovery.Calls()
+				calls[0].Hooks.PlanSequence = 0
+				again, ok := plan.TurnRecovery().(session.ToolRecoveryPlan)
+				if !ok || again.Calls()[0].Hooks.PlanSequence == 0 || plan.Tools[0].PreHooks.PlanSequence == 0 {
+					t.Fatal("caller mutated shared recovery evidence")
+				}
 			}
 			writer, err := session.StartJournalWriter(lease, loaded.Identity, loaded.NextSequence)
 			requireNoError(t, err)
@@ -48,9 +52,7 @@ func TestPreRewriteRecoveryFromFixedCrashCutsNeverRerunsAndPreservesFrozenBytes(
 			r, _, runner, _ := hookRuntimeFixture(t, writer, 0)
 			bindRuntimeRecoveryFixture(t, r, recovery)
 			prepares, executes, _ := rewriteCandidateFixture(t, r, plan.Tools[0].Invocation)
-			if err := r.ReconcileToolTurn(context.Background(), recovery); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, r.ReconcileToolTurn(context.Background(), recovery))
 			if runner.runs != 0 || runner.preflights != 0 || prepares() != 0 || executes() != 0 {
 				t.Fatal("recovery reopened old external sources")
 			}
@@ -59,20 +61,22 @@ func TestPreRewriteRecoveryFromFixedCrashCutsNeverRerunsAndPreservesFrozenBytes(
 				t.Fatal("recovery contacted network or lost result pairing")
 			}
 			result := conversation.results[0]
-			if plan.Tools[0].HasResult {
+			if phase == "post_hook_planned" {
+				if result.Budget().Reason() != tool.BudgetRecovery || result.Budget().Allowance() != 240<<10 || result.Budget().ActualBytes() > tool.SafetyResultBytes {
+					t.Fatal("missing result lost its planned base or exceeded the safety limit")
+				}
+			} else if plan.Tools[0].HasResult {
 				if result.Preview() != plan.Tools[0].Result.Preview() || result.Budget() != plan.Tools[0].Result.Budget() {
 					t.Fatal("existing frozen input disclosure changed")
 				}
 			} else if phase == "continued" || phase == "allowed" || phase == "started" {
-				if result.Budget().Reason() != tool.BudgetRecovery || result.Budget().ActualBytes() > tool.SafetyResultBytes || !strings.Contains(result.Preview().Text(), "recovery did not rerun") || strings.Contains(result.Preview().Text(), `"file_path"`) {
+				if result.Budget().Reason() != tool.BudgetRecovery || result.Budget().ActualBytes() > tool.SafetyResultBytes || result.Budget().Allowance() != tool.SafetyResultBytes || strings.Count(result.Preview().Text(), "recovery did not rerun") != 1 || strings.Contains(result.Preview().Text(), `"file_path"`) {
 					t.Fatal("missing result was redisclosed or treated as executed")
 				}
 			} else if strings.Contains(result.Preview().Text(), "PreToolUse changed input") {
 				t.Fatal("partial candidate became an effective input")
 			}
-			if err := writer.Close(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, writer.Close(context.Background()))
 			lease, err = repo.Open(context.Background(), thread)
 			requireNoError(t, err)
 			defer lease.Close()
@@ -83,7 +87,7 @@ func TestPreRewriteRecoveryFromFixedCrashCutsNeverRerunsAndPreservesFrozenBytes(
 			reloaded, err := session.NewLoader().Load(context.Background(), lease)
 			requireNoError(t, err)
 			sealed, err := session.NewReplayPlanner().Plan(t.Context(), reloaded)
-			if err != nil || sealed.TurnRecovery() != nil || len(sealed.Tools) != 1 || sealed.Tools[0].Result.Preview() != result.Preview() {
+			if err != nil || sealed.TurnRecovery() != nil || len(sealed.Tools) != 1 || sealed.Tools[0].Result.Preview() != result.Preview() || sealed.Tools[0].Result.Budget() != result.Budget() {
 				t.Fatal("second crash/reload changed compensation", err)
 			}
 			results, gates := 0, 0
@@ -95,7 +99,7 @@ func TestPreRewriteRecoveryFromFixedCrashCutsNeverRerunsAndPreservesFrozenBytes(
 					gates++
 				}
 			}
-			if results != 1 || gates != 1 || reloaded.NextSequence <= loaded.NextSequence {
+			if results != 1 || gates != wantGates || reloaded.NextSequence <= loaded.NextSequence {
 				t.Fatal("recovery duplicated selected input/result or sequence")
 			}
 		})

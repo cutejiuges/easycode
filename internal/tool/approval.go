@@ -274,6 +274,25 @@ func (request ApprovalRequest) Decisions() []ApprovalDecision {
 	return append([]ApprovalDecision(nil), request.decisions...)
 }
 
+// ValidateApprovalTarget 只检查审批记录的相对目标和超时，不需要命令或文件内容。
+func ValidateApprovalTarget(capability CapabilityID, path string, timeoutMillis int) error {
+	switch capability {
+	case CapabilityExec:
+		return validateExecTarget(path, timeoutMillis)
+	case CapabilityPatch:
+		if timeoutMillis != 0 || path == "" || validateSearchPath(path) != nil {
+			return errors.New("patch approval metadata is invalid")
+		}
+	case CapabilityWrite:
+		if timeoutMillis != 0 || validateWritePath(path) != nil {
+			return errors.New("write approval metadata is invalid")
+		}
+	default:
+		return errors.New("approval metadata capability is invalid")
+	}
+	return nil
+}
+
 // Validate 验证请求identity、显示数据和固定决定集合。
 func (request ApprovalRequest) Validate() error {
 	if !request.requestID.Valid() || !request.sessionID.Valid() || !request.threadID.Valid() || !request.turnID.Valid() || !request.invocationID.Valid() || !request.providerCallID.Valid() || !request.capability.RequiresApproval() || !request.fingerprint.Valid() {

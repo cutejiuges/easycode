@@ -238,7 +238,7 @@ func (tr *turnRun) deliverStopContinuation(ctx context.Context, check *stopCheck
 	}
 	for i, input := range pending {
 		if attachment, ok := input.SkillAttachment(); ok {
-			tr.tools.skills = append(tr.tools.skills, attachment)
+			tr.skills = append(tr.skills, attachment)
 		}
 		emit(inputEvents[i])
 	}

@@ -25,10 +25,10 @@ func testExplicitSkillPermissionRequiresDurableInput(t *testing.T, source domain
 	queued[0], _ = queued[0].WithSkillAttachment(attachment)
 	rejected := newTestRuntime(t, &fakeConversation{}, &fakeJournal{failAt: 1})
 	tr := fixtureTurn(rejected, nil, func(protocol.Event) {})
-	if len(tr.tools.skills) != 0 {
+	if len(tr.skills) != 0 {
 		t.Fatal("queued input granted permission")
 	}
-	if result := tr.commitInputs(t.Context(), queued); result.err == nil || result.committed || len(tr.tools.skills) != 0 {
+	if result := tr.commitInputs(t.Context(), queued); result.err == nil || result.committed || len(tr.skills) != 0 {
 		t.Fatal("failed Sync granted permission")
 	}
 

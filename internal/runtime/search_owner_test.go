@@ -49,6 +49,36 @@ func (capturedGlobExecutor) Execute(ctx context.Context, inv tool.GlobInvocation
 	return execution
 }
 
+func TestGrepModeMismatchDoesNotPublishCapture(t *testing.T) {
+	input, err := tool.NewGrepInput("x", "", "", tool.GrepOutputContent, false, 0, 0, 1)
+	requireNoError(t, err)
+	ready, err := tool.NewGrepReadyCall("grep", input)
+	requireNoError(t, err)
+	inv, err := tool.NewInvocation(testRuntimeInvocationIDs(t, 1)[0], ready)
+	requireNoError(t, err)
+	grep, _ := inv.Grep()
+	m, _ := tool.NewGrepResultMetadata(tool.GrepOutputCount, nil, 0, false, 0, 0, 0, 0, tool.SearchComplete, tool.SearchSkipCounts{})
+	preview, _ := tool.NewModelPreview("no matches")
+	candidate, err := tool.NewGrepInvocationResult(grep, tool.ResultSuccess, "ok", preview, m)
+	requireNoError(t, err)
+	execution, err := tool.NewSearchExecution(candidate, false)
+	requireNoError(t, err)
+	material, err := tool.NewSearchMaterial(execution)
+	requireNoError(t, err)
+	capture := &heldTextCapture{atFinish: true, entered: make(chan struct{}), release: make(chan struct{})}
+	close(capture.release)
+	job := readJob{invocation: inv, material: material, capture: capture}
+	result, observation := job.finalize(tool.MaxSearchPreviewBytes)
+	select {
+	case <-capture.entered:
+		t.Fatal("invalid search capture was published")
+	default:
+	}
+	if tool.ValidateResultInput(inv, result) != nil || result.Code() != "invalid_tool_result" || observation.Kind() == tool.ReadObservationComplete || len(result.ArtifactDescriptors()) != 0 {
+		t.Fatal("foreign search material escaped")
+	}
+}
+
 func TestSearchOwnerRetainsCaptureAcrossCancellationAndBlockedPublication(t *testing.T) {
 	for _, atFinish := range []bool{false, true} {
 		t.Run(map[bool]string{false: "write", true: "finish"}[atFinish], func(t *testing.T) {
@@ -65,7 +95,7 @@ func TestSearchOwnerRetainsCaptureAcrossCancellationAndBlockedPublication(t *tes
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				_, err := executeReadyFixtureCalls(t, &toolTurnState{session: rt}, ctx, runtimeTurnID, []tool.Invocation{inv})
+				_, err := executeReadyFixtureCalls(t, &toolGroup{session: rt}, ctx, runtimeTurnID, []tool.Invocation{inv})
 				done <- err
 			}()
 			<-capture.entered

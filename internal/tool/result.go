@@ -1,12 +1,14 @@
 package tool
 
 import (
-	"easycode/internal/domain"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"easycode/internal/domain"
 )
 
 const maxReadLineCodePoints = 2000
@@ -67,8 +69,13 @@ type ReadResultMetadata struct {
 
 // NewReadResultMetadata 构造 Read 结果元数据。
 func NewReadResultMetadata(relativePath string, input ReadInput, startLine int, endLine int, reachedEOF bool, longLineTruncated bool, outputTruncated bool) (ReadResultMetadata, error) {
+	return RestoreReadResultMetadata(relativePath, input.Offset(), input.Limit(), startLine, endLine, reachedEOF, longLineTruncated, outputTruncated)
+}
+
+// RestoreReadResultMetadata 只使用结果记录自带的区间，真实请求另行关联。
+func RestoreReadResultMetadata(relativePath string, offset, limit, startLine, endLine int, reachedEOF, longLineTruncated, outputTruncated bool) (ReadResultMetadata, error) {
 	metadata := ReadResultMetadata{
-		relativePath: relativePath, requestedOffset: input.offset, requestedLimit: input.limit,
+		relativePath: relativePath, requestedOffset: offset, requestedLimit: limit,
 		startLine: startLine, endLine: endLine, reachedEOF: reachedEOF,
 		longLineTruncated: longLineTruncated, outputTruncated: outputTruncated,
 	}
@@ -79,13 +86,15 @@ func NewReadResultMetadata(relativePath string, input ReadInput, startLine int, 
 }
 
 func (metadata ReadResultMetadata) Validate() error {
-	if metadata.relativePath == "" || !utf8.ValidString(metadata.relativePath) {
+	// Read 使用工作区规范化后的斜杠路径。没有可信路径的错误可用单个点表示。
+	if !fs.ValidPath(metadata.relativePath) || strings.IndexByte(metadata.relativePath, 0) >= 0 || metadata.relativePath == "." && metadata.startLine != 0 {
 		return errors.New("read result relative path is invalid")
 	}
 	if metadata.requestedOffset < 1 || metadata.requestedLimit < 1 || metadata.requestedLimit > maxReadLines {
 		return errors.New("read result request range is invalid")
 	}
-	if metadata.startLine < 0 || metadata.endLine < 0 || (metadata.endLine > 0 && metadata.endLine < metadata.startLine) {
+	// 空文件、越过末尾或未保留正文时使用空区间。用差值比较避免偏移相加溢出。
+	if (metadata.startLine != 0 || metadata.endLine != 0) && (metadata.startLine != metadata.requestedOffset || metadata.endLine < metadata.startLine || metadata.endLine-metadata.startLine >= metadata.requestedLimit) {
 		return errors.New("read result line range is invalid")
 	}
 	return nil
@@ -180,94 +189,77 @@ func (result InvocationResult) PatchMetadata() PatchResultMetadata {
 
 func (result InvocationResult) WriteMetadata() WriteResultMetadata { return result.writeMetadata }
 
-// Validate 验证结果身份、状态、错误码、preview 和元数据。
-func (result InvocationResult) Validate() error {
-	if result.capability != CapabilityTaskProgress && (!result.taskInput.IsZero() || !result.taskUpdate.IsZero()) {
-		return errors.New("mismatched task result")
+// ValidateResultFields 核对不依赖 Provider 调用身份的公共字段。能力专属元数据由各类型校验。
+func ValidateResultFields(id InvocationID, capability CapabilityID, wire ProviderWireKind, status ResultStatus, code string, preview ModelPreview, budget ResultBudgetMetadata, pre *PreFeedbackSection) error {
+	if !id.Valid() || !wire.Valid() || capability != CapabilityPatch && wire != WireStructured {
+		return errors.New("tool result identity or wire kind is invalid")
 	}
-	if result.capability != CapabilityQuestion && (result.questionInput != (QuestionInput{}) || result.questionMetadata != (QuestionResultMetadata{})) {
-		return errors.New("mismatched question metadata")
+	if !status.Valid() || code == "" || !validResultCode(code) || status == ResultSuccess && code != "ok" {
+		return errors.New("tool result status or code is invalid")
 	}
-	if result.capability != CapabilitySkill && (result.skillInput != (SkillInput{}) || result.skillAttachment != (domain.SkillAttachment{})) {
-		return errors.New("mismatched Skill metadata")
-	}
-	if result.capability == CapabilityGlob || result.capability == CapabilityGrep {
-		if (result.capability != CapabilityGlob && result.capability != CapabilityGrep) || result.searchSaving.Validate() != nil {
-			return errors.New("invalid search saving")
-		}
-		if d, ok := result.searchSaving.Descriptor(); ok && (d.Stream() != ArtifactSearchResult || d.InvocationID() != result.invocationID) {
-			return errors.New("search artifact mismatch")
-		}
-	} else if result.searchSaving != (ArtifactSaving{}) {
-		return errors.New("mismatched search saving")
-	}
-
-	if result.budget.Validate() != nil || result.budget.actual != len(result.preview.text) || ((result.capability == CapabilityGlob || result.capability == CapabilityGrep) && result.budget.allowance > MaxSearchPreviewBytes) {
-		return errors.New("invalid tool result budget")
-	}
-	if result.capability != CapabilityReadArtifact && (result.artifactInput != (ReadArtifactInput{}) || result.artifactPage != (ArtifactPage{})) {
-		return errors.New("mismatched artifact result")
-	}
-	if result.capability != CapabilityExec && result.execMetadata != (ExecResultMetadata{}) {
-		return errors.New("tool result contains mismatched Exec metadata")
-	}
-	if !result.invocationID.Valid() || !result.providerCallID.Valid() {
-		return errors.New("tool result identity is invalid")
-	}
-	if !result.status.Valid() {
-		return errors.New("tool result status is invalid")
-	}
-	if !result.wireKind.Valid() {
-		return errors.New("tool result wire kind is invalid")
-	}
-	if result.code == "" || !validResultCode(result.code) {
-		return errors.New("tool result code is invalid")
-	}
-	if result.status == ResultSuccess && result.code != "ok" {
-		return errors.New("successful tool result must use ok code")
-	}
-	if err := result.preview.Validate(); err != nil {
+	if err := preview.Validate(); err != nil {
 		return err
 	}
-	if result.capability != CapabilityWrite && result.writeMetadata != (WriteResultMetadata{}) {
-		return errors.New("tool result contains mismatched Write metadata")
+	limit, err := resultPreviewLimit(capability)
+	if err != nil {
+		return err
 	}
-	switch result.capability {
+	if budget.Validate() != nil || budget.actual != len(preview.text) || budget.allowance > limit {
+		return errors.New("invalid tool result budget")
+	}
+	if pre != nil && (!acceptsPreFeedback(capability, status, budget) || pre.Validate() != nil) {
+		return errors.New("unexpected pre feedback section")
+	}
+	return nil
+}
+
+// Validate 真实结果必须有 Provider 身份，且只有所属能力可以持有对应的非零元数据。
+func (result InvocationResult) Validate() error {
+	if !result.providerCallID.Valid() {
+		return errors.New("tool result identity is invalid")
+	}
+	c := result.capability
+	if err := ValidateResultFields(result.invocationID, c, result.wireKind, result.status, result.code, result.preview, result.budget, result.preFeedback); err != nil {
+		return err
+	}
+	if c != CapabilityTaskProgress && (!result.taskInput.IsZero() || !result.taskUpdate.IsZero()) ||
+		c != CapabilityQuestion && (result.questionInput != (QuestionInput{}) || result.questionMetadata != (QuestionResultMetadata{})) ||
+		c != CapabilitySkill && (result.skillInput != (SkillInput{}) || result.skillAttachment != (domain.SkillAttachment{})) ||
+		c != CapabilityReadArtifact && (result.artifactInput != (ReadArtifactInput{}) || result.artifactPage != (ArtifactPage{})) ||
+		c != CapabilityExec && result.execMetadata != (ExecResultMetadata{}) ||
+		c != CapabilityWrite && result.writeMetadata != (WriteResultMetadata{}) ||
+		c != CapabilityPatch && !result.patchMetadata.zero() ||
+		c != CapabilityRead && result.readMetadata != (ReadResultMetadata{}) ||
+		c != CapabilityGlob && !result.globMetadata.zero() ||
+		c != CapabilityGrep && !result.grepMetadata.zero() ||
+		c != CapabilityGlob && c != CapabilityGrep && result.searchSaving != (ArtifactSaving{}) {
+		return errors.New("tool result contains mismatched metadata")
+	}
+	switch c {
 	case CapabilityTaskProgress:
-		return result.validateTaskResult()
+		return ValidateTaskResultShape(result.taskInput, result.taskUpdate, result.status, result.preview)
 	case CapabilityQuestion:
 		return result.validateQuestionResult()
 	case CapabilitySkill:
-		return result.validateSkillResult()
+		return ValidateSkillResultShape(result.skillInput, result.skillAttachment, result.status, result.preview)
 	case CapabilityReadArtifact:
-		return result.validateArtifactResult()
+		return ValidateArtifactResultShape(result.artifactInput, result.artifactPage, result.status, result.preview)
 	case CapabilityExec:
-		return result.validateExecResult()
+		return result.execMetadata.ValidateOutcome(result.invocationID, result.status, result.code)
 	case CapabilityRead:
-		if result.wireKind != WireStructured || !result.globMetadata.zero() || !result.grepMetadata.zero() || !result.patchMetadata.zero() {
-			return errors.New("Read result contains mismatched metadata")
-		}
 		return result.readMetadata.Validate()
-	case CapabilityGlob:
-		if result.wireKind != WireStructured || result.readMetadata != (ReadResultMetadata{}) || !result.grepMetadata.zero() || !result.patchMetadata.zero() || len(result.preview.text) > MaxSearchPreviewBytes {
-			return errors.New("Glob result contains mismatched metadata")
+	case CapabilityGlob, CapabilityGrep:
+		if err := ValidateSearchSaving(result.invocationID, result.searchSaving); err != nil {
+			return err
 		}
-		return result.globMetadata.Validate()
-	case CapabilityGrep:
-		if result.wireKind != WireStructured || result.readMetadata != (ReadResultMetadata{}) || !result.globMetadata.zero() || !result.patchMetadata.zero() || len(result.preview.text) > MaxSearchPreviewBytes {
-			return errors.New("Grep result contains mismatched metadata")
+		if c == CapabilityGlob {
+			return result.globMetadata.Validate()
 		}
 		return result.grepMetadata.Validate()
 	case CapabilityPatch:
-		if result.readMetadata != (ReadResultMetadata{}) || !result.globMetadata.zero() || !result.grepMetadata.zero() {
-			return errors.New("Patch result contains mismatched metadata")
-		}
 		return result.patchMetadata.Validate()
 	case CapabilityWrite:
-		if result.wireKind != WireStructured || result.readMetadata != (ReadResultMetadata{}) || !result.globMetadata.zero() || !result.grepMetadata.zero() || !result.patchMetadata.zero() || (result.status == ResultSuccess && result.writeMetadata.operation == WriteOperationUnavailable) {
-			return errors.New("Write result contains mismatched metadata")
-		}
-		return result.writeMetadata.Validate()
+		return result.writeMetadata.ValidateOutcome(result.status)
 	default:
 		return errors.New("tool result capability is invalid")
 	}
@@ -350,7 +342,7 @@ func NewReadErrorResult(invocation ReadInvocation, status ResultStatus, code str
 	return result
 }
 
-// NewInvocationErrorResult 为当前四种能力生成不泄漏底层cause的确定错误结果。
+// NewInvocationErrorResult 按真实调用生成不泄漏底层错误的确定结果。
 func NewInvocationErrorResult(invocation Invocation, status ResultStatus, code string, message string) InvocationResult {
 	switch invocation.Capability() {
 	case CapabilityTaskProgress:

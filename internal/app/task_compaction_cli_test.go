@@ -71,9 +71,7 @@ func TestTaskBuiltCLICompactionQueriesAndIndependentResumeRequests(t *testing.T)
 			configuration := writeAppConfig(t, privateAppTempDir(t), family, server.URL)
 			home, workspace := privateAppTempDir(t), privateAppTempDir(t)
 			hookDir := filepath.Join(workspace, ".easycode")
-			if err := os.Mkdir(hookDir, 0700); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, os.Mkdir(hookDir, 0700))
 			const hooks = `{"hooks":{"PostCompact":[{"matcher":"manual","hooks":[{"id":"check-summary","type":"command","command":"cat >/dev/null; printf post-compact-cli-sentinel; exit 97"}]}],"SessionStart":[{"matcher":"*","hooks":[{"id":"start-context","type":"command","feedback":"model","command":"printf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"session-start-cli-sentinel\"}}'"}]}]}}`
 			writeAppTestFile(t, filepath.Join(hookDir, "hooks.json"), []byte(hooks), 0600)
 			requestCount := func() int { mu.Lock(); defer mu.Unlock(); return len(requests) }
@@ -184,17 +182,11 @@ func assertNoSessionStartFrames(t *testing.T, loaded session.LoadResult, stdout,
 func installTaskCLIPrefix(t *testing.T, home string, thread domain.ThreadID, prefix []byte) {
 	t.Helper()
 	repo, err := session.OpenOrCreateRepository(filepath.Join(home, ".easycode", "sessions"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	defer repo.Close()
 	lease, err := repo.Create(context.Background(), thread)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Close(); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
+	requireNoError(t, lease.Close())
 	path, _ := repo.JournalPath(thread)
 	writeAppTestFile(t, path, prefix, 0600)
 }
@@ -214,18 +206,12 @@ func runTaskCompactionCLI(t *testing.T, binary, home, workspace, configuration s
 	}
 	cmd.Env = append(cmd.Env, "HOME="+home)
 	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, cmd.Start())
 	waited := false
 	defer func() {
 		if !waited {
@@ -273,14 +259,10 @@ func runTaskCompactionCLI(t *testing.T, binary, home, workspace, configuration s
 	_, _ = fmt.Fprintf(stdin, "{\"version\":1,\"type\":\"input.submit\",\"request_id\":\"first\",\"text\":%q}\n", text)
 	readUntil("turn.completed")
 	repo, err := session.OpenOrCreateRepository(filepath.Join(home, ".easycode", "sessions"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	path, err := repo.JournalPath(thread)
 	_ = repo.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	query := func(id string) domain.TaskProgressState {
 		t.Helper()
 		before := readAppTestFile(t, path)

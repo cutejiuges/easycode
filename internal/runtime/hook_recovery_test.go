@@ -14,7 +14,7 @@ func TestHookRecoveryMatrixNeverCallsExternalCapabilities(t *testing.T) {
 		t.Run(phase, func(t *testing.T) {
 			journal := &fakeJournal{}
 			r, inv, runner, ds := hookRuntimeFixture(t, journal, 2)
-			tg := &toolTurnState{session: r}
+			tg := &toolGroup{session: r}
 			seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 0, 0)
 			refs := []domain.HookReference{ds[0].Reference, ds[1].Reference}
 			p, _ := domain.NewHookPlan(string(inv.InvocationID()), domain.HookPatch, refs)
@@ -62,9 +62,7 @@ func TestHookRecoveryMatrixNeverCallsExternalCapabilities(t *testing.T) {
 			plan, err := session.NewToolRecoveryPlan(runtimeTurnID, 1, calls, outputs)
 			requireNoError(t, err)
 			journal.sequence = max(call.ReadySequence, g.PlanSequence, g.StartedSequence, g.DecisionSequence, call.ResultSequence)
-			if err := r.ReconcileToolTurn(context.Background(), plan); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, r.ReconcileToolTurn(context.Background(), plan))
 			if runner.runs != 0 || runner.preflights != 0 {
 				t.Fatal("recovery invoked hook")
 			}

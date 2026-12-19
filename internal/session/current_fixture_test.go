@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"easycode/internal/codec"
 	"easycode/internal/domain"
+	"easycode/internal/tool"
 )
 
 func TestCurrentFixtureCanonicalBytesStayStable(t *testing.T) {
@@ -240,4 +242,147 @@ func requireNoError(t testing.TB, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func withResultChecksum(t *testing.T, record Record) []byte {
+	t.Helper()
+	checksum, err := recordChecksum(record)
+	requireNoError(t, err)
+	record.Checksum = checksum
+	encoded, err := codec.MarshalStable(record)
+	requireNoError(t, err)
+	return encoded
+}
+
+func TestGrepResultShapeAndReadyBindingBeforeRepair(t *testing.T) {
+	lines := bytes.Split(readCurrentFixture(t, "results_no_output.jsonl"), []byte{'\n'})
+	for _, kind := range []string{"count-in-content", "path-suffix", "empty-content", "empty-count"} {
+		t.Run(kind, func(t *testing.T) {
+			rec := decodeFixtureRecord(t, lines[14])
+			p, err := DecodeToolCallResultPayload(rec)
+			requireNoError(t, err)
+			m := p.GrepMetadata
+			if kind == "empty-content" {
+				source, err := DecodeToolCallReadyPayload(decodeFixtureRecord(t, lines[8]))
+				requireNoError(t, err)
+				inv, err := source.Domain()
+				requireNoError(t, err)
+				mixed := p
+				mixed.WriteMetadata = &WriteResultMetadataPayload{}
+				if _, err = mixed.Domain(inv); err == nil {
+					t.Fatal("direct mixed union accepted")
+				}
+			}
+			switch kind {
+			case "count-in-content":
+				m.Matches[0].Count = 1
+			case "path-suffix":
+				m.Matches[0].RelativePath = "main.go"
+			default:
+				p.Preview = "No matches"
+				p.Budget, err = tool.NewResultBudgetMetadata(tool.SafetyResultBytes, len(p.Preview), p.Budget.Reason())
+				requireNoError(t, err)
+				m.Matches = []GrepMatchPayload{}
+				m.MatchingLines = 0
+				if kind == "empty-count" {
+					m.Mode = tool.GrepOutputCount
+				}
+			}
+			loaded, err := loadResultPrefix(t, lines[:14], rec, p)
+			if kind == "count-in-content" || kind == "path-suffix" {
+				if err == nil {
+					t.Fatal("invalid grep result line accepted")
+				}
+				return
+			}
+			requireNoError(t, err)
+			plan, full := NewReplayPlanner().Plan(t.Context(), loaded)
+			_, meta := NewReplayPlanner().PlanMetadata(t.Context(), loaded)
+			mismatch := kind == "empty-count"
+			if (full != nil) != mismatch || (meta != nil) != mismatch {
+				t.Fatalf("mode binding: %v / %v", full, meta)
+			}
+			if full == nil && plan.Tools[1].Result.Budget() != p.Budget {
+				t.Fatal("replay changed the frozen allowance")
+			}
+		})
+	}
+}
+
+func TestInvalidToolResultFactsBeforeRepair(t *testing.T) {
+	for _, test := range []struct {
+		name, fixture string
+		index         int
+		rejectOnLoad  bool
+	}{
+		{"lost-truncation", "artifact_complete_tail", 10, true},
+		{"output-before-start", "artifact_complete_tail", 10, false},
+		{"absolute-read-path", "results_no_output", 15, true},
+		{"matches-on-recovery", "results_no_output", 13, false},
+		{"inflated-recovery", "rewrite_recovery", 16, false},
+		{"altered-post-base", "post_hook_result", 11, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			lines := bytes.Split(readCurrentFixture(t, test.fixture+".jsonl"), []byte{'\n'})
+			rec := decodeFixtureRecord(t, lines[test.index])
+			p, err := DecodeToolCallResultPayload(rec)
+			requireNoError(t, err)
+			prefix := lines[:test.index]
+			switch test.name {
+			case "lost-truncation":
+				p.ExecMetadata.Truncated = false
+			case "output-before-start":
+				// 在原 started 的位置放置取消结果，保留原有的流统计与保存引用。
+				prefix = prefix[:len(prefix)-1]
+				rec = decodeFixtureRecord(t, lines[len(prefix)])
+				rec.EventKind = EventToolCallResult
+				p.Status, p.Code = tool.ResultCancelled, "cancelled_before_execution"
+				p.ExecMetadata.Cancelled = true
+			case "absolute-read-path":
+				p.ReadMetadata.RelativePath = "/workspace/main.go"
+			case "matches-on-recovery":
+				p.Status, p.Code = tool.ResultOutcomeUncertain, "outcome_uncertain"
+				p.Budget, err = tool.NewResultBudgetMetadata(tool.SafetyResultBytes, len(p.Preview), tool.BudgetRecovery)
+			case "inflated-recovery":
+				p.Budget, err = tool.NewResultBudgetMetadata(tool.SafetyResultBytes+1, len(p.Preview), tool.BudgetRecovery)
+			case "altered-post-base":
+				p.Budget, err = tool.NewResultBudgetMetadata(p.Budget.Allowance()-1, len(p.Preview), p.Budget.Reason())
+			}
+			requireNoError(t, err)
+			loaded, err := loadResultPrefix(t, prefix, rec, p)
+			if test.rejectOnLoad {
+				if err == nil {
+					t.Fatal("invalid result line accepted")
+				}
+				return
+			}
+			requireNoError(t, err)
+			_, full := NewReplayPlanner().Plan(t.Context(), loaded)
+			_, meta := NewReplayPlanner().PlanMetadata(t.Context(), loaded)
+			if full == nil || meta == nil {
+				t.Fatalf("invalid result accepted: %v / %v", full, meta)
+			}
+		})
+	}
+}
+
+func loadResultPrefix(t *testing.T, prefix [][]byte, rec Record, p ToolCallResultPayload) (LoadResult, error) {
+	t.Helper()
+	body, err := codec.MarshalStable(p)
+	requireNoError(t, err)
+	rec.Payload = body
+	content := append(bytes.Join(prefix, []byte{'\n'}), '\n')
+	content = append(content, withResultChecksum(t, rec)...)
+	content = append(content, '\n', '{')
+	repo, lease := installCurrentFixture(t, content)
+	t.Cleanup(func() {
+		defer repo.Close()
+		defer lease.Close()
+		assertJournalBytes(t, repo, content)
+	})
+	loaded, err := NewLoader().Load(t.Context(), lease)
+	if err == nil && !loaded.NeedsRepair() {
+		t.Fatal("missing torn tail")
+	}
+	return loaded, err
 }
