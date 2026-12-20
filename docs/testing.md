@@ -33,7 +33,7 @@ Python/Shell 测试、smoke、runner、度量及支持共用 **4,933 行**预算
 
 关键交互由本地 pre-commit 强制执行与手动 `make smoke` 相同的计划：17 个脚本入口、61 个代表场景，app.test/tui.test/CLI 各构建一次，业务 ACK、退出、取消和 termios 还原完成后才出回执。smoke 当前仅支持原生 macOS，其他本地平台明确失败并阻止提交，不自动跳过；普通测试中 helper 的 return 不算 PTY 执行。进程组由 runner 清理，另建 session 的进程仍由 harness/Go owner 负责。
 
-完整验收与逐组承接见 [归档验收记录](../openspec/changes/archive/2026-11-25-reduce-test-maintenance-cost/verification.md)。首次归档按用户明确确认保留原远端 CI 待办，当时为 35/36；用户随后授权取消远端 smoke，改为每次本地提交强制验收。新 hook 已实际通过：verify 686 普通 / 68 关键 race，55.457 秒；smoke 61/61，35.666 秒；总计 91.534 秒。按用户修订后的条件，任务现为 36/36，历史远端 smoke 不宣称通过。远端只读核实 rulesets 与 main required checks 为空，仓库 workflow 不等于托管保护已启用。
+完整验收与逐组承接见 [归档验收记录](../openspec/changes/archive/2026-11-25-reduce-test-maintenance-cost/verification.md)。首次归档按用户明确确认保留原远端 CI 待办，当时为 35/36；用户随后授权取消远端 smoke，改为每次本地提交强制验收。新 hook 已实际通过：verify 686 普通 / 68 关键 race，55.457 秒；smoke 61/61，35.666 秒；总计 91.534 秒。按用户修订后的条件，任务现为 36/36，历史远端 smoke 不宣称通过。当时远端 rulesets 与 main required checks 均为空，后续状态见 [G28](#g28-单人仓库主线保护方案)。
 
 ## PR 与主线交付核验
 
@@ -53,6 +53,8 @@ Python/Shell 测试、smoke、runner、度量及支持共用 **4,933 行**预算
 - G37 在[真实文件回归](../internal/session/artifact/text_capture_unix_test.go)中分别证明根移走后未进入正文读取、读后同名换件不交付候选窗口，两种失败均返回零值。在[宿主恢复回归](../internal/app/artifact_resume_darwin_test.go)中复用 stderr 检查权限放宽后不交付新页。CLI 对照使用本地服务、相同引用和范围、独立调用身份，确认原日志前缀与冻结输出不变。
 - 每项先用 `make test-ratio` 核对完整树的净成本。复用既有断言，记录新增风险、净行数和同机耗时。定向检查后运行统一 `make verify` 及原生 `make smoke`，最终树未变时复用结果。合并前后按[交付核验](#pr-与主线交付核验)分别留证，最终 Ubuntu 集成版本必须实际完成普通和选定 race，列明未验证项。诊断用的 profile、不同配置运行或 PR 的绿色结果不能替代主线证据。
 
+[PR #76 及主线首轮结果](roadmap/architecture-governance.md#g37-与-g34-优先子项主线交付)已按上述流程核对。两次均用 Ubuntu amd64、Go 1.24.13，`jobs=4`、`heavy_jobs=2`、`parallel=2`、`shards=2`。App 两片仍为 57/56 个入口，目标在第二片第 3 位。主线拒绝和回退结束时计数分别为 1/0/0、3/1/1，均确认一次关联空闲。详见[分段记录](roadmap/pitfall-log.md#压缩回退用例的共享超时)。
+
 ### 托管保护另行核验
 
 按观察时间只读核实默认分支、`repos/OWNER/REPO/branches/main/protection` 和 `repos/OWNER/REPO/rules/branches/main`。核对实际生效的 ruleset、来自 GitHub Actions 的两项必需检查、直接推送限制、审批数、可用的独立审批人、管理员及其他绕过范围。权限不足标为未知，缺失的强制条件标为未满足。仓内验证成功或接受风险均不能代替生效证据。
@@ -61,24 +63,25 @@ Python/Shell 测试、smoke、runner、度量及支持共用 **4,933 行**预算
 
 ### G28 单人仓库主线保护方案
 
-**方案待授权，尚未启用。** 2026-12-20 只读核对 `cutejiuges/easycode`，为个人公开仓库，默认分支 `main`。现有经典保护下，PR 审批数为 1，要求 Code Owner 审批，当前树未找到 CODEOWNERS。未要求最后一次推送由其他人批准。必需检查为空，未要求与基线同步，管理员可豁免，强推及删除均关闭。未查到额外生效的分支规则。[#74](roadmap/architecture-governance.md#g27-与-g28-主线交付) 与 [#75](roadmap/architecture-governance.md#g35-与-g36-主线交付) 的 PR 检查均成功。`main@36d97391` 再次只读核实，必需检查仍为空，管理员仍可豁免，未发现附加生效规则。
+**2026-12-20 13:17 UTC 已启用并回读确认。** 所有者授权后，在没有开放的目标 PR 时一次更新 `cutejiuges/easycode` 现有的经典分支保护。规则精确匹配默认分支 `main`，只影响该分支。只有一名维护者，具备管理权限。调整前要求一次批准和 Code Owner 审查，必需检查为空，管理员可豁免。已私下保存原值及恢复参数。
 
-**推荐保留现有精确匹配 `main` 的经典保护，在同一次获准调整中配齐以下条件。** 先确认实际匹配范围，若现有规则还覆盖其他分支，先另定只影响 `main` 的调整方案。不要同时叠加多套重复规则。
-
-| 目标 | 建议配置与理由 |
+| 核对项 | 当前生效条件 |
 |---|---|
-| 必须经过 PR | 保持 Require a pull request before merging 开启，关闭强制人工批准，审批数为 0。保留 PR 要求本身，不能删除整段 PR 规则。关闭 Code Owner 强制审批和最近一次推送需他人批准，避免唯一维护者依赖他人或管理员豁免。作者仍逐项自查模板，稳定增加独立维护者后再评估恢复 1 次审批 |
-| 必须通过验证 | 只要求 `branch-governance` 和 `verify`，来源都限定为 GitHub Actions（本次读取到的应用为 `github-actions`，ID 15368，实施前再确认）。开启严格同步，基线推进后更新分支并取得新检查。保持 [verify.yml](../.github/workflows/verify.yml) 的 PR 入口，不选 `profile`、工作流总名或本地 smoke |
-| 禁止日常绕过 | 对管理员同样执行保护，不设置个人、应用或其他常驻绕过。保持禁止强推、禁止删除。正常开发只能经分支和 PR 更新主线。保留所有者管理规则的应急能力，不启用只读锁定或依赖第二人的限制 |
+| 合入方式 | 必须经过 PR，人工批准数为 **0**。不要求 Code Owner 或最后推送者之外的人批准。唯一维护者可以合并自己的 PR，无需自我批准 |
+| 必需检查 | 只要求 `branch-governance` 和 `verify`。两者均限定 GitHub Actions（`github-actions`，应用 ID `15368`），与 [#76 的两项实际作业](roadmap/architecture-governance.md#g37-与-g34-优先子项主线交付)一致。启用严格同步，分支必须跟上 `main` |
+| 执行范围 | 管理员同样受限，无常驻绕过，禁止强推和删除。未锁定分支，保留所有者管理规则的能力。未叠加其他 ruleset |
 
-**为什么仍要人工核验。** GitHub 的[受保护分支规则](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)允许部分 skipped 或 neutral 检查满足平台条件，指定应用也不能唯一绑定工作流、事件或 PR。仓内交付仍要求同一最终候选的两个 PR 作业实际为 success，按上文复核尝试号、基线、head 和内容。主线 push 上跳过的分支检查、手动 profile、同名作业不能补证。调整时可对照 GitHub 的[分支保护字段说明](https://docs.github.com/en/rest/branches/branch-protection#update-branch-protection)区分零审批和移除 PR 条件。
+**如何单人合并**
 
-**未来获准操作的顺序。**
+1. 从最新 `main` 建语义分支，按[提交和交付流程](#pr-与主线交付核验)完成自检，向 `main` 发起 PR。草稿可以跑检查，合并前要转为 Ready for review。
+2. 确认同一候选在 [Verify 工作流](../.github/workflows/verify.yml) 的 `pull_request` 事件下两项都为 `success`。如果 `main` 已推进，先更新源分支，重新核对差异和新检查。检查通过、无冲突且没有其他阻塞时，作者直接使用正常合并按钮。
+3. 在该 PR 记录检查期间的限制、最终版本、作业链接和无需他人审批的合并资格。合入后再核对实际主线树和 push 的 `verify`。配置启用前的 #76 仅证明检查来源和交付结果。启用后的首个验证对象为[本轮文档 PR](https://github.com/cutejiuges/easycode/pulls?q=is%3Apr+base%3Amain+head%3Adocs%2Fclose-architecture-governance)，以 PR 留证区分可合并和实际合入。
 
-1. 所有者确认目标、零审批、管理员适用、变更时段与回退权限。先核对保护、有效规则、两项真实 PR 作业及应用来源，确认可以管理规则。私下保存可恢复的原配置与无关设置，不提交原始响应。若发现平台限制、其他强制审批或无应急管理路径，保留现状，列出缺口。
-2. 在没有合并操作的窗口内一并调整 PR 条件、两项检查及管理员执行范围，避免先放开审批或先锁死唯一维护者。仅调整获准字段，不覆盖其他设置。分别回读保护和生效规则，确认仍要求 PR、零批准、无额外审批来源、严格同步、两项精确检查及应用、无旁路且禁止强推和删除。
-3. 在下一份正常 PR 的检查运行中观察合并受限原因，完成后核对同一候选的两项成功、无额外审批阻塞、正常合并无需绕过。合入后复核主线树。没有观察到的行为标为待验证，不直推、不人为制造失败合并。若误配或锁死，停止交付，在授权的回退范围内恢复记录的原值并复查。CI 故障优先修复或重跑正确的候选，禁止日常关闭检查。
-4. 记录日期、有效范围、验收 PR、缺口和下一次复核点。若暂不调整，只能由所有者单独接受未强制检查及管理员豁免风险，建议限于下一份治理 PR，合并前人工复核上述证据，到期重新决定。此处未代为接受风险，功能暂停状态见[治理计划](roadmap/architecture-governance.md#最后一轮集中治理)。
+**如何复核和恢复**
+
+- 配置后已从 REST 分支、保护及其子项和 GraphQL 匹配规则交叉核对。分支返回 `protected=true`、`enforcement_level=everyone`，保留 PR 要求且批准数为零。另查有效规则、绕过主体和附加审批来源，未发现额外要求。前后差异仅含批准数、Code Owner、两项检查、严格同步和管理员适用范围。未试推主线或制造失败合并。
+- [平台语义](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)允许部分跳过或中性结果满足检查条件，指定应用也无法唯一绑定事件和工作流。交付者仍要逐一核实成功作业，排除同名作业、主线 push、手动诊断或旧候选。本地原生 smoke 继续由 pre-commit 执行。
+- 修改作业名、触发条件、来源应用或维护者构成前，先复核对应保护和正常合并路径。CI 故障先修复正确候选。若规则误配导致锁死，停止合并，由所有者比对当前生效值和备份，在授权范围内一次恢复受影响字段并回读。按[字段说明](https://docs.github.com/en/rest/branches/branch-protection#update-branch-protection)保留 PR 要求，避免误删整段规则。增加稳定独立审阅者后再评估恢复一次批准。
 
 ## 历史验收（2026-11-18）
 

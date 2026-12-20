@@ -1,6 +1,8 @@
 # EasyCode 产品与工程 Roadmap
 
-2026-12-18 起暂停新功能开发，按[架构治理与重构计划](architecture-governance.md)推进八个阶段。G01–G04 已合入并归档，第一阶段 G08 和 G05 已完成 Session 回放取消与恢复状态治理，四份主规格已同步，两个变更均已归档。第二阶段的 Provider 能力绑定（G10）与 Runtime 回合状态隔离（G06）已通过实现复核、全量 race、联合回归与真实双协议兼容端点验收，两份主规格已同步，两个变更均已归档并合入。第三阶段的[工具组提交、结果校验与预览限额](architecture-governance.md#第三阶段工具组治理)已于 2026-12-19 按 G07、G15、G16 顺序完成实施和独立验收。实现复核修复了回执顺序、执行证据及恢复额度问题，全量 race 与双协议真实兼容端点联合回归通过，三份主规格已同步，三个变更均已归档并合入。[第四阶段资源生命周期治理](architecture-governance.md#第四阶段资源生命周期治理)按 G09、G11 顺序完成 HTTP SSE 与宿主生命周期治理，实现复核修复了取消交接、并行关闭、错误保留和候选发布身份问题。全量 race 和两种真实兼容协议的跨进程续写、流式中断与再次恢复均通过，两份主规格已同步，两个变更已归档并通过 [PR #66](https://github.com/cutejiuges/easycode/pull/66) 合入。HTTP SSE 已禁止自动重定向，使用网关时填写最终 API 前缀。
+**2026-12-20 结束集中架构治理，正式恢复新功能开发。** [全仓复审](architecture-governance.md#本次全仓复审)未发现新增 P1 故障，[G28 单人仓库主线保护](../testing.md#g28-单人仓库主线保护方案)已启用并核验。按[恢复开发决定](architecture-governance.md#恢复开发决定)继续以独立功能切片走 OpenSpec 和 PR。[剩余治理](architecture-governance.md#后续治理顺序)优先安排 G29，G30–G33、G34 其余维护和 G28 静态检查补强随实际变化推进。
+
+2026-12-18 暂停新功能开发后，按[架构治理与重构计划](architecture-governance.md)推进八个阶段。G01–G04 已合入并归档，第一阶段 G08 和 G05 已完成 Session 回放取消与恢复状态治理，四份主规格已同步，两个变更均已归档。第二阶段的 Provider 能力绑定（G10）与 Runtime 回合状态隔离（G06）已通过实现复核、全量 race、联合回归与真实双协议兼容端点验收，两份主规格已同步，两个变更均已归档并合入。第三阶段的[工具组提交、结果校验与预览限额](architecture-governance.md#第三阶段工具组治理)已于 2026-12-19 按 G07、G15、G16 顺序完成实施和独立验收。实现复核修复了回执顺序、执行证据及恢复额度问题，全量 race 与双协议真实兼容端点联合回归通过，三份主规格已同步，三个变更均已归档并合入。[第四阶段资源生命周期治理](architecture-governance.md#第四阶段资源生命周期治理)按 G09、G11 顺序完成 HTTP SSE 与宿主生命周期治理，实现复核修复了取消交接、并行关闭、错误保留和候选发布身份问题。全量 race 和两种真实兼容协议的跨进程续写、流式中断与再次恢复均通过，两份主规格已同步，两个变更已归档并通过 [PR #66](https://github.com/cutejiuges/easycode/pull/66) 合入。HTTP SSE 已禁止自动重定向，使用网关时填写最终 API 前缀。
 
 [第五阶段 TUI 状态治理](architecture-governance.md#第五阶段-tui-状态治理)已按 G13、G14 顺序完成宿主操作生命周期与交互子模型治理。两项完成实现复核，全仓检查、全量 race、原生 macOS 冒烟，以及两种真实兼容协议的跨进程续写、主动停止与会话切换均通过。两份主规格已同步，G13、G14 均已归档并通过 [PR #67](https://github.com/cutejiuges/easycode/pull/67) 合入。
 
@@ -10,15 +12,15 @@
 
 2026-12-19 [第八阶段全仓复审](architecture-governance.md#第八阶段复审结论)已完成。[G20 和 G21](architecture-governance.md#复审后的治理计划)已完成单次管道取消修复与 Provider 测试治理。两项已通过联合验收，同步主规格并归档，通过 [PR #70](https://github.com/cutejiuges/easycode/pull/70) 合入。2026-12-20 [G22–G25 联合复审](architecture-governance.md#g22g25-联合复审)通过，四项已验收、同步七份主规格并归档，通过 [PR #71](https://github.com/cutejiuges/easycode/pull/71) 合入 `main`。
 
-[G26](architecture-governance.md#g26-独立实施) 已完成 Hook 面板和聊天切换治理，通过实现复审、全仓检查与联合回归，已同步两份 TUI 主规格并归档。[PR #73](https://github.com/cutejiuges/easycode/pull/73) 已完整合入 `main@5cda2afd`。[G27 和 G28](architecture-governance.md#g27-与-g28-主线交付) 已同步三份主规格并归档，通过 [PR #74](https://github.com/cutejiuges/easycode/pull/74) 完整合入 `main@a25eba76`。两项 PR 检查及主线验证均已通过，托管检查仍未强制。
+[G26](architecture-governance.md#g26-独立实施) 已完成 Hook 面板和聊天切换治理，通过实现复审、全仓检查与联合回归，已同步两份 TUI 主规格并归档。[PR #73](https://github.com/cutejiuges/easycode/pull/73) 已完整合入 `main@5cda2afd`。[G27 和 G28](architecture-governance.md#g27-与-g28-主线交付) 已同步三份主规格并归档，通过 [PR #74](https://github.com/cutejiuges/easycode/pull/74) 完整合入 `main@a25eba76`。两项 PR 检查及主线验证均已通过，该次交付时尚未强制托管检查。
 
-**2026-12-20 继续暂停新功能开发。** [G35、G36 主线交付](architecture-governance.md#g35-与-g36-主线交付)已核验。[PR #75](https://github.com/cutejiuges/easycode/pull/75) 将内联清理、共享根初始化、[输出产物主规格](../../openspec/specs/session/output-artifacts/spec.md)与两份归档完整送入 `main@36d97391`。PR 检查通过，合入后 Ubuntu 普通测试有一项压缩等待超时，未进入 race。
+[G35、G36 主线交付](architecture-governance.md#g35-与-g36-主线交付)已核验。[PR #75](https://github.com/cutejiuges/easycode/pull/75) 将内联清理、共享根初始化、[输出产物主规格](../../openspec/specs/session/output-artifacts/spec.md)与两份归档完整送入 `main@36d97391`。PR 检查通过，合入后 Ubuntu 普通测试有一项压缩等待超时，未进入 race。
 
-[本次全仓复审](architecture-governance.md#本次全仓复审)未发现新的 P1 提交一致性故障。[最后一轮集中治理](architecture-governance.md#最后一轮集中治理)已完成并归档 G37 产物读取归属校验和 G34 压缩回退优先子项。两份主规格已同步，macOS 与临时 Ubuntu arm64 联合回归通过。历史超时的具体诱因仍未确定，托管 Ubuntu 的 PR 与主线验证分别留证。待实际集成版本完成联合回归、[G28 托管风险](../testing.md#g28-单人仓库主线保护方案)有生效证据或所有者明确限期接受、规格与交付记录齐备后，再决定恢复。G29–G33 与 G34 其他维护不统一阻塞。下文保留产品目标和原阶段编号。
+[最后一轮集中治理](architecture-governance.md#最后一轮集中治理)的 G37 产物读取归属校验和 G34 压缩回退优先子项已同步两份主规格并归档。[PR #76](https://github.com/cutejiuges/easycode/pull/76) 已完整合入 `main@ab15c250`。PR 与[主线 Ubuntu 首轮验证](https://github.com/cutejiuges/easycode/actions/runs/50627988264/job/156220145800)均通过普通 775 项、选定 race 72 项。已验证共享期限的干扰机制，历史超时具体诱因仍不确定。详见[主线交付记录](architecture-governance.md#g37-与-g34-优先子项主线交付)。下文保留产品目标和原阶段编号。
 
-2026-12-16 新增 `/clear [标题]` 和 `/new [标题]`。可在当前工作区开始独立根会话，保留原会话供恢复。空会话随创建保存，沿用现有最近会话排序。新会话的首次真实对话按 `startup` 处理。 [主规格](../../openspec/specs/session/fresh-session/spec.md) · [操作说明](../../README.md#在当前工作区开始新会话)
+2026-12-16 新增 `/clear [标题]` 和 `/new [标题]`。可在当前工作区开始独立根会话，保留原会话供恢复。空会话随创建保存，沿用现有最近会话排序。新会话的首次真实对话按 `startup` 处理。 [主规格](../../openspec/specs/session/fresh-session/spec.md) · [操作说明](../usage.md#在当前工作区开始新会话)
 
-2026-12-13 新增交互命令 `/status` 和 `/usage`。运行中即可核对当前操作与下一次操作的设置，并区分当前窗口估算和本线程累计用量。两页复用本地提交与恢复证据，查询不改变后续模型请求或缓存策略。 [使用说明](../../README.md#查看会话状态和用量) · [计量边界](../architecture/overall-architecture.md#当前线程用量)
+2026-12-13 新增交互命令 `/status` 和 `/usage`。运行中即可核对当前操作与下一次操作的设置，并区分当前窗口估算和本线程累计用量。两页复用本地提交与恢复证据，查询不改变后续模型请求或缓存策略。 [使用说明](../usage.md#查看会话状态和用量) · [计量边界](../architecture/overall-architecture.md#当前线程用量)
 
 2026-11-24 新增历史回合分支 `/rewind`。用户可从当前线程段的合格回合开始前创建独立分支，将该轮首条初始输入作为待发送草稿。分支沿用当前工作区文件和切点上的有效原生历史，原对话可通过 `/resume` 恢复。根线程首轮前的空前缀、跨祖先段或回合内切点，以及跨 Provider 摘要分支仍在后续范围。 [主规格](../../openspec/specs/session/branch/spec.md) · [终端回归](../../internal/tui/rewind_test.go)
 
@@ -41,7 +43,7 @@
 当前契约治理变更 `unify-current-contract-lifecycle` 收敛了固定 codec、prepared commit、宿主 owner 与副作用 admission。TUI、一次性 headless、stream-json 共用 AgentLoop；关闭期间排空事件，活动 transport 可显式取消，journal lease 保留至清理完成。Patch/Write grant 仅在批准 Sync 后生效，三种副作用工具统一验证结果关联并以 uncertain 收口错配结果。本次未引入迁移或兼容 reader，后续 P4/P6/P7/P8 能力及占位退出条件保持原有范围。
 
 > 状态：持续演进（各阶段按纵向切片验收）
-> 更新时间：2026-12-16
+> 更新时间：2026-12-20
 > 依赖设计：[`../architecture/overall-architecture.md`](../architecture/overall-architecture.md)
 > Tool 专题设计：[`../architecture/tool-system.md`](../architecture/tool-system.md)
 

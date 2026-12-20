@@ -870,7 +870,7 @@ Session 的 compaction_started/completed/failed 具有强类型 scope（manual�
 
 ## 12. Hooks、Skills、Plugins 与 MCP
 
-本地 Skills、原生插件的技能和 Hook 声明、15 种本地命令 Hook 已接入 Runtime/app。已有八种同步路径、独立审批和六种纯观察。`SessionEnd` 只同步执行，其余事件支持显式后台观察。MCP 保留批准的 TODO 边界。配置和操作示例见 [README](../../README.md#本地命令-hooks)。
+本地 Skills、原生插件的技能和 Hook 声明、15 种本地命令 Hook 已接入 Runtime/app。已有八种同步路径、独立审批和六种纯观察。`SessionEnd` 只同步执行，其余事件支持显式后台观察。MCP 保留批准的 TODO 边界。配置和操作示例见 [Hooks 指南](../hooks.md)。
 
 ### 12.1 当前 PreToolUse 命令 Hook
 

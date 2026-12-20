@@ -8,6 +8,8 @@
 
 [授权入口](../../internal/app/artifact_boundary.go)先查已提交引用，该基线的 [ReadWindow](https://github.com/cutejiuges/easycode/blob/36d97391de57a6e42abdffe474aa46e962ccbbaf/internal/session/artifact/store_unix.go) 从长期持有的线程 FD 相对打开调用目录和文件。旧 FD 仍指向原目录，验证内容无法证明目录仍在当前私有根下。[G37](../../openspec/changes/archive/2026-12-20-verify-artifact-read-ownership/verification.md) 已在[读取入口](../../internal/session/artifact/read_unix.go)补齐读前和交付前的归属复核，恢复沿用冻结结果。只检查最终拒绝会漏掉已读正文的情况，须在读取回调处确认失权后从未进入。换件对照把原文件保留在备用名，在原名放入同内容且单链接的文件，避免只靠链接数就通过。真实 CLI 对照在同一进程失权、移走根及重启后均拒绝新的读取，旧结果与日志前缀保持不变。
 
+[PR #76 主线核验](architecture-governance.md#g37-与-g34-优先子项主线交付)中，Ubuntu 通过 `TestSearchObjectsRejectReplacedLinksAndSameLengthCorruption` 和 `TestArtifactFileTypeAndPermissionsAreCheckedOnOpen`。宿主恢复用例受 Darwin 构建条件限制，证据来自 macOS 提交门禁。
+
 ## 压缩回退用例的共享超时
 
 2026-12-20，[主线作业](https://github.com/cutejiuges/easycode/actions/runs/50605887247/job/156150984178)的 `normal-easycode-internal-app-2.jsonl` 显示 [TestPreCompactOpenAIHandshakeFallbackKeepsOneGateDecision](../../internal/app/compaction_e2e_test.go) 在 09:16:09.646 UTC 开始，09:16:19.647 于 `36d97391` 的第 147 行报告 `context deadline exceeded`，09:16:21.158 记录失败。约 10.00 秒触发取消，后约 1.51 秒是报错到测试退出的间隔，不能全算成握手等待或某项关闭耗时。
@@ -17,6 +19,8 @@
 [G34 优先子项](../../openspec/changes/archive/2026-12-20-diagnose-compaction-fallback-timeouts/verification.md)已将准备、拒绝和回退的期限分开，恢复会话由测试持有，拒绝后和成功后都校验关联空闲快照。Ubuntu arm64 同一输入下，在第二次已接纳且摘要到达时主动取消旧共享上下文，等待立即失败。改后前段已取消，后段仍能完成。故意阻塞摘要时当段约 10 秒失败，最后事件为 `compaction_summarizing`，确认处理器取消、会话退出。另在首次终态后阻塞已交付查询的回执，到期停止投递并正常回收，诊断保留 `compaction_failed`、查询次数和到期原因。仅按查询 ID 识别快照会误收其他线程的空闲事件。仅搜索请求正文片段也会漏掉丢失的助手回复。两项均已用反例核对。对照证实共享期限有干扰机制。主线当时多个进程同时变慢，尚不能确定哪一段耗尽预算、实际 Sync 延迟或是否存在终态遗漏。
 
 另一个独立现象出现在临时 Ubuntu 的 `umask 0002` 下。旧工作区可被同组写入，Hook 在种子阶段返回 `hook_config_invalid`。改用已有的私有工作区夹具后，`0002` 和 `0022` 均通过。该故障发生在压缩接纳前，不能解释历史等待超时。保留生产权限判断。
+
+[修订后的主线作业](https://github.com/cutejiuges/easycode/actions/runs/50627988264/job/156220145800)首次运行仍在 App 第二片第 3 个位置。准备、拒绝、回退和末次清理分别耗时 155.78、152.78、88.96、0.20 ms。先报告 `compaction_failed` 并核实 `hook_denied`，后报告 `compaction_completed`。两次都只查询一次即确认空闲，均未观察到上下文取消。目标用例 0.40 秒通过。若复发，先保存首次尝试的事件序列，按接纳、终态、查询和清理定位，避免从总耗时推断阻塞位置。
 
 ## 内联暂存清理失败
 
@@ -478,7 +482,7 @@ App 的工具和 Stop 历史由同一实现提供，掩盖了恢复时把 Stop �
 - 回归测试：`scripts/check-branch-name_test.sh`、`make branch-policy-test`、`.github/workflows/verify.yml`。
 - 关联 ADR/Issue/PR：OpenSpec `harden-architecture-contract-compliance`；属于工程治理落实，不新增 ADR。
 - 后续行动：管理员仍须把 `branch-governance` 与 `verify` 配为 `main` required checks 并禁止 direct push；仓库文件本身不会自动启用 ruleset。
-- 当前策略（2026-11-25）：不恢复重复 pre-push；pre-commit 依次执行分支检查、`make verify`、`make smoke`，任一步失败立即停止并阻止提交。smoke 仅支持原生 macOS，其他本地平台明确失败，不自动跳过。PR 分支检查继续复用同一 validator；远端取消 smoke job，仅保留 `branch-governance` 与 `verify` 两项交付检查。只读核实远端 ruleset 为空，main 保护的 required checks 也为空，未修改托管保护。
+- 当前策略（2026-11-25）：不恢复重复 pre-push；pre-commit 依次执行分支检查、`make verify`、`make smoke`，任一步失败立即停止并阻止提交。smoke 仅支持原生 macOS，其他本地平台明确失败，不自动跳过。PR 分支检查继续复用同一 validator；远端取消 smoke job，仅保留 `branch-governance` 与 `verify` 两项交付检查。当时远端 ruleset 和 main 的 required checks 均为空。后续配置见 [G28](../testing.md#g28-单人仓库主线保护方案)。
 
 ## 4. P1 双 Provider Kernel
 

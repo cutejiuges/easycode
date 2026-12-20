@@ -1,26 +1,60 @@
 # EasyCode 架构治理与重构计划
 
-2026-12-18 起暂停新功能开发。2026-12-16 的全仓评审基于 `5812471`。G01–G04 已通过 [PR #62](https://github.com/cutejiuges/easycode/pull/62) 合入 `main`，原八阶段治理以 `1025697` 为起点。第八阶段复审后追加 G20–G26，基线为 `9985f2f2`。P1–P3 表示治理风险，G01–G37 是稳定的事项编号，产品路线图 P0–P8 的含义不变。
+2026-12-18 启动集中治理。2026-12-16 的全仓评审基于 `5812471`。G01–G04 已通过 [PR #62](https://github.com/cutejiuges/easycode/pull/62) 合入 `main`，原八阶段治理以 `1025697` 为起点。第八阶段复审后追加 G20–G26，基线为 `9985f2f2`。P1–P3 表示治理风险，G01–G37 是稳定的事项编号，产品路线图 P0–P8 的含义不变。
 
 ## 当前决策
+
+**2026-12-20 结束本轮集中治理，正式恢复新功能开发。** [主线复审](#本次全仓复审)已完成，[G28 托管保护](../testing.md#g28-单人仓库主线保护方案)已启用并回读确认。[剩余事项](#后续治理顺序)按风险安排，以下各轮记录保留当时的判断。
 
 - 第一阶段 G08、G05 已通过 [PR #63](https://github.com/cutejiuges/easycode/pull/63) 合入 `main`。第二阶段 G10、G06 已归档并通过 [PR #64](https://github.com/cutejiuges/easycode/pull/64) 合入 `main`。第三阶段 G07、G15、G16 已完成联合验收、主规格同步与归档，并通过 [PR #65](https://github.com/cutejiuges/easycode/pull/65) 合入。[第四阶段](#第四阶段资源生命周期治理) G09、G11 已按顺序实施，通过独立自检、实现复核与联合回归，已同步两份主规格、归档并通过 [PR #66](https://github.com/cutejiuges/easycode/pull/66) 合入。
 - [第五阶段 TUI 状态治理](#第五阶段-tui-状态治理) G13、G14 已通过独立验收、实现复核与联合回归，按顺序同步主规格、归档并通过 [PR #67](https://github.com/cutejiuges/easycode/pull/67) 合入。[第六阶段历史与事件成本](#第六阶段历史与事件成本) G12、G17 已通过独立验收、实现复核和联合回归，两份主规格已同步，两个变更已归档并通过 [PR #68](https://github.com/cutejiuges/easycode/pull/68) 合入。
 - [第七阶段职责与 API 清理](#第七阶段职责与-api-清理)的 G18、G19 已通过独立自检、实现复核和联合回归，已同步主规格并归档，通过 [PR #69](https://github.com/cutejiuges/easycode/pull/69) 合入。G01–G19 全部归档。
-- **第八阶段复审已完成，继续暂停新功能开发。** [收尾计划](#复审后的治理计划)中 G20、G21 已完成实现复审、联合验收、主规格同步与归档。R01 已通过 macOS 与 Linux 真实管道复验，两项已通过 [PR #70](https://github.com/cutejiuges/easycode/pull/70) 合入 `main`。G22–G25 已按顺序实施，通过独立验收及[联合复审](#g22g25-联合复审)，同步七份主规格并归档，已通过 [PR #71](https://github.com/cutejiuges/easycode/pull/71) 合入 `main`。
+- 第八阶段复审已完成。[收尾计划](#复审后的治理计划)中 G20、G21 已完成实现复审、联合验收、主规格同步与归档。R01 已通过 macOS 与 Linux 真实管道复验，两项已通过 [PR #70](https://github.com/cutejiuges/easycode/pull/70) 合入 `main`。G22–G25 已按顺序实施，通过独立验收及[联合复审](#g22g25-联合复审)，同步七份主规格并归档，已通过 [PR #71](https://github.com/cutejiuges/easycode/pull/71) 合入 `main`。
 - [G26](#g26-独立实施) 已通过独立验收、实现复审和联合回归，同步两份 TUI 主规格并归档。[PR #73](https://github.com/cutejiuges/easycode/pull/73) 已完整合入 `main`。[全仓复审](#g01g26-全仓复审)后按 [G27–G34 治理计划](#g27g34-治理计划)推进。G27、G28 已归档并通过 [PR #74](https://github.com/cutejiuges/easycode/pull/74) 完整合入 `main`。
-- **继续暂停新功能开发。** [G35 与 G36](#g35-与-g36-主线交付) 已通过 [PR #75](https://github.com/cutejiuges/easycode/pull/75) 完整合入 `main@36d97391`。[本次全仓复审](#本次全仓复审)后，[G37 和 G34 优先子项](#最后一轮集中治理)已同步主规格并归档。集成主线验证和独立的 G28 托管风险仍待核验。
+- [G35 与 G36](#g35-与-g36-主线交付) 已通过 [PR #75](https://github.com/cutejiuges/easycode/pull/75) 完整合入 `main@36d97391`。[G37 和 G34 优先子项](#g37-与-g34-优先子项主线交付)已同步主规格并归档，通过 [PR #76](https://github.com/cutejiuges/easycode/pull/76) 完整合入 `main@ab15c250`。托管 Ubuntu 首轮验证通过。
 - 一次集中解决一个所有权问题。保留单 writer、单回合提交者、双 Provider 原生历史和单向投影。每次拆分都要能说明谁接纳、谁写状态、谁处理失败、谁完成清理。仅移动文件、增加接口或改变包名不能作为完成依据。
-- 暂停期间只安排治理及其所需的正确性修复、验证和文档工作。新能力需求留在[产品路线图](product-roadmap.md)。遇到新问题，记录证据、责任边界与依赖，先修订计划和对应变更。
+- 新功能沿[产品路线图](product-roadmap.md)按独立切片走 OpenSpec。触及存储、恢复、工具提交或宿主退出时，在对应边界保留故障对照。若复现提交不一致、越权读取、资源泄漏或合入验证失败，优先处理受影响路径。
+
+## G37 与 G34 优先子项主线交付
+
+2026-12-20 12:56:17 UTC，[PR #76](https://github.com/cutejiuges/easycode/pull/76) 从 `fix/artifact-reads-and-compaction-timeouts` 合入 `cutejiuges/easycode:main`。[集成提交 ab15c250](https://github.com/cutejiuges/easycode/commit/ab15c250e3a5614203bff81c7fe3b1ef6e875227) 和 PR 受测候选 `e3a625a9` 的父提交均为 `36d97391`、`1717a82d`。候选、源提交和主线的树均为 `638c252ed01608f31961f95bdc089b0aee04c8d7`。逐项核对新增 13、修改 19 个文件（+1,055 / −367），含实现、测试、两份完整归档、[产物规格](../../openspec/specs/session/output-artifacts/spec.md)、[测试执行规格](../../openspec/specs/engineering/test-execution/spec.md)及文档，无遗漏。
+
+| 首次尝试 | 普通 / 选定 race | `make verify` | 压缩回退 |
+|---|---|---:|---:|
+| PR 的 [branch-governance](https://github.com/cutejiuges/easycode/actions/runs/50627563594/job/156218818272) 与 [verify](https://github.com/cutejiuges/easycode/actions/runs/50627563594/job/156218818010) 均成功 | 775 / 72 通过 | 99.452 秒 | 0.42 秒 |
+| 主线 push 的 [verify](https://github.com/cutejiuges/easycode/actions/runs/50627988264/job/156220145800) 成功 | 775 / 72 通过 | 113.320 秒 | 0.40 秒 |
+
+- 两份 Ubuntu amd64 报告与本地提交的执行源码摘要均以 `e6fb9e247144` 开头。主线普通 66.424 秒、选定 race 46.790 秒，两阶段清单内无失败或跳过。push 按工作流跳过 PR 分支检查及诊断作业。macOS 提交门禁通过普通 804、选定 race 73（61.434 秒）和原生烟测 61/61（35.687 秒，56 项确认终端恢复）。
+- G37 在[读取前与交付前](../../internal/session/artifact/read_unix.go)复核持有对象仍属当前私有根。主线通过根脱离、同名替换、权限与损坏回归，macOS 另验[宿主恢复](../../internal/app/artifact_resume_darwin_test.go)。恢复沿用已冻结的结果，失权后不交付新正文。G35、G36 的清理和建根回归同样通过。
+- G34 的[原失败用例](../../internal/app/compaction_e2e_test.go)仍是 App 第二片第 3 个入口。首次拒绝已落盘，第二次经过一次握手和一次完整摘要，两次终态后均确认对应会话空闲。结合[受控停滞与主线时间线](pitfall-log.md#压缩回退用例的共享超时)，已证实共享期限会干扰后段，未发现生产终态丢失。无法还原 #75 当时的具体慢点。保留原失败并在复发时按阶段定位，不延长生产期限。
+
+## 本次全仓复审
+
+**2026-12-20，基于 `main@ab15c250`。** G01–G28、G35–G37 和 G34 优先子项的仓内目标已达成。综合评价约 8.7/10，属于工程判断。未发现新增 P1 故障，现有问题可以按影响面逐项治理。与[上轮](#g35-与-g36-合入后复审)相比，产物新增读取的归属缺口和 Ubuntu 集成验证缺口已关闭。G28 仓内检查与[托管强制条件](../testing.md#g28-单人仓库主线保护方案)分别核验。
+
+- **保留的设计。** 双 Provider 原生历史独立保存，历史投影只读。回合、工具组、writer 分别负责预算、有序交付和确定提交。恢复依据合法日志前缀，副作用、写入健康和终态义务分别处理。App 持有取消与关闭，TUI 只协调交互。无需改写核心协议或引入通用控制层。
+- **变化与局限。** 相对 `1025697`，业务 Go 文件 588→637、行数 95,621→99,488，至少 500 行的文件 16→10，最大文件 1,455→741 行。`replay` 357→31 行，`runTurn` 248→28 行。Runtime 字段/方法 56/205→52/124，TUI Model 82/264→50/195。控制入口已缩短，内部依赖和变更影响面仍需按真实用例收窄。三平台 CLI 的内部依赖均为 29 包、114 边。
+- **核验边界。** 32 份治理归档完成 499/499 项任务，累计 72 条增量要求、358 个场景，涉及 19 份主规格。71 条逐段一致，G27 扩充 G25 配额要求且保留原约束。归档点名的 309 个不同测试均有 macOS 或 Ubuntu 通过记录。活动变更 0，OpenSpec 严格校验 82/82。复用同源码的提交和 CI 结果，未另跑全量 race、付费模型或 Windows 原生终端。
+
+### 后续治理顺序
+
+以下工作按[原计划的职责和验收条件](#g27g34-治理计划)独立排期，不作为恢复开发的共同前置。
+
+| 优先级 | 触发依据与下一步 |
+|---|---|
+| **P2 高 G29** | [对账](../../internal/session/artifact/quota_unix.go)在根锁下枚举全根，单个大线程内缺取消检查。macOS arm64 用[预留子进程](../../internal/session/artifact/quota_process_test.go)测得其他线程有 0、256、1,024 个已释放空预留时中位数 30.84、46.60、112.19 ms。每档预热后取三次，含进程、初始化和清理。优先验证分批遍历、线程内取消和错误传递，分测锁等待、持锁时间与峰值内存后再决定索引。保持实占、身份、lease 和损坏判据 |
+| **P2 中 G30** | [Stop](../../internal/provider/anthropic/stop.go)、[恢复](../../internal/app/session_service.go)、[转录](../../internal/app/transcript_projection.go)与[召回](../../internal/tui/composer_history.go)分别测量全历史复制。现有[原生恢复基准](../../internal/provider/anthropic/history_replay_bench_test.go)在 64/128 组约用 3.61/6.66 MB，不能据此估算投影收益。先区分 TUI 与 headless 消费者，保留请求字节、锚定和配对 |
+| **P2 中 G31、G32** | `toolGroup` 的 51 个方法跨 21 个文件，仍可访问整个 Runtime。下一次 Hook、Stop 或压缩规则变化时按实际读写收窄。TUI Model 跨 50 个文件，面板改动时复核事件路由、互斥和焦点，避免引入全能接口 |
+| **P3 G33、G34 其余维护、G28 静态检查** | 随调用点变化复核六个无引用入口、单值参数与同值校验。测试先合并重复准备，保留独立故障断言。P=99,488、T=66,320，业务行数不变仅余 5 行测试，脚本 4,933/4,933。具名 HTTP 客户端 Get、Post 与 Dialer.DialContext 的[构造器检查](../../internal/architecture/current_contract_test.go)仍有盲区，本轮未见实际违规 |
 
 ## G35 与 G36 主线交付
 
 2026-12-20 09:10:21 UTC，[PR #75](https://github.com/cutejiuges/easycode/pull/75) 从 `fix/artifact-cleanup-and-initialization` 合入 `cutejiuges/easycode:main`。[集成提交 36d97391](https://github.com/cutejiuges/easycode/commit/36d97391de57a6e42abdffe474aa46e962ccbbaf) 的两个父提交为 `a25eba76`、`b216bcc9`。复核时远端仍指向该提交。首次 `pull_request` 尝试中 [branch-governance](https://github.com/cutejiuges/easycode/actions/runs/50605520316/job/156149847330) 与 [verify](https://github.com/cutejiuges/easycode/actions/runs/50605520316/job/156149847084) 均成功，实际检出的 `e7d82918` 与集成提交有相同父提交。候选、开发分支最终提交及集成提交的树均为 `c49a06c8d708f60302db65a1505b5ec120dd6faf`。
 
 - 核对路径、内容和模式共 23 个文件，新增 12、修改 11，+797 / −44。含实现 3 个、测试 2 个、含元数据的完整归档 12 个、主规格 1 份和文档 5 份。G35 的清理报告及发布复核、G36 的共享根创建及移交均已交付，未发现遗漏或后续覆盖。
-- **集成版本验证仍有失败。** [主线 push 的 verify](https://github.com/cutejiuges/easycode/actions/runs/50605887247/job/156150984178) 第 1 次尝试普通测试 774 通过、1 失败，未进入 race。G35、G36 的 `TestDiscardFailureKeepsSavedPeer`、`TestTextCapturePublicationFailuresRemainUnavailable`、`TestSharedRootInitialization` 均通过。失败在另一个 App 压缩用例，详见[时间线](pitfall-log.md#压缩回退用例的共享超时)。push 按工作流跳过分支检查。PR 的成功记录保留，主线验证仍须补齐。
+- **该版本首次集成验证失败。** [主线 push 的 verify](https://github.com/cutejiuges/easycode/actions/runs/50605887247/job/156150984178) 第 1 次尝试普通测试 774 通过、1 失败，未进入 race。G35、G36 的 `TestDiscardFailureKeepsSavedPeer`、`TestTextCapturePublicationFailuresRemainUnavailable`、`TestSharedRootInitialization` 均通过。失败在另一个 App 压缩用例，详见[时间线](pitfall-log.md#压缩回退用例的共享超时)。push 按工作流跳过分支检查。保留本次失败，[后续主线](#g37-与-g34-优先子项主线交付)已补齐验证。
 
-## 本次全仓复审
+## G35 与 G36 合入后复审
 
 **2026-12-20，基于 `main@36d97391`。** 逐项检查 G01–G28、G35、G36 的源码、规格及验证记录，综合评价约 8.5/10，属于工程判断。未发现新的 P1 提交一致性故障。核心设计可以持续演进，新增读取的一致性与主线验证仍有实际缺口。下面列出对[上轮结论](#g01g28-全仓复审)的复核和变化。
 
@@ -31,7 +65,7 @@
 | G09、G11、G20、G25、G27、G35、G36 | 流与管道可取消，宿主负责关闭结果。跨进程配额、内联清理和首次共享根创建已复核 | 已复现[产物回读](pitfall-log.md#持有目录句柄与当前产物归属)在根失去归属后仍成功，归 G37。配额扫描交 G29 |
 | G12、G17 | 普通采样仅复制有效窗口，文本增量按类型及完整编码复用，恢复与缓存对照通过 | G30 单独测量 Stop、恢复、Transcript 和输入召回的全历史投影 |
 | G13、G14、G26 | App 持操作生命周期，Hook 面板负责浏览期和回执，根负责焦点和交接 | G32 按真实交互缩小跨面板判断 |
-| G04、G21、G28 | 三平台 CLI 均为 29 个内部包、114 条内部依赖边。仓内检查、测试清单及 PR 核验已生效 | 具名 HTTP 客户端 Get、Post 及 Dialer.DialContext 等构造器检查仍有盲区，未证实生产违规。[托管检查](../testing.md#g28-单人仓库主线保护方案)未强制。测试成本和失败定位归 G34 |
+| G04、G21、G28 | 三平台 CLI 均为 29 个内部包、114 条内部依赖边。仓内检查、测试清单及 PR 核验已生效 | 具名 HTTP 客户端 Get、Post 及 Dialer.DialContext 等构造器检查仍有盲区，未证实生产违规。当时[托管检查](../testing.md#g28-单人仓库主线保护方案)尚未强制。测试成本和失败定位归 G34 |
 
 **结构与性能。** 相对 `1025697`，业务 Go 文件 588→636，业务行数 95,621→99,422，至少 500 行的文件 16→10，最大文件 1,455→741 行。`replay` 357→31 行，`runTurn` 248→28 行。Runtime 字段/方法 56/205→52/124，toolGroup 仍有 51 个方法分布于 21 个文件。TUI Model 82/264→50/195，仍跨 50 个文件。本机真实 CLI 配合本地模拟服务，其他线程有 0、256、1,024 个已释放空预留时，模型发出 Glob 到下一请求的间隔中位数分别为 30.11、45.51、103.92 ms。各档预热后取三次，包含工具与日志成本，不能推算纯持锁时间或 P95。
 
@@ -44,23 +78,21 @@
 | 优先级 | 事项与边界 | 退出条件 |
 |---|---|---|
 | P2 高 [G37](../../openspec/changes/archive/2026-12-20-verify-artifact-read-ownership/proposal.md) · [设计](../../openspec/changes/archive/2026-12-20-verify-artifact-read-ownership/design.md) · [规格](../../openspec/changes/archive/2026-12-20-verify-artifact-read-ownership/specs/session/output-artifacts/spec.md) · [任务 13/13](../../openspec/changes/archive/2026-12-20-verify-artifact-read-ownership/tasks.md) | 产物回读归属。承接 G25、G27、G35、G36，仅约束新增读取，模型与宿主共享判据 | 授权先行，读前及交付前核实私有目录链和打开对象。失去归属不交付新正文，恢复沿用已冻结结果，不重做工具 |
-| P2 高 [G34 优先子项](../../openspec/changes/archive/2026-12-20-diagnose-compaction-fallback-timeouts/proposal.md) · [设计](../../openspec/changes/archive/2026-12-20-diagnose-compaction-fallback-timeouts/design.md) · [规格](../../openspec/changes/archive/2026-12-20-diagnose-compaction-fallback-timeouts/specs/engineering/test-execution/spec.md) · [任务 14/14](../../openspec/changes/archive/2026-12-20-diagnose-compaction-fallback-timeouts/tasks.md) | 压缩回退超时归因和必要测试维护。沿用 G21 的普通及选定 race 集合，仅处理已出问题的用例和同类重复准备 | 保留两次压缩、一次握手和一次摘要等业务证据。区分准备、拒绝、回退、提交、空闲及清理，能定位失效阶段。按[验收口径](../testing.md#最后一轮集中治理验收)补齐最终 Ubuntu 证据 |
-| P2 高 G28 | 主线保护由所有者独立决定，当前必需检查为空、管理员可豁免。两份提案均不涉及远端规则 | 有实际生效与正常 PR 交付证据，或所有者明确记录临时风险、适用范围、人工核验方式及复核时点。尚未代为接受 |
+| P2 高 [G34 优先子项](../../openspec/changes/archive/2026-12-20-diagnose-compaction-fallback-timeouts/proposal.md) · [设计](../../openspec/changes/archive/2026-12-20-diagnose-compaction-fallback-timeouts/design.md) · [规格](../../openspec/changes/archive/2026-12-20-diagnose-compaction-fallback-timeouts/specs/engineering/test-execution/spec.md) · [任务 14/14](../../openspec/changes/archive/2026-12-20-diagnose-compaction-fallback-timeouts/tasks.md) | 压缩回退超时归因和必要测试维护。沿用 G21 的普通及选定 race 集合，仅处理已出问题的用例和同类重复准备 | 保留两次压缩、一次握手和一次摘要等业务证据。区分准备、拒绝、回退、提交、空闲及清理，能定位失效阶段。已按[验收口径](../testing.md#最后一轮集中治理验收)核对最终 Ubuntu 证据 |
+| P2 高 G28 | 经所有者授权独立启用[单人仓库主线保护](../testing.md#g28-单人仓库主线保护方案)。两份提案未修改托管规则 | 强制 PR 和两项检查，0 次人工批准，管理员同样受限。首份正常 PR 的检查和实际合入分开留证 |
 
 **改前测试成本**为 P=99,422，T=66,279，`2P−3T=7`，P 不变时仅可净增 2 行 Go 测试。脚本 4,933/4,933，fixture 324 个、5,177,412 字节。G34 仅复用等价准备并保留独立断言。各项独立核算净变化，不预支另一项尚未落地的行数，不改比例、脚本预算、race 清单或默认进程配置。
 
 **归档前联合复审。** G37 业务 +66、测试 +39，单独 `2P−3T=22`。G34 不改业务，测试净增 2 行，可独立通过原基线预算。最终 P=99,488，T=66,320，`2P−3T=16`。脚本和 fixture 不变。G37 已验证失权后不读正文、读后换件不交付，小对象额外开销约 0.26 ms/页。G34 补齐跨线程快照、摘要历史缺失和接纳前取消的诊断。两项保持独立，未改共享空闲等待、生产超时或测试调度。最终 macOS 普通 804、选定 race 73、原生烟测 61/61 与严格 OpenSpec 84/84 通过。
 
-**Ubuntu 复验。** 与 macOS 执行源码摘要一致的临时 Ubuntu 24.04 arm64 按 CI 参数通过普通 775 和选定 race 72，App 分片与原顺序一致，目标 0.11 秒。旧共享期限能中断后续操作。新用例在摘要响应和查询回执分别停滞时，均能在当段到期后报错、区分位置并完成退出。历史触发点未确定。托管 Ubuntu 的 PR 候选与合入后 `main` 的首轮报告须[分别核验](../testing.md#最后一轮集中治理验收)，保留原失败及未运行的阶段。继续暂停新功能开发。
+**Ubuntu 复验。** 与 macOS 执行源码摘要一致的临时 Ubuntu 24.04 arm64 按 CI 参数通过普通 775 和选定 race 72，App 分片与原顺序一致，目标 0.11 秒。旧共享期限能中断后续操作。新用例在摘要响应和查询回执分别停滞时，均能在当段到期后报错、区分位置并完成退出。历史触发点未确定。托管 Ubuntu 的 PR 候选与合入后 `main` 的首轮报告已[分别核验](#g37-与-g34-优先子项主线交付)。
 
-**恢复功能开发须同时满足以下四项，届时单独复核。**
+### 恢复开发决定
 
-1. G37 通过失权、同名替换、读取中变化及正常恢复对照，实际主线包含修复。
-2. G34 对原失败给出证据支持的归因和可复验的改进，最终集成树在 Ubuntu 完成全部普通及选定 race，本地完整验证和原生烟测通过。未排除终态遗漏时继续暂停。
-3. G28 的托管保护或限期风险处置有明确记录。CI 通过不能替代此决定。
-4. 按实际合入树核对两项归档、主规格、验证边界、产品与治理路线图，记录剩余风险和恢复决定。
-
-恢复后优先处理 P2 高 G29，再按真实成本安排 P2 中 G30–G32。P3 G33、G34 其余维护及 G28 静态规则补强随相关变更推进，均不统一阻塞恢复。原计划详见 [G27–G34 治理计划](#g27g34-治理计划)。
+1. **G37 已交付。** 失权、同名替换、读取中变化及正常恢复均有对照，已核实主线包含修复。
+2. **G34 优先子项已交付。** 已定位共享期限的影响，故障注入能区分终态与空闲等待。主线 Ubuntu 首轮完整通过普通和选定 race，本地完整验证和原生烟测通过。保留 #75 的失败历史及归因限制。
+3. **G28 托管保护已落实。** 2026-12-20 13:17 UTC 回读 `main` 确认强制 PR、严格同步、两项指定来源检查及管理员适用。无独立审批要求，未采用临时风险豁免。配置生效与[首份正常 PR 的合并核验](../testing.md#g28-单人仓库主线保护方案)分别留证。
+4. **复审与决策已记录。** 以 `ab15c250` 核实实现、回归、两份主规格与归档。按所有者决定结束暂停，[产品路线图](product-roadmap.md)恢复按功能切片推进，[剩余治理](#后续治理顺序)独立排期。恢复开发不扩大已验收的平台和功能范围。
 
 ## G01–G28 全仓复审
 
@@ -69,7 +101,7 @@
 ### G27 与 G28 主线交付
 
 - [#74](https://github.com/cutejiuges/easycode/pull/74) 在 2026-12-20 07:32 UTC 合入 `cutejiuges/easycode:main`。基线 `5cda2afd`，分支 `fix/artifact-quota-and-delivery-guards` 最终提交 `d660e696`。从 PR 详情追到 [branch-governance](https://github.com/cutejiuges/easycode/actions/runs/50596473909/job/156121557528) 和 [verify](https://github.com/cutejiuges/easycode/actions/runs/50596473909/job/156121557800)，两项都在同一次 `pull_request` 尝试中成功。检出的候选 `925fa342` 与[实际集成提交](https://github.com/cutejiuges/easycode/commit/a25eba7683bc8f038f5f92a977f17144954aff5a) 的父提交相同。候选、最终开发提交及集成提交的树均为 `6ac424c2219bccc056fee3827130e2018f7c03eb`。复核时远端仍指向该集成提交。
-- 按路径、内容和模式核对 36 个文件，新增 15、修改 21，合计 +1,919 / −683。含产物实现和测试 9 个、架构测试 5 个、归档 13 个、主规格 3 份、文档 5 份及 PR 模板。没有遗漏或合入后覆盖。[主线 push 验证](https://github.com/cutejiuges/easycode/actions/runs/50596879456/job/156122813008)另行成功。平台强制状态见[单人仓库方案](../testing.md#g28-单人仓库主线保护方案)，仍待所有者决定。
+- 按路径、内容和模式核对 36 个文件，新增 15、修改 21，合计 +1,919 / −683。含产物实现和测试 9 个、架构测试 5 个、归档 13 个、主规格 3 份、文档 5 份及 PR 模板。没有遗漏或合入后覆盖。[主线 push 验证](https://github.com/cutejiuges/easycode/actions/runs/50596879456/job/156122813008)另行成功。当时未强制托管检查，后续状态见[单人仓库方案](../testing.md#g28-单人仓库主线保护方案)。
 
 ### 治理效果与验证范围
 
@@ -127,11 +159,11 @@ G36 的 `make verify` 通过 804 个普通及 73 个选定 race 顶层测试（6
 
 复审后 `make verify` 通过普通 804、选定 race 73 个顶层测试（69.184 秒）。原生 macOS smoke 61 项通过（35.356 秒），其中 56 项确认终端恢复。另有 13 个定向 race 顶层用例通过，复验了双进程首次竞争、隔离清理、授权及两个真实兼容端点的跨进程恢复。Linux amd64 仅交叉编译产物包测试。复审净增业务 Go 33 行、测试 Go 22 行，仅扩充两个既有测试。P=99422、T=66279，`2P-3T=7`，脚本 4933/4933 行，fixture 和默认 race 清单未变。
 
-**合入后更新。** G35 和 G36 均已交付，当前暂停原因和恢复条件见[最后一轮集中治理](#最后一轮集中治理)。
+**合入后更新。** G35 和 G36 均已交付，后续决定见[当前决策](#当前决策)。
 
 ## G01–G26 全仓复审
 
-**2026-12-20 结论。** 核心架构已回到可持续演进的轨道，综合评价约 8/10。双 Provider 原生历史、单向投影、单 writer 与有序工具提交是应保留的设计。主要差距集中在故障隔离、门禁可执行性、长历史成本和中央对象的访问范围。继续暂停新功能开发，先验收 G27 和 G28，再单独决定恢复时间。G29–G34 不要求在恢复前全部完成。
+**2026-12-20 结论。** 核心架构已回到可持续演进的轨道，综合评价约 8/10。双 Provider 原生历史、单向投影、单 writer 与有序工具提交是应保留的设计。主要差距集中在故障隔离、门禁可执行性、长历史成本和中央对象的访问范围。当时决定继续暂停，先验收 G27 和 G28，再单独决定恢复时间。G29–G34 不要求在恢复前全部完成。
 
 ### 主线交付与验收证据
 
@@ -158,7 +190,7 @@ G36 的 `make verify` 通过 804 个普通及 73 个选定 race 顶层测试（6
 
 ## G27–G34 治理计划
 
-以 `main@5cda2afd` 为基线。G27、G28 已依次实施，完成联合复审与回归，2026-12-20 同步三份主规格并归档。已通过 [#74](https://github.com/cutejiuges/easycode/pull/74) 交付至 `cutejiuges/easycode:main`，见[核验记录](#g27-与-g28-主线交付)。后六项保留候选范围，启动前分别确认真实成本和契约增量。
+以 `main@5cda2afd` 为基线。G27、G28 已依次实施，完成联合复审与回归，2026-12-20 同步三份主规格并归档。已通过 [#74](https://github.com/cutejiuges/easycode/pull/74) 交付至 `cutejiuges/easycode:main`，见[核验记录](#g27-与-g28-主线交付)。G34 优先子项已随 [#76](#g37-与-g34-优先子项主线交付) 交付。其余事项按[后续治理顺序](#后续治理顺序)安排，启动前分别确认真实成本和契约增量。
 
 | 优先级与状态 | 范围、依赖与边界 | 可验收的结果 |
 |---|---|---|
@@ -173,11 +205,11 @@ G36 的 `make verify` 通过 804 个普通及 73 个选定 race 顶层测试（6
 
 **主规格。** G27 更新[产物配额与维护](../../openspec/specs/session/output-artifacts/spec.md)。G28 更新[架构约束](../../openspec/specs/architecture/single-current-contract/spec.md)和[交付核验](../../openspec/specs/engineering/branch-governance/spec.md)。两项合计修订 1 条要求、新增 6 条要求与 27 个场景。
 
-**本轮复核。** 已修复跨线程误拒、提前读取长度造成的少计，以及目录或文件被替换后仍准入或清理的问题。同步后若出现未计量输出，维护会保留预留并报告未完成。G28 补齐构造期系统调用、局部函数重绑定和 Provider 共享子包检查，装配例外收窄到实际声明。已验证两种真实兼容协议在其他线程准备中断时均可搜索并跨进程恢复。架构包同机单跑从 3.785 秒降至 1.192 秒。三平台 CLI 内部依赖均保持 29 包、114 边，G27 内部仅依赖 domain 和 tool。本次复审后 P=99,321、T=66,188，`2P−3T=78`。归档时 Linux 存储包仅交叉编译，后续主线 CI 已执行普通和选定 race 测试，托管强制检查仍未生效。
+**本轮复核。** 已修复跨线程误拒、提前读取长度造成的少计，以及目录或文件被替换后仍准入或清理的问题。同步后若出现未计量输出，维护会保留预留并报告未完成。G28 补齐构造期系统调用、局部函数重绑定和 Provider 共享子包检查，装配例外收窄到实际声明。已验证两种真实兼容协议在其他线程准备中断时均可搜索并跨进程恢复。架构包同机单跑从 3.785 秒降至 1.192 秒。三平台 CLI 内部依赖均保持 29 包、114 边，G27 内部仅依赖 domain 和 tool。本次复审后 P=99,321、T=66,188，`2P−3T=78`。归档时 Linux 存储包仅交叉编译，后续主线 CI 已执行普通和选定 race 测试，该轮交付时托管强制检查尚未生效。
 
 **交接与恢复条件。** 本次先 G27 后 G28，二者可独立实施和回退。G27 不依赖新门禁，G28 不接管存储算法。联合验收已核对 `session/artifact` 实际依赖、静态违规对照及跨进程普通和 race 测试。基线 P=99,042、T=65,985，`2P−3T=129`，脚本 4,933/4,933 行。两项共享全仓余量，每次实施前重新测量，必要时先在对应范围等价精简。G34 不替当前变更承担超支。
 
-[G01–G28 全仓复审](#g01g28-全仓复审)已复核 G27 的故障与交错、G28 的仓内门禁、主线内容及平台保护实况，并完成联合自检。当前 `main` 要求一次批准，两个 CI 作业未列为必需，管理员可豁免，未查到额外生效规则。单人仓库须先评估可执行的审批路径，授权后才调整远端。未生效或不可核实时列明残余风险，单独决定是否接受。归档、检查通过或 PR 合并均不自动解除暂停。
+[G01–G28 全仓复审](#g01g28-全仓复审)已复核 G27 的故障与交错、G28 的仓内门禁、主线内容及平台保护实况，并完成联合自检。当时 `main` 要求一次批准，两个 CI 作业未列为必需，管理员可豁免，未查到额外生效规则。后续单独核对 [G28 的托管执行情况](../testing.md#g28-单人仓库主线保护方案)。
 
 ## 基线与验收口径
 
@@ -200,7 +232,7 @@ G36 的 `make verify` 通过 804 个普通及 73 个选定 race 顶层测试（6
 | 五　TUI 状态（已归档） | G13 → G14 | 宿主掌握操作生命周期，子模型拥有局部状态，根模型保留焦点和事件仲裁 | 切换后迟到结果被丢弃，审批抢占、草稿恢复、取消和原生终端恢复通过 |
 | 六　历史与事件成本（已归档） | G12、G17 独立 | 限制原生历史复制范围，复用与当前正文绑定的强类型值 | 对照规范请求、缓存指纹、用量、事件顺序和非法输入拒绝，记录测量结果和取舍 |
 | 七　职责与 API 清理（已归档） | G18、G19 独立 | 明确 Hook 和 Plan 指令的归属，清理无消费者的工具 API | 核对全平台引用与真实绑定，无反向依赖，权限、指令与工具声明保持一致 |
-| 八　全仓复审（已完成） | 汇总 G01–G19，核对新增发现 | 复查生产包、关键链路与变更集中点，区分已解决、保留理由和风险 | [完成标准](#第八阶段的完成标准)已逐项核对，复审时发现的 R01 已由 G20 修复，G22–G26 已复审并归档，功能开发仍暂停 |
+| 八　全仓复审（已完成） | 汇总 G01–G19，核对新增发现 | 复查生产包、关键链路与变更集中点，区分已解决、保留理由和风险 | [完成标准](#第八阶段的完成标准)已逐项核对，复审时发现的 R01 已由 G20 修复，G22–G26 已复审并归档，后续见[当前决策](#当前决策) |
 
 阶段顺序适配单人连续开发。下图只画技术前置，同一阶段中可独立评审的变更仍各自验收。第一阶段的两个变更都涉及 `replay.go`。G08 先通过验收，G05 沿用其取消回归用例，两项分别记录验证结果。
 
@@ -415,7 +447,7 @@ flowchart LR
 
 **2026-12-20 归档。** 四项均采用 spec-driven，56/56 项任务完成。G22 同步[会话日志](../../openspec/specs/session/jsonl-store/spec.md)和[工具循环](../../openspec/specs/tool/invocation-loop/spec.md)，G23 同步[回合执行](../../openspec/specs/runtime/chat-turn/spec.md)，G24 同步[预览](../../openspec/specs/session/preview/spec.md)和[恢复](../../openspec/specs/session/resume/spec.md)，G25 同步[连接退役](../../openspec/specs/provider/openai-websocket/spec.md)和[输出存储](../../openspec/specs/session/output-artifacts/spec.md)。共新增 7 条要求和 35 个场景，修订 1 条跨进程配额要求，保留该要求原有的 4 个场景。归档前严格校验通过 87 项，归档后 82 份主规格全部通过。该批归档仅包含 G22–G25。
 
-**复审范围与后续决定。** G22–G25 已通过本批联合验收。G26 主线交付已核实，继续暂停新功能开发。以下 P3 的后续范围见 [G27–G34 治理计划](#g27g34-治理计划)，R08 并入 G30，R09 并入 G33，R10 并入 G28。
+**复审范围与后续决定。** G22–G25 已通过本批联合验收。G26 主线交付已核实，当时继续暂停新功能开发。以下 P3 的后续范围见 [G27–G34 治理计划](#g27g34-治理计划)，R08 并入 G30，R09 并入 G33，R10 并入 G28。
 
 | 延后项 | 处理依据 |
 |---|---|

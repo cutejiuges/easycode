@@ -50,7 +50,7 @@ UserPromptSubmit 在输入进入自动压缩预算、SessionStart 或原生交�
 
 ### 本地命令 Hook
 
-详见[配置和按键](../../README.md#本地命令-hooks)。当前 15 个事件分为三组。
+详见[配置和按键](../hooks.md)。当前 15 个事件分为三组。
 
 | 范围 | 事件 | 状态与权限 |
 | --- | --- | --- |
@@ -117,7 +117,7 @@ SessionStart 在新根线程首轮使用 `startup`，在成功创建并进入分
 
 P6 已提供本地 Skills、15 种命令 Hook、显式插件目录和手动 Hook 重载。MCP、插件脚本执行、marketplace、安装和自动热加载仍是后续目标。P7 Subagent 和 P8 telemetry/诊断/发布强化的批准占位尚未接入 Runtime/app。doctor、模型/Provider 动态切换、后台任务、通用迁移设计不得仅因出现在路线图或 ADR 中就视作已经实现。
 
-- 功能使用和配置：[README](../../README.md)。
+- [快速开始](../../README.md) · [使用与配置](../usage.md) · [本地命令 Hooks](../hooks.md)
 - 长期目标及剩余验收：[产品 Roadmap](product-roadmap.md)。
 - 实现边界：[总体架构](../architecture/overall-architecture.md)、[Tool 系统](../architecture/tool-system.md)。
 - 必须遵循的规约：[AGENTS.md](../../AGENTS.md)。
