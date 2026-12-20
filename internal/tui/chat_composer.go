@@ -35,7 +35,7 @@ func (model Model) handleComposerKey(press *chatKey) (tea.Model, tea.Cmd) {
 	if model.turnStop != nil {
 		return model, nil
 	}
-	if model.queue.pending != nil || model.queue.retracting != nil {
+	if model.queue.changing() {
 		if model.queue.pending != nil && key.Type == tea.KeyEsc {
 			return model.handleCancelKey()
 		}
@@ -180,7 +180,7 @@ func (model Model) submitComposer(head, remainder string) (tea.Model, tea.Cmd) {
 			model.directory.plugins.open, model.directory.plugins.detail = true, false
 			model.directory.plugins.selected, model.directory.plugins.skill = 0, 0
 		case "/hooks":
-			return model.openHooks()
+			return model.openHooks("")
 		case "/skills":
 			model.directory.skillsOpen = true
 			model.directory.skillSelection = 0

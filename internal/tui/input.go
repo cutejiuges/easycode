@@ -97,6 +97,25 @@ func (q *inputQueue) settleAdmission(result protocol.CommandResult) composer {
 	return draft
 }
 
+func (q inputQueue) changing() bool {
+	return q.pending != nil || q.retracting != nil
+}
+
+func (q inputQueue) blocksControl() bool {
+	return q.changing() || q.pendingContext == protocol.CommandCompactContext
+}
+
+// blocksHookManagement 只排除待领取和已领取输入。退回项仍由来源聊天持有。
+func (q inputQueue) blocksHookManagement() bool {
+	return slices.ContainsFunc(q.inputs, func(input inputPreview) bool {
+		return input.state == "" || input.state == protocol.InputClaimed
+	})
+}
+
+func (q inputQueue) hasUnresolvedInputs() bool {
+	return len(q.inputs) != 0
+}
+
 func (model inputQueue) firstInput(state protocol.InputState) int {
 	return slices.IndexFunc(model.inputs, func(input inputPreview) bool { return input.state == state })
 }

@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -29,17 +30,20 @@ type effortSelectionObservation struct {
 	revision uint64
 }
 
+// effortRequest 只保留命令结算所需的身份和接纳状态，不延长旧草稿的寿命。
+type effortRequest struct {
+	kind     protocol.CommandKind
+	accepted bool
+}
+
 type effortFeedback struct {
 	requestID           protocol.RequestID
-	generation          uint64
 	draft               composer
-	kind                protocol.CommandKind
-	accepted            bool
 	operationGeneration uint64
 }
 type effortFailedMsg struct {
-	generation uint64
-	err        error
+	requestID protocol.RequestID
+	err       error
 }
 
 // 仅在识别出 /effort 后解析至多一个参数。
@@ -73,10 +77,68 @@ func parseEffortArgument(remainder string) (localEffortCommand, error) {
 	return command, nil
 }
 
-func (model *effortView) clearFeedback() {
-	model.notice = nil
-	model.feedback = nil
-	model.generation++
+// settingPending 包含已接纳、仍待权威投影的写入。编辑和更新提示不代表写入完成。
+func (v effortView) settingPending() bool {
+	for _, request := range v.pending {
+		if request.kind == protocol.CommandSetEffort {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *effortView) clearFeedback() {
+	v.notice = nil
+	// 查询不影响交接。丢弃局部显示后，迟到快照只更新权威选择。
+	if f := v.feedback; f != nil && v.pending[f.requestID].kind == protocol.CommandQueryEffort {
+		v.finish(f.requestID)
+	}
+	v.feedback = nil
+}
+
+func (v *effortView) retire() {
+	v.pending = nil
+	v.clearFeedback()
+}
+
+func (v *effortView) begin(kind protocol.CommandKind, draft composer) protocol.RequestID {
+	v.generation++
+	id := protocol.RequestID(fmt.Sprintf("tui-effort-%d", v.generation))
+	if v.pending == nil {
+		v.pending = make(map[protocol.RequestID]effortRequest)
+	} else {
+		v.pending = maps.Clone(v.pending)
+	}
+	v.pending[id] = effortRequest{kind: kind}
+	v.feedback = &effortFeedback{requestID: id, draft: draft, operationGeneration: v.operationGeneration}
+	return id
+}
+
+// finish 总是结算对应请求，只有仍属于当前交互的反馈才可以改写界面。
+func (v *effortView) finish(id protocol.RequestID) *effortFeedback {
+	if len(v.pending) == 1 {
+		v.pending = nil
+	} else {
+		v.pending = maps.Clone(v.pending)
+		delete(v.pending, id)
+	}
+	f := v.feedback
+	if f == nil || f.requestID != id {
+		return nil
+	}
+	v.feedback = nil
+	if f.operationGeneration != v.operationGeneration {
+		return nil
+	}
+	return f
+}
+
+func (v *effortView) deliveryFailed(id protocol.RequestID) bool {
+	request, ok := v.pending[id]
+	if !ok || request.accepted {
+		return false
+	}
+	return v.finish(id) != nil
 }
 
 func (model Model) submitEffortCommand(command localEffortCommand) (tea.Model, tea.Cmd) {
@@ -92,14 +154,11 @@ func (model Model) submitEffortCommand(command localEffortCommand) (tea.Model, t
 		model.errorSummary = "invalid_command: effort control is unavailable"
 		return model, nil
 	}
-	model.effort.generation++
-	generation := model.effort.generation
-	requestID := protocol.RequestID(fmt.Sprintf("tui-effort-%d", generation))
 	kind := protocol.CommandSetEffort
 	if command.query {
 		kind = protocol.CommandQueryEffort
 	}
-	model.effort.feedback = &effortFeedback{requestID: requestID, generation: generation, draft: model.editor.composer, kind: kind, operationGeneration: model.effort.operationGeneration}
+	requestID := model.effort.begin(kind, model.editor.composer)
 	model.errorSummary = ""
 	return model, model.operation(nil, func(ctx context.Context) tea.Msg {
 		var err error
@@ -109,27 +168,30 @@ func (model Model) submitEffortCommand(command localEffortCommand) (tea.Model, t
 			_, err = target.SetEffort(ctx, requestID, command.choice)
 		}
 		if err != nil {
-			return effortFailedMsg{generation: generation, err: err}
+			return effortFailedMsg{requestID: requestID, err: err}
 		}
 		// 成功只消费 owner 发布的 ControlItem，方法返回不生成第二份回执。
 		return nil
-	}, effortFailedMsg{generation: generation, err: context.Canceled})
+	}, effortFailedMsg{requestID: requestID, err: context.Canceled})
 }
 
 func (model *Model) projectEffortResult(result protocol.CommandResult) bool {
-	feedback := model.effort.feedback
-	if feedback == nil || feedback.requestID != result.RequestID() || feedback.kind != result.CommandKind() || feedback.accepted {
+	v, id := &model.effort, result.RequestID()
+	request, ok := v.pending[id]
+	if !ok || request.kind != result.CommandKind() || request.accepted {
 		return false
 	}
 	if summary, rejected := result.Error(); rejected {
+		if v.finish(id) == nil {
+			return false
+		}
 		model.errorSummary = string(summary.Code()) + ": " + summary.Message()
-		model.effort.feedback = nil
 		return true
 	}
-	owned := *feedback
-	owned.accepted = true
-	model.effort.feedback = &owned
-	return true
+	request.accepted = true
+	v.pending = maps.Clone(v.pending)
+	v.pending[id] = request
+	return v.feedback != nil && v.feedback.requestID == id
 }
 
 func effortValueText(value protocol.EffortValuePayload) string {
@@ -170,27 +232,29 @@ func (model *effortView) observe(payload protocol.EffortSnapshotPayload, local b
 	return local
 }
 
-func (model Model) projectEffortEvent(requestID protocol.RequestID, event protocol.Event) (tea.Model, tea.Cmd) {
+func (model *Model) projectEffortEvent(requestID protocol.RequestID, event protocol.Event) bool {
 	payload, err := protocol.DecodeEffortSnapshot(event)
 	if err != nil {
 		model.errorSummary = "stream_protocol_error: invalid effort snapshot"
-		return model, nil
+		return false
 	}
-	feedback := model.effort.feedback
-	local := feedback != nil && feedback.requestID == requestID && feedback.accepted && feedback.operationGeneration == model.effort.operationGeneration
-	if model.effort.observe(payload, local) && local {
+	var feedback *effortFeedback
+	if model.effort.pending[requestID].accepted {
+		feedback = model.effort.finish(requestID)
+	}
+	if model.effort.observe(payload, feedback != nil) {
 		model.editor.composer.history.add(feedback.draft.text)
 		model.editor.composer.clear()
 		model.effort.notice = effortSummary(payload)
-		model.effort.feedback = nil
 	}
-	return model, nil
+	return feedback != nil
 }
 
 // effortView 将命令反馈与当前操作的选择观测分开结算。
 type effortView struct {
 	operationGeneration uint64
 	generation          uint64
+	pending             map[protocol.RequestID]effortRequest
 	feedback            *effortFeedback
 	selection           *effortSelectionObservation
 	notice              []string

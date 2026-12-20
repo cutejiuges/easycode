@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
@@ -145,19 +144,22 @@ func hookDescription(e domain.HookListEntry, delegating bool) []string {
 	return append(lines, "Command:", d.Command)
 }
 
-func (m Model) hookDetailLines() []string {
-	b := m.hooks
+func (b hookBrowser) detailLines(l hookLayout) []string {
 	e := b.entries[b.selected]
 	r := e.Declaration.Reference
-	w := m.widthOrDefault()
+	w := l.width
 	var lines []string
 	if b.notice != "" {
 		lines = append(lines, b.notice)
-	} else if b.pending != "" {
+	} else if b.pending != nil {
 		lines = append(lines, "Waiting for confirmation · Esc: cancel")
 	}
 	if e.State == "invalid" || e.State == "unsupported" {
-		return hookLines(append(lines, "Hook configuration · Esc: back", "Source: "+r.SourceID(), "Unavailable: "+string(e.Code), "Repair this source or its execution environment. Press R to reload when idle."), w)
+		repair := "Repair this source or its execution environment."
+		if b.canManage(l) {
+			repair += " Press R to reload when idle."
+		}
+		return hookLines(append(lines, "Hook configuration · Esc: back", "Source: "+r.SourceID(), "Unavailable: "+string(e.Code), repair), w)
 	}
 	if b.activity {
 		a := e.Activity
@@ -202,24 +204,31 @@ func (m Model) hookDetailLines() []string {
 	header := "Hook details · Enter: latest run · Esc: back"
 	controls := "Read only while busy"
 	switch {
-	case b.pending != "":
+	case b.pending != nil:
 		controls = ""
-	case !m.canReviewHook():
+	case !l.managed:
+		controls = "Read only"
+	case !hookReviewFits(l.width, l.height):
 		controls = "Resize to manage"
-	case !m.hooksBusy():
+	case b.canManage(l):
 		controls = "R: reload"
-		if e.State == "disabled" {
+		if b.actionFor("r") == protocol.HookReset {
+			controls += " · r: reset trust"
+		}
+		switch b.actionFor("d") {
+		case protocol.HookEnable:
 			controls += " · d: restore"
-		} else {
-			controls += " · r: reset trust · d: disable"
-			if e.State != "denied" {
-				controls += " · v: review"
-			}
-			if e.Delegated {
-				controls += " · a: revoke"
-			} else if e.Declaration.Delegatable && e.State == "trusted" {
-				controls += " · a: delegate"
-			}
+		case protocol.HookDisable:
+			controls += " · d: disable"
+		}
+		if b.actionFor("v") == protocol.HookReviewTrust {
+			controls += " · v: review"
+		}
+		switch b.actionFor("a") {
+		case protocol.HookRevoke:
+			controls += " · a: revoke"
+		case protocol.HookDelegate:
+			controls += " · a: delegate"
 		}
 	}
 	lines = append(lines, header)
@@ -253,10 +262,9 @@ func (b hookBrowser) options() []string {
 	return nil
 }
 
-func (m Model) hookConfirmationLines() []string {
-	b := m.hooks
+func (b hookBrowser) confirmationLines(width int) []string {
 	if b.action == protocol.HookReload {
-		return hookLines([]string{"Reload hook declarations?", "Re-read user, project and previously selected native plugin hook files. Skills stay unchanged.", "Changed sources lose trust, refusals, delegation, disabled state and undelivered feedback. A failed reload keeps the current configuration."}, m.widthOrDefault())
+		return hookLines([]string{"Reload hook declarations?", "Re-read user, project and previously selected native plugin hook files. Skills stay unchanged.", "Changed sources lose trust, refusals, delegation, disabled state and undelivered feedback. A failed reload keeps the current configuration."}, width)
 	}
 	header := "Review only · No current call or input. No command will run now."
 	switch b.action {
@@ -269,19 +277,21 @@ func (m Model) hookConfirmationLines() []string {
 	case protocol.HookRevoke:
 		header = "Revoke file approval? Ordinary trust will remain."
 	}
-	return hookLines(append([]string{header}, hookDescription(b.entries[b.selected], b.action == protocol.HookDelegate)...), m.widthOrDefault())
+	return hookLines(append([]string{header}, hookDescription(b.entries[b.selected], b.action == protocol.HookDelegate)...), width)
 }
 
-func (m Model) renderHookConfirmation() string {
-	if !m.canReviewHook() {
-		return hookPanel([]string{"Resize to review.", "Esc: cancel"}, m.widthOrDefault(), m.heightOrDefault(), 0)
+func (b hookBrowser) renderConfirmation(l hookLayout) string {
+	if !hookReviewFits(l.width, l.height) {
+		return hookPanel([]string{"Resize to review.", "Esc: cancel"}, l.width, l.height, 0)
 	}
-	footer := m.hookConfirmationFooter()
-	return hookWindow(m.hookConfirmationLines(), m.hooks.reviewScroll, m.heightOrDefault()-len(footer)) + "\n" + strings.Join(footer, "\n")
+	if !b.canManage(l) {
+		return hookPanel([]string{"Read only while busy", "Esc: cancel"}, l.width, l.height, 0)
+	}
+	footer := b.confirmationFooter(l.width)
+	return hookWindow(b.confirmationLines(l.width), b.reviewScroll, l.height-len(footer)) + "\n" + strings.Join(footer, "\n")
 }
 
-func (m Model) hookConfirmationFooter() []string {
-	b, w := m.hooks, m.widthOrDefault()
+func (b hookBrowser) confirmationFooter(w int) []string {
 	options := b.options()
 	if w < 48 {
 		label := fmt.Sprintf("> %s (%d/%d)", options[b.choice], b.choice+1, len(options))
@@ -291,11 +301,7 @@ func (m Model) hookConfirmationFooter() []string {
 	return []string{"Tab: choose · PgUp/PgDn: scroll · Esc: cancel", strings.Join(options, " · ")}
 }
 
-func (m Model) handleHookConfirmation(key tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if !m.canReviewHook() || m.hooksBusy() {
-		return m, nil
-	}
-	b := &m.hooks
+func (b *hookBrowser) confirm(key tea.KeyMsg, l hookLayout) *hookRequest {
 	n := len(b.options())
 	switch key.Type {
 	case tea.KeyUp, tea.KeyLeft, tea.KeyShiftTab:
@@ -303,66 +309,59 @@ func (m Model) handleHookConfirmation(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyDown, tea.KeyRight, tea.KeyTab:
 		b.choice = (b.choice + 1) % n
 	case tea.KeyPgDown, tea.KeyPgUp:
-		b.reviewScroll = scrollHookPage(key.Type, b.reviewScroll, len(m.hookConfirmationLines()), m.heightOrDefault()-len(m.hookConfirmationFooter()))
+		b.reviewScroll = scrollHookPage(key.Type, b.reviewScroll, len(b.confirmationLines(l.width)), l.height-len(b.confirmationFooter(l.width)))
 	case tea.KeyEnter:
 		action := b.action
 		if b.choice == 0 {
 			b.clearConfirmation()
-			return m, nil
+			return nil
 		}
 		if action == protocol.HookReviewTrust && b.choice == 2 {
 			action = protocol.HookReviewDeny
 		}
-		return m.submitHookAction(action)
+		return b.submit(action)
 	}
-	return m, nil
+	return nil
 }
 
-func (m Model) submitHookAction(action protocol.HookAction) (tea.Model, tea.Cmd) {
-	b := &m.hooks
-	host, ok := m.session.(hookManager)
-	if !ok {
-		return m, nil
-	}
+func (b *hookBrowser) submit(action protocol.HookAction) *hookRequest {
 	control := protocol.HookControl{Expected: b.version, Action: action}
 	if action != protocol.HookReload {
 		control.Reference = b.entries[b.selected].Declaration.Reference
 	}
 	b.serial++
 	command, err := protocol.NewManageHooksCommand(protocol.RequestID(fmt.Sprintf("hooks-%d", b.serial)), control)
+	b.clearConfirmation()
+	b.scroll = 0
 	if err != nil {
 		b.notice = "Selection expired. Reopen /hooks."
-		return m, nil
+		return nil
 	}
-	handle := &operationHandle{}
-	b.clearConfirmation()
-	b.pending, b.cancel, b.notice = command.RequestID(), handle.revoke, ""
-	b.scroll = 0
-	failed := protocol.HookReceipt{RequestID: command.RequestID(), Expected: b.version}
-	return m, m.operation(handle, func(ctx context.Context) tea.Msg {
-		receipt, err := host.ManageHooks(ctx, command)
-		return hookResultMsg{receipt, action, err}
-	}, hookResultMsg{failed, action, context.Canceled})
+	b.notice = ""
+	b.pending = &hookRequest{command: command}
+	return b.pending
 }
 
-func (m Model) receiveHookResult(msg hookResultMsg) (tea.Model, tea.Cmd) {
-	b := &m.hooks
-	if !b.open || b.pending == "" || msg.receipt.RequestID != b.pending || msg.receipt.Expected != b.version {
-		return m, nil
+// settle 仅按提交时的身份结算。撤销意图和回执到达时的宿主版本都不能替代真实结果。
+func (b *hookBrowser) settle(msg hookResultMsg) bool {
+	if !b.open || b.pending == nil || msg.receipt.RequestID != b.pending.command.RequestID() {
+		return false
 	}
-	b.pending, b.cancel = "", nil
-	if msg.err != nil {
+	control := b.pending.command.HookControl()
+	if msg.receipt.Expected != control.Expected {
+		return false
+	}
+	b.pending = nil
+	switch {
+	case msg.err != nil:
 		b.notice = "No changes applied. " + safeErrorSummary(msg.err)
-	} else {
+	case control.Action == protocol.HookReload:
+		b.notice = "Hooks reloaded."
+	default:
 		b.notice = "Updated for this session."
-		if msg.action == protocol.HookReload {
-			b.notice = "Hooks reloaded."
-		}
 	}
 	if len(msg.receipt.Sources) > 0 {
 		b.notice += " Sources: " + strings.Join(msg.receipt.Sources, ", ")
 	}
-	b.install(m.session.(hookManager).HookView())
-	m.updatePluginHooks()
-	return m, nil
+	return true
 }

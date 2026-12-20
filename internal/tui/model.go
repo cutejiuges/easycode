@@ -260,10 +260,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return model, nil
 	case hookRefreshMsg:
-		if model.hooks.open && value.epoch == model.hooks.epoch {
-			return model.refreshHooks()
-		}
-		return model, nil
+		return model.refreshHooks(value)
 	case hookResultMsg:
 		return model.receiveHookResult(value)
 	case tea.WindowSizeMsg:
@@ -327,7 +324,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				model.dismissTrust()
 			}
 		}
-		if model.queue.pending != nil || model.queue.retracting != nil || model.activeRequest != "" {
+		if model.queue.changing() || model.activeRequest != "" {
 			model.errorSummary = failure
 		}
 		model.retireOperations()
@@ -384,11 +381,9 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		model.errorSummary = safeErrorSummary(value.err)
 		return model, nil
 	case effortFailedMsg:
-		if model.effort.feedback == nil || value.generation != model.effort.feedback.generation {
-			return model, nil
+		if model.effort.deliveryFailed(value.requestID) {
+			model.errorSummary = safeErrorSummary(value.err)
 		}
-		model.effort.feedback = nil
-		model.errorSummary = safeErrorSummary(value.err)
 		return model, nil
 	case panelQueryFailedMsg:
 		if value.id != model.panelQuery.id || model.panelQuery.accepted {
