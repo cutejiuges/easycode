@@ -8,7 +8,9 @@
 
 [第七阶段职责与 API 清理](architecture-governance.md#第七阶段职责与-api-清理)的 G18 和 G19 已按顺序实施。G18 明确 Hook 规则和 Plan 指令归属，G19 清理无生产调用方的工具 API。两项已通过实现复核、全局自检、联合回归和真实双协议兼容端点的跨进程恢复，两份主规格已同步，G01–G19 均已归档，G18、G19 已通过 [PR #69](https://github.com/cutejiuges/easycode/pull/69) 合入。
 
-2026-12-19 [第八阶段全仓复审](architecture-governance.md#第八阶段复审结论)已完成。[G20 和 G21](architecture-governance.md#复审后的治理计划)已完成单次管道取消修复与 Provider 测试治理。两项已通过联合验收，同步主规格并归档，通过 [PR #70](https://github.com/cutejiuges/easycode/pull/70) 合入。2026-12-20 [G22–G25 联合复审](architecture-governance.md#g22g25-联合复审)通过，四项已验收、同步七份主规格并归档，见 [PR #71](https://github.com/cutejiuges/easycode/pull/71)。[G26](architecture-governance.md#g26-独立实施)已独立完成 Hook 面板和聊天切换治理，通过实现复审、全仓检查与联合回归，已同步两份 TUI 主规格并归档。**继续暂停新功能开发**，技术条件已满足，恢复时间单独决定。下文保留产品目标和原阶段编号。
+2026-12-19 [第八阶段全仓复审](architecture-governance.md#第八阶段复审结论)已完成。[G20 和 G21](architecture-governance.md#复审后的治理计划)已完成单次管道取消修复与 Provider 测试治理。两项已通过联合验收，同步主规格并归档，通过 [PR #70](https://github.com/cutejiuges/easycode/pull/70) 合入。2026-12-20 [G22–G25 联合复审](architecture-governance.md#g22g25-联合复审)通过，四项已验收、同步七份主规格并归档，通过 [PR #71](https://github.com/cutejiuges/easycode/pull/71) 合入 `main`。
+
+[G26](architecture-governance.md#g26-独立实施) 已完成 Hook 面板和聊天切换治理，通过实现复审、全仓检查与联合回归，已同步两份 TUI 主规格并归档。原 PR 合入了开发分支，现由 [PR #73](https://github.com/cutejiuges/easycode/pull/73) 直接补交至 `main`。**继续暂停新功能开发**，恢复时间单独决定。下文保留产品目标和原阶段编号。
 
 2026-12-16 新增 `/clear [标题]` 和 `/new [标题]`。可在当前工作区开始独立根会话，保留原会话供恢复。空会话随创建保存，沿用现有最近会话排序。新会话的首次真实对话按 `startup` 处理。 [主规格](../../openspec/specs/session/fresh-session/spec.md) · [操作说明](../../README.md#在当前工作区开始新会话)
 

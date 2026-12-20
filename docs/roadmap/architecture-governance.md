@@ -7,7 +7,8 @@
 - 第一阶段 G08、G05 已通过 [PR #63](https://github.com/cutejiuges/easycode/pull/63) 合入 `main`。第二阶段 G10、G06 已归档并通过 [PR #64](https://github.com/cutejiuges/easycode/pull/64) 合入 `main`。第三阶段 G07、G15、G16 已完成联合验收、主规格同步与归档，并通过 [PR #65](https://github.com/cutejiuges/easycode/pull/65) 合入。[第四阶段](#第四阶段资源生命周期治理) G09、G11 已按顺序实施，通过独立自检、实现复核与联合回归，已同步两份主规格、归档并通过 [PR #66](https://github.com/cutejiuges/easycode/pull/66) 合入。
 - [第五阶段 TUI 状态治理](#第五阶段-tui-状态治理) G13、G14 已通过独立验收、实现复核与联合回归，按顺序同步主规格、归档并通过 [PR #67](https://github.com/cutejiuges/easycode/pull/67) 合入。[第六阶段历史与事件成本](#第六阶段历史与事件成本) G12、G17 已通过独立验收、实现复核和联合回归，两份主规格已同步，两个变更已归档并通过 [PR #68](https://github.com/cutejiuges/easycode/pull/68) 合入。
 - [第七阶段职责与 API 清理](#第七阶段职责与-api-清理)的 G18、G19 已通过独立自检、实现复核和联合回归，已同步主规格并归档，通过 [PR #69](https://github.com/cutejiuges/easycode/pull/69) 合入。G01–G19 全部归档。
-- **第八阶段复审已完成，继续暂停新功能开发。** [收尾计划](#复审后的治理计划)中 G20、G21 已完成实现复审、联合验收、主规格同步与归档。R01 已通过 macOS 与 Linux 真实管道复验，两项已通过 [PR #70](https://github.com/cutejiuges/easycode/pull/70) 合入 `main`。G22–G25 已按顺序实施，通过独立验收及[联合复审](#g22g25-联合复审)。四项已同步七份主规格并归档，见 [PR #71](https://github.com/cutejiuges/easycode/pull/71)。[G26](#g26-独立实施)已通过独立验收、实现复审和联合回归，两份主规格已同步，变更已归档。恢复开发须单独作出决定。
+- **第八阶段复审已完成，继续暂停新功能开发。** [收尾计划](#复审后的治理计划)中 G20、G21 已完成实现复审、联合验收、主规格同步与归档。R01 已通过 macOS 与 Linux 真实管道复验，两项已通过 [PR #70](https://github.com/cutejiuges/easycode/pull/70) 合入 `main`。G22–G25 已按顺序实施，通过独立验收及[联合复审](#g22g25-联合复审)，同步七份主规格并归档，已通过 [PR #71](https://github.com/cutejiuges/easycode/pull/71) 合入 `main`。
+- [G26](#g26-独立实施) 已通过独立验收、实现复审和联合回归，两份主规格已同步，变更已归档。[PR #73](https://github.com/cutejiuges/easycode/pull/73) 将 G26 直接补交至 `main`，交付结果以主线实际内容为准。恢复开发须单独作出决定。
 - 一次集中解决一个所有权问题。保留单 writer、单回合提交者、双 Provider 原生历史和单向投影。每次拆分都要能说明谁接纳、谁写状态、谁处理失败、谁完成清理。仅移动文件、增加接口或改变包名不能作为完成依据。
 - 暂停期间只安排治理及其所需的正确性修复、验证和文档工作。新能力需求留在[产品路线图](product-roadmap.md)。遇到新问题，记录证据、责任边界与依赖，先修订计划和对应变更。
 
@@ -247,7 +248,7 @@ flowchart LR
 
 **2026-12-20 归档。** 四项均采用 spec-driven，56/56 项任务完成。G22 同步[会话日志](../../openspec/specs/session/jsonl-store/spec.md)和[工具循环](../../openspec/specs/tool/invocation-loop/spec.md)，G23 同步[回合执行](../../openspec/specs/runtime/chat-turn/spec.md)，G24 同步[预览](../../openspec/specs/session/preview/spec.md)和[恢复](../../openspec/specs/session/resume/spec.md)，G25 同步[连接退役](../../openspec/specs/provider/openai-websocket/spec.md)和[输出存储](../../openspec/specs/session/output-artifacts/spec.md)。共新增 7 条要求和 35 个场景，修订 1 条跨进程配额要求，保留该要求原有的 4 个场景。归档前严格校验通过 87 项，归档后 82 份主规格全部通过。该批归档仅包含 G22–G25。
 
-**恢复建议。** 已达到本次复审的技术条件，可以单独决定恢复新功能开发。当前仍执行暂停决定，G22–G25 已联合归档，G26 已独立归档。以下 P3 另行排期，均不作为恢复前置。
+**复审范围与后续决定。** G22–G25 已通过本批联合验收。G01–G26 全仓复审后决定继续暂停新功能开发，先核实 G26 主线交付，另行处理产物配额对账与交付门禁问题。以下 P3 另行排期，均不作为恢复前置。
 
 | 延后项 | 处理依据 |
 |---|---|
@@ -268,6 +269,8 @@ flowchart LR
 复审后严格校验 83/83。`make verify` 通过 798 项普通测试和 73 项选定 race，耗时 69.951 秒。原生 macOS `make smoke` 通过 61/61，耗时 35.605 秒。TUI、Runtime 与 App 联合回归通过 35/35。DeepSeek 两种兼容协议各完成一个真实回合，覆盖新建、忙碌时浏览 Hook、返回草稿、查看来源及双向恢复。
 
 **2026-12-20 归档。** G26 采用 spec-driven，13/13 项任务完成。[基础聊天](../../openspec/specs/tui/basic-chat/spec.md)新增 1 条要求、3 个场景，约束面板失效后的控制、切换和焦点恢复。[Hook 浏览器](../../openspec/specs/tui/hooks/spec.md)新增 1 条要求、4 个场景，明确刷新、操作回执、导航和管理限制。两份主规格原有条款均保留。归档前严格校验通过 83 项，归档后通过 82 份主规格，活动变更为 0。
+
+**2026-12-20 主线补交。** [PR #71](https://github.com/cutejiuges/easycode/pull/71) 合入时的分支提交为 `50ed9aaa`。[PR #72](https://github.com/cutejiuges/easycode/pull/72) 随后合入该开发分支，`main@0c6424f0` 仍与 G25 的文件树一致。[PR #73](https://github.com/cutejiuges/easycode/pull/73) 直接以 `main` 为目标，保留 G26 原提交 `d2acc17d`。创建时 GitHub 预合并文件树与原提交一致。合入后核对主线中的 TUI 实现与回归、两份主规格、完整归档和相关文档，避免重复归档。
 
 ## P1　实施、验收与归档
 
