@@ -55,7 +55,7 @@ func (tg *toolGroup) preparePostHooks(ctx context.Context, emit Emitter, turn do
 	defer func() {
 		if call.ticket == nil && !r.journal.Poisoned() {
 			if err := ticket.AbortReservation(); err != nil {
-				r.poisoned.Store(true)
+				r.blockExecution()
 			}
 		}
 	}()
@@ -223,11 +223,11 @@ func (tg *toolGroup) completePostHooks(ctx context.Context, turn domain.TurnID, 
 			delta += f.BudgetDelta
 		}
 		if err = call.ticket.CommitFeedback(state.detailSequence, delta); err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return err
 		}
 		if err = call.closeResultTicket(); err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return err
 		}
 	}
@@ -350,7 +350,8 @@ func (tg *toolGroup) runSynchronousPost(ctx context.Context, turn domain.TurnID,
 		id, _ := domain.NewPostHookRunIdentity(state.plan, state.event(), ordinal)
 		started, _ := session.NewHookExecutionStartedDraft(turn, id)
 		if err := tg.appendPostFacts(ctx, turn, state, protocol.PostHookStarted, []session.RecordDraft{started}); err != nil {
-			if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && !r.journal.Poisoned() {
+			// started 的投影也可能返回取消错误。已经持久化时绝不能按未启动补终态。
+			if !r.executionUnavailable() && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 				if completeErr := complete(domain.PostHookCancelled, domain.HookCancelled, nil); completeErr != nil {
 					return completeErr
 				}
@@ -358,10 +359,16 @@ func (tg *toolGroup) runSynchronousPost(ctx context.Context, turn domain.TurnID,
 			return err
 		}
 		r.emitHookActivity(tg.emit, turn, protocol.HookActivityPayload{Target: state.plan.Target(), PlanDigest: state.plan.Digest, Reference: d.Reference, State: "checking", Code: domain.HookOK})
-		reportCheck := r.background.trackCheck(id, d)
+		reportCheck, err := r.beginSynchronousCheck(id, d)
+		if err != nil {
+			return err
+		}
 		execution, left := call.hookConfig.runTimedHook(ctx, remaining, id, d, input)
 		remaining = left
 		call.hookRemaining = remaining
+		if execution.Result.Status == domain.HookUncertain {
+			r.blockExecution()
+		}
 		frozen, err := tool.FreezePostFeedback(state.plan, postFeedback(state), execution.Result, execution.Feedback, result.PreFeedbackBytes())
 		if err != nil {
 			return err
@@ -394,7 +401,7 @@ func (tg *toolGroup) runSynchronousPost(ctx context.Context, turn domain.TurnID,
 			}
 		}
 		if err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return err
 		}
 		if !final {
@@ -402,8 +409,7 @@ func (tg *toolGroup) runSynchronousPost(ctx context.Context, turn domain.TurnID,
 		}
 		reportCheck(frozen.Result)
 		if resultStatus == domain.HookUncertain {
-			r.poisoned.Store(true)
-			return confirmedToolUncertainty{fault.New(fault.CodeSessionWrite, "post hook cleanup is uncertain")}
+			return confirmedToolUncertainty{result.InvocationID(), fault.New(fault.CodeSessionWrite, "post hook cleanup is uncertain")}
 		}
 		if resultStatus == domain.HookCancel {
 			return fault.Wrap(fault.CodeUserCancelled, "post hook cancelled", context.Canceled)

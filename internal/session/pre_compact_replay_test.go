@@ -31,7 +31,14 @@ func TestPreCompactReplayKeepsStopRecoveryAtEachBoundary(t *testing.T) {
 					prefix := finalLoadResult(loaded.Identity, loaded.Records[:i+1], testThreadID, RepairReport{})
 					plan, err := planner.Plan(t.Context(), prefix)
 					stop, hasStop := plan.TurnRecovery().(StopRecoveryPlan)
-					if err != nil || plan.InterruptedCompaction == nil || !hasStop || !stop.State().PendingFeedback() || len(plan.NativeCommits) != 2 {
+					operation, present := plan.PendingCompaction()
+					original := operation
+					operation.Sequence = 0
+					again, _ := plan.PendingCompaction()
+					if !present || original.Sequence == 0 || again != original || !plan.HasIndependentRecovery() || !plan.HasRecoveryWork() {
+						t.Fatal("lost interrupted compaction evidence")
+					}
+					if err != nil || !hasStop || !stop.State().PendingFeedback() || len(plan.NativeCommits) != 2 {
 						t.Fatalf("%s did not preserve the pending Stop boundary: %v", record.EventKind, err)
 					}
 				}
@@ -43,12 +50,12 @@ func TestPreCompactReplayKeepsStopRecoveryAtEachBoundary(t *testing.T) {
 			requireNoError(t, err)
 			if name == "stop_compaction_failed.jsonl" {
 				stop, hasStop := plan.TurnRecovery().(StopRecoveryPlan)
-				if plan.InterruptedCompaction != nil || len(plan.Compactions) != 1 || plan.Compactions[0].Failed == nil || plan.Compactions[0].Failed.Code != protocol.CompactionFailureHookDenied || !hasStop || !stop.State().PendingFeedback() {
+				if plan.independent.compaction != nil || len(plan.Compactions) != 1 || plan.Compactions[0].Failed == nil || plan.Compactions[0].Failed.Code != protocol.CompactionFailureHookDenied || !hasStop || !stop.State().PendingFeedback() {
 					t.Fatal("the hook denial did not close only the compaction")
 				}
 				return
 			}
-			if plan.InterruptedCompaction == nil {
+			if plan.independent.compaction == nil {
 				t.Fatal("missing interrupted compaction")
 			}
 		})

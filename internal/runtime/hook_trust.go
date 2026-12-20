@@ -54,6 +54,9 @@ func (r *Runtime) ResolveHookTrust(response protocol.HookTrustResponse) error {
 	return nil
 }
 func (r *Runtime) trustHook(ctx context.Context, emit Emitter, turn domain.TurnID, target domain.HookTarget, planDigest string, d domain.HookDeclaration) (domain.HookCode, error) {
+	if err := r.requireExecution(); err != nil {
+		return domain.HookCancelled, err
+	}
 	r.hooks.mu.Lock()
 	decision := r.hooks.trust[d.Reference.Key()]
 	r.hooks.mu.Unlock()

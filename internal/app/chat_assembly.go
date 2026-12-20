@@ -136,7 +136,8 @@ func openChatResourcesWithHooks(
 	}
 	restored := resumeThreadID != "" || hooks.creation != nil && hooks.creation.branchSource != nil
 	journal := hooks.recovery.journalForRecovery(assembled.writer)
-	runtimeInstance, err := plan.bindRuntime(&assembled, restored, journal, toolBinding, queries, reader)
+	runtimeConfig := plan.runtimeConfig(&assembled, restored, journal, toolBinding, queries, reader)
+	runtimeInstance, err := chatRuntime.New(assembled.bound, runtimeConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +198,9 @@ func (service *sessionService) openTarget(ctx context.Context, binding sessionPr
 func openChatArtifacts(ctx context.Context, layout *artifact.Layout, assembled *assembledSession, attempt *recoveryAttempt, cleanup *resourceCleanup) (artifactRangeReader, error) {
 	artifactStore, err := artifact.Open(ctx, layout, assembled.identity.ThreadID)
 	if err != nil {
-		return artifactRangeReader{}, fault.New(fault.CodeSessionWrite, "artifact storage is unavailable")
+		closeErr := artifact.CloseFailure(err)
+		attempt.cleanup(closeErr)
+		return artifactRangeReader{}, withCleanup(fault.New(fault.CodeSessionWrite, "artifact storage is unavailable"), closeErr)
 	}
 	cleanup.add(artifactStore.Close)
 	descriptors := session.ToolArtifactReferences(assembled.identity.ThreadID, assembled.tools)
@@ -216,6 +219,10 @@ func openChatArtifacts(ctx context.Context, layout *artifact.Layout, assembled *
 func recoverChatRuntime(ctx context.Context, runtimeInstance *chatRuntime.Runtime, assembled *assembledSession, journal chatRuntimeJournal, attempt *recoveryAttempt) error {
 	var err error
 	if assembled.pendingTurn != nil {
+		// 工具补偿接管后会等待确定结果。交接前已观察到取消就不再启动。
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		switch recovery := assembled.pendingTurn.(type) {
 		case session.ToolRecoveryPlan:
 			attempt.mutating()
@@ -231,11 +238,14 @@ func recoverChatRuntime(ctx context.Context, runtimeInstance *chatRuntime.Runtim
 		}
 		assembled.history = assembled.conversation.ProjectHistory()
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := appendHookClosures(ctx, journal, assembled.hookRecovery); err != nil {
 		return fault.Wrap(fault.CodeSessionWrite, "close interrupted async hook failed", err)
 	}
 	attempt.finishJournalRecovery()
-	return nil
+	return ctx.Err()
 }
 
 func startChatInputs(ctx, lifetime context.Context, runtimeInstance *chatRuntime.Runtime, roots *chatRoots,

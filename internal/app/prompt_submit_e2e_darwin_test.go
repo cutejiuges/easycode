@@ -231,7 +231,8 @@ func assertCorrectionRecovery(t *testing.T, cfg config.Config, workspace string,
 	defer service.close()
 	_, before := loadAppPlan(t, service, thread)
 	pending, ok := before.TurnRecovery().(session.StopRecoveryPlan)
-	if !ok || !pending.State().PendingFeedback() || before.InterruptedPromptSubmit == nil {
+	_, promptPending := before.PendingPromptSubmit()
+	if !ok || !pending.State().PendingFeedback() || !promptPending {
 		t.Fatal("Stop and correction did not coexist")
 	}
 	factory := fixtureProvider(t)

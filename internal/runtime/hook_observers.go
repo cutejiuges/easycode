@@ -51,7 +51,7 @@ func (r *Runtime) closeHookOwner() error {
 // observationEnabled 在一次加锁内检查同一入口可能触发的事件，派发时再按具体目标复核。
 func (r *Runtime) observationEnabled(events ...domain.HookEvent) bool {
 	h := &r.hooks
-	if !r.interactiveApprovals || r.poisoned.Load() || h.cleanupUncertain.Load() {
+	if !r.interactiveApprovals || r.executionBlocked.Load() || h.cleanupUncertain.Load() {
 		return false
 	}
 	h.mu.Lock()
@@ -117,7 +117,7 @@ func (r *Runtime) observe(ctx context.Context, o domain.HookObservation) {
 		return
 	}
 	for i, d := range append(syncChecks, asyncChecks...) {
-		if ctx.Err() != nil || r.poisoned.Load() {
+		if ctx.Err() != nil || r.executionBlocked.Load() {
 			return
 		}
 		if o.Event == domain.HookNotification && !r.noticeCurrent(&o) {

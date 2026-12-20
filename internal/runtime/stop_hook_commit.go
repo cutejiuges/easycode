@@ -15,12 +15,12 @@ type StopHistoryObserver interface {
 func (op *operation) publishStop(turn domain.TurnID, state session.ReplayedStop, phase protocol.StopHookPhase) error {
 	r := op.session
 	if state.Validate() != nil {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return domain.HookConfigInvalid
 	}
 	if r.stopHistory != nil {
 		if err := r.stopHistory.StopHooksCommitted(state.Clone()); err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return err
 		}
 	}
@@ -33,7 +33,7 @@ func (op *operation) publishStop(turn domain.TurnID, state session.ReplayedStop,
 	}
 	event, err := protocol.NewStopHookCommitted(p)
 	if err != nil {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return err
 	}
 	op.emit(r.decorate(event, turn))

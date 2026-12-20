@@ -171,24 +171,24 @@ func (op *operation) runCompactionOwned(ctx context.Context, id domain.Compactio
 	}
 	check, rejection, err := runtime.planPreCompact(id, scope, admission.preview)
 	if err != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return fail(protocol.CompactionFailureSession, false, nil)
 	}
 	started, err := session.NewCompactionStartedDraft(scope, id, admission.preview.Source(), check.plan)
 	if err != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return fail(protocol.CompactionFailureSession, false, nil)
 	}
 	if _, err = runtime.commitHookFacts(ctx, []session.RecordDraft{started}); err != nil {
 		code := compactionFailureCode(ctx, err)
-		if runtime.poisoned.Load() {
+		if runtime.executionBlocked.Load() {
 			code = protocol.CompactionFailureSession
 		}
 		return fail(code, false, nil)
 	}
 	event, err := protocol.NewCompactionStarted(runtime.sessionID, runtime.threadID, id, admission.preview.Source().ContextRevision(), scope)
 	if err != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return fail(protocol.CompactionFailureSession, false, nil)
 	}
 	emit(event)
@@ -201,7 +201,7 @@ func (op *operation) runCompactionOwned(ctx context.Context, id domain.Compactio
 			// 已观察到的清理不确定先收口失败，再永久关闭当前运行时的接纳。
 			committed, err := fail(outcome.code, true, nil)
 			if outcome.code == protocol.CompactionFailureSession {
-				runtime.poisoned.Store(true)
+				runtime.blockExecution()
 			}
 			return committed, err
 		}
@@ -217,7 +217,7 @@ func (op *operation) runCompactionOwned(ctx context.Context, id domain.Compactio
 	if runtime.interactiveApprovals {
 		event, err := protocol.NewCompactionSummarizing(runtime.sessionID, runtime.threadID, id, scope)
 		if err != nil {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return fail(protocol.CompactionFailureSession, false, nil)
 		}
 		emit(event)
@@ -244,14 +244,14 @@ func (op *operation) runCompactionOwned(ctx context.Context, id domain.Compactio
 	if err != nil {
 		var failure *provider.CompactionError
 		if errors.As(err, &failure) && (failure.Code() == provider.CompactionBusy || failure.Code() == provider.CompactionSourceChanged) {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			code = protocol.CompactionFailureSession
 		}
 		return fail(code, true, nil)
 	}
 	view, footprint, err := prepared.Preview()
 	if err != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return fail(protocol.CompactionFailureSession, true, prepared)
 	}
 	candidate, err := runtime.planWindowFor(op.profile, view, footprint)
@@ -263,12 +263,12 @@ func (op *operation) runCompactionOwned(ctx context.Context, id domain.Compactio
 	}
 	checkpoint, err := prepared.Checkpoint()
 	if err != nil || checkpoint.ID() != id || checkpoint.Source() != admission.preview.Source() || checkpoint.Scope() != scope {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return fail(protocol.CompactionFailureResponse, true, prepared)
 	}
 	usage, err := prepared.Usage()
 	if err != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return fail(protocol.CompactionFailureSession, true, prepared)
 	}
 	receipt, receiptErr := prepared.Receipt()
@@ -281,7 +281,7 @@ func (op *operation) runCompactionOwned(ctx context.Context, id domain.Compactio
 	}
 	post, err := runtime.planPostCompact(checkpoint)
 	if err != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return fail(protocol.CompactionFailureSession, false, prepared)
 	}
 	completed, err := post.completionDraft(checkpoint, usage, admission.before.TotalEstimate(), candidate.TotalEstimate())
@@ -289,13 +289,13 @@ func (op *operation) runCompactionOwned(ctx context.Context, id domain.Compactio
 		if session.IsRecordSizeLimit(err) {
 			return fail(protocol.CompactionFailureBudget, true, prepared)
 		}
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return fail(protocol.CompactionFailureSession, false, prepared)
 	}
 	records, err := runtime.journal.AppendBatch(ctx, []session.RecordDraft{completed})
 	if err != nil {
 		if runtime.journal.Poisoned() {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return fail(protocol.CompactionFailureSession, false, prepared)
 		}
 		return fail(compactionFailureCode(ctx, err), true, prepared)
@@ -303,7 +303,7 @@ func (op *operation) runCompactionOwned(ctx context.Context, id domain.Compactio
 	checkpointCommitted = true
 	// 成功 Sync 优先于取消。窗口安装失败保留成功记录，交由下次恢复。
 	if err = prepared.Finalize(); err != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return fail(protocol.CompactionFailureSession, false, nil)
 	}
 	next := *runtime.threadUsage
@@ -312,7 +312,7 @@ func (op *operation) runCompactionOwned(ctx context.Context, id domain.Compactio
 	summary, ok := view.Summary()
 	if len(records) != 1 || records[0].Sequence == 0 || !ok ||
 		runtime.compactionHistory != nil && runtime.compactionHistory.CompactionCommitted(records[0].Sequence, id, summary) != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return fail(protocol.CompactionFailureSession, false, nil)
 	}
 	runtime.cache.snapshot.LastSummary = &observation
@@ -321,7 +321,7 @@ func (op *operation) runCompactionOwned(ctx context.Context, id domain.Compactio
 	runtime.autoCompactionFailedRevision = 0
 	event, err = protocol.NewCompactionCompleted(runtime.sessionID, runtime.threadID, id, view.Revision(), admission.before.TotalEstimate(), candidate.TotalEstimate(), usage, scope)
 	if err != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return fail(protocol.CompactionFailureSession, false, nil)
 	}
 	var postErr error
@@ -329,7 +329,7 @@ func (op *operation) runCompactionOwned(ctx context.Context, id domain.Compactio
 		target, err := domain.NewCompactionHookTarget(id, scope)
 		snapshot, snapshotErr := runtime.contextSnapshotFor(op.profile)
 		if err != nil || snapshotErr != nil || snapshot.Revision != view.Revision() {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return fail(protocol.CompactionFailureSession, false, nil)
 		}
 		postErr = op.runPostCompact(ctx, target, summary, records[0].Sequence, snapshot, post, emit)
@@ -380,10 +380,10 @@ func (runtime *Runtime) failScopedCompaction(scope domain.CompactionScope, id do
 			}
 		}
 		if err := prepared.Discard(); err != nil {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 		}
 	}
-	if started && !runtime.poisoned.Load() && !runtime.journal.Poisoned() {
+	if started && !runtime.executionUnavailable() {
 		draft, err := session.NewCompactionFailedDraft(payload)
 		if err == nil {
 			_, err = runtime.journal.AppendBatch(context.Background(), []session.RecordDraft{draft})
@@ -398,7 +398,7 @@ func (runtime *Runtime) failScopedCompaction(scope domain.CompactionScope, id do
 			}
 			runtime.threadUsage = &next
 		} else {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			code = protocol.CompactionFailureSession
 			eventPayload.Code = code
 		}
@@ -407,7 +407,7 @@ func (runtime *Runtime) failScopedCompaction(scope domain.CompactionScope, id do
 	if err == nil {
 		emit(event)
 	} else {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 	}
 	return fault.New(fault.CodeTurnFailed, string(code))
 }

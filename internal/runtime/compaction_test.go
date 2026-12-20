@@ -216,7 +216,7 @@ func TestCompactionDurableOrderAndCancellation(t *testing.T) {
 					t.Fatal("response leaked")
 				}
 			}
-			if test.failAt != 0 && !runtime.poisoned.Load() {
+			if test.failAt != 0 && !runtime.executionBlocked.Load() {
 				t.Fatal("uncertain durability did not poison")
 			}
 			if test.failAt == 1 && conversation.generated.Load() != 0 {

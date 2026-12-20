@@ -26,24 +26,24 @@ func (tg *toolGroup) appendFrozenResult(ctx context.Context, turnID domain.TurnI
 	if page, ok := result.ArtifactPage(); ok {
 		d, exists := runtime.artifactReferences.Lookup(page.ID())
 		if !exists || d.ThreadID() != runtime.threadID || uint64(d.SavedBytes()) != page.SavedBytes() || d.Complete() != page.SourceComplete() {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return fault.New(fault.CodeStreamProtocol, "artifact page has no matching committed reference")
 		}
 	}
 	if runtime.artifactReferences != nil && runtime.artifactReferences.ValidatePending(result) != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return fault.New(fault.CodeStreamProtocol, "invalid artifact references")
 	}
 	for _, d := range result.ArtifactDescriptors() {
 		if d.ThreadID() != runtime.threadID || runtime.artifactReferences == nil {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return fault.New(fault.CodeStreamProtocol, "artifact thread mismatch")
 		}
 	}
 	for {
 		draft, err := session.NewToolCallResultDraft(turnID, result)
 		if err != nil {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return fault.Wrap(fault.CodeStreamProtocol, "tool result is invalid", err)
 		}
 		writeCtx := context.WithoutCancel(ctx)
@@ -54,13 +54,13 @@ func (tg *toolGroup) appendFrozenResult(ctx context.Context, turnID domain.TurnI
 		records, err := runtime.journal.AppendBatch(writeCtx, []session.RecordDraft{draft})
 		if err == nil {
 			if len(records) != 1 {
-				runtime.poisoned.Store(true)
+				runtime.blockExecution()
 				return fault.New(fault.CodeSessionWrite, "tool result has no unique durable sequence")
 			}
 			return tg.installResult(turnID, result, records[0].Sequence)
 		}
-		if !cancellable || runtime.journal.Poisoned() || (!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)) {
-			runtime.poisoned.Store(true)
+		if !cancellable || runtime.executionUnavailable() || (!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)) {
+			runtime.blockExecution()
 			return fault.Wrap(fault.CodeSessionWrite, "persist tool result failed", err)
 		}
 		// writer 确认未接收，原票据仍有效。取消事实不会再次进入此分支。
@@ -83,7 +83,7 @@ func (tg *toolGroup) commitToolOutputs(ctx context.Context, turnID domain.TurnID
 	defer func() {
 		if failure != nil {
 			tg.phase = groupIncomplete
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 		}
 	}()
 	preparer := runtime.providerOperations.toolOutputs
@@ -153,7 +153,7 @@ func (tg *toolGroup) commitToolOutputs(ctx context.Context, turnID domain.TurnID
 	}
 	runtime.emitTranscriptCommit(tg.emit, turnID, records[0].Sequence)
 	tg.phase = groupPaired
-	if !tg.recovery && !runtime.poisoned.Load() && !runtime.journal.Poisoned() {
+	if !tg.recovery && !runtime.executionUnavailable() {
 		tg.activate()
 	} else {
 		runtime.readObservations.clear()

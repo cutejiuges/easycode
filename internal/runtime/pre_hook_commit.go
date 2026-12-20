@@ -14,12 +14,12 @@ import (
 func (tg *toolGroup) appendPreFacts(ctx context.Context, turn domain.TurnID, state *toolExecutionCall, drafts []session.RecordDraft) (uint64, error) {
 	var resultSequence uint64
 	r := tg.session
-	records, err := r.commitHookFacts(ctx, drafts)
+	records, err := r.writeHookFacts(ctx, drafts)
 	if err != nil {
 		return 0, err
 	}
 	if !receiptsAfter(records, len(drafts), tg.lastSequence()) {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return 0, fault.New(fault.CodeSessionWrite, "pre hook commit has no durable sequence")
 	}
 	var snapshot session.ReplayedHookGate
@@ -70,12 +70,12 @@ func (tg *toolGroup) appendPreFacts(ctx context.Context, turn domain.TurnID, sta
 			err = domain.HookConfigInvalid
 		}
 		if err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return 0, fault.New(fault.CodeSessionWrite, "invalid committed pre hook snapshot")
 		}
 	}
 	if err := snapshot.Validate(state.original); err != nil {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return 0, fault.New(fault.CodeSessionWrite, "invalid committed pre hook input chain")
 	}
 	sequence := records[len(records)-1].Sequence
@@ -87,17 +87,17 @@ func (tg *toolGroup) appendPreFacts(ctx context.Context, turn domain.TurnID, sta
 	state.detailSequence = sequence
 	if r.hookHistory != nil {
 		if err := r.hookHistory.PreHooksCommitted(state.original.Clone(), sequence, snapshot); err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return 0, fault.Wrap(fault.CodeSessionWrite, "install pre hook snapshot failed", err)
 		}
 	}
 	activity, err := tool.ProjectPreActivity(state.original, snapshot.Plan, snapshot.Finished, snapshot.Started, snapshot.Decision, sequence)
 	if err != nil {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return 0, err
 	}
 	if _, err := protocol.NewHookActivity(activity); err != nil {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return 0, err
 	}
 	r.emitHookActivity(tg.emit, turn, activity)

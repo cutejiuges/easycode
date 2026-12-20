@@ -63,6 +63,27 @@ func postApprovalEmitter(t *testing.T, r *Runtime, inv tool.Invocation, trust pr
 	}
 }
 
+type failedPostStartHistory struct{ failingPreHistory }
+
+func (*failedPostStartHistory) PostHooksCommitted(_ tool.InvocationID, _ uint64, state session.ReplayedPostHooks) error {
+	if state.Started != nil {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func TestPostStartProjectionFailureRetainsCommittedPrefix(t *testing.T) {
+	j := &fakeJournal{}
+	r, tg, inv, runner, _, _ := postRuntimeFixture(t, j, domain.HookFeedbackModel)
+	r.hookHistory = &failedPostStartHistory{}
+	emit := postApprovalEmitter(t, r, inv, protocol.HookTrustSession, tool.ApprovalAllowOnce)
+	_, _, err := tg.executeExclusiveCall(t.Context(), emit, runtimeTurnID, inv)
+	batches := j.snapshot()
+	if !errors.Is(err, context.DeadlineExceeded) || !r.executionBlocked.Load() || runner.calls != 0 || batches[len(batches)-1][0].EventKind() != session.EventHookExecutionStarted {
+		t.Fatal("host projection failure replaced an accepted start with cancellation", err)
+	}
+}
+
 func TestPostEverySyncFailurePreservesRealResultAndStops(t *testing.T) {
 	for _, kind := range []session.EventKind{session.EventToolPostHookPlanned, session.EventToolCallResult, session.EventHookExecutionStarted, session.EventHookExecutionFinished, session.EventToolPostHookCompleted} {
 		for _, after := range []bool{false, true} {
@@ -73,7 +94,7 @@ func TestPostEverySyncFailurePreservesRealResultAndStops(t *testing.T) {
 				if kind == session.EventToolPostHookPlanned && (tg.ordered[0].ticket != nil) != after {
 					t.Fatal("wrong reservation owner after plan failure")
 				}
-				if err == nil || !r.poisoned.Load() {
+				if err == nil || !r.executionBlocked.Load() {
 					t.Fatal("failed Sync did not poison", err)
 				}
 				wantRuns := 1

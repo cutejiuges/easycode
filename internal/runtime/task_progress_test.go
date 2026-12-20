@@ -141,7 +141,7 @@ func TestTaskResultAdmissionCancellationAndSyncProjection(t *testing.T) {
 			}
 			close(j.release)
 			got := <-done
-			if got.err != nil || r.poisoned.Load() || j.Poisoned() {
+			if got.err != nil || r.executionBlocked.Load() || j.Poisoned() {
 				t.Fatalf("normal cancellation poisoned: %v", got.err)
 			}
 			want := tool.ResultSuccess
@@ -191,7 +191,7 @@ func TestTaskResultFailuresRetainPriorStateAndStopAdmission(t *testing.T) {
 		_, _, err := tg.executeExclusiveCall(context.Background(), tg.emit, runtimeTurnID, inv)
 		state := r.TaskProgress()
 		source, _ := state.Source()
-		if err == nil || !r.poisoned.Load() || source.ResultSequence() != 10 {
+		if err == nil || !r.executionBlocked.Load() || source.ResultSequence() != 10 {
 			t.Fatal("uncertain write applied candidate", err)
 		}
 		if _, err := executeReadyFixtureCalls(t, tg, context.Background(), runtimeTurnID, []tool.Invocation{inv}); err == nil {
@@ -318,7 +318,7 @@ func TestTaskSuccessRemainsAppliedAfterNativeOutputSyncFailure(t *testing.T) {
 	if before.Kind() != domain.TaskProgressSnapshot {
 		t.Fatal("task waited for native outputs")
 	}
-	if err := tg.commitToolOutputs(context.Background(), runtimeTurnID); err == nil || !r.poisoned.Load() {
+	if err := tg.commitToolOutputs(context.Background(), runtimeTurnID); err == nil || !r.executionBlocked.Load() {
 		t.Fatal("native Sync failure was not fatal")
 	}
 	if !r.TaskProgress().Equal(before) || len(j.snapshot()) != 2 {

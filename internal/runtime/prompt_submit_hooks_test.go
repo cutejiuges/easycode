@@ -339,7 +339,7 @@ func TestPromptSubmitSeparatesDenialsFromNativeWriterOutcome(t *testing.T) {
 			if err == nil || control.inputs[denied.ID()] != protocol.InputReturned || control.inputs[allowed.ID()] != tc.want || requests.Load() != 0 {
 				t.Fatal("check result and native write result were conflated", err, control.inputs, requests.Load())
 			}
-			if tc.want == protocol.InputUncertain && (fault.Project(err).Code != fault.CodeSessionWrite || !r.poisoned.Load()) {
+			if tc.want == protocol.InputUncertain && (fault.Project(err).Code != fault.CodeSessionWrite || !r.executionBlocked.Load()) {
 				t.Fatal("uncertain native commit did not stop the session", err)
 			}
 		})
@@ -410,7 +410,7 @@ func TestAsyncContinuationCancellationAtWriterAdmission(t *testing.T) {
 					if position == "projection" {
 						disposition, commits = protocol.SampleDurable, 1
 					}
-					if err == nil || !r.poisoned.Load() || requests.Load() != 1 || failed.Resolution == nil || failed.Resolution.Disposition != disposition || int(r.threadUsage.Samples.Count()) != commits || len(batches) != 2+commits {
+					if err == nil || !r.executionBlocked.Load() || requests.Load() != 1 || failed.Resolution == nil || failed.Resolution.Disposition != disposition || int(r.threadUsage.Samples.Count()) != commits || len(batches) != 2+commits {
 						t.Fatal("wrong settlement", failed, err)
 					}
 					return
@@ -418,7 +418,7 @@ func TestAsyncContinuationCancellationAtWriterAdmission(t *testing.T) {
 				if position == "before" && (failed.Resolution == nil || failed.Resolution.Disposition != protocol.SampleNotCommitted) || position == "after" && failed.Resolution != nil {
 					t.Fatal("wrong cancellation resolution", failed)
 				}
-				if !errors.Is(err, context.Canceled) || requests.Load() != 1 || r.poisoned.Load() || batches[len(batches)-1][0].EventKind() != session.EventTurnFailed {
+				if !errors.Is(err, context.Canceled) || requests.Load() != 1 || r.executionBlocked.Load() || batches[len(batches)-1][0].EventKind() != session.EventTurnFailed {
 					t.Fatal("cancellation started another sample or lost terminal", err, requests.Load())
 				}
 				history := r.conversation.ProjectHistory().Turns[0].Messages

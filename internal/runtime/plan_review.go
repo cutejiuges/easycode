@@ -24,7 +24,7 @@ func (state *agentLoopRunState) offerPlanReview(turn *activeLoopTurn) {
 		!turn.completed || turn.worker.cancelRequested || turn.lastSample.TurnID != turn.turnID ||
 		turn.lastSample.Validate() != nil || turn.profile.WorkMode() != domain.WorkModePlan ||
 		state.selectedProfile.WorkMode() != domain.WorkModePlan || state.mode != loopModeAccepting ||
-		!state.idleForWorkMode() || runtime.poisoned.Load() || runtime.journal.Poisoned() {
+		!state.idleForWorkMode() || runtime.executionUnavailable() {
 		return
 	}
 	markdown, ok := projector.ProjectPlanProposal(turn.lastSample)

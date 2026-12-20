@@ -38,12 +38,22 @@ func (r *Runtime) hookInput(turn domain.TurnID, inv tool.Invocation, workspace s
 }
 
 func (r *Runtime) commitHookFacts(ctx context.Context, drafts []session.RecordDraft) ([]session.Record, error) {
+	records, err := r.writeHookFacts(ctx, drafts)
+	if err == nil && !receiptsAfter(records, len(drafts), 0) {
+		r.blockExecution()
+		return nil, fault.New(fault.CodeSessionWrite, "hook commit has no durable sequence")
+	}
+	return records, err
+}
+
+// writeHookFacts 只处理接收与写入错误。工具组按本组上一序号验证回执，其他检查由 commitHookFacts 验证。
+func (r *Runtime) writeHookFacts(ctx context.Context, drafts []session.RecordDraft) ([]session.Record, error) {
 	records, err := r.journal.AppendBatch(ctx, drafts)
 	if err != nil {
-		if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && !r.journal.Poisoned() {
+		if len(records) == 0 && !r.journal.Poisoned() && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 			return nil, err
 		}
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return records, fault.Wrap(fault.CodeSessionWrite, "persist hook facts failed", err)
 	}
 	return records, nil
@@ -135,11 +145,10 @@ func (tg *toolGroup) writeHookGateResult(ctx context.Context, turn domain.TurnID
 }
 
 // confirmedGateFailure 只解释已经提交且完成投影的决定，不能用来判断提交是否成功。
-func (r *Runtime) confirmedGateFailure(status domain.HookOutcome) error {
+func confirmedGateFailure(id tool.InvocationID, status domain.HookOutcome) error {
 	switch status {
 	case domain.HookUncertain:
-		r.poisoned.Store(true)
-		return confirmedToolUncertainty{fault.New(fault.CodeSessionWrite, "hook execution outcome is uncertain")}
+		return confirmedToolUncertainty{id, fault.New(fault.CodeSessionWrite, "hook execution outcome is uncertain")}
 	case domain.HookCancel:
 		return fault.Wrap(fault.CodeUserCancelled, "hook cancelled", context.Canceled)
 	}
@@ -152,8 +161,8 @@ func (tg *toolGroup) checkToolHooks(ctx context.Context, emit Emitter, turn doma
 	if err != nil {
 		return tool.InvocationResult{}, true, err
 	}
-	if r.poisoned.Load() || r.journal.Poisoned() {
-		return tool.InvocationResult{}, true, fault.New(fault.CodeSessionWrite, "session journal is poisoned")
+	if err := r.requireExecution(); err != nil {
+		return tool.InvocationResult{}, true, err
 	}
 	if state.resultSequence != 0 {
 		result, _, err := state.cachedResult()
@@ -241,7 +250,7 @@ func (tg *toolGroup) checkToolHooks(ctx context.Context, emit Emitter, turn doma
 		return tool.InvocationResult{}, true, err
 	}
 	if _, err = tg.appendPreFacts(ctx, turn, state, []session.RecordDraft{planned}); err != nil {
-		if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && !r.poisoned.Load() {
+		if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && !r.executionBlocked.Load() {
 			return plainFailure(tool.ResultCancelled, domain.HookCancelled)
 		}
 		return tool.InvocationResult{}, true, err
@@ -252,7 +261,7 @@ func (tg *toolGroup) checkToolHooks(ctx context.Context, emit Emitter, turn doma
 		if err != nil {
 			return tool.InvocationResult{}, true, err
 		}
-		return out, true, r.confirmedGateFailure(status)
+		return out, true, confirmedGateFailure(inv.InvocationID(), status)
 	}
 	if !r.interactiveApprovals {
 		return stopBeforeCheck(domain.HookBlock, domain.HookTrustRequired, 0)
@@ -264,6 +273,9 @@ func (tg *toolGroup) checkToolHooks(ctx context.Context, emit Emitter, turn doma
 		}
 		code, trustErr := r.trustHook(ctx, emit, turn, p.Target(), p.Digest, d)
 		if trustErr != nil {
+			if r.executionUnavailable() {
+				return tool.InvocationResult{}, true, trustErr
+			}
 			result, blocked, persistErr := stopBeforeCheck(domain.HookBlock, domain.HookTrustDenied, ordinal)
 			if persistErr != nil {
 				return result, blocked, persistErr
@@ -283,12 +295,15 @@ func (tg *toolGroup) checkToolHooks(ctx context.Context, emit Emitter, turn doma
 		id, _ := domain.NewHookRunIdentity(p, ordinal)
 		started, _ := session.NewHookExecutionStartedDraft(turn, id)
 		if _, err = tg.appendPreFacts(ctx, turn, state, []session.RecordDraft{started}); err != nil {
-			if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && !r.poisoned.Load() {
+			if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && !r.executionBlocked.Load() {
 				return stopBeforeCheck(domain.HookCancel, domain.HookCancelled, ordinal)
 			}
 			return tool.InvocationResult{}, true, err
 		}
-		reportCheck := r.background.trackCheck(id, d)
+		reportCheck, err := r.beginSynchronousCheck(id, d)
+		if err != nil {
+			return tool.InvocationResult{}, true, err
+		}
 		execution, left := cfg.runTimedHook(ctx, remaining, id, d, input)
 		remaining = left
 		result := execution.Result
@@ -302,12 +317,15 @@ func (tg *toolGroup) checkToolHooks(ctx context.Context, emit Emitter, turn doma
 			execution.Replacement = domain.HookInputReplacement{}
 			execution.Feedback = domain.HookFeedbackCandidate{}
 		}
+		if result.Status == domain.HookUncertain {
+			r.blockExecution()
+		}
 		effect, effectErr := domain.NewUnchangedHookInputEffect(input.Input)
 		if effectErr == nil && !execution.Replacement.Empty() && !input.Input.Equal(execution.Replacement.Input()) {
 			effect, effectErr = domain.NewReplacedHookInputEffect(input.Input, execution.Replacement.Input(), input.RewriteContext().Profile())
 		}
 		if effectErr != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return tool.InvocationResult{}, true, effectErr
 		}
 		frozen, err := domain.NewPreHookFinished(result, d.Reference, effect)
@@ -315,7 +333,7 @@ func (tg *toolGroup) checkToolHooks(ctx context.Context, emit Emitter, turn doma
 			frozen, err = frozen.WithPreDisclosure(execution.Feedback)
 		}
 		if err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return tool.InvocationResult{}, true, err
 		}
 		finished, err := session.NewHookExecutionFinishedDraft(turn, frozen)
@@ -328,7 +346,7 @@ func (tg *toolGroup) checkToolHooks(ctx context.Context, emit Emitter, turn doma
 				return tool.InvocationResult{}, true, err
 			}
 			reportCheck(result)
-			return out, true, r.confirmedGateFailure(result.Status)
+			return out, true, confirmedGateFailure(inv.InvocationID(), result.Status)
 		}
 		batch := []session.RecordDraft{finished}
 		if ordinal == len(matched)-1 {
@@ -344,7 +362,7 @@ func (tg *toolGroup) checkToolHooks(ctx context.Context, emit Emitter, turn doma
 		if ordinal < len(matched)-1 {
 			candidate, err := state.checkingInput()
 			if err != nil {
-				r.poisoned.Store(true)
+				r.blockExecution()
 				return tool.InvocationResult{}, true, err
 			}
 			current := inv
@@ -356,7 +374,7 @@ func (tg *toolGroup) checkToolHooks(ctx context.Context, emit Emitter, turn doma
 				input, err = r.hookInput(turn, current, workspace)
 			}
 			if err != nil {
-				r.poisoned.Store(true)
+				r.blockExecution()
 				return tool.InvocationResult{}, true, err
 			}
 		}

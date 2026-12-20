@@ -11,6 +11,24 @@ const (
 	controlRetired
 )
 
+// blockExecution 永久禁止本实例接纳新执行，不更改 writer 的健康状态。
+// 已接纳任务仍由原持有者等待，补记和封存资格由提交者依据实际证据判断。
+func (r *Runtime) blockExecution() {
+	r.executionBlocked.Store(true)
+}
+
+func (r *Runtime) executionUnavailable() bool {
+	return r.executionBlocked.Load() || r.journal.Poisoned()
+}
+
+// requireExecution 用在新工作交接点。已经接纳的任务仍须由原持有者归还。
+func (r *Runtime) requireExecution() error {
+	if r.executionUnavailable() {
+		return fault.New(fault.CodeSessionWrite, "session cannot continue")
+	}
+	return nil
+}
+
 func (r *Runtime) beginPreparation() bool {
 	return r.control.CompareAndSwap(controlAvailable, controlPreparing)
 }
@@ -24,9 +42,9 @@ func (r *Runtime) claimHealthySession(next uint32) error {
 	if !r.control.CompareAndSwap(controlAvailable, next) {
 		return fault.New(fault.CodeSessionBusy, "runtime control is already claimed")
 	}
-	if r.poisoned.Load() || r.journal.Poisoned() {
+	if err := r.requireExecution(); err != nil {
 		r.control.Store(controlAvailable)
-		return fault.New(fault.CodeSessionWrite, "session cannot continue")
+		return err
 	}
 	return nil
 }

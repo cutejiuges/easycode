@@ -36,7 +36,7 @@ func TestSessionStartActivationFixtureRetainsOnlyCompleteDelivery(t *testing.T) 
 				t.Fatalf("initial turn replay: %v", err)
 			}
 			if !test.torn {
-				if plan.InterruptedSessionStart != nil || len(plan.NativeCommits) != 2 ||
+				if plan.independent.sessionStart != nil || len(plan.NativeCommits) != 2 ||
 					plan.NativeCommits[0].Sequence != 7 || plan.NativeCommits[0].Role != domain.NativeCommitSessionStartContext ||
 					plan.NativeCommits[1].Sequence != 9 || plan.NativeCommits[1].Role != domain.NativeCommitUserInputs {
 					t.Fatal("durable activation did not preserve both original native positions")
@@ -47,18 +47,18 @@ func TestSessionStartActivationFixtureRetainsOnlyCompleteDelivery(t *testing.T) 
 				}
 				return
 			}
-			if len(plan.NativeCommits) != 0 || plan.InterruptedSessionStart == nil || loaded.NextSequence != 7 {
+			if len(plan.NativeCommits) != 0 || plan.independent.sessionStart == nil || loaded.NextSequence != 7 {
 				t.Fatal("torn batch retained some of its native entries or lost its own open plan")
 			}
 			if report, err := loader.Repair(ctx, lease, loaded); err != nil || !report.Repaired {
 				t.Fatalf("repair did not remove the incomplete batch: %v", err)
 			}
-			draft, err := plan.InterruptedSessionStart.CloseDraft()
+			draft, err := plan.independent.sessionStart.CloseDraft()
 			requireNoError(t, err)
 			recovered := appendRecoveryRecord(t, loaded, draft, recoveryRecordExpectation{finished: 1, state: SessionStartInterrupted})
 			after, err := NewReplayPlanner().Plan(t.Context(), recovered)
 			_, hasTail = after.TurnRecovery().(InterruptedTail)
-			if err != nil || after.InterruptedSessionStart != nil || !hasTail || len(after.NativeCommits) != 0 {
+			if err != nil || after.independent.sessionStart != nil || !hasTail || len(after.NativeCommits) != 0 {
 				t.Fatalf("recovery did not close just the SessionStart prefix: %v", err)
 			}
 		})
@@ -142,7 +142,7 @@ func TestSessionStartStartupCannotFollowAnEarlierActivationOrInput(t *testing.T)
 			defer lease.Close()
 			loaded := loadFixtureJournal(t, ctx, lease)
 			replayed, err := NewReplayPlanner().Plan(t.Context(), loaded)
-			if test.activate && (err != nil || replayed.InterruptedSessionStart == nil) || !test.activate && err == nil {
+			if test.activate && (err != nil || replayed.independent.sessionStart == nil) || !test.activate && err == nil {
 				t.Fatalf("unexpected startup replay admission: %v", err)
 			}
 		})
@@ -174,7 +174,7 @@ func TestSessionStartCompactFixturePrecedesPendingStop(t *testing.T) {
 		}
 		plan := replayBoth(t, loaded)
 		stop, hasStop := plan.TurnRecovery().(StopRecoveryPlan)
-		if plan.InterruptedSessionStart != nil || !hasStop ||
+		if plan.independent.sessionStart != nil || !hasStop ||
 			!stop.State().PendingFeedback() || len(plan.Compactions) != 1 || plan.Compactions[0].TerminalSequence != 13 ||
 			len(plan.NativeCommits) != 3 || plan.NativeCommits[2].TurnID != "" || plan.NativeCommits[2].Sequence != 22 ||
 			plan.NativeCommits[2].SessionStart.Target.Scope.TurnID != stop.TurnID() {
@@ -184,15 +184,15 @@ func TestSessionStartCompactFixturePrecedesPendingStop(t *testing.T) {
 		prefix := finalLoadResult(loaded.Identity, loaded.Records[:20], testThreadID, RepairReport{})
 		interrupted := replayBoth(t, prefix)
 		_, hasStop = interrupted.TurnRecovery().(StopRecoveryPlan)
-		if interrupted.InterruptedSessionStart == nil || !hasStop {
+		if interrupted.independent.sessionStart == nil || !hasStop {
 			t.Fatal("started compact prefix did not preserve the pending Stop")
 		}
-		draft, err := interrupted.InterruptedSessionStart.CloseDraft()
+		draft, err := interrupted.independent.sessionStart.CloseDraft()
 		requireNoError(t, err)
 		recovered := appendRecoveryRecord(t, prefix, draft, recoveryRecordExpectation{state: SessionStartUncertain})
 		after := replayBoth(t, recovered)
 		_, hasStop = after.TurnRecovery().(StopRecoveryPlan)
-		if after.InterruptedSessionStart != nil || !hasStop || len(after.NativeCommits) != 2 {
+		if after.independent.sessionStart != nil || !hasStop || len(after.NativeCommits) != 2 {
 			t.Fatal("compact recovery synthesized context or discarded the Stop obligation")
 		}
 	})
@@ -238,7 +238,7 @@ func TestAsyncContextRejectsReplayAndRepairsOnlyUncommittedPrefix(t *testing.T) 
 	loaded := loadFixtureJournal(t, ctx, lease)
 	planner := NewReplayPlanner()
 	plan, err := planner.Plan(t.Context(), loaded)
-	if err != nil || !loaded.NeedsRepair() || loaded.NextSequence != 31 || plan.InterruptedSessionStart == nil || len(plan.NativeCommits) != 4 || len(plan.SampleUsages) != 2 || plan.NativeCommits[2].Role != domain.NativeCommitAsyncHookContext {
+	if err != nil || !loaded.NeedsRepair() || loaded.NextSequence != 31 || plan.independent.sessionStart == nil || len(plan.NativeCommits) != 4 || len(plan.SampleUsages) != 2 || plan.NativeCommits[2].Role != domain.NativeCommitAsyncHookContext {
 		t.Fatal("torn four-record delivery retained a partial context or dropped a committed continuation", err)
 	}
 	// 在第二条准入处截断，排除后续 finished 错配造成的误判。

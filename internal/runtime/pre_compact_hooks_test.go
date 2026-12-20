@@ -150,7 +150,7 @@ func TestPreCompactSyncSeparatesPermissionFromNetworkAndCheckpoint(t *testing.T)
 			if err == nil || decodeErr != nil || failure.Code != test.want || failure.Durable != (test.failAt == 0) || failure.UsageState != "unavailable" || conversation.generated.Load() != 0 || conversation.installed.Load() {
 				t.Fatalf("unexpected failure: %+v, %v, %v", failure, decodeErr, err)
 			}
-			if runtime.poisoned.Load() != (test.want == protocol.CompactionFailureSession) {
+			if runtime.executionBlocked.Load() != (test.want == protocol.CompactionFailureSession) {
 				t.Fatal("wrong acceptance state after failure")
 			}
 		})

@@ -67,7 +67,7 @@ func (batch *sampleBatch) commitStopSample(ctx context.Context, turn domain.Turn
 	}
 	if r.toolHistory != nil {
 		if err := r.toolHistory.NativeCommitted(records[0].Sequence, nil); err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return err
 		}
 	}
@@ -132,7 +132,7 @@ func (op *operation) decideStop(ctx context.Context, check *stopCheck, dispositi
 		writeCtx = ctx
 	}
 	records, err := r.commitHookFacts(writeCtx, drafts)
-	if err != nil && writeCtx.Err() != nil && errors.Is(err, writeCtx.Err()) && !r.poisoned.Load() {
+	if err != nil && writeCtx.Err() != nil && errors.Is(err, writeCtx.Err()) && !r.executionBlocked.Load() {
 		return op.decideStop(context.WithoutCancel(ctx), check, domain.StopCancelled, domain.HookCancelled, origin, source, prefix, domain.StopFeedback{}, usages)
 	}
 	if err != nil {
@@ -199,6 +199,9 @@ func (op *operation) runStopCheck(ctx context.Context, check *stopCheck, budget 
 	// 全部声明先授权，避免前面的脚本在后面的拒绝之前产生副作用。
 	for ordinal, declaration := range check.declarations {
 		code, err := r.trustHook(ctx, op.emit, p.Sample().TurnID, p.Target(), p.Digest(), declaration)
+		if err != nil && r.executionUnavailable() {
+			return stopOutcome{}, err
+		}
 		if ctx.Err() != nil || code == domain.HookCancelled {
 			return finishPlan(domain.StopCancelled, domain.HookCancelled)
 		}
@@ -221,7 +224,7 @@ func (op *operation) runStopCheck(ctx context.Context, check *stopCheck, budget 
 		}
 		records, err := r.commitHookFacts(ctx, []session.RecordDraft{started})
 		if err != nil {
-			if !r.poisoned.Load() && ctx.Err() != nil {
+			if !r.executionBlocked.Load() && ctx.Err() != nil {
 				return finishPlan(domain.StopCancelled, domain.HookCancelled)
 			}
 			return stopOutcome{}, err
@@ -232,7 +235,10 @@ func (op *operation) runStopCheck(ctx context.Context, check *stopCheck, budget 
 			return stopOutcome{}, err
 		}
 		r.emitHookActivity(op.emit, p.Sample().TurnID, protocol.HookActivityPayload{Target: p.Target(), PlanDigest: p.Digest(), Reference: declaration.Reference, State: "checking", Code: domain.HookOK})
-		reportCheck := r.background.trackCheck(id, declaration)
+		reportCheck, err := r.beginSynchronousCheck(id, declaration)
+		if err != nil {
+			return stopOutcome{}, err
+		}
 		execution, left := check.runTimedHook(ctx, budget.remaining, id, declaration, input)
 		budget.remaining = left
 		result := execution.Result

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"easycode/internal/domain"
@@ -22,6 +23,7 @@ type Store struct {
 	root, thread             *os.File
 	threadID                 domain.ThreadID
 	threadBudget, rootBudget int64
+	closeFailed              atomic.Bool
 }
 
 // Open 在已校验的存储布局下打开线程目录；调用方必须已取得 journal lease。
@@ -35,27 +37,45 @@ func Open(ctx context.Context, layout *Layout, thread domain.ThreadID) (*Store, 
 	}
 	dir, err := openChildDirectory(root, string(thread), true)
 	if err != nil {
-		_ = root.Close()
+		if root.Close() != nil {
+			return nil, errors.Join(err, errArtifactClose)
+		}
 		return nil, err
 	}
 	return &Store{root: root, thread: dir, threadID: thread, threadBudget: tool.ArtifactThreadBytes, rootBudget: tool.ArtifactRootBytes}, nil
 }
 
-// Close 只允许在所有保存及回读操作完成后调用。
+// 不同调用可并行归还。只记本实例是否失败，不保留文件路径或底层错误。
+func (s *Store) recordClose(err error) {
+	if err != nil {
+		s.closeFailed.Store(true)
+	}
+}
+
+// Close 只允许在所有保存及回读操作完成后调用，重复调用返回同一结论。
 func (s *Store) Close() error {
 	if s == nil {
 		return nil
 	}
-	var err error
 	if s.thread != nil {
-		err = errors.Join(err, s.thread.Close())
+		s.recordClose(s.thread.Close())
 		s.thread = nil
 	}
 	if s.root != nil {
-		err = errors.Join(err, s.root.Close())
+		s.recordClose(s.root.Close())
 		s.root = nil
 	}
-	return err
+	if s.closeFailed.Load() {
+		return errArtifactClose
+	}
+	return nil
+}
+
+func rejectArtifactFile(f *os.File) error {
+	if f.Close() != nil {
+		return errors.Join(tool.ArtifactReadUnavailable, errArtifactClose)
+	}
+	return tool.ArtifactReadUnavailable
 }
 
 func openChildDirectory(parent *os.File, name string, create bool) (*os.File, error) {
@@ -79,8 +99,7 @@ func openChildDirectory(parent *os.File, name string, create bool) (*os.File, er
 	f := os.NewFile(uintptr(fd), "artifact-directory")
 	var stat unix.Stat_t
 	if unix.Fstat(fd, &stat) != nil || stat.Mode&unix.S_IFMT != unix.S_IFDIR || stat.Mode&0o777 != 0o700 || stat.Uid != uint32(os.Geteuid()) {
-		_ = f.Close()
-		return nil, tool.ArtifactReadUnavailable
+		return nil, rejectArtifactFile(f)
 	}
 	return f, nil
 }
@@ -93,8 +112,7 @@ func openObject(parent *os.File, name string, flags int) (*os.File, error) {
 	f := os.NewFile(uintptr(fd), "artifact-object")
 	var stat unix.Stat_t
 	if unix.Fstat(fd, &stat) != nil || stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mode&0o777 != 0o600 || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
-		_ = f.Close()
-		return nil, tool.ArtifactReadUnavailable
+		return nil, rejectArtifactFile(f)
 	}
 	return f, nil
 }
@@ -108,17 +126,18 @@ func names(dir *os.File) ([]string, error) {
 	return f.Readdirnames(-1)
 }
 
-func lockAccounting(ctx context.Context, root *os.File) (*os.File, error) {
+func (s *Store) lockAccounting(ctx context.Context) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	f, err := openObject(root, "accounting", unix.O_RDWR|unix.O_CREAT)
+	f, err := openObject(s.root, "accounting", unix.O_RDWR|unix.O_CREAT)
 	if err != nil {
+		s.recordClose(CloseFailure(err))
 		return nil, err
 	}
 	for {
 		if ctx.Err() != nil {
-			_ = f.Close()
+			s.recordClose(f.Close())
 			return nil, ctx.Err()
 		}
 		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
@@ -126,14 +145,14 @@ func lockAccounting(ctx context.Context, root *os.File) (*os.File, error) {
 			return f, nil
 		}
 		if !errors.Is(err, unix.EWOULDBLOCK) {
-			_ = f.Close()
+			s.recordClose(f.Close())
 			return nil, err
 		}
 		timer := time.NewTimer(10 * time.Millisecond)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			_ = f.Close()
+			s.recordClose(f.Close())
 			return nil, ctx.Err()
 		case <-timer.C:
 		}
@@ -145,17 +164,21 @@ func (s *Store) Start(ctx context.Context, id tool.InvocationID) (*Capture, erro
 	return s.start(ctx, id, commandReservation())
 }
 
-func (s *Store) start(ctx context.Context, id tool.InvocationID, reservationKind reservationSpec) (*Capture, error) {
+func (s *Store) start(ctx context.Context, id tool.InvocationID, reservationKind reservationSpec) (capture *Capture, err error) {
 	if ctx == nil || !id.Valid() || s == nil || s.root == nil {
 		return nil, tool.ArtifactReadUnavailable
 	}
-	guard, err := lockAccounting(ctx, s.root)
+	guard, err := s.lockAccounting(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = guard.Close() }()
+	defer func() {
+		s.recordClose(CloseFailure(err))
+		s.recordClose(guard.Close())
+	}()
 	total, thread, err := s.usage(ctx)
 	if err != nil {
+		s.recordClose(CloseFailure(err))
 		return nil, tool.ArtifactReadUnavailable
 	}
 	if total+reservationKind.bytes > s.rootBudget || thread+reservationKind.bytes > s.threadBudget {
@@ -173,11 +196,28 @@ func (s *Store) start(ctx context.Context, id tool.InvocationID, reservationKind
 	if err != nil {
 		return nil, err
 	}
-	reservation, err := openObject(dir, "reservation", unix.O_RDWR|unix.O_CREAT|unix.O_EXCL)
-	if err != nil {
-		_ = dir.Close()
+	c := &Capture{owner: s, directory: dir, thread: s.threadID, invocation: id, syncDirectory: syncArtifactDirectory, publish: publishObject}
+	defer func() {
+		if capture == nil {
+			_ = c.Close()
+		}
+	}()
+	if err = c.reserve(reservationKind); err != nil {
+		s.recordClose(c.rollbackReservation())
 		return nil, err
 	}
+	if err = c.openSources(reservationKind.sources); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *Capture) reserve(reservationKind reservationSpec) error {
+	reservation, err := openObject(c.directory, "reservation", unix.O_RDWR|unix.O_CREAT|unix.O_EXCL)
+	if err != nil {
+		return err
+	}
+	c.reservation = reservation
 	if err = unix.Flock(int(reservation.Fd()), unix.LOCK_EX|unix.LOCK_NB); err == nil {
 		_, err = reservation.WriteString(reservationKind.wire)
 	}
@@ -185,22 +225,39 @@ func (s *Store) start(ctx context.Context, id tool.InvocationID, reservationKind
 		err = reservation.Sync()
 	}
 	if err == nil {
-		err = dir.Sync()
+		err = c.directory.Sync()
 	}
 	if err == nil {
-		err = s.thread.Sync()
+		err = c.owner.thread.Sync()
 	}
 	if err != nil {
-		_ = reservation.Close()
-		_ = dir.Close()
-		return nil, tool.ArtifactReadUnavailable
+		return tool.ArtifactReadUnavailable
 	}
-	c := &Capture{directory: dir, reservation: reservation, thread: s.threadID, invocation: id, syncDirectory: syncArtifactDirectory, publish: publishObject}
-	if err = c.openSources(reservationKind.sources); err != nil {
-		_ = c.Close()
-		return nil, err
+	return nil
+}
+
+// 仍持有对账锁，尚未打开数据流。只撤销本次创建且身份未变的对象，避免半条预留阻塞整个根目录。
+func (c *Capture) rollbackReservation() error {
+	if c.reservation != nil {
+		if err := removeOwned(c.directory, "reservation", c.reservation, 0); err != nil {
+			return err
+		}
 	}
-	return c, nil
+	thread := c.owner.thread
+	if err := removeOwned(thread, string(c.invocation), c.directory, unix.AT_REMOVEDIR); err != nil {
+		return err
+	}
+	return thread.Sync()
+}
+
+func removeOwned(parent *os.File, name string, owned *os.File, flags int) error {
+	var opened, entry unix.Stat_t
+	if unix.Fstat(int(owned.Fd()), &opened) != nil ||
+		unix.Fstatat(int(parent.Fd()), name, &entry, unix.AT_SYMLINK_NOFOLLOW) != nil ||
+		opened.Dev != entry.Dev || opened.Ino != entry.Ino {
+		return tool.ArtifactReadUnavailable
+	}
+	return unix.Unlinkat(int(parent.Fd()), name, flags)
 }
 
 func syncArtifactDirectory(file *os.File) error { return file.Sync() }

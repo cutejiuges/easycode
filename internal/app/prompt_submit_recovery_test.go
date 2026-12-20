@@ -70,7 +70,7 @@ func TestPromptSubmitRecoveryClosesJournalBeforeLoadingHooks(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, replay := loadToolLoopPlan(t, root, thread)
-		if replay.InterruptedPromptSubmit != nil || replay.TurnRecovery() != nil || len(replay.NativeCommits) != 0 {
+		if replay.HasRecoveryWork() || len(replay.NativeCommits) != 0 {
 			t.Fatal("recovery left work open or wrote native user input")
 		}
 		current := readSwitchJournal(t, journalPath)
@@ -107,8 +107,10 @@ func TestPromptSubmitRecoveryClosesJournalBeforeLoadingHooks(t *testing.T) {
 			t.Fatal("missing deferred async closure", err)
 		}
 		cut, plan := loadAppPlan(t, service, thread)
-		if len(cut.Records) != 22 || cut.Records[20].EventKind != session.EventPromptSubmitHookClosed || cut.Records[21].EventKind != session.EventTurnFailed ||
-			plan.TurnRecovery() != nil || !plan.HasOpenHookRuns() || plan.InterruptedPromptSubmit != nil {
+		_, pendingPrompt := plan.PendingPromptSubmit()
+		deferred, err := plan.InterruptedHookRuns(true)
+		if err != nil || len(deferred) != 1 || len(cut.Records) != 22 || cut.Records[20].EventKind != session.EventPromptSubmitHookClosed || cut.Records[21].EventKind != session.EventTurnFailed ||
+			plan.TurnRecovery() != nil || !plan.HasIndependentRecovery() || pendingPrompt {
 			t.Fatal("unexpected order before async handoff")
 		}
 		durable := readAppTestFile(t, path)
@@ -116,7 +118,7 @@ func TestPromptSubmitRecoveryClosesJournalBeforeLoadingHooks(t *testing.T) {
 			resumed := mustOpenChatResources(t, t.Context(), cfg, root, string(thread), workspace)
 			closeAppTestResources(t, resumed)
 			after, plan := loadAppPlan(t, service, thread)
-			if len(after.Records) != 23 || after.Records[22].TurnID != source.Records[12].TurnID || plan.HasOpenHookRuns() ||
+			if len(after.Records) != 23 || after.Records[22].TurnID != source.Records[12].TurnID || plan.HasRecoveryWork() ||
 				!bytes.HasPrefix(readAppTestFile(t, path), durable) || !bytes.Equal(after.Records[22].Payload, first.hookRecovery[0].PayloadBytes()) {
 				t.Fatal("reopen did not settle exactly the original outstanding run")
 			}
@@ -320,7 +322,7 @@ func TestRestoreAsyncContinuationAfterTools(t *testing.T) {
 			recovered := readAppTestFile(t, path)
 			loaded, plan = loadToolLoopPlan(t, root, thread)
 			failure, err := session.DecodeTurnFailedPayload(loaded.Records[seq])
-			if err != nil || failure.Code != "session_interrupted" || len(loaded.Records) != int(seq)+2 || len(plan.SampleUsages) != 2 || len(plan.Tools) != 1 || plan.HasOpenHookRuns() {
+			if err != nil || failure.Code != "session_interrupted" || len(loaded.Records) != int(seq)+2 || len(plan.SampleUsages) != 2 || len(plan.Tools) != 1 || plan.HasRecoveryWork() {
 				t.Fatal("invalid recovery", err)
 			}
 			// 第二次中断发生在回合终态之后、另一个后台运行结算之前。
@@ -330,7 +332,7 @@ func TestRestoreAsyncContinuationAfterTools(t *testing.T) {
 			againRoot := copyCompletionJournal(t, thread, readAppTestFile(t, path))
 			loaded, plan = loadToolLoopPlan(t, againRoot, thread)
 			last, err := session.DecodeHookRunFinished(loaded.Records[len(loaded.Records)-1])
-			if err != nil || last.Result.Origin != "recovery" || last.Result.Identity.RunID == commit.Async.Receipts[0].RunID || len(loaded.Records) != int(seq)+2 || len(plan.Turns) != 1 || plan.HasOpenHookRuns() {
+			if err != nil || last.Result.Origin != "recovery" || last.Result.Identity.RunID == commit.Async.Receipts[0].RunID || len(loaded.Records) != int(seq)+2 || len(plan.Turns) != 1 || plan.HasRecoveryWork() {
 				t.Fatal("background replay", err)
 			}
 			again := mustOpenChatResources(t, ctx, cfg, againRoot, string(thread), work)

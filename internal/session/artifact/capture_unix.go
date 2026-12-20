@@ -31,6 +31,8 @@ type capturedStream struct {
 
 // Capture 独占一次命令的保存资源；每个流只允许一个 writer，Finish 必须在两者退出后执行。
 type Capture struct {
+	owner                  *Store
+	closeErr               error
 	directory, reservation *os.File
 	thread                 domain.ThreadID
 	invocation             tool.InvocationID
@@ -92,6 +94,16 @@ func (s *capturedStream) write(data []byte) (int, error) {
 	return n, nil
 }
 
+// 即使 Close 返回失败，句柄也已经消耗，不能在归还时重试。
+func (s *capturedStream) closeFile() error {
+	f := s.file
+	if f == nil {
+		return nil
+	}
+	s.file = nil
+	return f.Close()
+}
+
 // Finish 同步并发布需要保存的非空前缀；返回值尚未授予读取权限。
 func (c *Capture) Finish(stdoutEOF, stderrEOF, needed bool) (tool.ArtifactSaving, tool.ArtifactSaving) {
 	return c.finishStream(&c.stdout, tool.ArtifactStdout, stdoutEOF, needed), c.finishStream(&c.stderr, tool.ArtifactStderr, stderrEOF, needed)
@@ -103,10 +115,7 @@ func (c *Capture) finishStream(s *capturedStream, stream tool.ArtifactStream, eo
 	}
 	s.finished = true
 	if (!needed && eof) || (s.observed == 0 && eof) {
-		if s.file != nil {
-			_ = s.file.Close()
-			s.file = nil
-		}
+		c.recordClose(s.closeFile())
 		_ = unix.Unlinkat(int(c.directory.Fd()), string(s.id)+".stage", 0)
 		v, _ := tool.NewArtifactSaving(tool.ArtifactNotNeeded, "", tool.ArtifactDescriptor{})
 		return v
@@ -116,6 +125,10 @@ func (c *Capture) finishStream(s *capturedStream, stream tool.ArtifactStream, eo
 	}
 	if err := s.file.Sync(); err != nil {
 		return savingFailure("sync_failed")
+	}
+	// 只有这里的关闭属于数据保存判据，失败已经由该流报告。
+	if err := s.closeFile(); err != nil {
+		return savingFailure("storage_unavailable")
 	}
 	if err := c.publish(c.directory, string(s.id)+".stage", string(s.id)); err != nil {
 		return savingFailure("publish_failed")
@@ -148,26 +161,31 @@ func savingFailure(reason string) tool.ArtifactSaving {
 	return v
 }
 
-// Close 在 reader 与 Finish 完成后关闭文件，最后释放 reservation owner。
+func (c *Capture) recordClose(err error) {
+	if err != nil && c.closeErr == nil {
+		c.closeErr = errArtifactClose
+		c.owner.recordClose(err)
+	}
+}
+
+// Close 在生产者退出后同步归还资源，最后释放预留锁。未移交的部分资源也走同一路径。
 func (c *Capture) Close() error {
-	if c == nil || c.closed {
+	if c == nil {
 		return nil
 	}
-	c.closed = true
-	var result error
-	for _, s := range []*capturedStream{&c.stdout, &c.stderr} {
-		if s.file != nil {
-			result = errors.Join(result, s.file.Close())
-			s.file = nil
-		}
+	if c.closed {
+		return c.closeErr
 	}
+	c.closed = true
+	c.recordClose(c.stdout.closeFile())
+	c.recordClose(c.stderr.closeFile())
 	if c.directory != nil {
-		result = errors.Join(result, c.directory.Close())
+		c.recordClose(c.directory.Close())
 		c.directory = nil
 	}
 	if c.reservation != nil {
-		result = errors.Join(result, c.reservation.Close())
+		c.recordClose(c.reservation.Close())
 		c.reservation = nil
 	}
-	return result
+	return c.closeErr
 }

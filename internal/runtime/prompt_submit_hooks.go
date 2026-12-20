@@ -190,7 +190,7 @@ func (r *Runtime) checkPromptInput(ctx context.Context, emit Emitter, check prom
 		result := execution.Result
 		if result.Status == domain.HookUncertain {
 			if !result.CleanupConfirmed {
-				r.poisoned.Store(true)
+				r.blockExecution()
 			}
 			return promptSubmitRejection{code: result.Code, ref: declaration.Reference}, promptSubmitFailure(result.Code)
 		}
@@ -218,7 +218,10 @@ func (r *Runtime) runPromptSubmitDeclaration(ctx context.Context, emit Emitter, 
 	}
 	activity := protocol.HookActivityPayload{Target: target, PlanDigest: check.plan.Digest(), Reference: declaration.Reference, State: protocol.HookActivityChecking, Code: domain.HookOK}
 	r.emitPromptSubmitActivity(emit, turn, activity)
-	reportCheck := r.background.trackCheck(id, declaration)
+	reportCheck, err := r.beginSynchronousCheck(id, declaration)
+	if err != nil {
+		return domain.HookExecution{}, err
+	}
 	execution, left := check.runTimedHook(ctx, *remaining, id, declaration, input)
 	*remaining = left
 	result := execution.Result
@@ -253,7 +256,7 @@ func (r *Runtime) appendPromptFact(ctx context.Context, draft session.RecordDraf
 }
 
 func (r *Runtime) promptFactsFailure() error {
-	r.poisoned.Store(true)
+	r.blockExecution()
 	return fault.New(fault.CodeSessionWrite, "prompt check facts could not be settled")
 }
 

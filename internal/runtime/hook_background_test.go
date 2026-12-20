@@ -125,10 +125,12 @@ func TestAsyncHookAdmissionAndShutdown(t *testing.T) {
 	if checks, err := mixed.Match(domain.HookPreToolUse, domain.HookPatch); err != domain.HookMatchLimit || len(checks) != 0 {
 		t.Fatal("mixed group split the match limit", err)
 	}
-	r, _, _, _ = hookRuntimeFixture(t, &fakeJournal{failAt: 1}, 1)
-	installProbes(t, r, runner, d)
-	if dispatch() == nil || !r.poisoned.Load() || r.hookWorkBusy() || len(entered) != 0 {
-		t.Fatal("failed admission started command")
+	for _, invalid := range []*fakeJournal{{failAt: 1}, {omitReceiptAt: 1}} {
+		r, _, _, _ = hookRuntimeFixture(t, invalid, 1)
+		installProbes(t, r, runner, d)
+		if dispatch() == nil || !r.executionBlocked.Load() || r.hookWorkBusy() || len(entered) != 0 {
+			t.Fatal("failed admission started command")
+		}
 	}
 }
 
@@ -144,7 +146,7 @@ func TestUncertainHookCleanupClosesAdmission(t *testing.T) {
 	r, _, requests := newStopRuntimeFixture(t, j)
 	installProbes(t, r, uncertain, probeDeclaration(t, domain.HookPreModelRequest, false), probeDeclaration(t, domain.HookPostModelRequest, false))
 	requireNoError(t, r.runFixtureTurn(ctx, runtimeInputs("read"), func(protocol.Event) {}))
-	if calls != 1 || requests.Load() != 1 || r.poisoned.Load() || countRewriteFact(t, j, session.EventTurnCompleted) != 1 {
+	if calls != 1 || requests.Load() != 1 || r.executionBlocked.Load() || countRewriteFact(t, j, session.EventTurnCompleted) != 1 {
 		t.Fatal("uncertain observer repeated a launch or changed the business outcome")
 	}
 	// 已写入 started 的异步命令必须先落下唯一的 uncertain，再停止本实例接纳。
@@ -159,7 +161,7 @@ func TestUncertainHookCleanupClosesAdmission(t *testing.T) {
 	if !r.hookWorkBusy() {
 		t.Fatal("background hook was not admitted")
 	}
-	if err := r.settleHook(ctx, <-r.background.finished); err == nil || !r.poisoned.Load() || r.hookWorkBusy() || calls != 2 || countRewriteFact(t, j, session.EventHookRunFinished) != 1 {
+	if err := r.settleHook(ctx, <-r.background.finished); err == nil || !r.executionBlocked.Load() || r.hookWorkBusy() || calls != 2 || countRewriteFact(t, j, session.EventHookRunFinished) != 1 {
 		t.Fatal("uncertain background cleanup was not settled before closing admission")
 	}
 }

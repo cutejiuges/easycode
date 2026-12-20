@@ -85,7 +85,7 @@ func TestAsyncCompletionCanEndAnInterruptedTurnOfAnotherOwner(t *testing.T) {
 		plan, err := NewReplayPlanner().Plan(t.Context(), loaded)
 		requireNoError(t, err)
 		tail, hasTail := plan.TurnRecovery().(InterruptedTail)
-		if !hasTail || tail.Sequence != 17 || tail.TurnID == finish.TurnID || plan.HasOpenHookRuns() == closed {
+		if !hasTail || tail.Sequence != 17 || tail.TurnID == finish.TurnID || (len(plan.independent.runs) != 0) == closed {
 			t.Fatal("physical EOF changed turn recovery")
 		}
 		recovery, err := plan.InterruptedHookRuns(true)

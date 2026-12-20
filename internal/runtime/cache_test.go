@@ -54,7 +54,7 @@ func TestCacheObservationOnlyAfterDurableFinalize(t *testing.T) {
 				}
 			}
 			conversation.stream = fixedStream(completedProviderEvent(t))
-			if _, err := collectTurn(runtime, t.Context(), nil); err == nil || !runtime.poisoned.Load() || runtime.cache.snapshot.LastTurn != before || runtime.threadUsage.Samples.Count() != 2 || journal.calls != 6 {
+			if _, err := collectTurn(runtime, t.Context(), nil); err == nil || !runtime.executionBlocked.Load() || runtime.cache.snapshot.LastTurn != before || runtime.threadUsage.Samples.Count() != 2 || journal.calls != 6 {
 				t.Fatal("failed projection changed committed totals", err)
 			}
 		})

@@ -87,7 +87,7 @@ func (r *Runtime) publishSessionStart(emit Emitter, payload protocol.SessionStar
 }
 
 func (r *Runtime) sessionStartFailure() error {
-	r.poisoned.Store(true)
+	r.blockExecution()
 	return fault.New(fault.CodeSessionWrite, "session start context could not be safely committed")
 }
 
@@ -181,13 +181,16 @@ func (r *Runtime) checkSessionStart(ctx context.Context, emit Emitter, selection
 			return r.sessionStartFailure()
 		}
 		if _, err := r.commitHookFacts(ctx, []session.RecordDraft{started}); err != nil {
-			if ctx.Err() != nil && !r.poisoned.Load() {
+			if ctx.Err() != nil && !r.executionBlocked.Load() {
 				return nil
 			}
 			return err
 		}
 		emit(r.decorate(activity, turn))
-		reportCheck := r.background.trackCheck(identity, declaration)
+		reportCheck, err := r.beginSynchronousCheck(identity, declaration)
+		if err != nil {
+			return err
+		}
 		execution, left := selection.runTimedHook(ctx, remaining, identity, declaration, input)
 		remaining = left
 		result := execution.Result

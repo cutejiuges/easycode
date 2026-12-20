@@ -48,12 +48,12 @@ func discardStopCandidate(prepared *provider.PreparedStopContinuation) {
 // installStopDelivery 在反馈批次同步后安装原生历史。恢复与在线都必须先确认同一份游标投影。
 func (r *Runtime) installStopDelivery(prepared *provider.PreparedStopContinuation, records []session.Record) error {
 	if err := prepared.Finalize(); err != nil {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return fault.Wrap(fault.CodeSessionWrite, "finalize stop delivery failed", err)
 	}
 	if r.stopHistory != nil {
 		if err := r.stopHistory.StopFeedbackCommitted(nativeSequences(records)); err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return err
 		}
 	}
@@ -78,7 +78,7 @@ func (tr *turnRun) deliverStopContinuation(ctx context.Context, check *stopCheck
 	}
 	if priorErr == nil {
 		pending, _, priorErr = r.checkPromptSubmissions(ctx, emit, turn, index, pending, control, &tr.promptBudget)
-		if r.poisoned.Load() || r.journal.Poisoned() {
+		if r.executionUnavailable() {
 			return priorErr
 		}
 	}
@@ -109,12 +109,12 @@ func (tr *turnRun) deliverStopContinuation(ctx context.Context, check *stopCheck
 			prepared, err = preparer.PrepareStopContinuation(candidate)
 		}
 		if err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return fault.New(fault.CodeStreamProtocol, "prepare stop delivery failed")
 		}
 		view, footprint, previewErr := prepared.Preview()
 		if err := prepared.Discard(); err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return err
 		}
 		if previewErr != nil {
@@ -132,7 +132,7 @@ func (tr *turnRun) deliverStopContinuation(ctx context.Context, check *stopCheck
 				}
 			}
 		}
-		if r.poisoned.Load() || r.journal.Poisoned() {
+		if r.executionUnavailable() {
 			resolve(protocol.InputReturned, protocol.InputReasonFailed)
 			return priorErr
 		}
@@ -148,7 +148,7 @@ func (tr *turnRun) deliverStopContinuation(ctx context.Context, check *stopCheck
 	}
 	prepared, err := preparer.PrepareStopContinuation(candidate)
 	if err != nil {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		resolve(protocol.InputReturned, protocol.InputReasonFailed)
 		return fault.New(fault.CodeStreamProtocol, "prepare stop delivery failed")
 	}
@@ -189,7 +189,7 @@ func (tr *turnRun) deliverStopContinuation(ctx context.Context, check *stopCheck
 		candidate = feedbackOnly
 		prepared, err = preparer.PrepareStopContinuation(candidate)
 		if err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			return err
 		}
 		if ctx.Err() == nil {
@@ -198,7 +198,7 @@ func (tr *turnRun) deliverStopContinuation(ctx context.Context, check *stopCheck
 	}
 	drafts, err := stopDeliveryDrafts(prepared)
 	if err != nil {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return fault.New(fault.CodeStreamProtocol, "stop delivery encoding failed")
 	}
 	writeCtx := ctx
@@ -209,7 +209,7 @@ func (tr *turnRun) deliverStopContinuation(ctx context.Context, check *stopCheck
 	if err != nil {
 		discardStopCandidate(prepared)
 		if r.journal.Poisoned() {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			resolve(protocol.InputUncertain, protocol.InputReasonUncertain)
 			return fault.New(fault.CodeSessionWrite, "stop delivery outcome is uncertain")
 		}
@@ -217,7 +217,7 @@ func (tr *turnRun) deliverStopContinuation(ctx context.Context, check *stopCheck
 			resolve(protocol.InputReturned, protocol.InputReasonCancelled)
 			prepared, err = preparer.PrepareStopContinuation(feedbackOnly)
 			if err != nil {
-				r.poisoned.Store(true)
+				r.blockExecution()
 				return err
 			}
 			drafts, err = stopDeliveryDrafts(prepared)
@@ -227,7 +227,7 @@ func (tr *turnRun) deliverStopContinuation(ctx context.Context, check *stopCheck
 			priorErr = ctx.Err()
 		}
 		if err != nil {
-			r.poisoned.Store(true)
+			r.blockExecution()
 			resolve(protocol.InputReturned, protocol.InputReasonFailed)
 			return fault.New(fault.CodeSessionWrite, "persist stop delivery failed")
 		}

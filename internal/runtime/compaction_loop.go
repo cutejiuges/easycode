@@ -336,7 +336,7 @@ func (state *agentLoopRunState) handleCompactionFinished(workerErr error, open b
 	if !state.compaction.worker.finish(open) {
 		return
 	}
-	if !state.compaction.terminalSeen || state.loop.runtime.poisoned.Load() || state.loop.runtime.journal.Poisoned() {
+	if !state.compaction.terminalSeen || state.loop.runtime.executionUnavailable() {
 		state.runErr = fault.New(fault.CodeSessionWrite, "session cannot continue after compaction")
 		state.mode = loopModeClosing
 		state.discardQueue(protocol.ControlErrorSessionFailed)

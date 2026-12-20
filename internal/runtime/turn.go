@@ -19,7 +19,6 @@ type turnRun struct {
 	skills         []domain.SkillAttachment
 	resultBudget   *tool.ResultBudget
 	identities     tool.TurnCallIDs
-	invocations    map[tool.InvocationID]struct{}
 	usages         []domain.SampleUsage
 	index          uint32
 	promptBudget   time.Duration
@@ -46,7 +45,6 @@ func (op *operation) runTurn(ctx context.Context, inputs []domain.UserInput, con
 	tr := turnRun{
 		op: op, id: id, control: control,
 		resultBudget: tool.NewResultBudget(),
-		invocations:  make(map[tool.InvocationID]struct{}),
 		usages:       make([]domain.SampleUsage, 0, maxSamplesPerTurn),
 		promptBudget: 30 * time.Second,
 		stopBudget:   stopTurnBudget{remaining: 30 * time.Second},
@@ -147,12 +145,12 @@ func (tr *turnRun) runSamples(ctx context.Context) error {
 			outcome, err := tr.op.runStopCheck(ctx, step.check, &tr.stopBudget, tr.usages)
 			if err != nil {
 				// 计划已提交，设施失败时只能保留现场，不能越过它写普通终态。
-				r.poisoned.Store(true)
+				r.blockExecution()
 				r.emitFailure(emit, tr.id, err, nil)
 				return err
 			}
 			if outcome.disposition != domain.StopContinued {
-				if !r.poisoned.Load() {
+				if !r.executionBlocked.Load() {
 					if err := r.dispatchStop(ctx, tr.id, tr.index, wasActive); err != nil {
 						return err
 					}
@@ -183,6 +181,12 @@ func (tr *turnRun) runSamples(ctx context.Context) error {
 }
 
 func (tr *turnRun) afterTools(ctx context.Context) error {
+	if tr.op.session.executionUnavailable() {
+		return fault.New(fault.CodeSessionWrite, "session cannot continue")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var inputs []domain.UserInput
 	if tr.control != nil {
 		claimed, err := tr.control.claim(ctx, tr.id, tr.index)
@@ -263,31 +267,20 @@ func (tr *turnRun) commitAnswer(ctx context.Context, batch *sampleBatch) (sample
 
 func (tr *turnRun) executeCalls(ctx context.Context, group *toolGroup) error {
 	r := tr.op.session
-	outcome, executeErr := group.run(ctx, tr.id)
-	switch outcome {
-	case groupIncomplete:
-		// 尚未配对的工具组保留给恢复，禁止写普通失败终态。
-		r.poisoned.Store(true)
-		return tr.fail(ctx, executeErr, nil)
-	case groupPairedUncertain:
-		// G03 只有整组输出安装且写入健康才允许封存不确定结果。
-		cause := executeErr
+	decision := group.run(ctx, tr.id)
+	switch decision.action {
+	case continuePairedTurn:
+		return nil
+	case failPairedTurn:
+		return tr.fail(ctx, decision.cause, nil)
+	case sealUncertainTurn:
 		if !r.journal.Poisoned() {
 			if err := r.appendFailedToolTurn(context.WithoutCancel(ctx), tr.id, true); err != nil {
-				cause = err
+				decision.cause = err
 			}
 		}
-		r.emitFailure(tr.op.emit, tr.id, cause, nil)
-		return cause
 	}
-	if tr.resultBudget.BodyExhausted() {
-		return tr.fail(ctx, fault.New(fault.CodeToolResultBudgetExceeded, "tool result budget exhausted"), nil)
-	}
-	if executeErr != nil {
-		return tr.fail(ctx, executeErr, nil)
-	}
-	if ctx.Err() != nil {
-		return tr.fail(ctx, fault.Wrap(fault.CodeUserCancelled, "turn was cancelled", context.Canceled), nil)
-	}
-	return nil
+	// 保留前缀和专用封存都只能通知一次，不能再进入普通失败路径。
+	r.emitFailure(tr.op.emit, tr.id, decision.cause, nil)
+	return decision.cause
 }

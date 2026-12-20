@@ -57,7 +57,7 @@ func (batch *sampleBatch) commitSampleBatch(ctx context.Context, writeFailure st
 	records, err := r.journal.AppendBatch(context.WithoutCancel(ctx), batch.drafts)
 	if err != nil {
 		batch.sampleWriteFailed()
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return nil, fault.Wrap(fault.CodeSessionWrite, writeFailure, err)
 	}
 	if err := batch.install(records, len(batch.drafts), batch.sample.Finalize); err != nil {
@@ -74,15 +74,15 @@ func (batch *sampleBatch) install(records []session.Record, expected int, finali
 		seq = records[0].Sequence
 	}
 	if err := batch.sampleDurable(seq); err != nil {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return fault.Wrap(fault.CodeStreamProtocol, "durable sample identity is invalid", err)
 	}
 	if !receiptsAfter(records, expected, 0) {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return fault.New(fault.CodeStreamProtocol, "invalid committed sample receipt")
 	}
 	if err := finalize(); err != nil {
-		r.poisoned.Store(true)
+		r.blockExecution()
 		return fault.Wrap(fault.CodeStreamProtocol, "finalize prepared sample failed", err)
 	}
 	batch.recordCommittedSample()
@@ -124,7 +124,7 @@ func (batch *sampleBatch) commitFinalSample(
 	}
 	if runtime.toolHistory != nil {
 		if err := runtime.toolHistory.NativeCommitted(records[0].Sequence, nil); err != nil {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return fault.Wrap(fault.CodeStreamProtocol, "transcript projection failed", err)
 		}
 	}
@@ -132,6 +132,24 @@ func (batch *sampleBatch) commitFinalSample(
 	batch.emitSampleCommit(turnID, records[0].Sequence)
 	batch.op.emit(runtime.decorate(completedEvent, turnID))
 	return nil
+}
+
+// invocationLedger 由在线回合唯一提交者持有。恢复只补齐旧调用，不重复登记。
+type invocationLedger struct {
+	history   session.InvocationHistory
+	committed map[tool.InvocationID]struct{}
+}
+
+func (l invocationLedger) occupied(id tool.InvocationID, pending []tool.Invocation) bool {
+	if _, used := l.committed[id]; used || l.history.Contains(id) {
+		return true
+	}
+	for _, candidate := range pending {
+		if candidate.InvocationID() == id {
+			return true
+		}
+	}
+	return false
 }
 
 // commitCallSample 在分配身份前核对整组请求，只有确认安装的调用才进入执行表。
@@ -164,10 +182,9 @@ func (tr *turnRun) commitCallSample(ctx context.Context, batch *sampleBatch, rea
 		if generateErr != nil || !invocationID.Valid() {
 			return nil, fault.New(fault.CodeTurnFailed, "tool invocation identity generation failed")
 		}
-		if _, duplicate := tr.invocations[invocationID]; duplicate {
+		if runtime.invocations.occupied(invocationID, invocations[:index]) {
 			return nil, fault.New(fault.CodeTurnFailed, "tool invocation identity is duplicated")
 		}
-		tr.invocations[invocationID] = struct{}{}
 		invocation, invocationErr := tool.NewInvocation(invocationID, call)
 		if invocationErr != nil {
 			return nil, fault.New(fault.CodeStreamProtocol, "provider ready call is invalid")
@@ -183,16 +200,20 @@ func (tr *turnRun) commitCallSample(ctx context.Context, batch *sampleBatch, rea
 	if err != nil {
 		return nil, err
 	}
+	// 整批已提交并安装。后面的观察失败也不能释放已经占用的身份。
+	for _, invocation := range invocations {
+		runtime.invocations.committed[invocation.InvocationID()] = struct{}{}
+	}
 	batch.op.publishCacheSnapshot()
 	group := &toolGroup{session: runtime, emit: tr.op.emit, resultBudget: tr.resultBudget, skills: tr.skills, ordered: make([]*toolExecutionCall, 0, len(invocations))}
 	for index, invocation := range invocations {
 		origin, err := tool.NewToolCallOrigin(runtime.sessionID, runtime.threadID, turnID, sampleIndex, uint32(index))
 		if err != nil {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return nil, err
 		}
 		if err := group.registerToolCall(origin, invocation, records[index+2].Sequence); err != nil {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return nil, err
 		}
 	}
@@ -202,7 +223,7 @@ func (tr *turnRun) commitCallSample(ctx context.Context, batch *sampleBatch, rea
 			entries[index] = session.ToolHistoryEntry{Origin: group.ordered[index].origin, Sequence: records[index+2].Sequence, NativeSequence: records[0].Sequence, TurnID: turnID, SampleIndex: sampleIndex, CallIndex: uint32(index), Invocation: invocation}
 		}
 		if err := runtime.toolHistory.NativeCommitted(records[0].Sequence, entries); err != nil {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return nil, err
 		}
 	}

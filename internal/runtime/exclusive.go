@@ -43,12 +43,12 @@ func (tg *toolGroup) commitApprovalDecision(ctx context.Context, fact session.Re
 	runtime := tg.session
 	records, err := runtime.journal.AppendBatch(context.WithoutCancel(ctx), []session.RecordDraft{fact})
 	if err != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return fault.Wrap(fault.CodeSessionWrite, "persist "+label+" approval failed", err)
 	}
 	call := tg.toolCalls[invocation.InvocationID()]
 	if !receiptsAfter(records, 1, tg.lastSequence()) {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return fault.New(fault.CodeSessionWrite, "approval has no durable sequence")
 	}
 	call.approvalSequence = records[0].Sequence
@@ -68,12 +68,12 @@ func (tg *toolGroup) commitApprovalDenial(ctx context.Context, emit Emitter, req
 	}
 	records, err := runtime.journal.AppendBatch(context.WithoutCancel(ctx), []session.RecordDraft{fact, resultDraft})
 	if err != nil {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return tool.InvocationResult{}, false, fault.Wrap(fault.CodeSessionWrite, "persist "+label+" denial failed", err)
 	}
 	call := tg.toolCalls[result.InvocationID()]
 	if !receiptsAfter(records, 2, tg.lastSequence()) {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		return result, false, fault.New(fault.CodeSessionWrite, "approval denial has no durable sequence")
 	}
 	call.approvalSequence = records[0].Sequence
@@ -120,7 +120,7 @@ func (tg *toolGroup) executeExclusive(ctx context.Context, turnID domain.TurnID,
 			return tool.InvocationResult{}, err
 		}
 		if result.Status() == tool.ResultOutcomeUncertain {
-			return result, confirmedToolUncertainty{fault.New(fault.CodeSessionWrite, "tool execution outcome is uncertain")}
+			return result, confirmedToolUncertainty{result.InvocationID(), fault.New(fault.CodeSessionWrite, "tool execution outcome is uncertain")}
 		}
 		return result, nil
 	}
@@ -139,7 +139,7 @@ func (tg *toolGroup) executeExclusive(ctx context.Context, turnID domain.TurnID,
 		result = tool.NewInvocationErrorResult(invocation, tool.ResultOutcomeUncertain, "invalid_tool_result", "Tool outcome is uncertain")
 	}
 	if result.Status() == tool.ResultOutcomeUncertain {
-		runtime.poisoned.Store(true)
+		runtime.blockExecution()
 		runtime.readObservations.clear()
 	}
 	return finish(result)
@@ -147,8 +147,8 @@ func (tg *toolGroup) executeExclusive(ctx context.Context, turnID domain.TurnID,
 
 func (tg *toolGroup) executeExclusiveCall(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
 	runtime := tg.session
-	if runtime.poisoned.Load() || runtime.journal.Poisoned() {
-		return tool.InvocationResult{}, false, fault.New(fault.CodeSessionWrite, "session journal is poisoned")
+	if err := runtime.requireExecution(); err != nil {
+		return tool.InvocationResult{}, false, err
 	}
 	call, sourceErr := tg.executionCall(turnID, invocation)
 	if sourceErr != nil {
@@ -203,12 +203,15 @@ func (tg *toolGroup) executeApproved(ctx context.Context, emit Emitter, turnID d
 		return result, false, err
 	}
 
+	if err := runtime.requireExecution(); err != nil {
+		return tool.InvocationResult{}, false, err
+	}
 	state, code, prepareErr := tg.preparePostHooks(ctx, emit, turnID, invocation)
 	if code != domain.HookOK || prepareErr != nil {
 		if state != nil {
 			state.stopCode = code
 		}
-		if runtime.journal.Poisoned() || runtime.poisoned.Load() {
+		if runtime.executionUnavailable() {
 			return tool.InvocationResult{}, false, prepareErr
 		}
 		status := tool.ResultError
@@ -252,7 +255,7 @@ func (tg *toolGroup) executeApproved(ctx context.Context, emit Emitter, turnID d
 	if budgetErr != nil {
 		var exceeded tool.InputRewriteBudgetError
 		if !errors.As(budgetErr, &exceeded) {
-			runtime.poisoned.Store(true)
+			runtime.blockExecution()
 			return tool.InvocationResult{}, false, budgetErr
 		}
 		return finishBeforeExecution(tool.NewInvocationErrorResult(invocation, tool.ResultError, tool.HookRewriteBudgetExceeded, "Tool not executed: effective input disclosure exceeds result budget"))
@@ -279,21 +282,8 @@ func (tg *toolGroup) executeApproved(ctx context.Context, emit Emitter, turnID d
 	default:
 		return tool.InvocationResult{}, false, fault.New(fault.CodeTurnFailed, "exclusive capability is unsupported")
 	}
-	if result.Validate() != nil || runtime.journal.Poisoned() {
-		return result, aborted, err
-	}
-	if runtime.poisoned.Load() {
-		// 仅处理已确认的本次执行结果。普通 Post 路径还会准备输入并派发后台任务。
-		if _, confirmed := err.(confirmedToolUncertainty); confirmed && state != nil && state.terminal == nil {
-			route, routeErr := tool.SelectPostHookRoute(result, call.admission)
-			if routeErr != nil || route != domain.PostHookRouteNone || state.history.Started != nil || len(state.finished) != 0 {
-				return result, aborted, fault.New(fault.CodeStreamProtocol, "invalid uncertain post hook state")
-			}
-			state.route = route
-			if skipErr := tg.skipUnselectedPost(ctx, turnID, result, state); skipErr != nil {
-				return result, aborted, skipErr
-			}
-		}
+	// 已封锁时交还直接结果。只有调度者能按安装证据结算未选中的检查。
+	if result.Validate() != nil || runtime.executionUnavailable() {
 		return result, aborted, err
 	}
 	if postErr := tg.runPostHooks(ctx, turnID, invocation, result); postErr != nil {

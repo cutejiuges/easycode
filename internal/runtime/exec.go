@@ -53,7 +53,7 @@ func (tg *toolGroup) executeExecCall(ctx context.Context, emit Emitter, turnID d
 			}
 			activity := protocol.ToolActivityPayload{Tool: protocol.ToolShell, InvocationID: string(invocation.InvocationID()), Summary: summary, Workdir: execInvocation.Input().Workdir(), Status: "running"}
 			return executeWithProgress(ctx, runtime.tools.Exec, candidate, func(progress tool.ExecProgress) {
-				if runtime.poisoned.Load() {
+				if runtime.executionBlocked.Load() {
 					return
 				}
 				payload := activity

@@ -43,7 +43,7 @@ func TestPostCompactPoisonStopsPendingStopDelivery(t *testing.T) {
 			completed++
 		}
 	})
-	if err == nil || !r.poisoned.Load() || completed != 1 || requests.Load() != 2 || r.autoCompactionFailures != 0 {
+	if err == nil || !r.executionBlocked.Load() || completed != 1 || requests.Load() != 2 || r.autoCompactionFailures != 0 {
 		t.Fatalf("continued after uncertain post hook: %v, completions=%d, requests=%d", err, completed, requests.Load())
 	}
 	for _, batch := range journal.snapshot() {
@@ -254,7 +254,7 @@ func TestStopDecisionProjectionFailure(t *testing.T) {
 				failures++
 			}
 		})
-		if err != context.DeadlineExceeded || failures != 1 || !r.poisoned.Load() || requests.Load() != 1 || len(runner.inputs) != 1 || projection.decided.PendingFeedback() != continued || j.sequence != projection.decided.DetailSequence || r.cache.snapshot.LastSample == nil || r.cache.snapshot.LastTurn != nil {
+		if err != context.DeadlineExceeded || failures != 1 || !r.executionBlocked.Load() || requests.Load() != 1 || len(runner.inputs) != 1 || projection.decided.PendingFeedback() != continued || j.sequence != projection.decided.DetailSequence || r.cache.snapshot.LastSample == nil || r.cache.snapshot.LastTurn != nil {
 			t.Errorf("continued=%v failures=%d requests=%d seq=%d decision=%d err=%v", continued, failures, requests.Load(), j.sequence, projection.decided.DecisionSequence, err)
 		}
 		replay := projection.planned
@@ -276,7 +276,7 @@ func TestStopDecisionProjectionFailure(t *testing.T) {
 		}
 		recovered := newTestRuntime(t, r.conversation, j)
 		recovered.stopHistory = projection
-		if err := recovered.ReconcileStopTurn(t.Context(), plan); err != context.DeadlineExceeded || !recovered.poisoned.Load() || requests.Load() != 1 || j.calls != 1 {
+		if err := recovered.ReconcileStopTurn(t.Context(), plan); err != context.DeadlineExceeded || !recovered.executionBlocked.Load() || requests.Load() != 1 || j.calls != 1 {
 			t.Errorf("recovery continued=%v writes=%d err=%v", continued, j.calls, err)
 		}
 		host := NewChatSession(recovered)

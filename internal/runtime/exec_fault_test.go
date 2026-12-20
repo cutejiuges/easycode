@@ -14,11 +14,13 @@ import (
 
 type failedResultObserver struct {
 	rejectNative bool
+	rejectOutput *fakeConversation
+	rejectReady  bool
 	rejectStart  tool.InvocationID
 }
 
-func (o failedResultObserver) NativeCommitted(uint64, []session.ToolHistoryEntry) error {
-	if o.rejectNative {
+func (o failedResultObserver) NativeCommitted(_ uint64, entries []session.ToolHistoryEntry) error {
+	if o.rejectNative || o.rejectReady && len(entries) > 0 || o.rejectOutput != nil && o.rejectOutput.finalized.Load() > 0 {
 		return context.DeadlineExceeded
 	}
 	return nil
@@ -29,7 +31,10 @@ func (o failedResultObserver) ToolStarted(id tool.InvocationID, _ tool.Execution
 	}
 	return nil
 }
-func (failedResultObserver) ToolResult(uint64, tool.InvocationResult, tool.InputResultEvidence) error {
+func (o failedResultObserver) ToolResult(uint64, tool.InvocationResult, tool.InputResultEvidence) error {
+	if o.rejectOutput != nil {
+		return nil
+	}
 	return fmt.Errorf("install failed")
 }
 
@@ -49,7 +54,7 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 		"append-1", "append-2", "append-3", "append-4", "append-5", "append-6", "append-7", "append-8",
 		"sample-finalizer", "output-finalizer", "final-finalizer",
 		"uncertain-result", "invalid-result", "wrong-workdir", "uncertain-with-plan", "uncertain-terminal", "uncertain-skip",
-		"pre-uncertain", "post-uncertain", "uncertain-observer", "started-observer", "approval-receipt", "output-receipt",
+		"pre-uncertain", "post-uncertain", "uncertain-observer", "started-observer", "started-blocked", "approval-receipt", "output-receipt", "output-observer", "ready-observer",
 	} {
 		t.Run(boundary, func(t *testing.T) {
 			journal := &fakeJournal{omitReceiptAt: map[string]int{"approval-receipt": 4, "output-receipt": 7}[boundary]}
@@ -111,8 +116,14 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 			config.InteractiveApprovals = true
 			if boundary == "uncertain-observer" {
 				config.ToolHistory = failedResultObserver{}
+			} else if boundary == "output-observer" {
+				config.ToolHistory = failedResultObserver{rejectOutput: base}
+			} else if boundary == "ready-observer" {
+				config.ToolHistory = failedResultObserver{rejectReady: true}
 			} else if boundary == "started-observer" {
 				config.ToolHistory = failedResultObserver{rejectStart: invocation.InvocationID()}
+			}
+			if boundary == "started-observer" || boundary == "started-blocked" {
 				executor.onExecute = func(ctx context.Context) {
 					if ctx.Err() == nil {
 						t.Error("accepted execution was not cancelled")
@@ -123,6 +134,20 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 			config.GenerateInvocationID = func() (tool.InvocationID, error) { return invocation.InvocationID(), nil }
 			runtime, err := newFixtureRuntime(conversation, config)
 			requireNoError(t, err)
+			switch boundary {
+			case "started-blocked":
+				journal.hook = func(ds []session.RecordDraft) {
+					if ds[0].EventKind() == session.EventToolExecutionStarted {
+						runtime.blockExecution()
+					}
+				}
+			case "pre-uncertain", "post-uncertain":
+				journal.hook = func(ds []session.RecordDraft) {
+					if ds[0].EventKind() == session.EventHookExecutionFinished && !runtime.executionBlocked.Load() {
+						t.Error("uncertain check allowed execution until after commit")
+					}
+				}
+			}
 			var events []protocol.Event
 			runner := &fakeHookRunner{}
 			var ref domain.HookReference
@@ -147,11 +172,11 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 				executor.onExecute = func(context.Context) { cancel() }
 			}
 			err = runtime.runFixtureTurn(ctx, runtimeInputs("run command"), func(event protocol.Event) { trust(event); approve(event) })
-			if err == nil || !runtime.poisoned.Load() {
+			if err == nil || !runtime.executionBlocked.Load() {
 				t.Fatalf("boundary did not poison: %v", err)
 			}
 			wantExecutions := 1
-			if journal.failAt > 0 && journal.failAt <= 5 || boundary == "approval-receipt" || boundary == "sample-finalizer" || boundary == "pre-uncertain" {
+			if journal.failAt > 0 && journal.failAt <= 5 || boundary == "approval-receipt" || boundary == "sample-finalizer" || boundary == "ready-observer" || boundary == "pre-uncertain" {
 				wantExecutions = 0
 			}
 			if executor.calls != wantExecutions {
@@ -167,10 +192,16 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 				t.Fatalf("turn terminals = %d", terminals)
 			}
 			batches := journal.snapshot()
+			if boundary == "ready-observer" && (len(batches) != 3 || !first.Finalized() || !runtime.invocations.occupied(invocation.InvocationID(), nil) || conversation.prepareCalls.Load() != 0) {
+				t.Fatal("lost durable identity after failed ready projection")
+			}
+			if boundary == "output-observer" && (len(batches) != 7 || batches[6][0].EventKind() != session.EventProviderNativeCommit || conversation.finalized.Load() != 1 || base.calls.Load() != 1) {
+				t.Fatal("advanced after failed output projection")
+			}
 			if boundary == "output-receipt" && (len(batches) != 7 || conversation.finalized.Load() != 0 || conversation.prepared.Finalize() == nil) {
 				t.Fatal("unconfirmed output candidate was not discarded")
 			}
-			if boundary == "started-observer" && (len(batches) != 5 || batches[4][0].EventKind() != session.EventToolExecutionStarted || conversation.prepareCalls.Load() != 0) {
+			if (boundary == "started-observer" || boundary == "started-blocked") && (len(batches) != 5 || batches[4][0].EventKind() != session.EventToolExecutionStarted || conversation.prepareCalls.Load() != 0) {
 				t.Fatal("advanced after failed start projection")
 			}
 			if boundary == "uncertain-observer" && (len(batches) != 6 || batches[5][0].EventKind() != session.EventToolCallResult || conversation.prepareCalls.Load() != 0) {

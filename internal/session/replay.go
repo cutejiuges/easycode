@@ -59,30 +59,39 @@ func (InterruptedTail) turnRecovery()  {}
 func (ToolRecoveryPlan) turnRecovery() {}
 func (StopRecoveryPlan) turnRecovery() {}
 
+// InvocationHistory 保存经过完整回放验证的就绪身份，包括分支实际继承的前缀。
+// 回放游标结束后不再写入，复制此值不会复制或公开底层集合。
+type InvocationHistory struct {
+	ready map[tool.InvocationID]struct{}
+}
+
+// Contains 判断给定身份是否已占用。新线程的零值不包含任何调用。
+func (h InvocationHistory) Contains(id tool.InvocationID) bool {
+	_, used := h.ready[id]
+	return used
+}
+
 // ReplayPlan 是创建 Provider Conversation 前的不可变语义恢复计划。
 type ReplayPlan struct {
-	pendingHookRuns         []*hookRun
-	InterruptedPromptSubmit *PromptSubmitRecoveryPlan
-	InterruptedSessionStart *SessionStartRecoveryPlan
-	Stops                   []ReplayedStop
-	Compactions             []ReplayedCompaction
-	InterruptedCompaction   *ReplayedCompaction
-	InterruptedPostCompact  *PostCompactRecoveryPlan
-	Tools                   []ToolHistoryEntry
-	Identity                Identity
-	SessionMetadata         SessionMetaPayload
-	ThreadMetadata          ThreadMetaPayload
-	Branch                  *BranchMetadata
-	Title                   domain.SessionTitle
-	NativeCommits           []NativeCommitRecord
-	SampleUsages            []SampleUsageRecord
-	Turns                   []ReplayedTurn
-	recovery                TurnRecovery
-	NextSequence            uint64
-	Repair                  RepairReport
-	taskProgress            replayedTaskProgress
-	hasCommittedInput       bool
-	historical              *historicalCutCollector
+	independent       independentRecovery
+	Invocations       InvocationHistory
+	Stops             []ReplayedStop
+	Compactions       []ReplayedCompaction
+	Tools             []ToolHistoryEntry
+	Identity          Identity
+	SessionMetadata   SessionMetaPayload
+	ThreadMetadata    ThreadMetaPayload
+	Branch            *BranchMetadata
+	Title             domain.SessionTitle
+	NativeCommits     []NativeCommitRecord
+	SampleUsages      []SampleUsageRecord
+	Turns             []ReplayedTurn
+	recovery          TurnRecovery
+	NextSequence      uint64
+	Repair            RepairReport
+	taskProgress      replayedTaskProgress
+	hasCommittedInput bool
+	historical        *historicalCutCollector
 }
 
 // TurnRecovery 在完整回放成功后返回普通中断、工具组或 Stop 的值。空值表示没有活动回合。
@@ -279,6 +288,7 @@ func (c *replayCursor) finish(ctx context.Context, loaded LoadResult) (ReplayPla
 	}
 	if plan.projectHistory {
 		plan.recovery = recovery
+		plan.Invocations = InvocationHistory{ready: c.seenInvocations}
 		if active != nil && active.position.phase == checkingStop {
 			plan.recordStop(active.position.stop)
 		}
@@ -292,21 +302,6 @@ func (c *replayCursor) finish(ctx context.Context, loaded LoadResult) (ReplayPla
 		return ReplayPlan{}, err
 	}
 	return plan.ReplayPlan, nil
-}
-
-func (c *replayCursor) collectIndependentRecovery() {
-	plan := &c.plan
-	plan.pendingHookRuns = plan.runs.pending
-	plan.InterruptedCompaction = c.compaction.active
-	if c.compaction.postCompact != nil {
-		plan.InterruptedPostCompact = &PostCompactRecoveryPlan{state: *c.compaction.postCompact}
-	}
-	if c.sessionStart.open != nil {
-		plan.InterruptedSessionStart = &SessionStartRecoveryPlan{prefix: *c.sessionStart.open}
-	}
-	if c.active != nil && c.active.promptSubmit.open() {
-		plan.InterruptedPromptSubmit = &PromptSubmitRecoveryPlan{prefix: *c.active.promptSubmit}
-	}
 }
 
 func batchHasTurn(batch []Record, turnID domain.TurnID) bool {

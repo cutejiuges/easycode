@@ -70,7 +70,14 @@ func TestCancelledCandidateRetainsTargetArtifactMaintenanceAndSource(t *testing.
 	}
 	targetBytes := readAppTestFile(t, targetPath)
 
-	owner := newPickerOwner(newPickerOperations(cfg, paths, cwd, nil, environment).execute)
+	execute := newPickerOperations(cfg, paths, cwd, nil, environment).execute
+	owner := newPickerOwner(func(op, life context.Context, req tui.PickerRequest) pickerExecution {
+		candidate := execute(op, life, req)
+		if attempt := candidate.recovery; attempt == nil || !attempt.artifacts.Durable || !attempt.fatal() {
+			t.Error("startup could retry after changing target artifacts")
+		}
+		return candidate
+	})
 	owner.initial = source
 	owner.Start(ctx)
 	t.Cleanup(func() {
@@ -180,6 +187,34 @@ func TestInChatResumeOwnerHandlesControllerExitBeforeAccept(t *testing.T) {
 	}
 	assertSessionLeaseAvailable(t, source.service, source.identity.ThreadID)
 	assertSessionLeaseAvailable(t, source.service, target)
+}
+
+func TestToolRecoveryCancellationKeepsAcceptedTerminal(t *testing.T) {
+	plan, err := session.NewToolRecoveryPlan(runtimeTurnIDForApp, 1, nil, session.ToolOutputsPaired)
+	requireNoError(t, err)
+	for _, before := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(t.Context())
+		attempt, conversation := &recoveryAttempt{}, &orderedConversation{}
+		count := 0
+		writer := &orderedManagedJournal{onAppend: func(writeCtx context.Context, kind session.EventKind) {
+			count++
+			cancel()
+			if kind != session.EventTurnFailed || writeCtx.Err() != nil {
+				t.Fatal("cancelled an accepted terminal or started additional work", kind)
+			}
+		}}
+		journal := attempt.journalForRecovery(writer)
+		r := orderedAppRuntime(t, journal, conversation)
+		target := assembledSession{pendingTurn: plan, conversation: conversation}
+		if before {
+			cancel()
+		}
+		err = recoverChatRuntime(ctx, r, &target, journal, attempt)
+		cancel()
+		if !errors.Is(err, context.Canceled) || attempt.committed == before || attempt.startupMutation == before || count > 1 {
+			t.Fatal("wrong recovery cancellation boundary", before, count, err)
+		}
+	}
 }
 
 func TestCandidateCleanupDistinguishesPriorPoisonFromFinalFailure(t *testing.T) {

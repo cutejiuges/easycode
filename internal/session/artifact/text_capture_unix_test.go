@@ -33,7 +33,7 @@ func TestReservationRejectsOldAndAlteredShapesWithoutRepair(t *testing.T) {
 }
 
 func TestTextCapturePublicationFailuresRemainUnavailable(t *testing.T) {
-	for _, mode := range []string{"sync", "publish"} {
+	for _, mode := range []string{"sync", "publish", "close"} {
 		t.Run(mode, func(t *testing.T) {
 			s, _ := testStore(t)
 			id, _ := tool.GenerateInvocationID()
@@ -45,7 +45,10 @@ func TestTextCapturePublicationFailuresRemainUnavailable(t *testing.T) {
 			if err = c.WriteText("file.go\n"); err != nil {
 				t.Fatal(err)
 			}
-			if mode == "sync" {
+			if mode == "close" {
+				c.storage.stdout.file = failingCaptureFile{captureFile: c.storage.stdout.file, closes: new(int)}
+				c.storage.publish = func(*os.File, string, string) error { t.Error("published after failed close"); return nil }
+			} else if mode == "sync" {
 				c.storage.syncDirectory = func(*os.File) error { return errors.New("injected") }
 			} else {
 				c.storage.publish = func(*os.File, string, string) error { return errors.New("injected") }

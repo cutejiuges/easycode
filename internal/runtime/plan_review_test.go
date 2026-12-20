@@ -260,7 +260,7 @@ func TestPlanApprovalOwnsUncertainInputWithoutRetry(t *testing.T) {
 					uncertain = uncertain || status.State() == protocol.InputUncertain
 				}
 			}
-			if !uncertain || !runtime.poisoned.Load() || len(conversation.calls) != 0 {
+			if !uncertain || !runtime.executionBlocked.Load() || len(conversation.calls) != 0 {
 				t.Fatal("uncertain input did not poison the session or was sent to the provider")
 			}
 			return

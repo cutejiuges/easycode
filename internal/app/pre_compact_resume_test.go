@@ -175,7 +175,7 @@ func TestPreCompactResumeClosesBeforePendingStopContinuation(t *testing.T) {
 			if err != nil || !bytes.HasPrefix(contents, prefix) || requests.Load() != 3 || runner.runs.Load() != 3 {
 				t.Fatal("resume modified the checked prefix or repeated an effect", err)
 			}
-			if plan.InterruptedCompaction != nil || plan.TurnRecovery() != nil || len(plan.Compactions) != 1 || len(plan.Stops) != 1 || len(plan.Turns) != 1 {
+			if plan.HasRecoveryWork() || len(plan.Compactions) != 1 || len(plan.Stops) != 1 || len(plan.Turns) != 1 {
 				t.Fatal("resume left an open compaction or Stop turn")
 			}
 			operation := plan.Compactions[0]
