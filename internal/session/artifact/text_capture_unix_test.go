@@ -31,9 +31,9 @@ func TestReservationRejectsOldAndAlteredShapesWithoutRepair(t *testing.T) {
 }
 
 func TestTextCapturePublicationFailuresRemainUnavailable(t *testing.T) {
-	for _, mode := range []string{"sync", "publish", "close"} {
+	for _, mode := range []string{"sync", "publish", "close", "replaced"} {
 		t.Run(mode, func(t *testing.T) {
-			s, _ := testStore(t)
+			s, root := testStore(t)
 			id, _ := tool.GenerateInvocationID()
 			c, err := s.StartText(context.Background(), id, tool.CapabilityGlob)
 			requireOK(t, err)
@@ -44,6 +44,13 @@ func TestTextCapturePublicationFailuresRemainUnavailable(t *testing.T) {
 				c.storage.publish = func(*os.File, string, string) error { t.Error("published after failed close"); return nil }
 			} else if mode == "sync" {
 				c.storage.syncDirectory = func(*os.File) error { return errors.New("injected") }
+			} else if mode == "replaced" {
+				c.storage.syncDirectory = func(dir *os.File) error {
+					path := filepath.Join(root, string(s.threadID), string(id), string(c.storage.stdout.id))
+					requireOK(t, os.Rename(path, filepath.Join(t.TempDir(), "original")))
+					requireOK(t, os.WriteFile(path, []byte("fake.go\n"), 0600))
+					return dir.Sync()
+				}
 			} else {
 				c.storage.publish = func(*os.File, string, string) error { return errors.New("injected") }
 			}

@@ -15,6 +15,7 @@ import (
 )
 
 type captureFile interface {
+	Fd() uintptr
 	Truncate(int64) error
 	Write([]byte) (int, error)
 	Sync() error
@@ -40,6 +41,7 @@ type Capture struct {
 	closed                 bool
 	syncDirectory          func(*os.File) error
 	publish                func(*os.File, string, string) error
+	unlinkStage            func(int, string, int) error
 }
 
 func (c *Capture) openSources(count int) error {
@@ -109,14 +111,39 @@ func (c *Capture) Finish(stdoutEOF, stderrEOF, needed bool) (tool.ArtifactSaving
 	return c.finishStream(&c.stdout, tool.ArtifactStdout, stdoutEOF, needed), c.finishStream(&c.stderr, tool.ArtifactStderr, stderrEOF, needed)
 }
 
+// 捕获器已持有预留锁。与对账并行结算时只核对归属，不再获取根锁。
+func (c *Capture) ownsReservation() bool {
+	return c.owner.attached() && sameEntry(c.owner.thread, string(c.invocation), c.directory) &&
+		sameEntry(c.directory, reservationName, c.reservation)
+}
+
+func (c *Capture) discardStage(s *capturedStream) error {
+	if !c.ownsReservation() {
+		return errArtifactClose
+	}
+	name := string(s.id) + ".stage"
+	if _, err := checkEntry(c.directory, name, s.file); err != nil {
+		return errArtifactClose
+	}
+	return c.unlinkStage(int(c.directory.Fd()), name, 0)
+}
+
+func (c *Capture) matchesOutput(name string, saved unix.Stat_t) bool {
+	if !c.ownsReservation() {
+		return false
+	}
+	entry, err := checkNamedEntry(c.directory, name, saved)
+	return err == nil && entry.Size == saved.Size
+}
+
 func (c *Capture) finishStream(s *capturedStream, stream tool.ArtifactStream, eof, needed bool) tool.ArtifactSaving {
-	if s.finished {
+	if c.closed || s.finished {
 		return savingFailure("storage_unavailable")
 	}
 	s.finished = true
-	if (!needed && eof) || (s.observed == 0 && eof) {
+	if eof && (!needed || s.observed == 0) {
+		c.recordClose(c.discardStage(s))
 		c.recordClose(s.closeFile())
-		_ = unix.Unlinkat(int(c.directory.Fd()), string(s.id)+".stage", 0)
 		v, _ := tool.NewArtifactSaving(tool.ArtifactNotNeeded, "", tool.ArtifactDescriptor{})
 		return v
 	}
@@ -126,15 +153,25 @@ func (c *Capture) finishStream(s *capturedStream, stream tool.ArtifactStream, eo
 	if err := s.file.Sync(); err != nil {
 		return savingFailure("sync_failed")
 	}
+	// 发布必须晚于数据关闭。保留原件身份，分别核对待发布暂存和目录同步后的成品。
+	var saved unix.Stat_t
+	if unix.Fstat(int(s.file.Fd()), &saved) != nil || saved.Size != s.saved {
+		return savingFailure("storage_unavailable")
+	}
 	// 只有这里的关闭属于数据保存判据，失败已经由该流报告。
 	if err := s.closeFile(); err != nil {
 		return savingFailure("storage_unavailable")
 	}
-	if err := c.publish(c.directory, string(s.id)+".stage", string(s.id)); err != nil {
+	name := string(s.id)
+	stage := name + ".stage"
+	if !c.matchesOutput(stage, saved) || c.publish(c.directory, stage, name) != nil {
 		return savingFailure("publish_failed")
 	}
 	if err := c.syncDirectory(c.directory); err != nil {
 		return savingFailure("sync_failed")
+	}
+	if !c.matchesOutput(name, saved) {
+		return savingFailure("publish_failed")
 	}
 	complete := eof && s.saved == s.observed && s.failure == ""
 	d, err := tool.NewArtifactDescriptor(s.id, c.thread, c.invocation, stream, s.saved, s.observed, hex.EncodeToString(s.hash.Sum(nil)), complete)
