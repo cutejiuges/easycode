@@ -73,6 +73,10 @@ Exec 取得捕获器后立即登记归还。只读批次提交者在 started 持
 
 发布顺序是文件 Sync → 数据文件 Close → no-replace rename → 目录 Sync → result Sync → native output Sync。`ArtifactReferences` 在 result Sync 后授权；对象存在不等于可读。范围读取验证同一 FD 的长度和 SHA-256，UTF-8 不拆字符，无效 bytes 展示为 `\xHH`，stored EOF 与 source_complete 分开。持有 thread journal lease 并验证完整 replay 后才清理本线程 staging/孤儿；已引用对象不按年龄删除。
 
+**每个新增读取的归属判定**由 [ReadWindow](../../internal/session/artifact/read_unix.go) 负责。[模型与宿主共用的入口](../../internal/app/artifact_boundary.go)先在当前线程查已提交引用。Store 先排除已脱离的根和线程，再以父 FD 相对打开调用目录和对象。读前及交付前核对当前存储路径、所持私有目录和本次对象的身份、属主、权限及单链接要求。只在同一个文件 FD 上扫描一次正文，验证长度与完整摘要，空 EOF 页也不省略。检查只证明观察时的归属，不承诺跨多次文件操作的原子快照。
+
+交付前观察到取消保留取消语义。无法确认归属、元数据或读取失败返回 `unavailable`，确认原件后长度或摘要不符返回 `corrupt`。存储读取失败不交付窗口。临时句柄的独立关闭失败由所属 Store 最终报告，不改变已确定的读取结论。宿主正反向新查询都经过同一入口，已交付窗口的渲染、缓存展示和已提交结果的恢复不再访问文件。
+
 app 在启动和 Exec 前拒绝存储根与 workspace 重合、互为祖先或落在 sandbox 其他读写根内的布局，错误为 `unsafe_storage_layout`。权限 0700/0600 不能替代这一隔离检查。Darwin/Linux 实现 FD 绑定存储；其他平台拒绝打开不具备安全保证的存储，不能据交叉编译宣称运行支持。
 
 TUI 的 Ctrl+O 打开完整 transcript 列表，↑/↓ 选择、Enter 详情、仅 Shell 的 Tab 切换双流、PgUp/PgDn 分页、Esc 返回列表再关闭。详情 ↑/↓ 滚动；Ctrl+C 保持定向中断，审批优先。app 查询 owner 负责取消和等待；protocol 不引用 tool/session。列表最多 50 条、缓存最多四页，换选择或 session 后用 generation 拒绝迟到回复。查询不修改 Provider、catalog 或 journal，文件缺失/损坏仍保留冻结预览。

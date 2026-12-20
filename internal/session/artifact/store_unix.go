@@ -5,10 +5,8 @@ package artifact
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"io"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -338,75 +336,6 @@ func (s *Store) start(ctx context.Context, id tool.InvocationID, reservationKind
 }
 
 func syncArtifactDirectory(file *os.File) error { return file.Sync() }
-
-// Read 为宿主浏览生成最大允许范围页，模型执行使用 ReadWindow 延后预算处理。
-func (s *Store) Read(ctx context.Context, d tool.ArtifactDescriptor, input tool.ReadArtifactInput) (tool.ArtifactPage, error) {
-	window, err := s.ReadWindow(ctx, d, input)
-	if err != nil {
-		return tool.ArtifactPage{}, err
-	}
-	return window.Render(tool.MaxModelPreviewBytes)
-}
-
-// ReadWindow 在同一 FD 上验证全部内容，只返回指定范围及 UTF-8 边界。
-func (s *Store) ReadWindow(ctx context.Context, d tool.ArtifactDescriptor, input tool.ReadArtifactInput) (tool.ArtifactWindow, error) {
-	if ctx == nil || d.Validate() != nil || d.ThreadID() != s.threadID || input.Validate() != nil || d.ID() != input.ID() {
-		return tool.ArtifactWindow{}, tool.ArtifactReadUnauthorized
-	}
-	if err := ctx.Err(); err != nil {
-		return tool.ArtifactWindow{}, err
-	}
-	dir, err := openChildDirectory(s.thread, string(d.InvocationID()), false)
-	if err != nil {
-		return tool.ArtifactWindow{}, tool.ArtifactReadUnavailable
-	}
-	defer func() { _ = dir.Close() }()
-	f, err := openObject(dir, string(d.ID()), unix.O_RDONLY)
-	if err != nil {
-		return tool.ArtifactWindow{}, tool.ArtifactReadUnavailable
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil || info.Size() != d.SavedBytes() {
-		return tool.ArtifactWindow{}, tool.ArtifactReadCorrupt
-	}
-	if input.Offset() > uint64(info.Size()) {
-		return tool.ArtifactWindow{}, tool.ArtifactReadInvalidRange
-	}
-	start := input.Offset() - min(input.Offset(), 3)
-	end := min(uint64(info.Size()), input.Offset()+input.Limit()+3)
-	window := make([]byte, 0, end-start)
-	hash := sha256.New()
-	buffer := make([]byte, 32<<10)
-	position := uint64(0)
-	for {
-		if ctx.Err() != nil {
-			return tool.ArtifactWindow{}, ctx.Err()
-		}
-		n, e := f.Read(buffer)
-		if n > 0 {
-			_, _ = hash.Write(buffer[:n])
-			lo, hi := max(position, start), min(position+uint64(n), end)
-			if lo < hi {
-				window = append(window, buffer[lo-position:hi-position]...)
-			}
-			position += uint64(n)
-			if position > uint64(d.SavedBytes()) {
-				return tool.ArtifactWindow{}, tool.ArtifactReadCorrupt
-			}
-		}
-		if e == io.EOF {
-			break
-		}
-		if e != nil {
-			return tool.ArtifactWindow{}, tool.ArtifactReadUnavailable
-		}
-	}
-	if position != uint64(d.SavedBytes()) || hex.EncodeToString(hash.Sum(nil)) != d.Digest() {
-		return tool.ArtifactWindow{}, tool.ArtifactReadCorrupt
-	}
-	return tool.NewArtifactWindow(d, input, start, window)
-}
 
 func randomID() (tool.ArtifactID, error) {
 	var b [16]byte

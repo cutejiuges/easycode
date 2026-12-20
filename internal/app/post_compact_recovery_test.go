@@ -37,17 +37,11 @@ func TestPostCompactRecoverySyncFailureKeepsCommittedCheckpoint(t *testing.T) {
 	const model = "claude-test"
 	cfg := config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, Model: model, BaseURL: server.URL, APIKey: secret.New("fixture-key")}}
 	settings, err := cfg.ResolveProvider()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	binding, err := bindProvider(cfg.Provider.Family)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	instance, err := binding.open(cfg.Provider, settings)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	defer instance.Close()
 	provider := binding.bindSession(instance, settings)
 
@@ -58,15 +52,11 @@ func TestPostCompactRecoverySyncFailureKeepsCommittedCheckpoint(t *testing.T) {
 
 	for range 2 {
 		resumed, err := service.resume(ctx, provider, model, thread)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		if len(resumed.compactions) != 1 || resumed.compactions[0].sequence != 11 {
 			t.Fatal("observer recovery changed the original checkpoint cursor")
 		}
-		if err := resumed.writer.Close(ctx); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, resumed.writer.Close(ctx))
 	}
 	recovered, plan := loadToolLoopPlan(t, root, thread)
 	if len(recovered.Records) != 14 || plan.HasRecoveryWork() ||

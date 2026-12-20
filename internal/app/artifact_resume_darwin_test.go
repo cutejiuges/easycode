@@ -120,10 +120,16 @@ func TestArtifactResumeKeepsNativeRequestAndReadOnlyHistory(t *testing.T) {
 			if err != nil || page.Text != "warning" || !page.SourceComplete {
 				t.Fatalf("stderr: %+v %v", page, err)
 			}
+			artifacts := filepath.Join(root, "artifacts")
+			requireNoError(t, os.Chmod(artifacts, 0755))
+			if denied, err := resources.transcriptQueries.ReadToolOutput(ctx, query); err != tool.ArtifactReadUnavailable || denied != (protocol.ToolOutputPage{}) {
+				t.Fatal("host exposed output after losing private storage", err)
+			}
+			requireNoError(t, os.Chmod(artifacts, 0700))
 			if after, _ := os.ReadFile(journalPath); !bytes.Equal(after, baseline) || count.Load() != 3 {
 				t.Fatal("host query changed journal or invoked Provider")
 			}
-			invocationDir := filepath.Join(root, "artifacts", string(thread), item.Activity.InvocationID)
+			invocationDir := filepath.Join(artifacts, string(thread), item.Activity.InvocationID)
 			objects, err := os.ReadDir(invocationDir)
 			requireNoError(t, err)
 			for _, object := range objects {

@@ -2,6 +2,22 @@
 
 > 本文按事件发生时记录事实，不作为当前功能清单。版本数字、工具数量、平台验收和当时未实现项需结合后续条目与[当前能力清单](capability-status.md)阅读；当前内部格式没有 canary/schema_version 等版本门禁。
 
+## 持有目录句柄与当前产物归属
+
+2026-12-20，`main@36d97391`。在隔离的本地 Responses 服务中，Grep 保存超出预览范围的正文，当前线程已取得 durable 引用。正常时 `ReadArtifact` 能读到指定尾部，删除文件后返回 `unavailable`。将 `artifacts` 从 0700 改为 0755，或移走后在原名创建 0700 空目录，当前进程仍返回预览外的原正文。移走根后另一进程以 `--continue` 恢复，再发起同一读取则返回 `unavailable`。没有观察到跨线程越权或 digest 绕过。
+
+[授权入口](../../internal/app/artifact_boundary.go)先查已提交引用，该基线的 [ReadWindow](https://github.com/cutejiuges/easycode/blob/36d97391de57a6e42abdffe474aa46e962ccbbaf/internal/session/artifact/store_unix.go) 从长期持有的线程 FD 相对打开调用目录和文件。旧 FD 仍指向原目录，验证内容无法证明目录仍在当前私有根下。[G37](../../openspec/changes/archive/2026-12-20-verify-artifact-read-ownership/verification.md) 已在[读取入口](../../internal/session/artifact/read_unix.go)补齐读前和交付前的归属复核，恢复沿用冻结结果。只检查最终拒绝会漏掉已读正文的情况，须在读取回调处确认失权后从未进入。换件对照把原文件保留在备用名，在原名放入同内容且单链接的文件，避免只靠链接数就通过。真实 CLI 对照在同一进程失权、移走根及重启后均拒绝新的读取，旧结果与日志前缀保持不变。
+
+## 压缩回退用例的共享超时
+
+2026-12-20，[主线作业](https://github.com/cutejiuges/easycode/actions/runs/50605887247/job/156150984178)的 `normal-easycode-internal-app-2.jsonl` 显示 [TestPreCompactOpenAIHandshakeFallbackKeepsOneGateDecision](../../internal/app/compaction_e2e_test.go) 在 09:16:09.646 UTC 开始，09:16:19.647 于 `36d97391` 的第 147 行报告 `context deadline exceeded`，09:16:21.158 记录失败。约 10.00 秒触发取消，后约 1.51 秒是报错到测试退出的间隔，不能全算成握手等待或某项关闭耗时。
+
+[同树 PR 作业](https://github.com/cutejiuges/easycode/actions/runs/50605520316/job/156149847084)中该用例为 0.52 秒。两次均为 Ubuntu、Go 1.24.13、4 个作业上限、每进程并行度 2、App 分 2 片。主线同时间段的另一个 App 分片及 Session 进程仍在推进，但多个独立用例明显变慢。旧测试从建服前开始共用 10 秒，[种子回合](../../internal/app/resume_e2e_test.go)自行使用后台上下文，恢复后的[会话循环](../../internal/runtime/session.go)又继承原期限。错误行只说明一次已接纳压缩在等待时观察到取消，无法区分第几次、最后事件或是否已握手。
+
+[G34 优先子项](../../openspec/changes/archive/2026-12-20-diagnose-compaction-fallback-timeouts/verification.md)已将准备、拒绝和回退的期限分开，恢复会话由测试持有，拒绝后和成功后都校验关联空闲快照。Ubuntu arm64 同一输入下，在第二次已接纳且摘要到达时主动取消旧共享上下文，等待立即失败。改后前段已取消，后段仍能完成。故意阻塞摘要时当段约 10 秒失败，最后事件为 `compaction_summarizing`，确认处理器取消、会话退出。另在首次终态后阻塞已交付查询的回执，到期停止投递并正常回收，诊断保留 `compaction_failed`、查询次数和到期原因。仅按查询 ID 识别快照会误收其他线程的空闲事件。仅搜索请求正文片段也会漏掉丢失的助手回复。两项均已用反例核对。对照证实共享期限有干扰机制。主线当时多个进程同时变慢，尚不能确定哪一段耗尽预算、实际 Sync 延迟或是否存在终态遗漏。
+
+另一个独立现象出现在临时 Ubuntu 的 `umask 0002` 下。旧工作区可被同组写入，Hook 在种子阶段返回 `hook_config_invalid`。改用已有的私有工作区夹具后，`0002` 和 `0022` 均通过。该故障发生在压缩接纳前，不能解释历史等待超时。保留生产权限判断。
+
 ## 内联暂存清理失败
 
 2026-12-20 在 `main@a25eba76` 的 macOS CLI、隔离 HOME 和本地 Responses 模拟服务中，只拒绝删除测试目录中的 `.stage`。正常 Glob 内联后没有残留。注入故障后仍返回成功、退出 0、stderr 为空，日志记录一次 `not_needed` 和 `turn_completed`，磁盘多出 11 字节暂存。下一进程在故障持续时以 `session_write_failed` 退出 1，没有请求模型，原日志字节未变。解除限制后可正常恢复并清除残留，保留原日志前缀和配对，没有再次执行工具。

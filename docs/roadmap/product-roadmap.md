@@ -12,7 +12,9 @@
 
 [G26](architecture-governance.md#g26-独立实施) 已完成 Hook 面板和聊天切换治理，通过实现复审、全仓检查与联合回归，已同步两份 TUI 主规格并归档。[PR #73](https://github.com/cutejiuges/easycode/pull/73) 已完整合入 `main@5cda2afd`。[G27 和 G28](architecture-governance.md#g27-与-g28-主线交付) 已同步三份主规格并归档，通过 [PR #74](https://github.com/cutejiuges/easycode/pull/74) 完整合入 `main@a25eba76`。两项 PR 检查及主线验证均已通过，托管检查仍未强制。
 
-**[G01–G28 复审](architecture-governance.md#g01g28-全仓复审)后继续暂停新功能开发。** [G35、G36](architecture-governance.md#g35g36-治理计划) 已在联合复审中修复保存归属与目录项私有属性校验，性能对照、全局自检和联合回归已完成。2026-12-20 已同步[输出产物主规格](../../openspec/specs/session/output-artifacts/spec.md)并归档，主线交付待核验。核实 G35 主线交付后，结合 [G28 单人仓库保护方案](../testing.md#g28-单人仓库主线保护方案)的生效证据或所有者明确接受的临时风险、主线联合回归和文档回写，再决定何时恢复。G36 限于共享产物根首次并发创建，可独立交付。G29–G34 不统一阻塞恢复。下文保留产品目标和原阶段编号。
+**2026-12-20 继续暂停新功能开发。** [G35、G36 主线交付](architecture-governance.md#g35-与-g36-主线交付)已核验。[PR #75](https://github.com/cutejiuges/easycode/pull/75) 将内联清理、共享根初始化、[输出产物主规格](../../openspec/specs/session/output-artifacts/spec.md)与两份归档完整送入 `main@36d97391`。PR 检查通过，合入后 Ubuntu 普通测试有一项压缩等待超时，未进入 race。
+
+[本次全仓复审](architecture-governance.md#本次全仓复审)未发现新的 P1 提交一致性故障。[最后一轮集中治理](architecture-governance.md#最后一轮集中治理)已完成并归档 G37 产物读取归属校验和 G34 压缩回退优先子项。两份主规格已同步，macOS 与临时 Ubuntu arm64 联合回归通过。历史超时的具体诱因仍未确定，托管 Ubuntu 的 PR 与主线验证分别留证。待实际集成版本完成联合回归、[G28 托管风险](../testing.md#g28-单人仓库主线保护方案)有生效证据或所有者明确限期接受、规格与交付记录齐备后，再决定恢复。G29–G33 与 G34 其他维护不统一阻塞。下文保留产品目标和原阶段编号。
 
 2026-12-16 新增 `/clear [标题]` 和 `/new [标题]`。可在当前工作区开始独立根会话，保留原会话供恢复。空会话随创建保存，沿用现有最近会话排序。新会话的首次真实对话按 `startup` 处理。 [主规格](../../openspec/specs/session/fresh-session/spec.md) · [操作说明](../../README.md#在当前工作区开始新会话)
 

@@ -21,15 +21,20 @@ import (
 
 func submitAppTurn(t *testing.T, resources *chatResources, text string) {
 	t.Helper()
+	submitAppTurnContext(t, context.Background(), resources, text)
+}
+
+func submitAppTurnContext(t *testing.T, ctx context.Context, resources *chatResources, text string) {
+	t.Helper()
 	if resources.session == nil {
 		t.Fatal("session missing")
 	}
-	if err := resources.session.Start(context.Background()); err != nil {
-		t.Fatal(err)
+	if err := resources.session.Start(ctx); err != nil {
+		t.Fatalf("start turn: %T", err)
 	}
-	events, err := resources.session.Submit(context.Background(), text)
+	events, err := resources.session.Submit(ctx, text)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("submit turn: %T", err)
 	}
 	terminalCount := 0
 	for event := range events {
@@ -38,7 +43,7 @@ func submitAppTurn(t *testing.T, resources *chatResources, text string) {
 		}
 		if event.Kind == protocol.EventTurnFailed {
 			payload, _ := protocol.DecodeTurnFailed(event)
-			t.Fatalf("turn failed: %#v", payload)
+			t.Fatalf("turn failed: %s", payload.Code)
 		}
 	}
 	if terminalCount != 1 {

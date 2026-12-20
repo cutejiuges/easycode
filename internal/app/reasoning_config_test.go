@@ -31,14 +31,10 @@ func reasoningFixtureConfig(t *testing.T, original config.Config) config.Config 
 	path := writeAppConfig(t, t.TempDir(), original.Provider.Family, original.Provider.BaseURL)
 	fields := reasoningFields(original.Provider.Family) + fmt.Sprintf(`,"anthropic_prompt_cache":%q,"openai_prompt_cache_key":%q,"openai_transport":%q`, policy.Anthropic(), policy.Key(), policy.Transport())
 	loaded, err := config.Load(withReasoningConfig(t, path, fields))
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	loaded.Provider = original.Provider
 	loaded.ContextBudget = original.ContextBudget
-	if err := loaded.ValidateProvider(); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, loaded.ValidateProvider())
 	return loaded
 }
 
@@ -56,7 +52,7 @@ func assertReasoningRequest(t *testing.T, family domain.ProviderFamily, request 
 	}
 	for _, field := range fields {
 		if !bytes.Contains(request, []byte(field)) {
-			t.Fatalf("missing actual frozen field %s", field)
+			t.Errorf("missing actual frozen field %s", field)
 		}
 	}
 }
