@@ -19,9 +19,7 @@ import (
 func installPreviewFixture(t *testing.T, data []byte) (string, string, domain.ThreadID) {
 	t.Helper()
 	first, err := session.DecodeRecord(bytes.SplitN(data, []byte{'\n'}, 2)[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	root, path := installThreadFixture(t, data, first.ThreadID)
 	return root, path, first.ThreadID
 }
@@ -30,23 +28,13 @@ func installThreadFixture(t *testing.T, data []byte, thread domain.ThreadID) (st
 	t.Helper()
 	root := filepath.Join(privateAppTempDir(t), "sessions")
 	repo, err := session.OpenOrCreateRepository(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	lease, err := repo.Create(context.Background(), thread)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Close(); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
+	requireNoError(t, lease.Close())
 	path, err := repo.JournalPath(thread)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := repo.Close(); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
+	requireNoError(t, repo.Close())
 	writeAppTestFile(t, path, data, 0600)
 	return root, path
 }

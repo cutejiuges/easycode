@@ -31,15 +31,11 @@ func cacheFixtureConfigMode(t *testing.T, original config.Config, enabled bool, 
 		Key       string                `json:"openai_prompt_cache_key"`
 		Transport string                `json:"openai_transport"`
 	}{original.Provider.Family, original.Provider.BaseURL, original.Provider.APIKey.Reveal(), original.Provider.Model, anthropic, key, transport})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	path := filepath.Join(t.TempDir(), "config.json")
 	writeAppTestFile(t, path, body, 0600)
 	loaded, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	// 缓存配置走真实 loader，但本地模拟服务地址和假凭据不允许被宿主环境覆盖。
 	loaded.Provider = original.Provider
 	loaded.ContextBudget = original.ContextBudget

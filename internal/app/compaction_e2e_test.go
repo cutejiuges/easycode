@@ -3,6 +3,8 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"easycode/internal/codec"
 	"easycode/internal/config"
 	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
@@ -78,82 +81,202 @@ func (runner *compactionFixtureRunner) Run(_ context.Context, id domain.HookRunI
 	return domain.HookExecution{Result: domain.HookRunResult{Identity: id, Status: parsed.Status, Code: parsed.Code, Origin: "execution", ExitKnown: true, CleanupConfirmed: true, StdoutBytes: int64(len(stdout))}, Feedback: parsed.Feedback}
 }
 
+// 命令交付后等待确定回执。到期先停止宿主投递，最终结果仍由资源持有者收取。
+func stopCompactionSessionOnExpiry(ctx context.Context, res *chatResources) func() {
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(done)
+		_ = res.session.Shutdown(ctx)
+	})
+	return func() {
+		if !stop() {
+			<-done
+		}
+	}
+}
+
 func TestPreCompactOpenAIHandshakeFallbackKeepsOneGateDecision(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	var handshakes, summaries atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	history := strings.Repeat("archived task details ", 1000)
+	var requests, handshakes, summaries atomic.Int32
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := requests.Add(1)
 		if r.Header.Get("Upgrade") == "websocket" {
-			handshakes.Add(1)
+			if handshakes.Add(1) != 1 || n != 2 || r.Method != http.MethodGet {
+				t.Error("unexpected handshake")
+			}
 			w.WriteHeader(http.StatusUpgradeRequired)
 			return
 		}
-		body, _ := io.ReadAll(r.Body)
-		if bytes.Contains(body, []byte(`"tool_choice":"none"`)) {
-			summaries.Add(1)
-			if !bytes.Contains(body, []byte(`preserve unfinished tests\n\n`+preCompactFixtureFocus)) || bytes.Contains(body, []byte(`"previous_response_id"`)) {
-				t.Error("fallback did not use the approved full summary body")
+		var wire struct {
+			Input      []json.RawMessage `json:"input"`
+			Previous   json.RawMessage   `json:"previous_response_id"`
+			ToolChoice string            `json:"tool_choice"`
+			Stream     bool              `json:"stream"`
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil || r.Method != http.MethodPost || codec.Unmarshal(body, &wire) != nil || !wire.Stream || wire.Previous != nil {
+			t.Error("invalid streaming request")
+			return
+		}
+		input := wire.Input
+		if wire.ToolChoice == "none" {
+			if summaries.Add(1) != 1 || n != 3 || len(input) != 3 || !bytes.Contains(input[0], []byte(history)) ||
+				!bytes.Contains(input[1], []byte("short handoff")) || !bytes.Contains(input[2], []byte(`preserve unfinished tests\n\n`+preCompactFixtureFocus)) {
+				t.Error("unexpected fallback or incomplete approved summary")
 			}
+		} else if n != 1 || len(input) != 1 || !bytes.Contains(input[0], []byte(history)) {
+			t.Error("unexpected ordinary request")
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		serveStopAssistant(w, domain.ProviderOpenAI, "short handoff")
-	}))
-	defer server.Close()
-	root, workspace := filepath.Join(t.TempDir(), "sessions"), t.TempDir()
-	cfg := config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, Model: "fixture-model", BaseURL: server.URL, APIKey: secret.New("fixture")}}
-	seed := mustOpenChatResources(t, ctx, cfg, root, "", workspace)
-	submitAppTurn(t, seed, strings.Repeat("archived task details ", 1000))
-	thread := seed.identity.ThreadID
-	requireNoError(t, seed.close(ctx))
-	cfg = cacheFixtureConfigMode(t, cfg, true, "websocket_auto")
-	runner := &compactionFixtureRunner{t: t, blockFirst: true, post: true}
-	res := mustOpenChatResourcesWithHooks(t, ctx, cfg, dataPaths{sessionRoot: root}, string(thread), false, workspace, compactionFixtureHooks(t, runner, "manual"))
-	defer res.close(context.Background())
-	requireNoError(t, res.session.StartInteractive(ctx))
-	for _, want := range []protocol.CompactionFailureCode{protocol.CompactionFailureHookDenied, ""} {
-		result, err := res.session.CompactContext(ctx, "preserve unfinished tests")
-		if err != nil || result.Status() != protocol.CommandStatusAccepted {
-			t.Fatalf("compaction not accepted: %v", err)
+	})
+	closeSession := func(res *chatResources) {
+		began := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		t.Logf("closing total=%v", time.Since(start))
+		err := res.close(ctx)
+		t.Logf("cleanup elapsed=%v total=%v", time.Since(began), time.Since(start))
+		if err != nil {
+			t.Errorf("cleanup failed: %T", err)
 		}
-		var terminal bool
-		for !terminal {
-			select {
-			case item, open := <-res.session.Outputs():
-				if !open {
-					t.Fatal("host closed before compaction terminal")
+	}
+	stage := func(name string, run func(context.Context)) {
+		began := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		t.Logf("%s start total=%v", name, time.Since(start))
+		defer func() {
+			// 同步提交可能到期后才返回错误，提前失败也要保留该段的取消证据。
+			t.Logf("%s elapsed=%v total=%v context=%v requests=%d upgrades=%d summaries=%d", name, time.Since(began), time.Since(start), ctx.Err(), requests.Load(), handshakes.Load(), summaries.Load())
+		}()
+		run(ctx)
+		if deadline, _ := ctx.Deadline(); ctx.Err() != nil || !time.Now().Before(deadline) {
+			t.Fatal("stage expired or canceled")
+		}
+		if t.Failed() {
+			t.FailNow()
+		}
+	}
+	var res *chatResources
+	runner := &compactionFixtureRunner{t: t, blockFirst: true, post: true}
+	lifetime := t.Context()
+	stage("setup", func(ctx context.Context) {
+		server := httptest.NewServer(handler)
+		t.Cleanup(func() {
+			server.Close()
+			if !t.Failed() && (requests.Load() != 3 || handshakes.Load() != 1 || summaries.Load() != 1 || runner.runs != 3 || runner.postRuns != 1) {
+				t.Fatal("unexpected request or hook count after shutdown")
+			}
+		})
+		root, workspace := filepath.Join(t.TempDir(), "sessions"), privateAppTempDir(t)
+		cfg := config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, Model: "fixture-model", BaseURL: server.URL, APIKey: secret.New("fixture")}}
+		seed, err := openChatResources(ctx, cfg, root, "", workspace)
+		if err != nil {
+			t.Fatalf("seed failed: %T", err)
+		}
+		func() {
+			defer closeSession(seed)
+			defer stopCompactionSessionOnExpiry(ctx, seed)()
+			submitAppTurnContext(t, ctx, seed, history)
+		}()
+		if t.Failed() || ctx.Err() != nil {
+			t.Fatal("seed did not finish in setup")
+		}
+		t.Logf("restore total=%v", time.Since(start))
+		cfg = cacheFixtureConfigMode(t, cfg, true, "websocket_auto")
+		res, err = openChatResourcesWithHooks(ctx, lifetime, headless.ModeInteractive, cfg, dataPaths{sessionRoot: root}, string(seed.identity.ThreadID), false, workspace, compactionFixtureHooks(t, runner, "manual"))
+		if err != nil {
+			t.Fatalf("restore failed: %T", err)
+		}
+		t.Cleanup(func() { closeSession(res) })
+		defer stopCompactionSessionOnExpiry(ctx, res)()
+		if err := res.session.StartInteractive(lifetime); err != nil {
+			t.Fatalf("interactive start: %T", err)
+		}
+	})
+	var previous protocol.CommandResult
+	for i, name := range []string{"deny", "fallback"} {
+		stage(name, func(ctx context.Context) {
+			defer stopCompactionSessionOnExpiry(ctx, res)()
+			result, err := res.session.CompactContext(ctx, "preserve unfinished tests")
+			if err != nil || result.Status() != protocol.CommandStatusAccepted || !result.CompactionID().Valid() || !result.RequestID().Valid() ||
+				result.RequestID() == previous.RequestID() || result.CompactionID() == previous.CompactionID() {
+				t.Fatal("invalid compaction admission")
+			}
+			previous = result
+			t.Logf("%s accepted total=%v", name, time.Since(start))
+			waitFallbackIdle(t, ctx, res, result, i == 0, start)
+		})
+		if i == 0 && (requests.Load() != 1 || runner.runs != 1 || runner.postRuns != 0) {
+			t.Fatal("blocked compaction repeated a check or called provider")
+		}
+	}
+}
+
+// 终态和随后的快照共用一个消费者，查询期间仍能识别重复终态。
+func waitFallbackIdle(t *testing.T, ctx context.Context, res *chatResources, result protocol.CommandResult, denied bool, start time.Time) {
+	t.Helper()
+	var last protocol.EventKind
+	var query protocol.RequestID
+	var queries int
+	defer func() { t.Logf("last=%q queries=%d total=%v", last, queries, time.Since(start)) }()
+	for {
+		select {
+		case item, open := <-res.session.Outputs():
+			if !open {
+				t.Fatal("host closed before idle")
+			}
+			event, _ := item.ContextEvent()
+			switch {
+			case event.Kind == protocol.EventContextSnapshot:
+				snapshot, err := protocol.DecodeContextSnapshot(event)
+				if err != nil || query == "" || item.RequestID() != query ||
+					event.ThreadID != res.identity.ThreadID || event.SessionID != res.identity.SessionID {
+					t.Fatal("invalid or uncorrelated idle snapshot")
 				}
-				event, ok := item.ContextEvent()
-				if !ok {
-					continue
+				if snapshot.Activity == "idle" {
+					t.Logf("idle total=%v", time.Since(start))
+					return
+				}
+			case event.CompactionID != "" || event.Kind == protocol.EventCompactionFailed || event.Kind == protocol.EventCompactionCompleted:
+				last = event.Kind
+				if query != "" || item.RequestID() != result.RequestID() || event.CompactionID != result.CompactionID() {
+					t.Fatal("unexpected compaction event")
 				}
 				switch event.Kind {
 				case protocol.EventHookTrustRequested:
+					t.Logf("resolve trust total=%v", time.Since(start))
 					request, err := protocol.DecodeHookTrustRequested(event)
-					requireNoError(t, err)
-					requireNoError(t, res.session.ResolveHookTrust(ctx, "", request, protocol.HookTrustSession))
+					if err != nil || res.session.ResolveHookTrust(ctx, "", request, protocol.HookTrustSession) != nil {
+						t.Fatal("trust response failed")
+					}
+					continue
 				case protocol.EventCompactionCompleted:
-					if want != "" {
+					if denied {
 						t.Fatal("blocked summary completed")
 					}
-					terminal = true
 				case protocol.EventCompactionFailed:
 					failure, err := protocol.DecodeCompactionFailed(event)
-					if want == "" || err != nil || failure.Code != want || !failure.Durable {
-						t.Fatalf("unexpected compaction failure: %+v %v", failure, err)
+					if !denied || err != nil || failure.Code != protocol.CompactionFailureHookDenied || !failure.Durable {
+						t.Fatal("unexpected compaction failure")
 					}
-					terminal = true
+				default:
+					continue
 				}
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
+				t.Logf("terminal=%s query idle total=%v", last, time.Since(start))
+			default:
+				continue
 			}
+			queries++
+			query = protocol.RequestID(fmt.Sprintf("idle-%s-%d", result.RequestID(), queries))
+			if r, err := res.session.QueryContext(ctx, query); err != nil || r.Status() != protocol.CommandStatusAccepted || r.RequestID() != query {
+				t.Fatal("idle query rejected")
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
 		}
-		waitCompactionIdle(t, res)
-		if want != "" && (handshakes.Load() != 0 || summaries.Load() != 0) {
-			t.Fatal("blocked compaction opened a summary connection")
-		}
-	}
-	if runner.runs != 3 || runner.postRuns != 1 || handshakes.Load() != 1 || summaries.Load() != 1 {
-		t.Fatalf("fallback duplicated a gate or summary: runs=%d handshakes=%d summaries=%d", runner.runs, handshakes.Load(), summaries.Load())
 	}
 }
 
@@ -189,6 +312,20 @@ func compactionFixtureHooks(t *testing.T, runner *compactionFixtureRunner, match
 	}
 }
 
+func compactionTextSample(family domain.ProviderFamily, sample int) []byte {
+	var data bytes.Buffer
+	serveWriteScenarioSample(&data, family, sample, nil)
+	return data.Bytes()
+}
+
+func writeCompactionSample(w http.ResponseWriter, family domain.ProviderFamily, wire []byte) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	if family == domain.ProviderAnthropic {
+		wire = bytes.Replace(wire, []byte(`data: {"type":"message_stop"}`), []byte("data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\ndata: {\"type\":\"message_stop\"}"), 1)
+	}
+	_, _ = w.Write(wire)
+}
+
 func TestManualCompactionProvidersResumeEquivalent(t *testing.T) {
 	for _, family := range []domain.ProviderFamily{domain.ProviderOpenAI, domain.ProviderAnthropic} {
 		t.Run(string(family), func(t *testing.T) {
@@ -197,27 +334,10 @@ func TestManualCompactionProvidersResumeEquivalent(t *testing.T) {
 				_, body := recorder.record(t, r)
 				compact := bytes.Contains(body, []byte(`"tool_choice"`))
 				assertReasoningRequest(t, family, body, compact)
-				answer := 1
 				if compact {
-					answer = 2
-				}
-				w.Header().Set("Content-Type", "text/event-stream")
-				if compact {
-					wire := activeReasoningFixture(family, answer, false)
-					if family == domain.ProviderAnthropic {
-						wire = bytes.Replace(wire, []byte(`data: {"type":"message_stop"}`), []byte("data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\ndata: {\"type\":\"message_stop\"}"), 1)
-					}
-					_, _ = w.Write(wire)
-					return
-				}
-
-				if family == domain.ProviderOpenAI {
-					writeOpenAIAppTurn(w, answer)
+					writeCompactionSample(w, family, activeReasoningFixture(family, 2, false))
 				} else {
-					var data bytes.Buffer
-					writeAnthropicAppTurn(&data, answer)
-					wire := strings.Replace(data.String(), `data: {"type":"message_stop"}`, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\ndata: {\"type\":\"message_stop\"}", 1)
-					_, _ = io.WriteString(w, wire)
+					writeCompactionSample(w, family, compactionTextSample(family, 1))
 				}
 			}))
 			defer server.Close()
@@ -227,21 +347,16 @@ func TestManualCompactionProvidersResumeEquivalent(t *testing.T) {
 			var nextRequests [][]byte
 			var nextObservations []protocol.CacheObservationPayload
 			for _, scenario := range []struct {
-				matcher string
-				resume  bool
-			}{{}, {matcher: "auto"}, {matcher: "manual"}, {matcher: "manual", resume: true}} {
+				matcher  string
+				resume   bool
+				wantRuns int
+			}{{}, {matcher: "auto"}, {matcher: "manual", wantRuns: 2}, {matcher: "manual", resume: true, wantRuns: 2}} {
 				root, cwd := filepath.Join(t.TempDir(), "sessions"), t.TempDir()
 				paths := dataPaths{sessionRoot: root}
 				runner := &compactionFixtureRunner{t: t, post: scenario.matcher == "manual"}
 				resources := mustOpenChatResourcesWithHooks(t, context.Background(), cfg, paths, "", false, cwd, compactionFixtureHooks(t, runner, scenario.matcher))
 				requireNoError(t, resources.session.StartInteractive(context.Background()))
-				events, err := submitInteractiveFixture(t, resources.session, context.Background(), strings.Repeat("archived task details ", 1000))
-				requireNoError(t, err)
-				for event := range events {
-					if event.Kind == protocol.EventTurnFailed {
-						t.Fatalf("initial turn failed: %s", event.Payload)
-					}
-				}
+				appEffortTurn(t, resources, strings.Repeat("archived task details ", 1000), false)
 				waitCompactionIdle(t, resources)
 				var ordinaryFingerprint string
 				if runner.post {
@@ -354,20 +469,13 @@ func TestManualCompactionProvidersResumeEquivalent(t *testing.T) {
 					closeAppTestResources(t, resources)
 					journal := readAppTestFile(t, journalPath)
 					writeJournalPrefix(t, journalPath, journal, checkpointSequence+1)
-					resources, err = openChatResourcesWithHooks(context.Background(), context.Background(), headless.ModeInteractive, cfg, paths, string(thread), false, cwd, compactionFixtureHooks(t, runner, scenario.matcher))
-					requireNoError(t, err)
+					resources = mustOpenChatResourcesWithHooks(t, context.Background(), cfg, paths, string(thread), false, cwd, compactionFixtureHooks(t, runner, scenario.matcher))
 					if len(resources.history.Turns) != 1 || !strings.Contains(resources.history.Turns[0].Messages[0].Text, "archived task details") {
 						t.Fatal("resume lost original user input")
 					}
 					requireNoError(t, resources.session.StartInteractive(context.Background()))
 				}
-				events, err = submitInteractiveFixture(t, resources.session, context.Background(), "continue explicitly")
-				requireNoError(t, err)
-				for event := range events {
-					if event.Kind == protocol.EventTurnFailed {
-						t.Fatalf("continuation failed: %s", event.Payload)
-					}
-				}
+				appEffortTurn(t, resources, "continue explicitly", false)
 				cacheCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				cache := completionCacheSnapshot(t, cacheCtx, resources)
 				if scenario.resume {
@@ -382,11 +490,7 @@ func TestManualCompactionProvidersResumeEquivalent(t *testing.T) {
 				}
 				nextObservations = append(nextObservations, *cache.LastSample)
 				closeAppTestResources(t, resources)
-				wantRuns := 0
-				if scenario.matcher == "manual" {
-					wantRuns = 2
-				}
-				if runner.runs != wantRuns {
+				if runner.runs != scenario.wantRuns {
 					t.Fatalf("unexpected executions: %d", runner.runs)
 				}
 				if scenario.resume {
@@ -442,27 +546,18 @@ func TestManualCompactionProvidersResumeEquivalent(t *testing.T) {
 
 func assertInstalledContext(t *testing.T, ctx context.Context, resources *chatResources, revision uint64) {
 	t.Helper()
-	if _, err := resources.session.QueryContext(ctx, "post-compact-review-context"); err != nil {
-		t.Fatal(err)
+	const id protocol.RequestID = "post-compact-review-context"
+	if result, err := resources.session.QueryContext(ctx, id); err != nil || result.Status() != protocol.CommandStatusAccepted {
+		t.Fatal("post review context query rejected", err)
 	}
-	for {
-		select {
-		case item := <-resources.session.Outputs():
-			if event, ok := item.ContextEvent(); ok && event.Kind == protocol.EventContextSnapshot {
-				context, err := protocol.DecodeContextSnapshot(event)
-				if err != nil || context.Revision != revision || context.Activity != "compacting" {
-					t.Fatalf("review observed the wrong context revision or activity: %+v %v", context, err)
-				}
-				status := queryFixtureStatus(t, ctx, resources, "post-compact-review-status")
-				if status.Effort.Activity != "compacting" || status.Window == nil || status.Window.Total.Tokens == nil || context.Total.Tokens == nil ||
-					*status.Window.Total.Tokens != *context.Total.Tokens || status.Usage.Samples.Count != 1 || status.Usage.Compactions.Count != 1 {
-					t.Fatal("post review did not observe the installed window and committed usage together")
-				}
-				return
-			}
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
+	snapshot, err := protocol.DecodeContextSnapshot(waitSwitchObservation(t, ctx, resources, protocol.EventContextSnapshot, id))
+	if err != nil || snapshot.Revision != revision || snapshot.Activity != "compacting" {
+		t.Fatalf("review observed the wrong context revision or activity: %+v %v", snapshot, err)
+	}
+	status := queryFixtureStatus(t, ctx, resources, "post-compact-review-status")
+	if status.Effort.Activity != "compacting" || status.Window == nil || status.Window.Total.Tokens == nil || snapshot.Total.Tokens == nil ||
+		*status.Window.Total.Tokens != *snapshot.Total.Tokens || status.Usage.Samples.Count != 1 || status.Usage.Compactions.Count != 1 {
+		t.Fatal("post review did not observe the installed window and committed usage together")
 	}
 }
 

@@ -3,12 +3,11 @@ package app
 import (
 	"bytes"
 	"context"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,24 +33,18 @@ func TestAutomaticCompactionRealProvidersAndResume(t *testing.T) {
 				accepted := scenario == "accepted" || scenario == "plan"
 				overBudget := scenario == "headless_over_budget"
 				headless := scenario == "headless_match" || overBudget
-				var mu sync.Mutex
-				var requests [][]byte
+				var recorder requestRecorder
 				noTools := []byte(`"tool_choice":"none"`)
 				if family == domain.ProviderAnthropic {
 					noTools = []byte(`"tool_choice":{"type":"none"}`)
 				}
-				summaries := 0
+				var summaries atomic.Int32
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					body, _ := io.ReadAll(r.Body)
+					index, body := recorder.record(t, r)
+					n := index + 1
 					isSummary := bytes.Contains(body, noTools)
-					mu.Lock()
-					requests = append(requests, body)
-					n := len(requests)
 					if isSummary {
-						summaries++
-					}
-					mu.Unlock()
-					if isSummary {
+						summaries.Add(1)
 						if n == 2 && bytes.Contains(body, []byte("new-exact-correction")) {
 							t.Error("pending input entered summary")
 						}
@@ -65,22 +58,10 @@ func TestAutomaticCompactionRealProvidersAndResume(t *testing.T) {
 							http.Error(w, "private-error-body", http.StatusRequestEntityTooLarge)
 							return
 						}
-					}
-					w.Header().Set("Content-Type", "text/event-stream")
-					var response bytes.Buffer
-					if family == domain.ProviderOpenAI {
-						writeOpenAIAppTurn(&response, n)
+						writeCompactionSample(w, family, reasoningFixtureStream(family, n, false))
 					} else {
-						writeAnthropicAppTurn(&response, n)
+						writeCompactionSample(w, family, compactionTextSample(family, n))
 					}
-					wire := response.Bytes()
-					if isSummary {
-						wire = withReasoningFixture(family, wire)
-					}
-					if family == domain.ProviderAnthropic {
-						wire = bytes.Replace(wire, []byte(`data: {"type":"message_stop"}`), []byte("data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\ndata: {\"type\":\"message_stop\"}"), 1)
-					}
-					_, _ = w.Write(wire)
 				}))
 				defer server.Close()
 				// 十工具目录增加了摘要请求开销；窗口须覆盖输入和 4096 输出预留，旧历史仍超过软阈值。
@@ -104,10 +85,7 @@ func TestAutomaticCompactionRealProvidersAndResume(t *testing.T) {
 						}
 					}
 					requireNoError(t, resources.close(ctx))
-					mu.Lock()
-					count := len(requests)
-					mu.Unlock()
-					if !rejected || count != 1 || runner.runs != 0 {
+					if !rejected || len(recorder.snapshot()) != 1 || runner.runs != 0 {
 						t.Fatal("over-budget fallback reached provider or hook runner")
 					}
 					return
@@ -122,22 +100,19 @@ func TestAutomaticCompactionRealProvidersAndResume(t *testing.T) {
 					if headless {
 						submitAppTurn(t, resources, input)
 					} else {
-						submitCheckedAutoTurn(t, ctx, resources, input)
+						submitCheckedAutoTurn(t, ctx, resources, input, scenario == "provider_rejected")
 					}
 				}
 				thread := resources.identity.ThreadID
 				closeAppTestResources(t, resources)
-				mu.Lock()
-				count, summaryCount := len(requests), summaries
-				captured := append([][]byte(nil), requests...)
-				mu.Unlock()
-				wantSummary := 1
-				if headless {
-					wantSummary = 0
-				}
-				wantPost := 0
-				if runner.post {
-					wantPost = 1
+				captured := recorder.snapshot()
+				count, summaryCount := len(captured), int(summaries.Load())
+				wantSummary, wantPost := 0, 0
+				switch {
+				case accepted:
+					wantSummary, wantPost = 1, 1
+				case !headless:
+					wantSummary = 1
 				}
 				if count != 2+wantSummary || summaryCount != wantSummary || runner.runs != wantSummary+wantPost || runner.postRuns != wantPost {
 					t.Fatalf("requests=%d summaries=%d checks=%d", count, summaryCount, runner.runs)
@@ -178,7 +153,7 @@ func TestAutomaticCompactionRealProvidersAndResume(t *testing.T) {
 	}
 }
 
-func submitCheckedAutoTurn(t *testing.T, ctx context.Context, resources *chatResources, input string) {
+func submitCheckedAutoTurn(t *testing.T, ctx context.Context, resources *chatResources, input string, allowRejection bool) {
 	t.Helper()
 	if result, err := appendInteractiveText(ctx, resources.session, input); err != nil || result.Status() != protocol.CommandStatusAccepted {
 		t.Fatalf("turn admission: %v", err)
@@ -189,20 +164,25 @@ func submitCheckedAutoTurn(t *testing.T, ctx context.Context, resources *chatRes
 			if !open {
 				t.Fatal("closed before turn terminal")
 			}
-			if event, ok := item.ContextEvent(); ok && event.Kind == protocol.EventHookTrustRequested {
+			event, compact := item.ContextEvent()
+			if !compact {
+				event, _ = item.TurnEvent()
+			}
+			switch event.Kind {
+			case protocol.EventHookTrustRequested:
 				request, err := protocol.DecodeHookTrustRequested(event)
-				if err != nil || !event.TurnID.Valid() || !event.CompactionID.Valid() {
+				if err != nil || !event.TurnID.Valid() || compact && !event.CompactionID.Valid() {
 					t.Fatalf("automatic review lost scope: %v", err)
 				}
 				requireNoError(t, resources.session.ResolveHookTrust(ctx, event.TurnID, request, protocol.HookTrustSession))
-			}
-			if event, ok := item.TurnEvent(); ok {
-				if event.Kind == protocol.EventTurnFailed {
-					t.Fatalf("turn failed: %s", event.Payload)
+			case protocol.EventCompactionFailed:
+				if !allowRejection {
+					t.Fatal("unexpected automatic compaction failure")
 				}
-				if event.Kind == protocol.EventTurnCompleted {
-					return
-				}
+			case protocol.EventTurnFailed:
+				t.Fatal("automatic compaction turn failed")
+			case protocol.EventTurnCompleted:
+				return
 			}
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())

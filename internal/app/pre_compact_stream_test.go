@@ -49,9 +49,7 @@ func TestStreamJSONMatchedPreCompactRequiresLocalTrust(t *testing.T) {
 			if trigger == domain.CompactionAuto {
 				var err error
 				cfg.ContextBudget, err = contextplan.NewBudget(22000, 0, 0)
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 				input = `{"version":1,"type":"input.submit","request_id":"request-1","text":"new user correction"}`
 				want = []string{"thread.started", "control.response", "turn.started", "compaction.started", "compaction.failed", "assistant.text.delta", "turn.completed"}
 				wantCalls++
@@ -60,9 +58,7 @@ func TestStreamJSONMatchedPreCompactRequiresLocalTrust(t *testing.T) {
 			defer seed.close(context.Background())
 			submitAppTurn(t, seed, strings.Repeat("historical work ", 3500))
 			thread := seed.identity.ThreadID
-			if err := seed.close(ctx); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, seed.close(ctx))
 			runner := &compactionFixtureRunner{t: t}
 			hooks := compactionFixtureHooks(t, runner, string(trigger))
 			hooks.interactiveApprovals = false
@@ -74,9 +70,7 @@ func TestStreamJSONMatchedPreCompactRequiresLocalTrust(t *testing.T) {
 			if outcome.ExitCode() != 0 {
 				t.Fatalf("stream failed: %#v, output=%s", outcome, output)
 			}
-			if err := resources.close(ctx); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, resources.close(ctx))
 			assertPreCompactStreamFrames(t, output.Bytes(), want, trigger)
 			if runner.runs != 0 || summaryCalls.Load() != 0 || samplingCalls.Load() != wantCalls {
 				t.Fatalf("headless trust failure started a side effect: runner=%d summaries=%d requests=%d", runner.runs, summaryCalls.Load(), samplingCalls.Load())

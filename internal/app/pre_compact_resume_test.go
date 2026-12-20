@@ -62,24 +62,16 @@ func TestPreCompactResumeClosesBeforePendingStopContinuation(t *testing.T) {
 	}))
 	defer server.Close()
 	budget, err := contextplan.NewBudget(22000, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	cfg := cacheFixtureConfig(t, config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, BaseURL: server.URL, APIKey: secret.New("fixture-key"), Model: "fixture-model"}, ContextBudget: budget}, false)
 	root, workspace := filepath.Join(t.TempDir(), "sessions"), t.TempDir()
 	scope, err := domain.ParseCompactionHookScope("auto")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	revision := domain.HookDigest([]byte("compaction recovery fixture"))
 	stop, err := domain.NewStopHookDeclaration(domain.HookSourceProject, domain.HookFeedbackModel, revision, "verify", "true", 5)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	check, err := domain.NewPreCompactHookDeclaration(domain.HookSourceProject, domain.HookFeedbackNone, revision, "retain", scope, "true", 5)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	load := func(context.Context, string, string) (domain.HookSnapshot, error) {
 		return domain.NewHookSnapshot([]domain.HookDeclaration{stop, check}, nil)
 	}
@@ -92,42 +84,12 @@ func TestPreCompactResumeClosesBeforePendingStopContinuation(t *testing.T) {
 	defer resources.close(context.Background())
 	control := mustStartTUIControlSession(t, ctx, resources)
 	defer control.Shutdown(context.Background())
-	result, err := appendInteractiveText(ctx, control, strings.Repeat("historical work ", 3500))
-	if err != nil || result.Status() != protocol.CommandStatusAccepted {
-		t.Fatal("submit recovery fixture", err)
-	}
-	for item := range control.Outputs() {
-		event, ok := item.TurnEvent()
-		if !ok {
-			event, _ = item.ContextEvent()
-		}
-		if event.Kind == protocol.EventTurnFailed || event.Kind == protocol.EventCompactionFailed {
-			t.Fatalf("prepare recovery fixture: %s", event.Payload)
-		}
-		if event.Kind == protocol.EventTurnCompleted {
-			break
-		}
-		if event.Kind == protocol.EventHookTrustRequested {
-			request, err := protocol.DecodeHookTrustRequested(event)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := control.ResolveHookTrust(ctx, event.TurnID, request, protocol.HookTrustSession); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := control.Shutdown(ctx); err != nil {
-		t.Fatal(err)
-	}
+	submitCheckedAutoTurn(t, ctx, resources, strings.Repeat("historical work ", 3500), false)
+	requireNoError(t, control.Shutdown(ctx))
 	thread := resources.identity.ThreadID
 	journal, err := resources.service.repository.JournalPath(thread)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := resources.close(ctx); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
+	requireNoError(t, resources.close(ctx))
 	full := readAppTestFile(t, journal)
 	loaded, complete := loadToolLoopPlan(t, root, thread)
 	if len(complete.Compactions) != 1 || complete.Compactions[0].Completed == nil || len(complete.Stops) != 2 || requests.Load() != 3 || runner.runs.Load() != 3 {
@@ -159,13 +121,9 @@ func TestPreCompactResumeClosesBeforePendingStopContinuation(t *testing.T) {
 			}
 			for range 2 {
 				resumed := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, string(thread), false, workspace, chatResourceHooks{interactiveApprovals: true, loadHooks: loadFuture, newHookRunner: makeRunner})
-				if err := resumed.session.StartInteractive(ctx); err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, resumed.session.StartInteractive(ctx))
 				usage := queryFixtureStatus(t, ctx, resumed, "status-compensated").Usage
-				if err := resumed.close(ctx); err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, resumed.close(ctx))
 				if usage.Samples.Count != 1 || usage.UnavailableCompactions != 1 || usage.Compactions.Count != 0 || usage.FailedCompactions.Count != 0 {
 					t.Fatal("interrupted compaction was not counted exactly once as unavailable")
 				}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"easycode/internal/tool"
@@ -72,7 +73,7 @@ func TestTextCapturePublicationFailuresRemainUnavailable(t *testing.T) {
 }
 
 func TestSearchObjectsRejectReplacedLinksAndSameLengthCorruption(t *testing.T) {
-	for _, kind := range []string{"symlink", "hardlink", "corrupt"} {
+	for _, kind := range []string{"symlink", "hardlink", "corrupt", "ownership"} {
 		t.Run(kind, func(t *testing.T) {
 			store, root := testStore(t)
 			id, _ := tool.GenerateInvocationID()
@@ -86,9 +87,42 @@ func TestSearchObjectsRejectReplacedLinksAndSameLengthCorruption(t *testing.T) {
 			}
 			requireOK(t, capture.Close())
 			path := filepath.Join(root, string(store.threadID), string(id), string(descriptor.ID()))
-			if kind == "corrupt" {
+			input, _ := tool.NewReadArtifactInput(descriptor.ID(), 0, 100)
+			switch kind {
+			case "ownership":
+				page, err := store.Read(t.Context(), descriptor, input)
+				if err != nil || page.Text() != "original\n" {
+					t.Fatal("expected a readable search result", err)
+				}
+				requireOK(t, os.Rename(root, root+".moved"))
+				requireOK(t, os.Mkdir(root, 0700))
+				read := false
+				readFile := func(file *os.File) (tool.ArtifactWindow, error) {
+					read = true
+					return readContent(t.Context(), file, descriptor, input)
+				}
+				window, err := store.readOwnedWindow(t.Context(), descriptor, readFile)
+				if read || err != tool.ArtifactReadUnavailable || !reflect.ValueOf(window).IsZero() {
+					t.Fatal("detached root reached content read or returned a window", err)
+				}
+				requireOK(t, os.Remove(root))
+				requireOK(t, os.Rename(root+".moved", root))
+
+				// 保留原件的唯一链接，使长度、摘要、权限和链接数都无法区分同名替换。
+				window, err = store.readOwnedWindow(t.Context(), descriptor, func(file *os.File) (tool.ArtifactWindow, error) {
+					candidate, err := readFile(file)
+					requireOK(t, err)
+					requireOK(t, os.Rename(path, path+".moved"))
+					requireOK(t, os.WriteFile(path, []byte("original\n"), 0600))
+					return candidate, nil
+				})
+				if !read || err != tool.ArtifactReadUnavailable || !reflect.ValueOf(window).IsZero() {
+					t.Fatal("swapped object returned a window", err)
+				}
+				return
+			case "corrupt":
 				requireOK(t, os.WriteFile(path, []byte("modified\n"), 0600))
-			} else {
+			default:
 				target := filepath.Join(t.TempDir(), "target")
 				requireOK(t, os.WriteFile(target, []byte("original\n"), 0600))
 				requireOK(t, os.Remove(path))
@@ -99,13 +133,12 @@ func TestSearchObjectsRejectReplacedLinksAndSameLengthCorruption(t *testing.T) {
 				}
 				requireOK(t, err)
 			}
-			input, _ := tool.NewReadArtifactInput(descriptor.ID(), 0, 100)
-			_, err = store.Read(context.Background(), descriptor, input)
+			window, err := store.ReadWindow(t.Context(), descriptor, input)
 			want := tool.ArtifactReadUnavailable
 			if kind == "corrupt" {
 				want = tool.ArtifactReadCorrupt
 			}
-			if !errors.Is(err, want) {
+			if !errors.Is(err, want) || !reflect.ValueOf(window).IsZero() {
 				t.Fatalf("replaced search object: %v", err)
 			}
 		})
