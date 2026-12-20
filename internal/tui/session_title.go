@@ -30,6 +30,10 @@ type sessionTitleView struct {
 	closed   bool
 }
 
+func (v sessionTitleView) saving() bool {
+	return v.request != nil
+}
+
 type sessionTitleRequest struct {
 	id     protocol.RequestID
 	value  domain.SessionTitle

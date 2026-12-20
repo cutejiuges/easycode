@@ -1,9 +1,7 @@
 package tui
 
 import (
-	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -12,11 +10,6 @@ import (
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
 )
-
-type hookManager interface {
-	HookView() protocol.HookView
-	ManageHooks(context.Context, protocol.Command) (protocol.HookReceipt, error)
-}
 
 type hookBrowser struct {
 	entries                        []domain.HookListEntry
@@ -29,84 +22,46 @@ type hookBrowser struct {
 	selected, scroll, reviewScroll int
 	action                         protocol.HookAction
 	choice                         int
-	pending                        protocol.RequestID
-	cancel                         context.CancelFunc
+	pending                        *hookRequest
 	notice                         string
 }
 
-type hookRefreshMsg struct{ epoch uint64 }
-type hookResultMsg struct {
-	receipt protocol.HookReceipt
-	action  protocol.HookAction
-	err     error
+func (b *hookBrowser) begin(plugin string, host hookManager, static hookEntrySource) (bool, tea.Cmd) {
+	b.open, b.plugin = true, plugin
+	b.epoch++
+	if host != nil {
+		// 旧声明仍可展示，只有接受本次浏览的快照才能管理。
+		b.busy = true
+		return b.refresh(b.epoch, host)
+	}
+	if static != nil {
+		b.setEntries(static.HookEntries())
+		return true, nil
+	}
+	return false, nil
 }
 
-func (m Model) openHooks() (tea.Model, tea.Cmd) {
-	b := m.hooks
-	m.hooks = hookBrowser{entries: b.entries, open: true, epoch: b.epoch + 1, serial: b.serial, plugin: b.plugin}
-	if target, ok := m.session.(hookSession); ok {
-		m.hooks.entries = target.HookEntries()
-	}
-	return m.refreshHooks()
+// leave 消费一次返回目标。声明、版本和请求序号属于聊天，选择与忙碌只属于本次浏览。
+func (b *hookBrowser) leave() string {
+	plugin := b.plugin
+	*b = hookBrowser{entries: b.entries, version: b.version, epoch: b.epoch, serial: b.serial}
+	return plugin
 }
 
-// refreshHooks 只拉取本实例的内存状态，浏览不读取文件。所有选择由完整声明身份重新定位。
-func (m Model) refreshHooks() (tea.Model, tea.Cmd) {
-	host, ok := m.session.(hookManager)
-	if !ok {
-		return m, nil
+func (b *hookBrowser) retire() {
+	if b.pending != nil {
+		b.pending.handle.revoke()
 	}
-	b := &m.hooks
-	if b.pending == "" {
-		b.install(host.HookView())
-		m.updatePluginHooks()
-	}
-	epoch := b.epoch
-	return m, tea.Tick(250*time.Millisecond, func(time.Time) tea.Msg { return hookRefreshMsg{epoch} })
+	b.leave()
 }
 
-func (b *hookBrowser) install(view protocol.HookView) {
-	if b.version.Activation != "" && (view.Version.Activation != b.version.Activation || view.Version.Generation < b.version.Generation) {
-		return
+// refresh 只有当前浏览期能延续原刷新链。在途时由回执负责读取下一份快照。
+func (b *hookBrowser) refresh(epoch uint64, host hookManager) (bool, tea.Cmd) {
+	if !b.open || epoch != b.epoch || host == nil {
+		return false, nil
 	}
-	if view.Version != b.version || view.Busy {
-		b.clearConfirmation()
-	}
-	var key hookRow
-	if b.detail && b.selected < len(b.entries) {
-		key.ref = b.entries[b.selected].Declaration.Reference
-	} else if rows := b.rows(); b.selected < len(rows) {
-		key = rows[b.selected]
-	}
-	b.entries, b.version, b.busy = view.Entries, view.Version, view.Busy
-	if b.detail {
-		for i, e := range b.entries {
-			if e.Declaration.Reference == key.ref {
-				b.selected = i
-				return
-			}
-		}
-		// 回退到列表前撤销原声明的确认，不能让新选中的行接收旧操作。
-		b.clearConfirmation()
-		b.detail, b.activity, b.selected, b.scroll = false, false, 0, 0
-	}
-	for {
-		rows := b.rows()
-		if len(rows) > 0 {
-			b.selected = 0
-			for i, row := range rows {
-				if row.same(key) {
-					b.selected = i
-					break
-				}
-			}
-			return
-		}
-		if !b.ascend() {
-			b.selected = 0
-			return
-		}
-	}
+	updated := b.pending == nil && b.install(host.HookView())
+	return updated, tea.Tick(250*time.Millisecond, func(time.Time) tea.Msg { return hookRefreshMsg{epoch} })
 }
 
 func (b *hookBrowser) clearConfirmation() {
@@ -234,6 +189,14 @@ func (b *hookBrowser) enter() {
 	}
 }
 
+// detailParent 单条声明可从事件直接进入，返回时仍按该事件定位。
+func (b hookBrowser) detailParent(ref domain.HookReference) hookRow {
+	if b.event == "" && ref.Event != "" {
+		return hookRow{event: ref.Event}
+	}
+	return hookRow{ref: ref}
+}
+
 func (b *hookBrowser) ascend() bool {
 	var previous hookRow
 	switch {
@@ -242,11 +205,7 @@ func (b *hookBrowser) ascend() bool {
 		b.scroll = 0
 		return true
 	case b.detail:
-		r := b.entries[b.selected].Declaration.Reference
-		previous.ref = r
-		if b.event == "" && r.Event != "" {
-			previous = hookRow{event: r.Event}
-		}
+		previous = b.detailParent(b.entries[b.selected].Declaration.Reference)
 		b.detail = false
 	case b.scope != (domain.HookScope{}):
 		previous.scope, b.scope = b.scope, domain.HookScope{}
@@ -265,65 +224,81 @@ func (b *hookBrowser) ascend() bool {
 	return true
 }
 
-func (m Model) handleHooksKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
-	b := &m.hooks
+// hookLayout 是本帧的尺寸与外部限制。面板不持有宿主或另一份聊天状态。
+type hookLayout struct {
+	width, height    int
+	managed, blocked bool
+}
+
+func hookReviewFits(width, height int) bool { return width >= 20 && height >= 6 }
+
+// managing 只报告已提交的操作，浏览快照的 Busy 不约束其他控制。
+func (b hookBrowser) managing() bool {
+	return b.pending != nil
+}
+
+func (b hookBrowser) canManage(l hookLayout) bool {
+	return b.open && !b.busy && l.managed && !l.blocked && hookReviewFits(l.width, l.height)
+}
+
+// hookKeyResult 仅返回需由根交付的请求、返回目标或停止意图。
+type hookKeyResult struct {
+	request *hookRequest
+	plugin  string
+	stop    bool
+}
+
+func (b *hookBrowser) handleKey(key tea.KeyMsg, l hookLayout) hookKeyResult {
 	if key.Paste {
-		return m, nil
+		return hookKeyResult{}
 	}
-	if b.pending != "" {
-		if key.Type == tea.KeyEsc || key.Type == tea.KeyCtrlC {
-			b.cancel()
+	exit := key.Type == tea.KeyEsc || key.Type == tea.KeyCtrlC
+	if b.pending != nil {
+		if exit {
+			b.pending.handle.revoke()
 			b.notice = "Cancelling…"
 		}
-		return m, nil
+		return hookKeyResult{}
 	}
-	if page := m.hookNoticePage(); len(page) > 0 {
-		switch key.Type {
-		case tea.KeyEnter, tea.KeyEsc, tea.KeyCtrlC:
+	if page := b.noticePage(l); len(page) > 0 {
+		if exit || key.Type == tea.KeyEnter {
 			b.notice, b.scroll = "", 0
-		default:
-			b.scroll = scrollHookPage(key.Type, b.scroll, len(page), m.heightOrDefault()-1)
+		} else {
+			b.scroll = scrollHookPage(key.Type, b.scroll, len(page), l.height-1)
 		}
-		return m, nil
+		return hookKeyResult{}
 	}
-	if key.Type == tea.KeyEsc || key.Type == tea.KeyCtrlC {
+	if exit {
 		if b.action != "" {
 			b.clearConfirmation()
-			return m, nil
+			return hookKeyResult{}
 		}
 		if key.Type == tea.KeyEsc && b.ascend() {
-			return m, nil
+			return hookKeyResult{}
 		}
-		b.open = false
-		if b.plugin != "" {
-			m.directory.plugins.open = true
-			b.plugin = ""
-		}
-		if key.Type == tea.KeyCtrlC && m.hasActiveOperation() {
-			return m.handleCancelKey()
-		}
-		return m, nil
+		return hookKeyResult{plugin: b.leave(), stop: key.Type == tea.KeyCtrlC}
 	}
-	if b.action != "" {
-		return m.handleHookConfirmation(key)
-	}
-	if key.Type == tea.KeyEnter && m.canReviewHook() {
+	switch {
+	case b.action != "":
+		if b.canManage(l) {
+			return hookKeyResult{request: b.confirm(key, l)}
+		}
+	case key.Type == tea.KeyEnter && hookReviewFits(l.width, l.height):
 		b.enter()
-		return m, nil
-	}
-	if key.Type == tea.KeyRunes && !m.hooksBusy() && m.canReviewHook() {
-		if b.chooseAction(string(key.Runes)) {
-			return m.submitHookAction(protocol.HookReset)
+	case key.Type == tea.KeyRunes && b.canManage(l):
+		action := b.actionFor(string(key.Runes))
+		if action == protocol.HookReset {
+			return hookKeyResult{request: b.submit(action)}
 		}
-		return m, nil
+		b.action = action
+	case b.detail:
+		b.scroll = scrollHookPage(key.Type, b.scroll, len(b.detailLines(l)), l.height)
+	default:
+		b.navigate(key, l.width, l.height)
 	}
-	if b.detail {
-		b.scroll = scrollHookPage(key.Type, b.scroll, len(m.hookDetailLines()), m.heightOrDefault())
-		return m, nil
-	}
-	b.navigate(key, m.widthOrDefault(), m.heightOrDefault())
-	return m, nil
+	return hookKeyResult{}
 }
+
 func (b *hookBrowser) navigate(key tea.KeyMsg, width, height int) {
 	step := 1
 	switch key.Type {
@@ -349,11 +324,6 @@ func (b *hookBrowser) navigate(key tea.KeyMsg, width, height int) {
 	}
 }
 
-func (m Model) canReviewHook() bool { return m.widthOrDefault() >= 20 && m.heightOrDefault() >= 6 }
-func (m Model) hooksBusy() bool {
-	return m.controlBusy() || slices.ContainsFunc(m.queue.inputs, func(v inputPreview) bool { return v.state == "" || v.state == protocol.InputClaimed })
-}
-
 func (b hookBrowser) wrappedRows(width int) ([]string, []int) {
 	var lines []string
 	var offsets []int
@@ -368,15 +338,15 @@ func (b hookBrowser) wrappedRows(width int) ([]string, []int) {
 	return lines, offsets
 }
 
-func (m Model) renderHooks() string {
-	b, w, h := m.hooks, m.widthOrDefault(), m.heightOrDefault()
+func (b hookBrowser) render(l hookLayout) string {
+	w, h := l.width, l.height
 	if b.action != "" {
-		return m.renderHookConfirmation()
+		return b.renderConfirmation(l)
 	}
 	if b.detail {
-		return hookWindow(m.hookDetailLines(), b.scroll, h)
+		return hookWindow(b.detailLines(l), b.scroll, h)
 	}
-	if page := m.hookNoticePage(); len(page) > 0 {
+	if page := b.noticePage(l); len(page) > 0 {
 		if h == 1 {
 			return truncateRunes("Esc:back", w)
 		}
@@ -393,12 +363,12 @@ func (m Model) renderHooks() string {
 		}
 	}
 	help := "Enter: inspect · Esc: back"
-	if !m.hooksBusy() && m.canReviewHook() {
+	if b.canManage(l) {
 		help += " · R: reload"
 	} else {
 		help += " · Read only"
 	}
-	if b.pending != "" {
+	if b.pending != nil {
 		help = "Reloading… Esc: cancel"
 	}
 	var header []string
@@ -427,13 +397,12 @@ func (m Model) renderHooks() string {
 }
 
 // 重载影响多个来源时，允许浏览完整回执，不让列表截掉错误来源或接收翻页按键。
-func (m Model) hookNoticePage() []string {
-	b := m.hooks
-	if b.detail || b.notice == "" || b.pending != "" || b.action != "" {
+func (b hookBrowser) noticePage(l hookLayout) []string {
+	if b.detail || b.notice == "" || b.pending != nil || b.action != "" {
 		return nil
 	}
-	lines := hookLines([]string{b.notice}, m.widthOrDefault())
-	if len(lines) > m.heightOrDefault()-3 {
+	lines := hookLines([]string{b.notice}, l.width)
+	if len(lines) > l.height-3 {
 		return lines
 	}
 	return nil
@@ -469,43 +438,37 @@ func hookLines(lines []string, width int) []string {
 	return out
 }
 
-// chooseAction 仅重置操作可直接提交，其余选择须先展示确认。
-func (b *hookBrowser) chooseAction(key string) bool {
+// actionFor 让详情帮助与按键使用相同的声明限制。整份重载不依赖选中行。
+func (b hookBrowser) actionFor(key string) protocol.HookAction {
+	if key == "R" {
+		return protocol.HookReload
+	}
+	if !b.detail || b.activity {
+		return ""
+	}
+	e := b.entries[b.selected]
+	if e.State == "invalid" || e.State == "unsupported" || (e.State == "disabled" && key != "d") {
+		return ""
+	}
 	switch key {
-	case "R":
-		b.action = protocol.HookReload
-	default:
-		if !b.detail || b.activity {
-			return false
+	case "r":
+		return protocol.HookReset
+	case "v":
+		if e.State == "trusted" || e.State == "untrusted" {
+			return protocol.HookReviewTrust
 		}
-		e := b.entries[b.selected]
-		if e.State == "invalid" || e.State == "unsupported" {
-			return false
+	case "d":
+		if e.State == "disabled" {
+			return protocol.HookEnable
 		}
-		switch key {
-		case "r":
-			if e.State != "disabled" {
-				return true
-			}
-		case "v":
-			if e.State == "trusted" || e.State == "untrusted" {
-				b.action = protocol.HookReviewTrust
-			}
-		case "d":
-			b.action = protocol.HookDisable
-			if e.State == "disabled" {
-				b.action = protocol.HookEnable
-			}
-		case "a":
-			if e.Delegated {
-				b.action = protocol.HookRevoke
-			} else if e.Declaration.Delegatable && e.State == "trusted" {
-				b.action = protocol.HookDelegate
-			}
+		return protocol.HookDisable
+	case "a":
+		if e.Delegated {
+			return protocol.HookRevoke
+		}
+		if e.Declaration.Delegatable && e.State == "trusted" {
+			return protocol.HookDelegate
 		}
 	}
-	if b.action != "" {
-		b.choice, b.reviewScroll = 0, 0
-	}
-	return false
+	return ""
 }

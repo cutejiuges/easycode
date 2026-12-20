@@ -65,9 +65,8 @@ func (model Model) projectContextItem(id protocol.RequestID, event protocol.Even
 		model.projectStatusSnapshot(event)
 		return model, nil, true
 	case protocol.EventEffortSnapshot:
-		current := model.effort.feedback
-		next, cmd := model.projectEffortEvent(id, event)
-		return next, cmd, current != nil && current.requestID == id && current.accepted
+		changed := model.projectEffortEvent(id, event)
+		return model, nil, changed
 	case protocol.EventWorkModeSnapshot:
 		if request := model.planReview.confirmation; request != nil && request.id == id {
 			return model.projectPlanReviewMode(event), nil, true

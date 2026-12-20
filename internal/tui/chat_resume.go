@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"easycode/internal/domain"
-	"easycode/internal/protocol"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -97,8 +96,8 @@ func (model Model) submitHandoff(head, argument string) (tea.Model, tea.Cmd) {
 }
 
 func (model Model) handoffBusy() bool {
-	return model.controlBusy() || len(model.queue.inputs) != 0 || model.title.request != nil ||
-		model.effort.feedback != nil && model.effort.feedback.kind == protocol.CommandSetEffort
+	return model.controlBusy() || model.queue.hasUnresolvedInputs() ||
+		model.title.saving() || model.effort.settingPending()
 }
 
 func creationTitleArgument(argument string) (domain.SessionTitle, error) {
@@ -234,7 +233,9 @@ func (m Model) readyForActivation(request PickerRequest, created chatScope, sour
 	target := request.ThreadID
 	if request.Operation.CreatesJournal() {
 		target = created.threadID
-		if m.title.value.Validate() != nil || created.sessionID.Valid() && m.scope != created {
+		// 未命名新根不写标题。分支即使省略参数，宿主也应已生成合法标题。
+		untitled := request.Operation == PickerFresh && request.Title == "" && m.title.value == ""
+		if !untitled && m.title.value.Validate() != nil || created.sessionID.Valid() && m.scope != created {
 			return false
 		}
 	}
@@ -288,7 +289,7 @@ func (model *Model) returnFromCreation(result PickerResult, draft composer, noti
 }
 
 func (m Model) hasPendingConfirmation() bool {
-	return m.title.request != nil || m.title.closed || m.workMode.pending != nil || m.planReview.waiting()
+	return m.title.saving() || m.title.closed || m.workMode.pending != nil || m.planReview.waiting()
 }
 
 func (m Model) markNormalExit() {

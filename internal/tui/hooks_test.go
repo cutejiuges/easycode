@@ -13,10 +13,12 @@ import (
 type fakeHookSession struct {
 	fakeChatSession
 	entries   []domain.HookListEntry
+	reads     int
 	decisions []protocol.HookTrustDecision
 }
 
 func (s *fakeHookSession) HookEntries() []domain.HookListEntry {
+	s.reads++
 	return append([]domain.HookListEntry(nil), s.entries...)
 }
 func (s *fakeHookSession) ResolveHookTrust(_ context.Context, _ domain.TurnID, _ protocol.HookTrustRequestedPayload, d protocol.HookTrustDecision) error {
@@ -165,6 +167,9 @@ func (h *reviewingHooks) HookView() protocol.HookView {
 func (h *reviewingHooks) ManageHooks(_ context.Context, c protocol.Command) (protocol.HookReceipt, error) {
 	h.calls++
 	t := c.HookControl()
+	if t.Action == protocol.HookReload {
+		h.view.Version.Generation++
+	}
 	for i, e := range h.entries {
 		if t.Action == protocol.HookReviewTrust && e.Declaration.Reference == t.Reference {
 			h.entries[i].State = "trusted"
@@ -172,6 +177,82 @@ func (h *reviewingHooks) ManageHooks(_ context.Context, c protocol.Command) (pro
 		}
 	}
 	return protocol.HookReceipt{RequestID: c.RequestID(), Expected: t.Expected}, nil
+}
+
+func TestClosedBusyHooksReleaseSourceAndHandoff(t *testing.T) {
+	h := &reviewingHooks{view: protocol.HookView{Busy: true, Version: protocol.HookGeneration{Activation: domain.HookDigest(nil), Generation: 1}}}
+	m := NewModel(testOperations{context.Background()}, "test", h)
+	m.handoffEnabled = true
+	m.creation.returnPath = "Return to source"
+	m.creation.wrap(80)
+	m.editor.composer.replace(0, 0, "/hooks")
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	m = updateModel(t, m, enter)
+	if !m.hooks.open || !m.hooks.busy {
+		t.Fatal("busy snapshot not installed")
+	}
+	tick := hookRefreshMsg{m.hooks.epoch}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	h.view.Busy = false
+	if _, cmd := updateModelWithCommand(t, m, tick); cmd != nil || h.reads != 1 {
+		t.Fatal("closed browser continued polling")
+	}
+	if got := updateModel(t, m, tea.KeyMsg{Type: tea.KeyCtrlG}); got.handoffNotice != m.creation.returnPath {
+		t.Error("closed browser blocked source details")
+	}
+	m.editor.composer.replace(0, len(m.editor.composer.text), "/resume")
+	if got := updateModel(t, m, enter); got.handoffIntent == nil {
+		t.Error("closed browser blocked handoff", got.errorSummary)
+	}
+	m.queue.inputs = []inputPreview{{state: protocol.InputReturned}}
+	if got := updateModel(t, m, enter); got.handoffIntent != nil || len(got.queue.inputs) != 1 {
+		t.Fatal("handoff discarded a returned input")
+	}
+}
+
+func TestEmptyHookReloadWaitsForMatchingReceipt(t *testing.T) {
+	h := &reviewingHooks{}
+	h.view.Version = protocol.HookGeneration{Activation: domain.HookDigest(nil), Generation: 1}
+	m := NewModel(testOperations{context.Background()}, "test", h)
+	m.editor.composer.replace(0, 0, "/hooks")
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	reload := func() tea.Cmd {
+		m = updateModel(t, m, enter)
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyTab})
+		var cmd tea.Cmd
+		m, cmd = updateModelWithCommand(t, m, enter)
+		if cmd == nil || !m.controlBusy() {
+			t.Fatal("reload did not reserve an operation")
+		}
+		return cmd
+	}
+	cancelled := reload()
+	old := hookRefreshMsg{m.hooks.epoch}
+	esc := tea.KeyMsg{Type: tea.KeyEsc}
+	m = updateModel(t, m, esc)
+	stale := cancelled().(hookResultMsg)
+	m = updateModel(t, m, stale)
+	if h.calls != 0 || m.hooks.pending != nil || !strings.Contains(m.View(), "No changes applied") {
+		t.Fatal("cancelled operation reached the host or lost its receipt")
+	}
+	m = updateModel(t, m, esc)
+	m.queue.inputs = []inputPreview{{state: protocol.InputReturned}}
+	accepted := reload()
+	if _, cmd := updateModelWithCommand(t, m, old); cmd != nil {
+		t.Fatal("old browser restarted polling")
+	}
+	result := accepted().(hookResultMsg)
+	m = updateModel(t, m, esc)
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+	m = updateModel(t, m, stale)
+	if !m.hooks.open || m.hooks.pending == nil || h.reads != 3 {
+		t.Fatal("stale receipt or cancellation ended the new request")
+	}
+	m, cmd := updateModelWithCommand(t, m, result)
+	if cmd != nil || h.calls != 1 || h.reads != 4 || m.hooks.pending != nil || m.hooks.version.Generation != 2 || !strings.Contains(m.View(), "Hooks reloaded.") {
+		t.Fatal("late successful reload did not settle exactly once")
+	}
 }
 
 func TestNarrowReviewAndLateRunStayBoundToTheDeclaration(t *testing.T) {
@@ -191,7 +272,7 @@ func TestNarrowReviewAndLateRunStayBoundToTheDeclaration(t *testing.T) {
 	m = updateModel(t, m, tea.WindowSizeMsg{Width: 28, Height: 10})
 	m.editor.composer.replace(0, 0, "/hooks")
 	m.editor.composer.cursor = 3
-	next, _ := m.openHooks()
+	next, _ := m.openHooks("")
 	m = next.(Model)
 	key := func(k tea.KeyType) tea.Cmd {
 		var cmd tea.Cmd
@@ -303,7 +384,12 @@ func TestPluginHookSummaryAndBrokenSourceCannotActAsSkills(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.entries = []domain.HookListEntry{entry, {State: "invalid", Code: domain.HookConfigInvalid, Declaration: domain.HookDeclaration{Reference: domain.HookReference{Source: domain.HookSourceUser}}}}
+	r.Event, r.ID = domain.HookPostToolUse, "after"
+	after, err := domain.NewHookCommand(r, entry.Declaration.Scope, "true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.entries = []domain.HookListEntry{entry, {Declaration: after, State: "untrusted"}, {State: "invalid", Code: domain.HookConfigInvalid, Declaration: domain.HookDeclaration{Reference: domain.HookReference{Source: domain.HookSourceUser}}}}
 	p := domain.PluginListEntry{ID: "checks", Argument: 1, Format: "easycode", HookBinding: true, Hooks: 1, Status: domain.PluginAvailable}
 	m := NewModel(testOperations{context.Background()}, "test", h).WithPlugins([]domain.PluginListEntry{p}).WithHooks(h.entries)
 	m.directory.plugins.open = true
@@ -315,25 +401,45 @@ func TestPluginHookSummaryAndBrokenSourceCannotActAsSkills(t *testing.T) {
 	if v := m.View(); !strings.Contains(v, "PreToolUse") || !strings.Contains(v, "/hooks") || strings.Contains(v, "private-command") || m.editor.composer.text != "keep" {
 		t.Fatal(v)
 	}
+	key(tea.KeyDown)
 	typeKey("h")
 	key(tea.KeyEnter)
 	if !strings.Contains(m.View(), "private-command") {
 		t.Fatal(m.View())
 	}
+	typeKey("d")
+	if m.hooks.action != protocol.HookDisable {
+		t.Fatal("plugin hook did not enter confirmation")
+	}
 	key(tea.KeyEsc)
+	if !m.hooks.detail || m.directory.plugins.open || m.hooks.action != "" {
+		t.Fatal("confirmation escaped the plugin detail")
+	}
 	key(tea.KeyEsc)
-	if !m.directory.plugins.detail || !m.directory.plugins.open {
-		t.Fatal("plugin navigation lost")
+	removeFirst := func() {
+		h.entries = h.entries[1:]
+		h.view.Version.Generation++
+		m = updateModel(t, m, hookRefreshMsg{m.hooks.epoch})
+		key(tea.KeyEsc)
+	}
+	removeFirst()
+	if !m.directory.plugins.detail || !m.directory.plugins.open || !strings.Contains(m.View(), "> PostToolUse") {
+		t.Fatal("plugin navigation lost the surviving event")
+	}
+	typeKey("h")
+	removeFirst()
+	if strings.Contains(m.View(), "h: view /hooks") || !strings.Contains(m.View(), "0 hooks") {
+		t.Fatal("empty plugin kept a dead shortcut")
 	}
 	key(tea.KeyEsc)
 	key(tea.KeyEsc)
-	next, _ := m.openHooks()
+	next, _ := m.openHooks("")
 	m = next.(Model)
 	key(tea.KeyEnter)
 	typeKey("v")
 	typeKey("d")
 	typeKey("r")
-	if v := m.View(); !strings.Contains(v, "hook_config_invalid") || strings.Contains(v, "Command:") || h.calls > 0 || m.hooks.action != "" || m.hooks.pending != "" {
+	if v := m.View(); !strings.Contains(v, "hook_config_invalid") || strings.Contains(v, "Command:") || h.calls > 0 || m.hooks.action != "" || m.hooks.pending != nil {
 		t.Fatal(v)
 	}
 }

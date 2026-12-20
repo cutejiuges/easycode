@@ -105,12 +105,8 @@ func (m *Model) retireOperations() {
 		m.queue.pendingCancel()
 		m.queue.pendingCancel = nil
 	}
-	if m.hooks.cancel != nil {
-		m.hooks.cancel()
-		m.hooks.cancel = nil
-		m.hooks.pending = ""
-	}
-	m.effort.clearFeedback()
+	m.hooks.retire()
+	m.effort.retire()
 	m.queue.pending, m.queue.retracting = nil, nil
 	m.queue.pendingContext, m.activeRequest, m.interruptNext = "", "", false
 	m.clearTurnStop()

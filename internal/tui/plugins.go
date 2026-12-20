@@ -1,9 +1,11 @@
 package tui
 
 import (
-	"easycode/internal/domain"
 	"fmt"
+	"slices"
 	"strings"
+
+	"easycode/internal/domain"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -13,6 +15,8 @@ type pluginBrowser struct {
 	entries         []domain.PluginListEntry
 	open, detail    bool
 	selected, skill int
+	returnEvent     domain.HookEvent
+	priorHookRows   int
 }
 
 // WithPlugins 接收与 Skills 同次发布的最终快照；构造、导航和渲染均无 I/O。
@@ -47,7 +51,7 @@ func (m Model) pluginDetailRows() int {
 		return 0
 	}
 	entry := m.directory.plugins.entries[m.directory.plugins.selected]
-	rows := len(m.directory.selectedPluginSkills()) + len(entry.Diagnostics) + len(m.pluginHookRows(entry.ID))
+	rows := len(m.directory.selectedPluginSkills()) + len(entry.Diagnostics) + len(m.hooks.pluginEvents(entry.ID))
 	if entry.Omitted > 0 {
 		rows++
 	}
@@ -67,8 +71,8 @@ func (m Model) handlePluginsKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	skill, plugin := m.directory.navigatePlugins(key, rows, m.heightOrDefault())
 	if plugin != "" {
-		m.hooks.plugin = plugin
-		return m.openHooks()
+		m.directory.leaveForHooks(m.hooks.pluginEvents(plugin))
+		return m.openHooks(plugin)
 	}
 	if skill != "" {
 		m.insertSkill(skill)
@@ -108,8 +112,6 @@ func (d *directoryState) navigatePlugins(key tea.KeyMsg, rows, height int) (skil
 		if d.plugins.detail && len(d.plugins.entries) > 0 && string(key.Runes) == "h" {
 			e := d.plugins.entries[d.plugins.selected]
 			if e.Hooks > 0 {
-
-				d.plugins.open = false
 				return "", e.ID
 			}
 		}
@@ -149,11 +151,18 @@ func (m Model) renderPlugins() string {
 		title = "Plugin details · Skills only"
 		controls = "Enter: use in composer · Esc: back · Ctrl+C: stop"
 		lines = []string{pluginLabel(entry), entry.Description}
+		skills := m.directory.selectedPluginSkills()
 		if entry.HookBinding {
 			title = "Plugin details · " + entry.ID
-			controls = "Enter: use skill · h: view /hooks · Esc: back"
+			controls = "Esc: back"
+			if entry.Hooks > 0 {
+				controls = "h: view /hooks · " + controls
+			}
+			if len(skills) > 0 {
+				controls = "Enter: use skill · " + controls
+			}
 		}
-		for i, skill := range m.directory.selectedPluginSkills() {
+		for i, skill := range skills {
 			marker := "  "
 			if i == m.directory.plugins.skill {
 				marker, selectedRow = "> ", len(lines)
@@ -174,16 +183,17 @@ func (m Model) renderPlugins() string {
 				lines = append(lines, "  "+skill.Code)
 			}
 		}
-		base := len(m.directory.selectedPluginSkills())
-		for i, text := range m.pluginHookRows(entry.ID) {
+		base := len(skills)
+		hookRows := m.hooks.pluginEvents(entry.ID)
+		for i, row := range hookRows {
 			marker := "  "
 			if m.directory.plugins.skill == base+i {
 				marker = "> "
 				selectedRow = len(lines)
 			}
-			lines = append(lines, marker+text)
+			lines = append(lines, fmt.Sprintf("%s%s · %d declared · %s · h: /hooks", marker, row.event, row.count, entry.ID))
 		}
-		base += len(m.pluginHookRows(entry.ID))
+		base += len(hookRows)
 		for i, diagnostic := range entry.Diagnostics {
 			if m.directory.plugins.skill == base+i {
 				selectedRow = len(lines)
@@ -240,35 +250,46 @@ func pluginLabel(entry domain.PluginListEntry) string {
 	return fmt.Sprintf("%s · %s [%s] · %d skills · Skills only", name, entry.Format, entry.Status, entry.Available)
 }
 
-func (m *Model) updatePluginHooks() {
-	counts := make(map[string]int)
-	for _, e := range m.hooks.entries {
-		if id := e.Declaration.Reference.PluginID; id != "" {
-			counts[id]++
-		}
-	}
-	for i, p := range m.directory.plugins.entries {
-		if p.HookBinding && counts[p.ID] != p.Hooks {
-			m.directory.plugins.entries[i] = p.WithHookCount(counts[p.ID])
-		}
+// leaveForHooks 记住当前摘要的事件。技能和诊断顺序固定，只有中间的摘要行数可变。
+func (d *directoryState) leaveForHooks(rows []pluginHookCount) {
+	p := &d.plugins
+	p.open = false
+	p.priorHookRows = len(rows)
+	if i := p.skill - len(d.selectedPluginSkills()); i >= 0 && i < len(rows) {
+		p.returnEvent = rows[i].event
 	}
 }
 
-func (m Model) pluginHookRows(id string) []string {
-	if id == "" {
-		return nil
+func (d *directoryState) returnFromHooks(id string, rows []pluginHookCount) {
+	p := &d.plugins
+	if !p.detail || p.entries[p.selected].ID != id {
+		return
 	}
-	counts := make(map[domain.HookEvent]int)
-	for _, e := range m.hooks.entries {
-		if ref := e.Declaration.Reference; ref.PluginID == id {
-			counts[ref.Event]++
+	base := len(d.selectedPluginSkills())
+	switch {
+	case p.returnEvent != "":
+		// 摘要全部移除时停在技能之后，不能让 Enter 意外填入最后一个技能。
+		index := slices.IndexFunc(rows, func(row pluginHookCount) bool { return row.event == p.returnEvent })
+		if index < 0 {
+			index = min(p.skill-base, max(0, len(rows)-1))
 		}
+		p.skill = base + index
+	case p.skill >= base:
+		p.skill += len(rows) - p.priorHookRows
 	}
-	var rows []string
-	for _, event := range domain.HookEvents() {
-		if n := counts[event]; n > 0 {
-			rows = append(rows, fmt.Sprintf("%s · %d declared · %s · h: /hooks", event, n, id))
+	p.open, p.returnEvent, p.priorHookRows = true, "", 0
+}
+
+func (p *pluginBrowser) updateHookCounts(counts map[string]int) {
+	changed := false
+	for i, entry := range p.entries {
+		if !entry.HookBinding || entry.Hooks == counts[entry.ID] {
+			continue
 		}
+		if !changed {
+			p.entries = slices.Clone(p.entries)
+			changed = true
+		}
+		p.entries[i] = entry.WithHookCount(counts[entry.ID])
 	}
-	return rows
 }

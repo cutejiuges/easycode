@@ -10,8 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-type hookSession interface {
-	HookEntries() []domain.HookListEntry
+type hookTrustSession interface {
 	ResolveHookTrust(context.Context, domain.TurnID, protocol.HookTrustRequestedPayload, protocol.HookTrustDecision) error
 }
 type hookTrustOverlay struct {
@@ -30,7 +29,7 @@ type hookTrustFailedMsg struct {
 
 // WithHooks 接收已完成来源读取的快照，不在构造或 View 执行 I/O。
 func (m Model) WithHooks(entries []domain.HookListEntry) Model {
-	m.hooks.entries = append([]domain.HookListEntry(nil), entries...)
+	m.hooks.setEntries(entries)
 	m.updatePluginHooks()
 	return m
 }
@@ -88,7 +87,7 @@ func (o *hookTrustOverlay) choose(key tea.KeyMsg, lines, height int) bool {
 }
 func (m *Model) submitHookTrust() tea.Cmd {
 	o := m.hookTrust
-	target, ok := m.session.(hookSession)
+	target, ok := m.session.(hookTrustSession)
 	if o == nil || !ok {
 		m.errorSummary = "hook_trust_unavailable: interactive trust is unavailable"
 		return nil
@@ -178,7 +177,7 @@ func (m Model) hookTrustLines() []string {
 }
 
 func (m Model) hookReviewUnavailable() bool {
-	return !m.canReviewHook()
+	return !hookReviewFits(m.widthOrDefault(), m.heightOrDefault())
 }
 
 func sessionStartHookTiming(scope domain.HookScope) string {
@@ -355,14 +354,7 @@ func (m Model) projectHookTrustResolution(event protocol.Event) (tea.Model, tea.
 		}
 	}
 	m.dismissTrust()
-	for i := range m.hooks.entries {
-		if m.hooks.entries[i].Declaration.Reference == p.Reference {
-			m.hooks.entries[i].State = "denied"
-			if p.Decision == protocol.HookTrustSession {
-				m.hooks.entries[i].State = "trusted"
-			}
-		}
-	}
+	m.hooks.projectTrust(p)
 	return m, nil
 }
 

@@ -1,7 +1,5 @@
 package tui
 
-import "easycode/internal/protocol"
-
 type chatFocus uint8
 
 const (
@@ -55,7 +53,7 @@ func (model Model) focus() chatFocus {
 		return focusTasks
 	case model.history.detailOpen:
 		return focusTranscript
-	case model.title.editor != nil || model.title.request != nil:
+	case model.title.editor != nil || model.title.saving():
 		return focusTitle
 	case model.planReview.open:
 		return focusPlanReview
@@ -67,13 +65,13 @@ func (model Model) focus() chatFocus {
 }
 
 func (model Model) chatComposerEditable() bool {
-	return model.focus() == focusComposer && model.queue.pending == nil && model.workMode.pending == nil && model.queue.retracting == nil && model.turnStop == nil
+	return model.focus() == focusComposer && !model.queue.changing() && model.workMode.pending == nil && model.turnStop == nil
 }
 
 func (m Model) controlBusy() bool {
-	return m.hooks.busy || m.activeRequest != "" || m.hasActiveOperation() || m.queue.pending != nil ||
-		m.queue.retracting != nil || m.turnStop != nil || m.queue.pendingContext == protocol.CommandCompactContext ||
-		m.handoffIntent != nil || m.workMode.pending != nil || m.planReview.waiting()
+	return m.activeRequest != "" || m.hasActiveOperation() || m.queue.blocksControl() ||
+		m.turnStop != nil || m.handoffIntent != nil || m.workMode.pending != nil ||
+		m.planReview.waiting() || m.hooks.managing()
 }
 
 // decisionAction 只传递按键是否需要根发起提交或停止，不承载审批或问卷协议。

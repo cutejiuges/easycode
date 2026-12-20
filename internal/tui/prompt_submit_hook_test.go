@@ -154,5 +154,9 @@ func TestPromptSubmitHookReviewAndReturnedInput(t *testing.T) {
 		if !strings.Contains(model.View(), "reads each submitted prompt as plain text") {
 			t.Fatal("local hook browser omitted the disclosure detail")
 		}
+		model, command = updateModelWithCommand(t, model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
+		if command != nil || model.hooks.action != "" || strings.Contains(model.View(), "R: reload") {
+			t.Fatal("static browser offered management")
+		}
 	})
 }

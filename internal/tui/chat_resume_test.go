@@ -281,6 +281,14 @@ func TestFreshHandoffRequiresAnEmptyCandidate(t *testing.T) {
 			t.Fatal("fresh candidate with historical content or unexpected title was accepted")
 		}
 	}
+	empty := resumeCandidate(t, resumeThreadB, "")
+	result := PickerResult{Request: model.request, Stage: PickerPrepared, Chat: &empty, CreatedThreadID: resumeThreadB, CreatedSessionID: empty.scope.sessionID, CreationPublication: CreationPublished}
+	model = pickerUpdate(model, result)
+	result.Stage = PickerActivated
+	model = pickerUpdate(model, result)
+	if len(host.accepted) != 1 || model.phase != shellChat || model.chat.history.browser.thread != resumeThreadB || model.chat.title.value != "" {
+		t.Fatal("untitled fresh session did not activate")
+	}
 }
 
 func TestBranchAliasPreservesLiteralTitleAndMountsValidatedTarget(t *testing.T) {
