@@ -5,9 +5,10 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,7 +22,6 @@ type repositorySource struct {
 }
 
 type sourcePackage struct {
-	path    string
 	files   map[string]*ast.File
 	imports map[string]struct{}
 }
@@ -36,8 +36,8 @@ func TestDependencyDirections(t *testing.T) {
 func TestProductionPackageVariables(t *testing.T) {
 	repository := loadRepositorySource(t)
 	var violations []string
-	for _, packagePath := range sortedPackagePaths(repository.packages) {
-		violations = append(violations, packageVariableViolations(repository.packages[packagePath])...)
+	for _, pkg := range repository.packages {
+		violations = append(violations, packageVariableViolations(pkg)...)
 	}
 	assertNoViolations(t, violations)
 }
@@ -76,7 +76,7 @@ func loadRepositorySource(t *testing.T) repositorySource {
 			}
 			current := packages[packagePath]
 			if current == nil {
-				current = &sourcePackage{path: packagePath, files: make(map[string]*ast.File), imports: make(map[string]struct{})}
+				current = &sourcePackage{files: make(map[string]*ast.File), imports: make(map[string]struct{})}
 				packages[packagePath] = current
 			}
 			current.files[filepath.ToSlash(relative)] = parsed
@@ -98,84 +98,66 @@ func loadRepositorySource(t *testing.T) repositorySource {
 	return repositorySource{root: root, packages: packages}
 }
 
+// 按导入声明保留源码位置。内部图仍取所有平台的并集，供环和占位可达性检查使用。
 func dependencyViolations(packages map[string]*sourcePackage) []string {
 	var violations []string
-	for _, packagePath := range sortedPackagePaths(packages) {
-		current := packages[packagePath]
-		for imported := range current.imports {
-			if reason := forbiddenDependencyReason(packagePath, imported); reason != "" {
-				violations = append(violations, packagePath+" -> "+imported+": "+reason)
+	for source, pkg := range packages {
+		for name, file := range pkg.files {
+			for _, decl := range file.Imports {
+				target, _ := strconv.Unquote(decl.Path.Value)
+				if strings.HasPrefix(target, modulePath+"/") && forbiddenDependency(source, target) {
+					violations = append(violations, "dependency "+name+" "+target)
+				}
 			}
 		}
 	}
 	return violations
 }
 
-func forbiddenDependencyReason(packagePath string, imported string) string {
-	if strings.Contains(imported+"/", "/testsupport/") || strings.Contains(imported+"/", "/testutil/") {
-		return "生产代码不得依赖测试专属支持包"
-	}
-	if (strings.HasPrefix(packagePath, "easycode/internal/executor/process") || strings.HasPrefix(packagePath, "easycode/internal/extension/localfile")) && strings.HasPrefix(imported, "easycode/internal/") {
-		return "共享进程与文件边界不得依赖业务层"
-	}
+func inPackage(path, root string) bool { return path == root || strings.HasPrefix(path, root+"/") }
 
-	if packagePath == "easycode/internal/session/catalog" && strings.HasPrefix(imported, "easycode/internal/") &&
-		imported != "easycode/internal/session" && imported != "easycode/internal/domain" && imported != "easycode/internal/codec" {
-		return "session/catalog 只能依赖 session/domain/codec"
-	}
-	if imported == "easycode/internal/app" || strings.HasPrefix(imported, "easycode/cmd/") {
-		if packagePath != "easycode/cmd/easycode" {
-			return "下层包不得依赖 app/cmd"
-		}
-	}
-	if packagePath == "easycode/internal/domain" && strings.HasPrefix(imported, "easycode/internal/") &&
-		imported != "easycode/internal/codec" {
-		return "domain 只能依赖 codec"
-	}
-	if packagePath == "easycode/internal/protocol" && imported != "easycode/internal/domain" && imported != "easycode/internal/codec" {
-		if strings.HasPrefix(imported, "easycode/internal/") {
-			return "protocol 只能依赖 domain/codec"
-		}
-	}
-	if packagePath == "easycode/internal/runtime" {
-		if imported == "easycode/internal/provider/openai" || imported == "easycode/internal/provider/anthropic" ||
-			imported == "easycode/internal/app" || imported == "easycode/internal/tui" || imported == "easycode/internal/headless" {
-			return "runtime 不得依赖具体 Provider wire 或宿主"
-		}
-	}
-	if packagePath == "easycode/internal/headless" {
-		if strings.HasPrefix(imported, "easycode/internal/provider") || imported == "easycode/internal/session" ||
-			imported == "easycode/internal/tui" || imported == "easycode/internal/runtime" {
-			return "headless 不得依赖具体业务实现或 TUI"
-		}
-	}
-	if packagePath == "easycode/internal/tui" {
-		if strings.HasPrefix(imported, "easycode/internal/provider") || imported == "easycode/internal/session" ||
-			imported == "easycode/internal/headless" || imported == "easycode/internal/runtime" {
-			return "TUI 不得依赖具体业务实现或 headless"
-		}
-	}
-	if isMiddleLayerPackage(packagePath) {
-		if imported == "easycode/internal/runtime" || imported == "easycode/internal/app" ||
-			imported == "easycode/internal/tui" || imported == "easycode/internal/headless" {
-			return "中间层不得反向依赖 runtime 或宿主"
-		}
-	}
-	return ""
+func sharedProvider(src string) bool {
+	return inPackage(src, "provider") && !inPackage(src, "provider/anthropic") &&
+		!inPackage(src, "provider/openai") && !inPackage(src, "provider/transport")
 }
 
-func isMiddleLayerPackage(packagePath string) bool {
-	for _, prefix := range []string{
-		"easycode/internal/provider",
-		"easycode/internal/session",
-		"easycode/internal/context",
-		"easycode/internal/tool",
-		"easycode/internal/extension",
-		"easycode/internal/subagent",
-	} {
-		if packagePath == prefix || strings.HasPrefix(packagePath, prefix+"/") {
-			return true
-		}
+func forbiddenDependency(source, target string) bool {
+	if strings.Contains(target+"/", "/testsupport/") || strings.Contains(target+"/", "/testutil/") {
+		return true
+	}
+	src := strings.TrimPrefix(source, internalPath)
+	dst, internal := strings.CutPrefix(target, internalPath)
+	if inPackage(target, modulePath+"/cmd") || inPackage(dst, "app") {
+		return source != modulePath+"/cmd/easycode"
+	}
+	if !internal {
+		return false
+	}
+	layer, _, _ := strings.Cut(src, "/")
+	to, _, _ := strings.Cut(dst, "/")
+	if inPackage(src, "executor/process") || inPackage(src, "extension/localfile") {
+		return true
+	}
+	if inPackage(src, "session/catalog") {
+		return dst != "session" && dst != "domain" && dst != "codec"
+	}
+	// 共享流程只允许已绑定的 Provider 操作。精确传输入口供 Provider 自身使用。
+	shared := sharedProvider(src)
+	if strings.HasPrefix(dst, "provider/") && (layer == "runtime" || layer == "context" || shared) {
+		return !shared || dst != "provider/transport"
+	}
+	executor := inPackage(dst, "tool/builtin") || inPackage(dst, "executor/process")
+	switch layer {
+	case "domain":
+		return dst != "codec"
+	case "protocol":
+		return dst != "domain" && dst != "codec"
+	case "runtime":
+		return to == "tui" || to == "headless" || executor || inPackage(dst, "session/artifact") || inPackage(dst, "session/catalog")
+	case "headless", "tui":
+		return to == "provider" || to == "session" || to == "runtime" || executor || (to != layer && (to == "tui" || to == "headless"))
+	case "provider", "session", "tool", "context", "extension", "subagent":
+		return to == "runtime" || to == "tui" || to == "headless"
 	}
 	return false
 }
@@ -208,7 +190,7 @@ func importCycleViolations(packages map[string]*sourcePackage) []string {
 		stack = stack[:len(stack)-1]
 		state[packagePath] = visited
 	}
-	for _, packagePath := range sortedPackagePaths(packages) {
+	for _, packagePath := range slices.Sorted(maps.Keys(packages)) {
 		if state[packagePath] == unvisited {
 			visit(packagePath)
 		}
@@ -219,6 +201,7 @@ func importCycleViolations(packages map[string]*sourcePackage) []string {
 func packageVariableViolations(current *sourcePackage) []string {
 	var violations []string
 	for relative, file := range current.files {
+		imports := importsByName(file)
 		for _, declaration := range file.Decls {
 			general, ok := declaration.(*ast.GenDecl)
 			if !ok || general.Tok != token.VAR {
@@ -226,7 +209,7 @@ func packageVariableViolations(current *sourcePackage) []string {
 			}
 			for _, spec := range general.Specs {
 				valueSpec := spec.(*ast.ValueSpec)
-				if isInterfaceAssertion(valueSpec) || isPrivateSentinel(valueSpec) {
+				if allowedPackageVariable(valueSpec, imports) {
 					continue
 				}
 				names := make([]string, 0, len(valueSpec.Names))
@@ -240,67 +223,33 @@ func packageVariableViolations(current *sourcePackage) []string {
 	return violations
 }
 
-func isInterfaceAssertion(spec *ast.ValueSpec) bool {
-	if spec.Type == nil || len(spec.Names) == 0 || len(spec.Names) != len(spec.Values) {
-		return false
-	}
-	for index, name := range spec.Names {
-		if name.Name != "_" || !isNilPointerConversion(spec.Values[index]) {
-			return false
-		}
-	}
-	return true
-}
-
-func isNilPointerConversion(expression ast.Expr) bool {
-	call, ok := expression.(*ast.CallExpr)
-	if !ok || len(call.Args) != 1 {
-		return false
-	}
-	nilValue, ok := call.Args[0].(*ast.Ident)
-	if !ok || nilValue.Name != "nil" {
-		return false
-	}
-	parenthesized, ok := call.Fun.(*ast.ParenExpr)
-	if !ok {
-		return false
-	}
-	_, ok = parenthesized.X.(*ast.StarExpr)
-	return ok
-}
-
-func isPrivateSentinel(spec *ast.ValueSpec) bool {
+// 同一组声明只能是接口断言或私有哨兵错误。两者都要求每个名字对应一个单参数调用。
+func allowedPackageVariable(spec *ast.ValueSpec, imports map[string]string) bool {
 	if len(spec.Names) == 0 || len(spec.Names) != len(spec.Values) {
 		return false
 	}
-	for index, name := range spec.Names {
-		if name.Name == "_" || ast.IsExported(name.Name) || !isErrorsNew(spec.Values[index]) {
+	assertion := spec.Names[0].Name == "_"
+	for i, name := range spec.Names {
+		call, ok := spec.Values[i].(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 {
+			return false
+		}
+		if !assertion {
+			ref, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || name.Name == "_" || name.IsExported() || ref.Sel.Name != "New" || !namedSelector(ref, imports, "errors") {
+				return false
+			}
+			continue
+		}
+		arg, ok := call.Args[0].(*ast.Ident)
+		if spec.Type == nil || name.Name != "_" || !ok || arg.Name != "nil" {
+			return false
+		}
+		if _, ok := ast.Unparen(call.Fun).(*ast.StarExpr); !ok {
 			return false
 		}
 	}
 	return true
-}
-
-func isErrorsNew(expression ast.Expr) bool {
-	call, ok := expression.(*ast.CallExpr)
-	if !ok || len(call.Args) != 1 {
-		return false
-	}
-	selector, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || selector.Sel.Name != "New" {
-		return false
-	}
-	packageName, ok := selector.X.(*ast.Ident)
-	return ok && packageName.Name == "errors"
-}
-
-func sortedPackagePaths(packages map[string]*sourcePackage) []string {
-	paths := make([]string, 0, len(packages))
-	for packagePath := range packages {
-		paths = append(paths, packagePath)
-	}
-	sort.Strings(paths)
-	return paths
 }
 
 func assertNoViolations(t *testing.T, violations []string) {
@@ -308,6 +257,6 @@ func assertNoViolations(t *testing.T, violations []string) {
 	if len(violations) == 0 {
 		return
 	}
-	sort.Strings(violations)
+	slices.Sort(violations)
 	t.Fatalf("架构守卫发现 %d 个违规:\n%s", len(violations), strings.Join(violations, "\n"))
 }

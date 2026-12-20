@@ -1,6 +1,6 @@
 # 测试维护与归档精简
 
-## 架构检查（2026-12-17）
+## 架构检查（2026-12-20）
 
 `make verify` 的普通测试运行 `internal/architecture`。`loadRepositorySource` 解析 `cmd` 和 `internal` 下全部生产 Go 文件，包含其他平台及 build tag，排除 `_test.go`、`testdata`、`testsupport` 和 `testutil`。解析失败直接报错。静态诊断按规则、仓库路径及符号或导入定位。
 
@@ -10,6 +10,10 @@
 | `TestContractBoundaries`、`TestContractBoundaryExamples` | 核心签名、本包别名和命名容器、JSON 导入及默认配置、受管字段和直接版本分派、Prepared 完成回调、五处占位和接入路径 | `TestCodecIndependentOfThirdPartyGlobals` 隔离第三方全局配置。回调执行、严格解码和持久化靠行为测试 |
 
 `TestReadArrayDistinguishesFramingAndInputErrors` 区分字节截断和读错，同时覆盖条目间取消与同一条目分段读取时取消。已启动的底层读取由调用方管理，取消后不会再发起下一次读取。`TestCatalogSnapshotReadFailureReleasesStore` 验证取消及读取失败释放资源。`TestCatalogRebuildsUnusableSnapshot` 验证无效内容不在打开时安装或重写，后续协调从 journal 重建。可用 `go test ./internal/architecture ./internal/codec ./internal/session/catalog` 集中复核这些边界。
+
+[依赖方向](../internal/architecture/architecture_test.go)按每份生产文件的原始导入路径判断，受限包的来源和目标均以完整路径段匹配。Runtime 依赖抽象入口，禁止具体适配器、传输、工具执行及会话存储捷径。Provider 自身可用精确的传输入口，装配、家族选择和类型断言另由 [Provider 流程](../internal/architecture/provider_flow_test.go)检查。共享流程子包沿用所属层的限制，绑定例外核对包、函数和接收者，避免同名方法绕过。核心层资源包及 `path/filepath` 的文件系统操作见 [checkImports](../internal/architecture/contract_boundaries_test.go)，纯路径运算保留。
+
+[TestConstructorBuildBoundaries](../internal/architecture/current_contract_test.go) 用文件名和构建条件区分 darwin/arm64、linux/amd64、windows/amd64 及只用于识别回退文件的 freebsd/amd64，均禁用 cgo。按组合检查 `New*`、可解析的调用与隐藏协程。静态路径包含可辨认的文件描述符操作、`unix.Openat` 等系统调用和实际被调用的局部函数别名。函数值按声明与赋值顺序解析，仅保存回调不会触发检查。诊断包括目标、构造入口、实际文件及符号。出现 `build-coverage` 或 `build-constraint` 时核对文件条件和组合是否需要更新，不跳过文件。静态组合不构成平台运行验收。动态回调、外部工厂返回值和资源退出仍靠有针对性的行为验证。
 
 导入图取所有平台文件的并集。同名类型保留各平台定义。预留身份检查覆盖可识别的 `protocol.Event` 值和指针。版本分派要求各分支实际选用不同解码器，共享头部不会遮蔽分派，仅读取额外元数据不会触发诊断。语法检查不能证明跨包间接别名、多层包装或动态派发的行为。无法确定接收者类型的字段访问、无标记的新占位及内容修订的业务含义仍需评审。
 
@@ -30,6 +34,21 @@ Python/Shell 测试、smoke、runner、度量及支持共用 **4,933 行**预算
 关键交互由本地 pre-commit 强制执行与手动 `make smoke` 相同的计划：17 个脚本入口、61 个代表场景，app.test/tui.test/CLI 各构建一次，业务 ACK、退出、取消和 termios 还原完成后才出回执。smoke 当前仅支持原生 macOS，其他本地平台明确失败并阻止提交，不自动跳过；普通测试中 helper 的 return 不算 PTY 执行。进程组由 runner 清理，另建 session 的进程仍由 harness/Go owner 负责。
 
 完整验收与逐组承接见 [归档验收记录](../openspec/changes/archive/2026-11-25-reduce-test-maintenance-cost/verification.md)。首次归档按用户明确确认保留原远端 CI 待办，当时为 35/36；用户随后授权取消远端 smoke，改为每次本地提交强制验收。新 hook 已实际通过：verify 686 普通 / 68 关键 race，55.457 秒；smoke 61/61，35.666 秒；总计 91.534 秒。按用户修订后的条件，任务现为 36/36，历史远端 smoke 不宣称通过。远端只读核实 rulesets 与 main required checks 为空，仓库 workflow 不等于托管保护已启用。
+
+## PR 与主线交付核验
+
+开发者负责仓内门禁，交付者核对目标和最终内容，获得授权的维护者管理托管配置。归档、开放 PR、通过检查、合入中间分支、已进入主线和远端强制执行分别记录。使用 [PR 模板](../.github/pull_request_template.md) 分阶段更新证据。
+
+1. **提交与开 PR**　以 [分支校验器](../scripts/check-branch-name.sh) 判断源分支。保留 [pre-commit](../.githooks/pre-commit) 的分支检查、`make verify`、原生 macOS `make smoke` 顺序。记录最终目标仓库和分支、实际 base/head 仓库、分支与 SHA、对应 OpenSpec 变更及预期路径。默认向 `main` 提交。用 `git diff --name-status -M BASE...HEAD` 和对应内容检查范围，包含删除、改名、模式及文档。串联时写明前置 PR、暂用目标与转回最终目标的条件。
+2. **两项检查**　从 `gh pr view NUMBER --json baseRefName,baseRefOid,headRefName,headRefOid,statusCheckRollup` 的详情链接追到 job 和 run。用 `gh api repos/OWNER/REPO/actions/runs/RUN_ID`、该次尝试的 jobs 和 checkout 记录核对来源应用、源分支、最终 head、[工作流](../.github/workflows/verify.yml)、事件 `pull_request`、尝试号，以及 `branch-governance` 和 `verify` 均成功。取 PR 的实际测试合并提交，核对父提交为受测 base 与 head，检查预合并树。不得仅凭当前候选反推旧运行。主线 push、手动诊断、跳过和旧目标的绿色作业不能替代。
+3. **目标或版本改变**　同一 head 可对应多个 PR。run 关联列表为空或 PR 汇总混入其他来源时，以检查详情、作业来源和受测提交交叉判断。无法确认绑定时注明缺少的证据，保持待核验。前置项合入后回读实际目标。若 PR 仍打开，按授权转向最终目标。若已合到旧分支，确认缺项后通过独立补交 PR 送达，不重复实施或归档。改目标、基线推进或回写提交均要重查差异及对应新检查，不能假定编辑目标或重跑旧事件自动覆盖新基线。
+4. **合入后**　回读 PR 实际目标和集成提交并刷新远端目标引用。普通合并可用 `git merge-base --is-ancestor INTEGRATION TARGET` 验证，再核对树。压缩或变基时确定实际集成范围，使用 `git diff --summary -M`、逐路径内容与 `git ls-tree` 核对实现、测试、主规格、归档、文档。允许已解释的并行差异。再检查从集成到当前目标的变化，记录后续有意修改，缺项或无法解释的覆盖保留待核验。将结果写入交付说明或下次正常文档更新。
+
+### 托管保护另行核验
+
+按观察时间只读核实默认分支、`repos/OWNER/REPO/branches/main/protection` 和 `repos/OWNER/REPO/rules/branches/main`。核对实际生效的 ruleset、来自 GitHub Actions 的两项必需检查、直接推送限制、审批数、可用的独立审批人、管理员及其他绕过范围。权限不足标为未知，缺失的强制条件标为未满足。仓内验证成功或接受风险均不能代替生效证据。
+
+目标是主线只经 PR 交付，要求两项检查通过，禁止未经验证的直接更新。单人仓库不能假设作者可完成他人审批。先确认可用审批人或由仓库所有者决定是否调整审批门槛，评估维护和应急路径，私下保存可恢复的原配置。取得明确授权后仅修改获准的主体和规则，回读实际生效范围；异常时按原配置恢复并复查。不以日常绕过、试推主线或故意失败的合并作验收。
 
 ## 历史验收（2026-11-18）
 

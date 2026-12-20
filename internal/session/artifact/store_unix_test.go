@@ -4,6 +4,7 @@ package artifact
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,32 +16,97 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func testStore(t *testing.T) (*Store, string) {
+func requireOK(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testLayout(t *testing.T) (*Layout, string) {
 	t.Helper()
 	_, w, s := layoutDirectories(t)
 	l, err := OpenLayout(context.Background(), s, w, []string{w}, []string{w})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, err)
 	t.Cleanup(func() { _ = l.Close() })
-	store, err := Open(context.Background(), l, domain.ThreadID("018f1d8a-7b5c-7def-8123-456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	return l, filepath.Join(s, "artifacts")
+}
+
+func openTestStore(t *testing.T, l *Layout, thread domain.ThreadID) *Store {
+	t.Helper()
+	store, err := Open(t.Context(), l, thread)
+	requireOK(t, err)
 	t.Cleanup(func() { _ = store.Close() })
-	return store, filepath.Join(s, "artifacts")
+	return store
+}
+
+func testStore(t *testing.T) (*Store, string) {
+	l, root := testLayout(t)
+	return openTestStore(t, l, "018f1d8a-7b5c-7def-8123-456789abcdef"), root
+}
+
+func quotaStores(t *testing.T) (*Store, *Store, string) {
+	l, root := testLayout(t)
+	return openTestStore(t, l, "018f1d8a-7b5c-7def-8123-456789abcdee"), openTestStore(t, l, "018f1d8a-7b5c-7def-8123-456789abcdef"), root
+}
+
+func TestInterruptedPreparation(t *testing.T) {
+	a, b, root := quotaStores(t)
+	id, _ := tool.GenerateInvocationID()
+	dir := filepath.Join(root, string(a.threadID), string(id))
+	requireOK(t, os.Mkdir(dir, 0700))
+	item := filepath.Join(dir, "reservation.pending")
+	check := func(want error) {
+		t.Helper()
+		next, _ := tool.GenerateInvocationID()
+		c, err := b.StartText(t.Context(), next, tool.CapabilityGrep)
+		requireOK(t, c.Close())
+		if !errors.Is(err, want) {
+			t.Errorf("admission: %v, want %v", err, want)
+		}
+	}
+	check(nil)
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatal("empty invocation mutated", err)
+	}
+	if _, err := a.Start(t.Context(), id); !errors.Is(err, tool.ArtifactReadUnavailable) {
+		t.Fatal("reused invocation", err)
+	}
+	for _, data := range []string{"", "{", searchReservation().wire, commandReservation().wire + "!"} {
+		requireOK(t, os.WriteFile(item, []byte(data), 0600))
+		if strings.HasSuffix(data, "!") {
+			check(tool.ArtifactReadUnavailable)
+		} else {
+			check(nil)
+		}
+		if got, err := os.ReadFile(item); err != nil || string(got) != data {
+			t.Fatal("preparation mutated", err)
+		}
+	}
+	requireOK(t, os.Rename(item, filepath.Join(dir, "reservation")))
+	check(tool.ArtifactReadUnavailable)
+	requireOK(t, os.WriteFile(filepath.Join(dir, "reservation"), []byte(searchReservation().wire), 0600))
+	check(nil)
+	requireOK(t, os.WriteFile(item, nil, 0600))
+	check(tool.ArtifactReadUnavailable)
+	requireOK(t, os.Remove(filepath.Join(dir, "reservation")))
+	lock, err := os.Open(item)
+	requireOK(t, err)
+	requireOK(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB))
+	check(tool.ArtifactReadUnavailable)
+	requireOK(t, lock.Close())
+	requireOK(t, a.Clean(t.Context(), nil))
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("unreferenced preparation not cleaned")
+	}
 }
 
 func startCapture(t *testing.T, s *Store) *Capture {
 	t.Helper()
 	id, err := tool.GenerateInvocationID()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, err)
 	c, err := s.Start(context.Background(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 	return c
 }
@@ -81,25 +147,54 @@ func TestReservationRollbackKeepsUnrelatedAllocationsAvailable(t *testing.T) {
 	s, root := testStore(t)
 	id, _ := tool.GenerateInvocationID()
 	dir, err := openChildDirectory(s.thread, string(id), true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, err)
 	c := &Capture{owner: s, invocation: id, directory: dir}
 	defer c.Close()
 	c.reservation, err = openObject(dir, "reservation", unix.O_RDWR|unix.O_CREAT|unix.O_EXCL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, err)
 	if _, err := c.reservation.WriteString("{"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.rollbackReservation(); err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, c.rollbackReservation(reservationName))
 	if _, err := os.Stat(filepath.Join(root, string(s.threadID), string(id))); !os.IsNotExist(err) {
 		t.Fatal("partial reservation still occupies the storage root", err)
 	}
 	startCapture(t, s)
+	// 最后一次同步时预留丢失，不能打开任何数据流。
+	id, _ = tool.GenerateInvocationID()
+	invocation := filepath.Join(root, string(s.threadID), string(id))
+	s.syncDirectory = func(f *os.File) error {
+		if f == s.thread {
+			requireOK(t, os.Remove(filepath.Join(invocation, "reservation")))
+		}
+		return f.Sync()
+	}
+	if capture, err := s.Start(t.Context(), id); !errors.Is(err, tool.ArtifactReadUnavailable) {
+		_ = capture.Close()
+		t.Fatal("capture accepted after reservation loss", err)
+	}
+	if entries, err := os.ReadDir(invocation); err != nil || len(entries) != 0 {
+		t.Fatal("unreserved streams", entries, err)
+	}
+	// 已发布但尚未完成目录同步，创建者只能撤销仍属于自己的预留。
+	id, _ = tool.GenerateInvocationID()
+	dir, err = openChildDirectory(s.thread, string(id), true)
+	requireOK(t, err)
+	bad := &Capture{owner: s, invocation: id, directory: dir, publish: publishObject, syncDirectory: func(*os.File) error { return unix.EIO }}
+	defer bad.Close()
+	name, err := bad.reserve(commandReservation())
+	if name != reservationName || err == nil {
+		t.Fatal("unconfirmed reservation accepted")
+	}
+	path := filepath.Join(root, string(s.threadID), string(id), name)
+	requireOK(t, os.Remove(path))
+	requireOK(t, os.WriteFile(path, []byte("other"), 0600))
+	if bad.rollbackReservation(name) == nil {
+		t.Fatal("removed replacement")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "other" {
+		t.Fatal("replacement changed")
+	}
 }
 
 func TestCaptureFailureDoesNotStopDraining(t *testing.T) {
@@ -236,28 +331,102 @@ func TestArtifactRejectsObjectSymlinksAndHardlinks(t *testing.T) {
 			_ = c.Close()
 			path := filepath.Join(root, string(s.threadID), string(c.invocation), string(d.ID()))
 			outside := filepath.Join(t.TempDir(), "outside")
-			if err := os.WriteFile(outside, []byte("abc"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			requireOK(t, os.WriteFile(outside, []byte("abc"), 0o600))
 			if kind == "symlink" {
-				if err := os.Remove(path); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(outside, path); err != nil {
-					t.Fatal(err)
-				}
+				requireOK(t, os.Remove(path))
+				requireOK(t, os.Symlink(outside, path))
 			} else {
-				if err := os.Link(path, outside+"-alias"); err != nil {
-					t.Fatal(err)
-				}
+				requireOK(t, os.Link(path, outside+"-alias"))
 			}
 			input, _ := tool.NewReadArtifactInput(d.ID(), 0, 3)
+			s.rootBudget = 0
+			next, _ := tool.GenerateInvocationID()
+			if _, err := s.Start(t.Context(), next); !errors.Is(err, tool.ArtifactReadUnavailable) {
+				t.Fatal("unsafe quota entry", err)
+			}
 			if p, err := s.Read(context.Background(), d, input); err == nil || p.Text() != "" {
 				t.Fatal("unsafe object read")
 			}
 			body, err := os.ReadFile(outside)
 			if err != nil || !strings.EqualFold(string(body), "abc") {
 				t.Fatal("outside bytes changed")
+			}
+		})
+	}
+}
+
+func TestQuotaAtPublication(t *testing.T) {
+	for _, mode := range []string{"release", "publish", "discard"} {
+		t.Run(mode, func(t *testing.T) {
+			a, b, root := quotaStores(t)
+			id, _ := tool.GenerateInvocationID()
+			c, err := a.StartText(t.Context(), id, tool.CapabilityGrep)
+			requireOK(t, err)
+			defer c.Close()
+			_ = c.WriteText("abc")
+			original := b.openQuota
+			finished := false
+			b.openQuota = func(dir *os.File, name string) (*os.File, error) {
+				if !finished && (mode == "release" && name == "reservation" || mode != "release" && strings.HasSuffix(name, ".stage")) {
+					finished = true
+					_ = c.WriteText("def")
+					saving := c.Finish(true, mode != "discard")
+					if saving.Status() == tool.ArtifactUnavailable || c.Close() != nil {
+						t.Fatal("producer failed", saving.Status())
+					}
+				}
+				return original(dir, name)
+			}
+			probe := func(s *Store, want error) {
+				t.Helper()
+				next, _ := tool.GenerateInvocationID()
+				capture, err := s.Start(t.Context(), next)
+				requireOK(t, capture.Close())
+				if !errors.Is(err, want) {
+					t.Errorf("quota admission: got %v want %v", err, want)
+				}
+			}
+			b.threadBudget = tool.ArtifactInvocationBytes
+			b.rootBudget = tool.ArtifactInvocationBytes + tool.ArtifactStreamBytes
+			if mode == "release" {
+				b.rootBudget = tool.ArtifactInvocationBytes + 3
+				probe(b, tool.ArtifactQuotaExceeded)
+			} else {
+				probe(b, nil)
+			}
+			if !finished {
+				t.Fatal("missed interleaving")
+			}
+			path := filepath.Join(root, string(a.threadID), string(id), string(c.storage.stdout.id))
+			data, err := os.ReadFile(path)
+			if mode == "discard" {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("discarded object retained")
+				}
+				return
+			}
+			if err != nil || string(data) != "abcdef" {
+				t.Fatal("published bytes changed", err)
+			}
+			if mode == "release" {
+				a.threadBudget = tool.ArtifactInvocationBytes + 5
+				b.rootBudget = a.threadBudget
+				probe(b, tool.ArtifactQuotaExceeded)
+				probe(a, tool.ArtifactQuotaExceeded)
+				a.threadBudget++
+				b.rootBudget++
+				probe(b, nil)
+				probe(a, nil)
+				// 已打开的成品在计量前被同名替换，不能沿用旧长度批准临界申请。
+				b.openQuota = func(dir *os.File, name string) (*os.File, error) {
+					f, err := original(dir, name)
+					if err == nil && name == filepath.Base(path) {
+						requireOK(t, os.Remove(path))
+						requireOK(t, os.WriteFile(path, []byte("changed"), 0600))
+					}
+					return f, err
+				}
+				probe(b, tool.ArtifactReadUnavailable)
 			}
 		})
 	}

@@ -29,18 +29,14 @@ func TestArtifactFileTypeAndPermissionsAreCheckedOnOpen(t *testing.T) {
 			if mode == "permissions" {
 				err = os.Chmod(path, 0o644)
 			} else {
-				if err = os.Remove(path); err != nil {
-					t.Fatal(err)
-				}
+				requireOK(t, os.Remove(path))
 				if mode == "directory" {
 					err = os.Mkdir(path, 0o700)
 				} else {
 					err = unix.Mkfifo(path, 0o600)
 				}
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireOK(t, err)
 			input, _ := tool.NewReadArtifactInput(d.ID(), 0, 3)
 			if page, err := s.Read(context.Background(), d, input); err == nil || page.Text() != "" {
 				t.Fatal("unsafe file returned bytes")
