@@ -13,6 +13,19 @@ func TestContractBoundaryExamples(t *testing.T) {
 	const ready = `import t "easycode/internal/tool"
 `
 	for _, tc := range []struct{ pkg, src, rule, symbol string }{
+		{"runtime/sub", `import t "easycode/internal/provider/transport"`, "dependency", internalPath + "provider/transport"},
+		{"session/sub", `import _ "easycode/internal/app/host"`, "dependency", internalPath + "app/host"},
+		{"tui/view", `import . "easycode/internal/session/artifact/storage"`, "dependency", internalPath + "session/artifact/storage"},
+		{"runtime", `import "easycode/internal/tool/builtin/fs"`, "dependency", internalPath + "tool/builtin/fs"},
+		{"runtime/sub", `import . "easycode/internal/provider"`, "provider-flow", internalPath + "provider"},
+		{"provider/shared", `import "easycode/internal/provider/openai/wire"`, "dependency", internalPath + "provider/openai/wire"},
+		{"provider", `import "easycode/internal/provider/transport"`, "", ""},
+		{"tui", `import "easycode/internal/providerx"`, "", ""},
+		{"session/artifact", `import "easycode/internal/tool"`, "", ""},
+		{"protocol/sub", `import _ "resty.dev/v3"`, "core-resource", "resty.dev/v3"},
+		{"domain", `import . "path/filepath"`, "core-resource", "path/filepath"},
+		{"domain", `import fp "path/filepath"; var walk=fp.WalkDir`, "core-resource", "path/filepath.WalkDir"},
+		{"domain", `import "path/filepath"; var clean=filepath.Clean; func f(filepath local){filepath.Glob()}`, "", ""},
 		{"tool", `type input map[string]any; func NewInput(data input){}`, "dynamic-type", "NewInput"},
 		{"tool", `type box = map[string][]any; func NewInput(v func() struct{Data box}){}`, "dynamic-type", "NewInput"},
 		{"tool", `type Sink interface{ Accept(x []interface{}) }`, "dynamic-type", "Sink"},
@@ -69,7 +82,7 @@ func TestContractBoundaryExamples(t *testing.T) {
 			internalPath + "runtime": {imports: map[string]struct{}{internalPath + "bridge": {}}},
 			internalPath + tc.pkg:    {files: map[string]*ast.File{name: file}},
 		}
-		got := contractViolations(packages, rules)
+		got := append(contractViolations(packages, rules), dependencyViolations(packages)...)
 		var want []string
 		if tc.rule != "" {
 			want = []string{tc.rule + " " + name + " " + tc.symbol}

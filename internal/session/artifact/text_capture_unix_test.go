@@ -18,9 +18,7 @@ func TestReservationRejectsOldAndAlteredShapesWithoutRepair(t *testing.T) {
 		c := startCapture(t, s)
 		_ = c.Close()
 		path := filepath.Join(root, string(s.threadID), string(c.invocation), "reservation")
-		if err := os.WriteFile(path, []byte(wire), 0600); err != nil {
-			t.Fatal(err)
-		}
+		requireOK(t, os.WriteFile(path, []byte(wire), 0600))
 		id, _ := tool.GenerateInvocationID()
 		if _, err := s.StartText(context.Background(), id, tool.CapabilityGrep); err == nil {
 			t.Fatal("invalid reservation admitted")
@@ -38,13 +36,9 @@ func TestTextCapturePublicationFailuresRemainUnavailable(t *testing.T) {
 			s, _ := testStore(t)
 			id, _ := tool.GenerateInvocationID()
 			c, err := s.StartText(context.Background(), id, tool.CapabilityGlob)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireOK(t, err)
 			defer func() { _ = c.Close() }()
-			if err = c.WriteText("file.go\n"); err != nil {
-				t.Fatal(err)
-			}
+			requireOK(t, c.WriteText("file.go\n"))
 			if mode == "close" {
 				c.storage.stdout.file = failingCaptureFile{captureFile: c.storage.stdout.file, closes: new(int)}
 				c.storage.publish = func(*os.File, string, string) error { t.Error("published after failed close"); return nil }
@@ -76,41 +70,27 @@ func TestSearchObjectsRejectReplacedLinksAndSameLengthCorruption(t *testing.T) {
 			store, root := testStore(t)
 			id, _ := tool.GenerateInvocationID()
 			capture, err := store.StartText(context.Background(), id, tool.CapabilityGrep)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := capture.WriteText("original\n"); err != nil {
-				t.Fatal(err)
-			}
+			requireOK(t, err)
+			requireOK(t, capture.WriteText("original\n"))
 			saving := capture.Finish(true, true)
 			descriptor, ok := saving.Descriptor()
 			if !ok {
 				t.Fatal("missing search descriptor")
 			}
-			if err := capture.Close(); err != nil {
-				t.Fatal(err)
-			}
+			requireOK(t, capture.Close())
 			path := filepath.Join(root, string(store.threadID), string(id), string(descriptor.ID()))
 			if kind == "corrupt" {
-				if err := os.WriteFile(path, []byte("modified\n"), 0600); err != nil {
-					t.Fatal(err)
-				}
+				requireOK(t, os.WriteFile(path, []byte("modified\n"), 0600))
 			} else {
 				target := filepath.Join(t.TempDir(), "target")
-				if err := os.WriteFile(target, []byte("original\n"), 0600); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Remove(path); err != nil {
-					t.Fatal(err)
-				}
+				requireOK(t, os.WriteFile(target, []byte("original\n"), 0600))
+				requireOK(t, os.Remove(path))
 				if kind == "symlink" {
 					err = os.Symlink(target, path)
 				} else {
 					err = os.Link(target, path)
 				}
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireOK(t, err)
 			}
 			input, _ := tool.NewReadArtifactInput(descriptor.ID(), 0, 100)
 			_, err = store.Read(context.Background(), descriptor, input)

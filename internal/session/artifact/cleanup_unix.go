@@ -34,9 +34,10 @@ func (s *Store) CleanWithReport(ctx context.Context, referenced []tool.ArtifactD
 	if err != nil {
 		return report, err
 	}
-	defer func() { s.recordClose(guard.Close()) }()
-	entries, err := names(s.thread)
+	defer s.release(guard)
+	entries, err := s.names(s.thread)
 	if err != nil {
+		s.recordClose(CloseFailure(err))
 		return report, tool.ArtifactReadUnavailable
 	}
 	for _, entry := range entries {
@@ -46,70 +47,82 @@ func (s *Store) CleanWithReport(ctx context.Context, referenced []tool.ArtifactD
 		if _, err = tool.ParseInvocationID(entry); err != nil {
 			return report, tool.ArtifactReadCorrupt
 		}
-		dir, err := openChildDirectory(s.thread, entry, false)
+		changed, err := s.cleanInvocation(guard, entry, keep[entry])
+		report.Changed = report.Changed || changed
 		if err != nil {
+			s.recordClose(CloseFailure(err))
+			if errors.Is(err, tool.ArtifactReadCorrupt) {
+				return report, tool.ArtifactReadCorrupt
+			}
 			return report, tool.ArtifactReadUnavailable
 		}
-		changed, err := cleanInvocation(dir, keep[entry])
-		report.Changed = report.Changed || changed
-		_ = dir.Close()
-		if err != nil {
-			return report, err
-		}
-		if len(keep[entry]) == 0 {
-			if err = unix.Unlinkat(int(s.thread.Fd()), entry, unix.AT_REMOVEDIR); err != nil {
-				return report, tool.ArtifactReadUnavailable
-			}
-			report.Changed = true
-		}
 	}
-	if err = s.thread.Sync(); err != nil {
+	if err = s.syncDirectory(s.thread); err != nil || !s.accountingMatches(guard) {
 		return report, tool.ArtifactReadUnavailable
 	}
 	report.Durable = report.Changed
 	return report, nil
 }
 
-func cleanInvocation(dir *os.File, keep map[string]bool) (bool, error) {
-	entries, err := names(dir)
+func (s *Store) cleanInvocation(guard *os.File, entry string, keep map[string]bool) (bool, error) {
+	dir, err := openChildDirectory(s.thread, entry, false)
 	if err != nil {
+		return false, err
+	}
+	defer s.release(dir)
+	state, err := s.inspectReservation(dir)
+	if state.file != nil {
+		defer s.release(state.file)
+	}
+	if err != nil {
+		return false, err
+	}
+	if state.active {
 		return false, tool.ArtifactReadUnavailable
 	}
-	var reservation *os.File
+	outputs, err := s.inspectOutputs(dir, state)
+	if err != nil {
+		return false, err
+	}
+	defer s.releaseOutputs(outputs)
+	stillOwned := func() bool {
+		return s.accountingMatches(guard) && sameEntry(s.thread, entry, dir)
+	}
+	if !stillOwned() {
+		return false, tool.ArtifactReadUnavailable
+	}
+
 	changed := false
-	for _, name := range entries {
-		if name != "reservation" {
-			if _, err = tool.ParseArtifactID(strings.TrimSuffix(name, ".stage")); err != nil {
-				return false, tool.ArtifactReadCorrupt
-			}
-		}
-		f, err := openObject(dir, name, unix.O_RDONLY)
-		if err != nil {
-			return false, tool.ArtifactReadUnavailable
-		}
-		if name == "reservation" {
-			reservation = f
-			defer func() { _ = f.Close() }()
-		} else {
-			_ = f.Close()
-		}
-	}
-	if reservation != nil {
-		if err = unix.Flock(int(reservation.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-			return false, errors.New("artifact capture is active")
-		}
-	}
-	for _, name := range entries {
-		if keep[name] || (name == "reservation" && len(keep) > 0) {
+	for _, out := range outputs {
+		if keep[strings.TrimSuffix(out.name, ".stage")] {
 			continue
 		}
-		if err = unix.Unlinkat(int(dir.Fd()), name, 0); err != nil {
-			return changed, tool.ArtifactReadUnavailable
+		if err := removeOwned(dir, out.name, out.file, 0); err != nil {
+			return changed, err
 		}
 		changed = true
 	}
-	if err = dir.Sync(); err != nil {
+	// 上次可能已删完数据但未同步。重入也须先确保持久化，再移除最后的计量依据。
+	if err := s.syncDirectory(dir); err != nil {
+		return changed, err
+	}
+	if !stillOwned() {
 		return changed, tool.ArtifactReadUnavailable
 	}
-	return changed, nil
+	if len(keep) > 0 {
+		return changed, nil
+	}
+	if state.file != nil {
+		if err := s.removeReservation(dir, state.name, state.file); err != nil {
+			return changed, err
+		}
+		changed = true
+		if err := s.syncDirectory(dir); err != nil || !stillOwned() {
+			return changed, tool.ArtifactReadUnavailable
+		}
+	}
+	if err := removeOwned(s.thread, entry, dir, unix.AT_REMOVEDIR); err != nil {
+		return changed, err
+	}
+	return true, nil
 }

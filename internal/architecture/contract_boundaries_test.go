@@ -60,18 +60,35 @@ func contractViolations(packages map[string]*sourcePackage, approved map[string]
 	return slices.Compact(failures)
 }
 
+func resourceImport(path string) bool {
+	switch path {
+	case "os", "os/exec", "net", "net/http", "database/sql", "syscall", "golang.org/x/sys/unix", "golang.org/x/sys/windows",
+		"resty.dev/v3", "github.com/coder/websocket", "github.com/charmbracelet/bubbletea", "github.com/charmbracelet/x/term":
+		return true
+	}
+	return false
+}
+
 func checkImports(file *ast.File, pkg string, imports map[string]string, reachable bool, report reportViolation) {
 	const sonic = "github.com/bytedance/sonic"
+	host := inPackage(pkg, "app") || inPackage(pkg, "runtime")
+	core := inPackage(pkg, "domain") || inPackage(pkg, "protocol")
 	for _, imp := range file.Imports {
 		path, _ := strconv.Unquote(imp.Path.Value)
-		if imp.Name != nil && imp.Name.Name == "." && (path == "encoding/json" || path == sonic) {
+		dot := imp.Name != nil && imp.Name.Name == "."
+		if core && resourceImport(path) || dot && (path == "path/filepath" || resourceImport(path)) {
+			report("core-resource", path)
+		}
+		if dot && (host || inPackage(pkg, "context") || sharedProvider(pkg)) && (path == internalPath+"domain" || path == internalPath+"provider") {
+			report("provider-flow", path)
+		}
+		if dot && (path == "encoding/json" || path == sonic) {
 			report("json-entry", path)
 		}
 		if reachable && (path == internalPath+"extension/mcp" || path == internalPath+"telemetry" || path == internalPath+"subagent") {
 			report("placeholder-import", path)
 		}
 	}
-	host := pkg == "app" || pkg == "runtime"
 	for node := range ast.Preorder(file) {
 		if host {
 			checkReservedIdentity(node, imports, report)
@@ -87,6 +104,9 @@ func checkImports(file *ast.File, pkg string, imports map[string]string, reachab
 		}
 		name := ref.Sel.Name
 		path := imports[owner.Name]
+		if core && path == "path/filepath" && constructorIOCall(path, name) {
+			report("core-resource", path+"."+name)
+		}
 		switch path {
 		case "encoding/json":
 			switch name {

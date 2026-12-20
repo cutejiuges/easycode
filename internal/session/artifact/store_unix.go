@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -21,14 +22,22 @@ import (
 // Store 持有一个线程的输出目录；生命周期由持有该线程 journal lease 的宿主拥有。
 type Store struct {
 	root, thread             *os.File
+	storagePath              string
+	storageID                directoryIdentity
 	threadID                 domain.ThreadID
 	threadBudget, rootBudget int64
 	closeFailed              atomic.Bool
+	openQuota                func(*os.File, string) (*os.File, error)
+	syncDirectory            func(*os.File) error
 }
 
 // Open 在已校验的存储布局下打开线程目录；调用方必须已取得 journal lease。
 func Open(ctx context.Context, layout *Layout, thread domain.ThreadID) (*Store, error) {
 	if !thread.Valid() || layout.Check(ctx) != nil {
+		return nil, errUnsafeLayout
+	}
+	storageID, err := identity(layout.storage)
+	if err != nil {
 		return nil, errUnsafeLayout
 	}
 	root, err := openChildDirectory(layout.storage, "artifacts", true)
@@ -42,7 +51,12 @@ func Open(ctx context.Context, layout *Layout, thread domain.ThreadID) (*Store, 
 		}
 		return nil, err
 	}
-	return &Store{root: root, thread: dir, threadID: thread, threadBudget: tool.ArtifactThreadBytes, rootBudget: tool.ArtifactRootBytes}, nil
+	return &Store{
+		root: root, thread: dir, threadID: thread,
+		storagePath: layout.storagePath, storageID: storageID,
+		threadBudget: tool.ArtifactThreadBytes, rootBudget: tool.ArtifactRootBytes,
+		openQuota: openQuotaObject, syncDirectory: syncArtifactDirectory,
+	}, nil
 }
 
 // 不同调用可并行归还。只记本实例是否失败，不保留文件路径或底层错误。
@@ -78,6 +92,14 @@ func rejectArtifactFile(f *os.File) error {
 	return tool.ArtifactReadUnavailable
 }
 
+func privateDirectory(st unix.Stat_t) bool {
+	return st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Mode&0o777 == 0o700 && st.Uid == uint32(os.Geteuid())
+}
+
+func privateObject(st unix.Stat_t) bool {
+	return st.Mode&unix.S_IFMT == unix.S_IFREG && st.Mode&0o777 == 0o600 && st.Uid == uint32(os.Geteuid())
+}
+
 func openChildDirectory(parent *os.File, name string, create bool) (*os.File, error) {
 	if parent == nil {
 		return nil, tool.ArtifactReadUnavailable
@@ -98,37 +120,78 @@ func openChildDirectory(parent *os.File, name string, create bool) (*os.File, er
 	}
 	f := os.NewFile(uintptr(fd), "artifact-directory")
 	var stat unix.Stat_t
-	if unix.Fstat(fd, &stat) != nil || stat.Mode&unix.S_IFMT != unix.S_IFDIR || stat.Mode&0o777 != 0o700 || stat.Uid != uint32(os.Geteuid()) {
+	if unix.Fstat(fd, &stat) != nil || !privateDirectory(stat) {
 		return nil, rejectArtifactFile(f)
 	}
 	return f, nil
 }
 
 func openObject(parent *os.File, name string, flags int) (*os.File, error) {
+	return checkedObject(parent, name, flags, false)
+}
+
+func openQuotaObject(parent *os.File, name string) (*os.File, error) {
+	return checkedObject(parent, name, unix.O_RDONLY, strings.HasSuffix(name, ".stage"))
+}
+
+func checkedObject(parent *os.File, name string, flags int, stage bool) (*os.File, error) {
 	fd, err := unix.Openat(int(parent.Fd()), name, flags|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	f := os.NewFile(uintptr(fd), "artifact-object")
 	var stat unix.Stat_t
-	if unix.Fstat(fd, &stat) != nil || stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mode&0o777 != 0o600 || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
+	if unix.Fstat(fd, &stat) != nil || !privateObject(stat) {
+		return nil, rejectArtifactFile(f)
+	}
+	// 暂存可能恰在打开后被内联丢弃。只向对账方报告已确认消失的安全暂存名。
+	var entry unix.Stat_t
+	if stage && stat.Nlink == 0 && unix.Fstatat(int(parent.Fd()), name, &entry, unix.AT_SYMLINK_NOFOLLOW) == unix.ENOENT {
+		if f.Close() != nil {
+			return nil, errors.Join(tool.ArtifactReadUnavailable, errArtifactClose)
+		}
+		return nil, unix.ENOENT
+	}
+	if stat.Nlink != 1 {
 		return nil, rejectArtifactFile(f)
 	}
 	return f, nil
 }
 
-func names(dir *os.File) ([]string, error) {
+func (s *Store) names(dir *os.File) ([]string, error) {
 	f, err := openChildDirectory(dir, ".", false)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }()
+	defer s.release(f)
 	return f.Readdirnames(-1)
+}
+
+func (s *Store) release(f *os.File) { s.recordClose(f.Close()) }
+
+// 已打开的目录即使被移走仍能写入。准入和维护必须始终对应同一存储根和线程。
+func (s *Store) attached() bool {
+	storage, err := openDirectoryPath(s.storagePath, false)
+	if err != nil {
+		return false
+	}
+	defer s.release(storage)
+	var st unix.Stat_t
+	return unix.Fstat(int(storage.Fd()), &st) == nil && privateDirectory(st) &&
+		s.storageID == (directoryIdentity{uint64(st.Dev), uint64(st.Ino)}) &&
+		sameEntry(storage, "artifacts", s.root) && sameEntry(s.root, string(s.threadID), s.thread)
+}
+
+func (s *Store) accountingMatches(guard *os.File) bool {
+	return s.attached() && sameEntry(s.root, "accounting", guard)
 }
 
 func (s *Store) lockAccounting(ctx context.Context) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if !s.attached() {
+		return nil, tool.ArtifactReadUnavailable
 	}
 	f, err := openObject(s.root, "accounting", unix.O_RDWR|unix.O_CREAT)
 	if err != nil {
@@ -142,6 +205,10 @@ func (s *Store) lockAccounting(ctx context.Context) (*os.File, error) {
 		}
 		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
+			if !s.accountingMatches(f) {
+				s.release(f)
+				return nil, tool.ArtifactReadUnavailable
+			}
 			return f, nil
 		}
 		if !errors.Is(err, unix.EWOULDBLOCK) {
@@ -177,11 +244,11 @@ func (s *Store) start(ctx context.Context, id tool.InvocationID, reservationKind
 		s.recordClose(guard.Close())
 	}()
 	total, thread, err := s.usage(ctx)
-	if err != nil {
+	if err != nil || !s.accountingMatches(guard) {
 		s.recordClose(CloseFailure(err))
 		return nil, tool.ArtifactReadUnavailable
 	}
-	if total+reservationKind.bytes > s.rootBudget || thread+reservationKind.bytes > s.threadBudget {
+	if total > s.rootBudget-reservationKind.bytes || thread > s.threadBudget-reservationKind.bytes {
 		return nil, tool.ArtifactQuotaExceeded
 	}
 	// 创建调用目录是预留接收点；之前取消不创建调用资源，之后返回确定 owner 或失败。
@@ -196,14 +263,19 @@ func (s *Store) start(ctx context.Context, id tool.InvocationID, reservationKind
 	if err != nil {
 		return nil, err
 	}
-	c := &Capture{owner: s, directory: dir, thread: s.threadID, invocation: id, syncDirectory: syncArtifactDirectory, publish: publishObject}
+	c := &Capture{owner: s, directory: dir, thread: s.threadID, invocation: id, syncDirectory: s.syncDirectory, publish: publishObject}
 	defer func() {
 		if capture == nil {
 			_ = c.Close()
 		}
 	}()
-	if err = c.reserve(reservationKind); err != nil {
-		s.recordClose(c.rollbackReservation())
+	name, err := c.reserve(reservationKind)
+	if !s.accountingMatches(guard) {
+		s.recordClose(CloseFailure(err))
+		return nil, tool.ArtifactReadUnavailable
+	}
+	if err != nil {
+		s.recordClose(c.rollbackReservation(name))
 		return nil, err
 	}
 	if err = c.openSources(reservationKind.sources); err != nil {
@@ -212,160 +284,7 @@ func (s *Store) start(ctx context.Context, id tool.InvocationID, reservationKind
 	return c, nil
 }
 
-func (c *Capture) reserve(reservationKind reservationSpec) error {
-	reservation, err := openObject(c.directory, "reservation", unix.O_RDWR|unix.O_CREAT|unix.O_EXCL)
-	if err != nil {
-		return err
-	}
-	c.reservation = reservation
-	if err = unix.Flock(int(reservation.Fd()), unix.LOCK_EX|unix.LOCK_NB); err == nil {
-		_, err = reservation.WriteString(reservationKind.wire)
-	}
-	if err == nil {
-		err = reservation.Sync()
-	}
-	if err == nil {
-		err = c.directory.Sync()
-	}
-	if err == nil {
-		err = c.owner.thread.Sync()
-	}
-	if err != nil {
-		return tool.ArtifactReadUnavailable
-	}
-	return nil
-}
-
-// 仍持有对账锁，尚未打开数据流。只撤销本次创建且身份未变的对象，避免半条预留阻塞整个根目录。
-func (c *Capture) rollbackReservation() error {
-	if c.reservation != nil {
-		if err := removeOwned(c.directory, "reservation", c.reservation, 0); err != nil {
-			return err
-		}
-	}
-	thread := c.owner.thread
-	if err := removeOwned(thread, string(c.invocation), c.directory, unix.AT_REMOVEDIR); err != nil {
-		return err
-	}
-	return thread.Sync()
-}
-
-func removeOwned(parent *os.File, name string, owned *os.File, flags int) error {
-	var opened, entry unix.Stat_t
-	if unix.Fstat(int(owned.Fd()), &opened) != nil ||
-		unix.Fstatat(int(parent.Fd()), name, &entry, unix.AT_SYMLINK_NOFOLLOW) != nil ||
-		opened.Dev != entry.Dev || opened.Ino != entry.Ino {
-		return tool.ArtifactReadUnavailable
-	}
-	return unix.Unlinkat(int(parent.Fd()), name, flags)
-}
-
 func syncArtifactDirectory(file *os.File) error { return file.Sync() }
-
-func (s *Store) usage(ctx context.Context) (int64, int64, error) {
-	threads, err := names(s.root)
-	if err != nil {
-		return 0, 0, err
-	}
-	var total, current int64
-	for _, name := range threads {
-		if name == "accounting" {
-			continue
-		}
-		if ctx.Err() != nil {
-			return 0, 0, ctx.Err()
-		}
-		id, err := domain.ParseThreadID(name)
-		if err != nil {
-			return 0, 0, err
-		}
-		dir, err := openChildDirectory(s.root, name, false)
-		if err != nil {
-			return 0, 0, err
-		}
-		n, err := threadUsage(dir)
-		_ = dir.Close()
-		if err != nil {
-			return 0, 0, err
-		}
-		total += n
-		if id == s.threadID {
-			current = n
-		}
-	}
-	return total, current, nil
-}
-
-func threadUsage(thread *os.File) (int64, error) {
-	entries, err := names(thread)
-	if err != nil {
-		return 0, err
-	}
-	var total int64
-	for _, entry := range entries {
-		if _, err = tool.ParseInvocationID(entry); err != nil {
-			return 0, err
-		}
-		dir, err := openChildDirectory(thread, entry, false)
-		if err != nil {
-			return 0, err
-		}
-		n, err := invocationUsage(dir)
-		_ = dir.Close()
-		if err != nil {
-			return 0, err
-		}
-		total += n
-	}
-	return total, nil
-}
-
-func invocationUsage(dir *os.File) (int64, error) {
-	entries, err := names(dir)
-	if err != nil {
-		return 0, err
-	}
-	var actual int64
-	active := false
-	var reserved int64
-	hasReservation := false
-	for _, name := range entries {
-		f, err := openObject(dir, name, unix.O_RDONLY)
-		if err != nil {
-			return 0, err
-		}
-		if name == "reservation" {
-			b, readErr := io.ReadAll(io.LimitReader(f, 256))
-			spec, valid := decodeReservation(string(b))
-			if readErr != nil || !valid {
-				_ = f.Close()
-				return 0, tool.ArtifactReadCorrupt
-			}
-			reserved, hasReservation = spec.bytes, true
-			err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-			active = errors.Is(err, unix.EWOULDBLOCK)
-			if err != nil && !active {
-				_ = f.Close()
-				return 0, err
-			}
-		} else {
-			info, e := f.Stat()
-			if e != nil {
-				_ = f.Close()
-				return 0, e
-			}
-			actual += info.Size()
-		}
-		_ = f.Close()
-	}
-	if !hasReservation {
-		return 0, tool.ArtifactReadCorrupt
-	}
-	if active {
-		actual = max(actual, reserved)
-	}
-	return actual, nil
-}
 
 // Read 为宿主浏览生成最大允许范围页，模型执行使用 ReadWindow 延后预算处理。
 func (s *Store) Read(ctx context.Context, d tool.ArtifactDescriptor, input tool.ReadArtifactInput) (tool.ArtifactPage, error) {

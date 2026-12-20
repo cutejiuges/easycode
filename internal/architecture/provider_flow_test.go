@@ -4,8 +4,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"path"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -13,8 +11,8 @@ import (
 func TestProviderFlowDependsOnBoundStrategies(t *testing.T) {
 	repository := loadRepositorySource(t)
 	var violations []string
-	for _, name := range []string{"app", "runtime", "context", "provider"} {
-		pkg := repository.packages[modulePath+"/internal/"+name]
+	for path, pkg := range repository.packages {
+		name := strings.TrimPrefix(path, internalPath)
 		for fileName, file := range pkg.files {
 			for _, violation := range providerFlowViolations(name, file) {
 				violations = append(violations, fileName+": "+violation)
@@ -25,61 +23,36 @@ func TestProviderFlowDependsOnBoundStrategies(t *testing.T) {
 }
 
 func providerFlowViolations(pkg string, file *ast.File) []string {
-	domain, provider := "", ""
+	layer, _, _ := strings.Cut(pkg, "/")
+	if layer != "app" && layer != "runtime" && layer != "context" && !sharedProvider(pkg) {
+		return nil
+	}
+	imports := importsByName(file)
 	var violations []string
-	for _, entry := range file.Imports {
-		imported, _ := strconv.Unquote(entry.Path.Value)
-		name := path.Base(imported)
-		if entry.Name != nil {
-			name = entry.Name.Name
-		}
-		switch imported {
-		case modulePath + "/internal/domain":
-			domain = name
-		case modulePath + "/internal/provider":
-			provider = name
-		default:
-			if pkg != "app" && strings.HasPrefix(imported, modulePath+"/internal/provider/") && imported != modulePath+"/internal/provider/transport" {
-				violations = append(violations, "共享流程导入具体 Provider 适配器 "+imported)
-			}
-		}
-	}
-	isFamily := func(node ast.Node) bool {
-		expr, ok := node.(*ast.SelectorExpr)
-		return ok && namedSelector(expr, domain) && (expr.Sel.Name == "ProviderAnthropic" || expr.Sel.Name == "ProviderOpenAI")
-	}
 	for _, decl := range file.Decls {
 		fn, _ := decl.(*ast.FuncDecl)
-		binding := fn != nil && isProviderBinding(pkg, fn.Name.Name)
-		ast.Inspect(decl, func(node ast.Node) bool {
-			if pkg != "app" && isFamily(node) {
+		binding := fn != nil && isProviderBinding(pkg, fn)
+		for node := range ast.Preorder(decl) {
+			if ref, ok := node.(*ast.SelectorExpr); ok && layer != "app" && namedSelector(ref, imports, internalPath+"domain") &&
+				(ref.Sel.Name == "ProviderAnthropic" || ref.Sel.Name == "ProviderOpenAI") {
 				violations = append(violations, "共享流程直接引用具体 Provider 家族")
 			}
-			if expr, ok := node.(*ast.TypeAssertExpr); ok && !binding && (pkg == "app" || pkg == "runtime") {
-				if selector, ok := expr.Type.(*ast.SelectorExpr); ok && namedSelector(selector, provider) {
+			if expr, ok := node.(*ast.TypeAssertExpr); ok && !binding && (layer == "app" || layer == "runtime") {
+				if selector, ok := expr.Type.(*ast.SelectorExpr); ok && namedSelector(selector, imports, internalPath+"provider") {
 					violations = append(violations, "装配下游再次探测 Provider 操作 "+selector.Sel.Name)
 				}
 			}
-			return true
-		})
+		}
 	}
 	return violations
 }
 
-func namedSelector(selector *ast.SelectorExpr, name string) bool {
-	qualifier, ok := selector.X.(*ast.Ident)
-	return ok && qualifier.Name == name
-}
-
-func isProviderBinding(pkg, name string) bool {
-	switch pkg {
-	case "app":
-		return name == "bindSession" || name == "bindTranscriptProjector"
-	case "runtime":
-		return name == "bindProviderOperations"
-	default:
-		return false
+func isProviderBinding(pkg string, fn *ast.FuncDecl) bool {
+	if fn.Recv != nil {
+		return pkg == "app" && fn.Name.Name == "bindSession" && constructorType(fn.Recv.List[0].Type, pkg, nil) == "app.providerBinding"
 	}
+	return pkg == "app" && fn.Name.Name == "bindTranscriptProjector" ||
+		pkg == "runtime" && fn.Name.Name == "bindProviderOperations"
 }
 
 func TestProviderFlowCheckDistinguishesIdentityAndDispatch(t *testing.T) {
@@ -92,12 +65,14 @@ func same(left, right d.ProviderFamily) bool { return left == right }
 func bindProviderOperations(c p.Conversation) { _, _ = c.(p.ToolResultPreparer) }
 func choose(c p.Conversation) bool { return c.Family() == d.ProviderOpenAI }
 func run(c p.Conversation) { _, _ = c.(p.ToolResultPreparer) }
+func (other) bindProviderOperations(c p.Conversation) { _, _ = c.(p.ToolResultPreparer) }
 `, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	violations := providerFlowViolations("runtime", file)
-	if len(violations) != 2 {
-		t.Fatalf("预期只报告具体家族分派和装配下游探测，得到 %v", violations)
+	for pkg, want := range map[string]int{"runtime": 3, "runtime/sub": 4, "provider/openai": 0} {
+		if got := providerFlowViolations(pkg, file); len(got) != want {
+			t.Errorf("%s 分派和探测诊断 %v，预期 %d 条", pkg, got, want)
+		}
 	}
 }
