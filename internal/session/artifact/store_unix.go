@@ -33,6 +33,14 @@ type Store struct {
 
 // Open 在已校验的存储布局下打开线程目录；调用方必须已取得 journal lease。
 func Open(ctx context.Context, layout *Layout, thread domain.ThreadID) (*Store, error) {
+	return openStore(ctx, layout, thread, createArtifactRoot, syncArtifactDirectory)
+}
+
+func createArtifactRoot(parent *os.File) error {
+	return unix.Mkdirat(int(parent.Fd()), "artifacts", 0o700)
+}
+
+func openStore(ctx context.Context, layout *Layout, thread domain.ThreadID, createRoot, syncParent func(*os.File) error) (*Store, error) {
 	if !thread.Valid() || layout.Check(ctx) != nil {
 		return nil, errUnsafeLayout
 	}
@@ -40,23 +48,61 @@ func Open(ctx context.Context, layout *Layout, thread domain.ThreadID) (*Store, 
 	if err != nil {
 		return nil, errUnsafeLayout
 	}
-	root, err := openChildDirectory(layout.storage, "artifacts", true)
-	if err != nil {
-		return nil, err
+	s := &Store{
+		threadID: thread, storagePath: layout.storagePath, storageID: storageID,
+		threadBudget: tool.ArtifactThreadBytes, rootBudget: tool.ArtifactRootBytes,
+		openQuota: openQuotaObject, syncDirectory: syncArtifactDirectory,
 	}
-	dir, err := openChildDirectory(root, string(thread), true)
-	if err != nil {
-		if root.Close() != nil {
-			return nil, errors.Join(err, errArtifactClose)
+	if err := s.openDirectories(ctx, layout.storage, createRoot, syncParent); err != nil {
+		if closeErr := s.Close(); closeErr != nil {
+			return nil, errors.Join(err, closeErr)
 		}
 		return nil, err
 	}
-	return &Store{
-		root: root, thread: dir, threadID: thread,
-		storagePath: layout.storagePath, storageID: storageID,
-		threadBudget: tool.ArtifactThreadBytes, rootBudget: tool.ArtifactRootBytes,
-		openQuota: openQuotaObject, syncDirectory: syncArtifactDirectory,
-	}, nil
+	return s, nil
+}
+
+// 只在共享根接受同名创建冲突。取得的句柄直接归本实例，交接前失败由打开方统一关闭。
+func (s *Store) openDirectories(ctx context.Context, parent *os.File, createRoot, syncParent func(*os.File) error) error {
+	var err error
+	s.root, err = openChildDirectory(parent, "artifacts", false)
+	if err == unix.ENOENT {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := createRoot(parent); err != nil && err != unix.EEXIST {
+			return err
+		}
+		s.root, err = openChildDirectory(parent, "artifacts", false)
+	}
+	if err != nil {
+		return err
+	}
+	if !sameEntry(parent, "artifacts", s.root) {
+		return tool.ArtifactReadUnavailable
+	}
+
+	// 另一进程可能刚创建就退出。目录可见不能证明其父目录已同步。
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := syncParent(parent); err != nil {
+		return err
+	}
+	if !s.rootAttached() {
+		return tool.ArtifactReadUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.thread, err = openChildDirectory(s.root, string(s.threadID), true)
+	if err != nil {
+		return err
+	}
+	if !s.attached() {
+		return tool.ArtifactReadUnavailable
+	}
+	return ctx.Err()
 }
 
 // 不同调用可并行归还。只记本实例是否失败，不保留文件路径或底层错误。
@@ -171,6 +217,10 @@ func (s *Store) release(f *os.File) { s.recordClose(f.Close()) }
 
 // 已打开的目录即使被移走仍能写入。准入和维护必须始终对应同一存储根和线程。
 func (s *Store) attached() bool {
+	return s.rootAttached() && sameEntry(s.root, string(s.threadID), s.thread)
+}
+
+func (s *Store) rootAttached() bool {
 	storage, err := openDirectoryPath(s.storagePath, false)
 	if err != nil {
 		return false
@@ -179,7 +229,7 @@ func (s *Store) attached() bool {
 	var st unix.Stat_t
 	return unix.Fstat(int(storage.Fd()), &st) == nil && privateDirectory(st) &&
 		s.storageID == (directoryIdentity{uint64(st.Dev), uint64(st.Ino)}) &&
-		sameEntry(storage, "artifacts", s.root) && sameEntry(s.root, string(s.threadID), s.thread)
+		sameEntry(storage, "artifacts", s.root)
 }
 
 func (s *Store) accountingMatches(guard *os.File) bool {
@@ -263,7 +313,10 @@ func (s *Store) start(ctx context.Context, id tool.InvocationID, reservationKind
 	if err != nil {
 		return nil, err
 	}
-	c := &Capture{owner: s, directory: dir, thread: s.threadID, invocation: id, syncDirectory: s.syncDirectory, publish: publishObject}
+	c := &Capture{
+		owner: s, directory: dir, thread: s.threadID, invocation: id,
+		syncDirectory: s.syncDirectory, publish: publishObject, unlinkStage: unix.Unlinkat,
+	}
 	defer func() {
 		if capture == nil {
 			_ = c.Close()

@@ -53,9 +53,15 @@ Exec/Hook 共享 `internal/executor/process` 的单次接收、stdin/双流、�
 
 `artifact.read` 的两家 facade 都命名为 `ReadArtifact`。输入为不透明 `artifact_id`、raw-byte `offset` 和 `limit`，单页最多 65,536 bytes；它不接受文件路径，不生成工作区 Read 证据。当前目录稳定排序与 schema 估算包括十项工具。
 
-`session/artifact` 在 Session 根的 `artifacts/<thread-id>/<invocation-id>/` 保存 stdout/stderr/search_result。每对象最多 16 MiB 连续前缀，Exec 原子预留 32 MiB，Glob/Grep 单文本预留 16 MiB，thread/root 分别为 256 MiB/1 GiB。内存仍是每流 512 KiB 头尾，模型预览连同引用提示不超过 256 KiB。确认 EOF 的空流和完整内联小输出为 not_needed；其他结果分别记录 complete、partial、unavailable，不覆盖 exit/timeout/cancelled。
+`session/artifact` 在 Session 根的 `artifacts/<thread-id>/<invocation-id>/` 保存 stdout/stderr/search_result。每对象最多 16 MiB 连续前缀，Exec 原子预留 32 MiB，Glob/Grep 单文本预留 16 MiB，thread/root 分别为 256 MiB/1 GiB。内存仍是每流 512 KiB 头尾，模型预览连同引用提示不超过 256 KiB。完整内联小输出为 not_needed。取得捕获器后，已确认 EOF 的空流还可独立省略。其余结果分别记录 complete、partial、unavailable，保持 exit/timeout/cancelled。
 
 Exec 取得捕获器后立即登记归还。只读批次提交者在 started 持久化且启动投影成功后按序预留，worker 只借用写入。等生产者退出后，提交者按序结算并在退出时归还，无效材料不发布。部分创建失败由 Store 收回已取得的文件和目录，最后释放预留。每次 Close 同步报告安全结果，所属 Store 在宿主关闭时保留同一失败。
+
+[内联暂存清理](../../internal/session/artifact/capture_unix.go)只在已取得捕获、生产者退出且本流确认结束时执行。无需保存或本流观察字节为零时，持预留锁及原文件句柄核对存储路径、产物根、线程、调用、预留和暂存，确认后仅相对删除一次，再归还数据句柄。不重取根锁。原名消失、身份不符、删除或独立关闭失败都由当前捕获和所属 Store 结算。当前流保持 `not_needed`。另一流按自身事实结算，仍需确认保存归属。当单次文本或 JSON 已成功交付且宿主清理失败时，保留原输出并以 1 退出，仅向可用的独立 stderr 诊断。遗留文件由后续有权维护处理。见[故障对照](../roadmap/pitfall-log.md#内联暂存清理失败)。
+
+[打开产物存储](../../internal/session/artifact/store_unix.go)以已校验的 Session 存储根和宿主持有的线程租约为前提。只有固定子目录 `artifacts` 首次确实缺失时才尝试创建一次，成功或该次创建明确返回 `EEXIST` 后在原父 FD 下重新打开一次。所有路径均在实际句柄与当下目录项上分别验证类型、属主、权限及身份，独立同步 Session 存储父目录并复核共享根，不能依赖其他进程的同步结果。随后按原规则打开线程目录，新建时另同步产物根。交付前再次核对整条路径及取消状态。线程和调用目录仍拒绝创建冲突。
+
+交接前失败由打开方只归还本次取得的句柄，保留原始失败和独立关闭结论，不删除共享目录、不关闭借用的 Layout。成功后 [App](../../internal/app/chat_assembly.go) 先登记 Store.Close，再根据已验证的会话引用维护本线程孤儿。打开、维护和运行期捕获清理分别报告，任何一项均不撤销先前已提交的会话事实。
 
 [预留发布](../../internal/session/artifact/reservation_unix.go)在根目录 `accounting` 排他锁下进行。独占创建调用目录后，在同一 FD 持锁写入并同步 `reservation.pending`，不覆盖地改名为 `reservation`，同步调用和线程目录后，再核对调用目录、唯一预留和锁的身份，随后才能打开数据流。预留的正式正文保持唯一当前结构。准备失败时，Store 在对账锁内按已验证的描述符核对目录项身份，只撤销自己新建的预留和空目录。身份不符时保留现场并报告清理失败。历史预留损坏仍拒绝新申请。等待只读 worker 或发布期间如果执行已被封锁，提交者等待原工作退出并归还捕获器，停止新增结果。已发布但未经结果授权的文件仍由后续持有 lease 的维护流程处理。
 
@@ -63,7 +69,7 @@ Exec 取得捕获器后立即登记归还。只读批次提交者在 started 持
 
 [本线程维护](../../internal/session/artifact/cleanup_unix.go)只依赖 lease 和本线程已验证的引用集合。安全且无引用的孤儿即使缺预留也能回收。删除未引用输出后先同步目录，重新核对归属并确认只剩原预留，才可移除无引用的预留。若同步期间出现其他对象，保留预留并报告未完成。移除预留后再次同步并按 FD 身份移除空目录。线程目录同步成功才确认维护持久化。已发生的修改、持久化结果与归还失败独立报告。
 
-需要保存的非空前缀按流判定。数据文件关闭失败时仅该流返回 unavailable 和 storage_unavailable，不发布引用，不再重复计作归还故障。已确定 sync_failed、无需保存、提前结束或已完成发布时，剩余资源归还失败由 Store 报告，原有结果和已发布对象保持不变。
+需要保存的非空前缀按流判定。数据同步后从原文件句柄取得身份与长度。关闭后、发布前核对暂存，目录同步后核对成品。两次均复核存储路径、产物根、线程、调用、预留及单链接私有文件，已失去归属或长度不符时停止发布流程，返回 `unavailable` 且无候选引用。发现变化时不追删，不因另一流单独删除失败而拒绝有效保存。数据文件关闭失败时仅该流返回 unavailable 和 storage_unavailable，不发布引用，不再重复计作归还故障。已确定 sync_failed、无需保存、提前结束或已完成发布时，剩余资源归还失败由 Store 报告，原有结果和已发布对象保持不变。
 
 发布顺序是文件 Sync → 数据文件 Close → no-replace rename → 目录 Sync → result Sync → native output Sync。`ArtifactReferences` 在 result Sync 后授权；对象存在不等于可读。范围读取验证同一 FD 的长度和 SHA-256，UTF-8 不拆字符，无效 bytes 展示为 `\xHH`，stored EOF 与 source_complete 分开。持有 thread journal lease 并验证完整 replay 后才清理本线程 staging/孤儿；已引用对象不按年龄删除。
 
@@ -459,7 +465,7 @@ headless 无交互宿主遇到 `ask` 时默认失败关闭。未来若支持预�
 3. 将“模型实际收到的预览字节 + artifact descriptor + 截断元数据”写入 durable fact。
 4. 恢复时复用已保存预览，不根据新预算重新截断。
 
-Exec 从首字节暂存双流，各保存最多 16 MiB 连续前缀；小输出完全内联时删除暂存。搜索工具在扫描上限内增量保存选中原文，并冻结最多 64 KiB 的确定性首尾预览。Exec 冻结最多 256 KiB 预览和 complete/partial/unavailable/not_needed 保存状态，恢复不读对象、不重新截断。JSONL 是事实源，artifact 是按 descriptor 校验的私有数据，Catalog 快照只做可重建索引。详见 [命令输出存储与查询](#命令输出存储与查询)。
+Exec 从首字节暂存双流，各保存最多 16 MiB 连续前缀；小输出完全内联时尝试删除暂存。搜索工具在扫描上限内增量保存选中原文，并冻结最多 64 KiB 的确定性首尾预览。Exec 冻结最多 256 KiB 预览和 complete/partial/unavailable/not_needed 保存状态，恢复不读对象、不重新截断。JSONL 是事实源，artifact 是按 descriptor 校验的私有数据，Catalog 快照只做可重建索引。详见 [命令输出存储与查询](#命令输出存储与查询)。
 
 ### 10.1 Write 已实现边界
 

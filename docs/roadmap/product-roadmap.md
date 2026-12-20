@@ -10,7 +10,9 @@
 
 2026-12-19 [第八阶段全仓复审](architecture-governance.md#第八阶段复审结论)已完成。[G20 和 G21](architecture-governance.md#复审后的治理计划)已完成单次管道取消修复与 Provider 测试治理。两项已通过联合验收，同步主规格并归档，通过 [PR #70](https://github.com/cutejiuges/easycode/pull/70) 合入。2026-12-20 [G22–G25 联合复审](architecture-governance.md#g22g25-联合复审)通过，四项已验收、同步七份主规格并归档，通过 [PR #71](https://github.com/cutejiuges/easycode/pull/71) 合入 `main`。
 
-[G26](architecture-governance.md#g26-独立实施) 已完成 Hook 面板和聊天切换治理，通过实现复审、全仓检查与联合回归，已同步两份 TUI 主规格并归档。[PR #73](https://github.com/cutejiuges/easycode/pull/73) 已完整合入 `main@5cda2afd`。**继续暂停新功能开发**，[G27 和 G28](architecture-governance.md#g27g34-治理计划) 已完成联合复审与回归，同步三份主规格并归档。目标分支为 `main`，实际合入内容待复核。托管检查仍未强制，恢复开发的时间单独决定。下文保留产品目标和原阶段编号。
+[G26](architecture-governance.md#g26-独立实施) 已完成 Hook 面板和聊天切换治理，通过实现复审、全仓检查与联合回归，已同步两份 TUI 主规格并归档。[PR #73](https://github.com/cutejiuges/easycode/pull/73) 已完整合入 `main@5cda2afd`。[G27 和 G28](architecture-governance.md#g27-与-g28-主线交付) 已同步三份主规格并归档，通过 [PR #74](https://github.com/cutejiuges/easycode/pull/74) 完整合入 `main@a25eba76`。两项 PR 检查及主线验证均已通过，托管检查仍未强制。
+
+**[G01–G28 复审](architecture-governance.md#g01g28-全仓复审)后继续暂停新功能开发。** [G35、G36](architecture-governance.md#g35g36-治理计划) 已在联合复审中修复保存归属与目录项私有属性校验，性能对照、全局自检和联合回归已完成。2026-12-20 已同步[输出产物主规格](../../openspec/specs/session/output-artifacts/spec.md)并归档，主线交付待核验。核实 G35 主线交付后，结合 [G28 单人仓库保护方案](../testing.md#g28-单人仓库主线保护方案)的生效证据或所有者明确接受的临时风险、主线联合回归和文档回写，再决定何时恢复。G36 限于共享产物根首次并发创建，可独立交付。G29–G34 不统一阻塞恢复。下文保留产品目标和原阶段编号。
 
 2026-12-16 新增 `/clear [标题]` 和 `/new [标题]`。可在当前工作区开始独立根会话，保留原会话供恢复。空会话随创建保存，沿用现有最近会话排序。新会话的首次真实对话按 `startup` 处理。 [主规格](../../openspec/specs/session/fresh-session/spec.md) · [操作说明](../../README.md#在当前工作区开始新会话)
 

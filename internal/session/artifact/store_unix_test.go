@@ -50,6 +50,38 @@ func quotaStores(t *testing.T) (*Store, *Store, string) {
 	return openTestStore(t, l, "018f1d8a-7b5c-7def-8123-456789abcdee"), openTestStore(t, l, "018f1d8a-7b5c-7def-8123-456789abcdef"), root
 }
 
+func TestSharedRootInitialization(t *testing.T) {
+	l, _ := testLayout(t)
+	var first *Store
+	second, err := openStore(t.Context(), l, "018f1d8a-7b5c-7def-8123-456789abcdef", func(parent *os.File) error {
+		// 后建者已观察到缺失，先让另一线程完成真实创建。
+		first = openTestStore(t, l, "018f1d8a-7b5c-7def-8123-456789abcdee")
+		err := createArtifactRoot(parent)
+		if err != unix.EEXIST {
+			t.Fatalf("missed creation conflict: %v", err)
+		}
+		return err
+	}, syncArtifactDirectory)
+	requireOK(t, err)
+	defer second.Close()
+	if first == nil || !sameDirectory(first.root, second.root) || sameDirectory(first.thread, second.thread) {
+		t.Fatal("expected one shared root and separate thread directories")
+	}
+	requireOK(t, first.Close())
+	requireOK(t, startCapture(t, second).Close())
+
+	// 首次打开就可见的根也可能尚未同步。
+	rejected, err := openStore(t.Context(), l, first.threadID, createArtifactRoot, func(parent *os.File) error {
+		if parent != l.storage {
+			t.Fatal("wrong sync target")
+		}
+		return unix.EIO
+	})
+	if rejected != nil || !errors.Is(err, unix.EIO) {
+		t.Fatal("accepted a visible root without confirming its parent", err)
+	}
+}
+
 func TestInterruptedPreparation(t *testing.T) {
 	a, b, root := quotaStores(t)
 	id, _ := tool.GenerateInvocationID()
@@ -290,6 +322,58 @@ func TestCaptureCleanupSurvivesReturn(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDiscardFailureKeepsSavedPeer(t *testing.T) {
+	for _, mode := range []string{"unlink", "replaced", "detached", "peer-permissions"} {
+		s, root := testStore(t)
+		c := startCapture(t, s)
+		path := filepath.Join(root, string(c.thread), string(c.invocation), string(c.stdout.id)+".stage")
+		wantAttempts, wantPeer := 1, tool.ArtifactComplete
+		switch mode {
+		case "replaced":
+			requireOK(t, os.Rename(path, path+".moved"))
+			requireOK(t, os.WriteFile(path, []byte("replacement"), 0600))
+			wantAttempts = 0
+		case "detached":
+			requireOK(t, os.Rename(root, root+".moved"))
+			c.publish = func(*os.File, string, string) error {
+				t.Fatal("published into detached root")
+				return nil
+			}
+			wantAttempts, wantPeer = 0, tool.ArtifactUnavailable
+		case "peer-permissions":
+			c.syncDirectory = func(dir *os.File) error {
+				requireOK(t, dir.Sync())
+				requireOK(t, os.Chmod(filepath.Join(filepath.Dir(path), string(c.stderr.id)), 0644))
+				return nil
+			}
+			wantPeer = tool.ArtifactUnavailable
+		}
+		attempts := 0
+		c.unlinkStage = func(int, string, int) error {
+			attempts++
+			return unix.EACCES
+		}
+		_, _ = c.WriteStderr([]byte("kept"))
+		out, peer := c.Finish(true, true, true)
+		if out.Status() != tool.ArtifactNotNeeded || peer.Status() != wantPeer {
+			t.Fatalf("%s: unexpected saving decisions %s, %s", mode, out.Status(), peer.Status())
+		}
+		err, final := c.Close(), s.Close()
+		if err != errArtifactClose || final != err || c.Close() != err || s.Close() != final || attempts != wantAttempts {
+			t.Fatalf("%s: attempts=%d capture=%v store=%v", mode, attempts, err, final)
+		}
+		if mode == "replaced" {
+			data, err := os.ReadFile(path)
+			requireOK(t, err)
+			if string(data) != "replacement" {
+				t.Fatal("replacement changed")
+			}
+			_, err = os.Stat(path + ".moved")
+			requireOK(t, err)
+		}
 	}
 }
 

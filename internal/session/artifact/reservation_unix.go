@@ -88,19 +88,30 @@ func sameEntry(parent *os.File, name string, owned *os.File) bool {
 	return err == nil
 }
 
-func checkEntry(parent *os.File, name string, owned *os.File) (unix.Stat_t, error) {
-	var opened, entry unix.Stat_t
+func checkEntry(parent *os.File, name string, owned interface{ Fd() uintptr }) (unix.Stat_t, error) {
+	var opened unix.Stat_t
 	if err := unix.Fstat(int(owned.Fd()), &opened); err != nil {
 		return opened, err
 	}
+	_, err := checkNamedEntry(parent, name, opened)
+	return opened, err
+}
+
+func privateEntry(st unix.Stat_t) bool {
+	return privateDirectory(st) || privateObject(st) && st.Nlink == 1
+}
+
+// 同一 inode 的权限或链接数也可能变化。先查名字，保留活跃暂存消失时的 ENOENT。
+func checkNamedEntry(parent *os.File, name string, opened unix.Stat_t) (unix.Stat_t, error) {
+	var entry unix.Stat_t
 	if err := unix.Fstatat(int(parent.Fd()), name, &entry, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return opened, err
+		return entry, err
 	}
-	if opened.Dev != entry.Dev || opened.Ino != entry.Ino ||
-		!(privateDirectory(opened) || privateObject(opened) && opened.Nlink == 1) {
-		return opened, tool.ArtifactReadUnavailable
+	if opened.Dev != entry.Dev || opened.Ino != entry.Ino || opened.Mode&unix.S_IFMT != entry.Mode&unix.S_IFMT ||
+		!privateEntry(opened) || !privateEntry(entry) {
+		return entry, tool.ArtifactReadUnavailable
 	}
-	return opened, nil
+	return entry, nil
 }
 
 func removeOwned(parent *os.File, name string, owned *os.File, flags int) error {
