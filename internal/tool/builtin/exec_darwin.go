@@ -337,3 +337,6 @@ func (p *darwinProcess) GroupAlive() (bool, error) {
 	}
 	return false, nil
 }
+
+// CommandSandboxSupported 表示构建包含前台命令沙箱适配，不检查运行环境。
+const CommandSandboxSupported = true

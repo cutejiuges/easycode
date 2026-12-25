@@ -45,6 +45,8 @@ func run(
 			return runResume(ctx, arguments[1:], input, output, errorOutput, stdinIsTerminal, outputIsTerminal(output))
 		case "sessions":
 			return runSessions(ctx, arguments[1:], output, errorOutput)
+		case "doctor":
+			return runDoctor(ctx, arguments[1:], output, errorOutput)
 		}
 	}
 	flags := flag.NewFlagSet("easycode", flag.ContinueOnError)

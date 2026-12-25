@@ -43,3 +43,6 @@ func (unsupportedWorkspaceChild) close() error                  { return nil }
 func (unsupportedWorkspaceHandle) openWritePath(string, workspaceHooks) (writePath, error) {
 	return nil, errWorkspaceUnsupported
 }
+
+// WorkspaceSupported 表示构建包含工作区文件操作适配，不检查运行环境。
+const WorkspaceSupported = false

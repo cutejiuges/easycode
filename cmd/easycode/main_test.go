@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/iotest"
@@ -78,6 +79,20 @@ func TestCLIUsageBeforeStartup(t *testing.T) {
 			t.Fatal(args, &out, &diag)
 		}
 	}
+	selected := writeCLIConfig(t, "https://private.invalid/?redact")
+	args := []string{"--config", "missing", "--config", selected}
+	for _, picker := range []bool{false, true} {
+		var out, diag bytes.Buffer
+		var code int
+		if picker {
+			code = runResume(t.Context(), args, strings.NewReader(""), &out, &diag, true, true)
+		} else {
+			code = run(t.Context(), args, nil, &out, &diag, false)
+		}
+		if code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "EASYCODE_BASE_URL") || strings.Contains(diag.String(), "private") {
+			t.Fatal(code, &out, &diag)
+		}
+	}
 	for _, args := range [][]string{{"sessions", "list", "--limit", "201"}, {"--json", "a", "b"}} {
 		short := &shortCLIWriter{}
 		if run(t.Context(), args, nil, io.Discard, short, false) != 1 || short.calls != 1 {
@@ -86,8 +101,80 @@ func TestCLIUsageBeforeStartup(t *testing.T) {
 	}
 }
 
+func TestDoctorOfflineReport(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	defer server.Close()
+	t.Setenv("EASYCODE_PROVIDER", "openai")
+	t.Setenv("EASYCODE_MODEL", "private\x1b")
+	t.Setenv("EASYCODE_API_KEY", "private-key")
+	t.Setenv("EASYCODE_BASE_URL", server.URL)
+	check := func(args []string, want int, fragments ...string) {
+		t.Helper()
+		var out, diag bytes.Buffer
+		in := strings.NewReader("x")
+		code := run(t.Context(), append([]string{"doctor"}, args...), in, &out, &diag, false)
+		both := out.String() + diag.String()
+		if code != want || in.Len() != 1 || (diag.Len() == 0) != (code == 0) || (out.Len() == 0) != (code == 2) ||
+			strings.Contains(both, "private") || strings.Contains(both, server.URL) || strings.Contains(both, "\x1b") {
+			t.Fatal(args, code, both)
+		}
+		for _, fragment := range fragments {
+			if !strings.Contains(both, fragment) {
+				t.Fatal(fragment, both)
+			}
+		}
+	}
+	for _, arg := range []string{"--json", "--config=", "--config private --config other", "--config --print", "private", "--help --config private"} {
+		check(strings.Fields(arg), 2, "Usage")
+	}
+	check([]string{"--help"}, 0, "offline")
+	check(nil, 0, "default file missing", "openai / responses", "Output limit     not sent", "window_not_configured")
+	t.Setenv("EASYCODE_BASE_URL", "private")
+	check(nil, 1, "openai / responses", "failed (environment)", "not checked (environment)", "invalid_configuration")
+	t.Setenv("EASYCODE_BASE_URL", server.URL)
+	if entries, err := os.ReadDir(home); err != nil || len(entries) > 0 || calls.Load() != 0 {
+		t.Fatal(entries, err, calls.Load())
+	}
+	path := filepath.Join(home, "private file")
+	write := func(data string) {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"private":true}`)
+	check([]string{"--config=" + path}, 1, "structure failed", "Provider         not checked")
+	write(`{"anthropic_thinking":{"type":"enabled","budget_tokens":"private"}}`)
+	check([]string{"--config", path}, 1, "structure failed", "value types")
+	write(`{"anthropic_thinking":{"type":"enabled","budget_tokens":5}}`)
+	check([]string{"--config", path}, 1, "constraints failed", "budget_tokens", "Provider         not checked")
+	write(`{"auto_compact":true}`)
+	check([]string{"--config", path}, 1, "constraints failed", "context window")
+	write(`{"openai_transport":"websocket_auto","context_window_tokens":2000}`)
+	check([]string{"--config", path}, 0, "websocket_auto", "insufficient_summary_reserve")
+	t.Setenv("EASYCODE_PROVIDER", "anthropic")
+	check([]string{"--config", path}, 1, "Transport/cache  failed", "4096 (default)")
+	write(`{"openai_reasoning_effort":"high"}`)
+	check([]string{"--config", path}, 1, "Inference/output failed", "do not match provider")
+	write(`{"max_output_tokens":512,"context_window_tokens":8000}`)
+	check([]string{"--config", path}, 1, "reserved_output_tokens")
+	write(`{"context_window_tokens":8000,"reserved_output_tokens":500,"context_safety_margin_tokens":100,"auto_compact":false}`)
+	check([]string{"--config", path}, 0, "anthropic / messages", "http_sse", "4096 (default)", "7400", "disabled")
+	for _, args := range [][]string{nil, {"--help"}, {"--json"}} {
+		short := &shortCLIWriter{}
+		if runDoctor(t.Context(), args, short, short) != 1 || short.calls != 1 {
+			t.Fatal("short write", args)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("doctor sent a request")
+	}
+}
+
 func TestSingleInputRouting(t *testing.T) {
-	for _, arg := range []string{"--print resume", "--json -- --help", "--print sessions"} {
+	for _, arg := range []string{"--print resume", "--json -- --help", "--print sessions", "--json doctor"} {
 		var out, diag bytes.Buffer
 		if run(t.Context(), strings.Fields(arg), iotest.ErrReader(errors.New("private")), &out, &diag, false) != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "read prompt") || strings.Contains(diag.String(), "private") {
 			t.Fatal(arg, &out, &diag)

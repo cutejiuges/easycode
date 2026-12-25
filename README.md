@@ -29,7 +29,7 @@ if [ ! -e "$config" ]; then
 fi
 ```
 
-在 `~/.config/easycode/config.json` 中填入模型名 `model`。密钥可以写入 `api_key`，也可以通过环境变量 `EASYCODE_API_KEY` 提供。使用其他服务时，按[配置指南](docs/usage.md#连接模型服务)调整 `provider` 和 `base_url`。请勿把密钥提交到仓库。
+在 `~/.config/easycode/config.json` 中填入模型名 `model`。密钥可以写入 `api_key`，也可以通过环境变量 `EASYCODE_API_KEY` 提供。使用其他服务时，按[配置指南](docs/usage.md#连接模型服务)调整 `provider` 和 `base_url`。请勿把密钥提交到仓库。运行 `easycode doctor` 可以[离线检查配置](docs/usage.md#离线检查配置)，不会请求模型。
 
 ## 试着读懂这个仓库
 

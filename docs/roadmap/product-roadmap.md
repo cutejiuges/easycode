@@ -133,7 +133,7 @@ make verify
 
 ### 4.4 交付物
 
-- 已交付 `easycode --version`；`easycode doctor` 仍是未实现的诊断目标。
+- 已实现 `easycode --version` 和离线配置诊断 `easycode doctor [--config PATH]`。
 - 可版本化的 protocol package。
 - 最小配置解析和脱敏诊断。
 - cache fingerprint 单元测试。
@@ -146,7 +146,7 @@ make verify
 - 相同 cache segment 输入重复运行 100 次得到完全相同的 canonical bytes/hash。
 - 任意 secret 在 Debug、Display、错误链和配置诊断中均被脱敏。
 - 依赖图不存在环，domain/protocol 不依赖 HTTP、数据库或 TUI。
-- 未来 doctor 的目标是报告配置来源且不显示 secret；当前使用 CLI 安全错误和 `/context`、`/cache` 查询。
+- `easycode doctor` 报告配置来源、首个故障和构建支持，隐藏凭据、路径、服务地址与实际模型名。会话内使用 `/context`、`/cache` 查询。
 
 ### 4.6 已知踩坑与规避
 
@@ -225,7 +225,7 @@ make verify
 - `anthropic.Provider` 和 `openai.Provider`，通过 Provider Factory 创建满足小型 `provider.Conversation` 接口的会话实例。
 - 两套 typed native item 和 stream reducer。
 - request/response golden fixture 集。
-- `easycode provider probe` 或 doctor 检查属于尚未实现目标；当前没有这些子命令。
+- F01b `easycode doctor` 已实现离线配置检查。真实请求与服务探测单列为 F02 `easycode provider probe`，尚未实现。
 
 ### 5.5 验收标准
 

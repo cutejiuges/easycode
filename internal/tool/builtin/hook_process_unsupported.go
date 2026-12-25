@@ -20,3 +20,6 @@ func (unsupportedHookLauncher) preflight(context.Context) domain.HookCode {
 func (unsupportedHookLauncher) startHook(context.Context, domain.HookDeclaration, bool) (process.Handle, error) {
 	return nil, process.Unsupported
 }
+
+// HookProcessSupported 表示构建包含Hook 进程适配，不检查运行环境。
+const HookProcessSupported = false

@@ -22,6 +22,7 @@ const rootHelp = `Usage:
   easycode --version                           print the version
 
 Commands:
+  easycode doctor [--config PATH]              check configuration offline
   easycode resume [--all]                      select a session interactively
   easycode sessions list [--all] [--limit N]   list local sessions offline
   Use easycode resume --help or easycode sessions list --help for details.

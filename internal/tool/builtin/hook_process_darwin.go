@@ -64,3 +64,6 @@ func (l darwinHookLauncher) startDelegated(ctx context.Context, d domain.HookDec
 	spec := commandLaunchSpec{command: d.Command, pipeInput: true}
 	return l.launcher.startBound(ctx, spec, directory, plan, []string{domain.HookDelegatedPath, domain.HookDelegatedLocale})
 }
+
+// HookProcessSupported 表示构建包含Hook 进程适配，不检查运行环境。
+const HookProcessSupported = true

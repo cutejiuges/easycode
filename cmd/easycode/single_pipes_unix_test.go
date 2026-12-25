@@ -421,6 +421,9 @@ func TestSinglePipeCancellationAndOwnership(t *testing.T) {
 	if err == nil || n == 0 {
 		t.Fatal("missing blocked partial write")
 	}
+	if run(ctx, []string{"doctor", "--help"}, nil, w, io.Discard, false) != 1 {
+		t.Fatal("cancelled help reported success on a full pipe")
+	}
 	if _, err := io.CopyN(io.Discard, r, int64(n+2)); err != nil {
 		t.Fatal(err)
 	}

@@ -28,3 +28,6 @@ func (*secureRoot) enumerateJournals(context.Context) ([]JournalLocation, error)
 }
 
 func (*secureRoot) Close() error { return nil }
+
+// StorageSupported 表示构建包含完整本地会话存储适配，不检查运行环境。
+const StorageSupported = false

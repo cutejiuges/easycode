@@ -208,3 +208,6 @@ func (node *unixWorkspaceNode) close() error {
 	node.handle = nil
 	return err
 }
+
+// WorkspaceSupported 表示构建包含工作区文件操作适配，不检查运行环境。
+const WorkspaceSupported = true

@@ -138,6 +138,40 @@ func TestLoadRejectsInvalidJSONShapesWithoutLeakingContent(t *testing.T) {
 	}
 }
 
+func TestStartupFailureOrder(t *testing.T) {
+	clearEnvironment(t)
+	for _, tc := range []struct {
+		body  string
+		stage CheckStage
+	}{
+		{`{"anthropic_thinking":{"type":"enabled","budget_tokens":5},"max_output_tokens":0,"openai_reasoning_effort":"","model":false}`, CheckStructure},
+		{`{"max_output_tokens":0,"anthropic_thinking":{"type":false}}`, CheckStructure},
+		{`{"openai_reasoning_summary":""}`, CheckConstraints},
+		{`{"anthropic_thinking":{"type":"adaptive","display":""}}`, CheckConstraints},
+	} {
+		path := writeConfig(t, t.TempDir(), tc.body, 0o600)
+		_, err := Load(path)
+		report, inspected := Inspect(path)
+		if err == nil || inspected == nil || err.Error() != inspected.Error() || report.Stage != tc.stage || report.Model != "" {
+			t.Fatal(tc.body, report.Stage, err, inspected)
+		}
+	}
+	for body, want := range map[string]string{
+		`{"auto_compact":true}`: "context window", `{"max_output_tokens":0}`: "inference",
+		`{"model":"private"}`: "provider is required", `{"provider":"private"}`: "anthropic or openai",
+		`{"provider":"openai","base_url":"private"}`:                                                 "EASYCODE_BASE_URL",
+		`{"provider":"openai","base_url":"https://example.com/v1%3F%23"}`:                            "EASYCODE_API_KEY",
+		`{"provider":"anthropic","base_url":"https://example.com","openai_reasoning_effort":"high"}`: "EASYCODE_API_KEY",
+		`{"provider":"openai","base_url":"https://example.com","api_key":"private"}`:                 "EASYCODE_MODEL",
+	} {
+		_, err := Load(writeConfig(t, t.TempDir(), body, 0o600))
+		assertInvalidConfiguration(t, err)
+		if !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "private") {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestLoadUsesDefaultPathAndDoesNotCreateMissingFile(t *testing.T) {
 	clearEnvironment(t)
 	home := t.TempDir()
@@ -153,6 +187,10 @@ func TestLoadUsesDefaultPathAndDoesNotCreateMissingFile(t *testing.T) {
 	}
 	if loaded.Provider.Model != "env-model" {
 		t.Fatalf("environment fallback: %#v", loaded)
+	}
+	report, err := Inspect("")
+	if err != nil || report.Explicit || report.FileLoaded || report.Model != SourceEnvironment || report.Stage != ChecksPassed {
+		t.Fatal(report, err)
 	}
 	defaultPath := filepath.Join(home, ".config", "easycode", "config.json")
 	if _, err := os.Stat(defaultPath); !errors.Is(err, os.ErrNotExist) {
@@ -198,7 +236,10 @@ func TestLoadExplicitMissingFileDoesNotFallBack(t *testing.T) {
 	t.Setenv("EASYCODE_API_KEY", "env-secret")
 	t.Setenv("EASYCODE_MODEL", "env-model")
 
-	_, err := Load(filepath.Join(t.TempDir(), "missing.json"))
+	report, err := Inspect(filepath.Join(t.TempDir(), "missing.json"))
+	if !report.Explicit || report.Provider != "" || report.Stage != CheckFile {
+		t.Fatal(report)
+	}
 	assertInvalidConfiguration(t, err)
 }
 
@@ -241,11 +282,18 @@ func TestLoadTOCTOUUsesOpenedHandleAcrossDeterministicPathSwap(t *testing.T) {
 		return file, nil
 	})
 
-	loaded, found, err := loadFileWithOpener(path, true, opener)
+	seen := make(map[string]bool)
+	loaded, report, err := loadConfig(path, opener, func(name string) string {
+		if seen[name] {
+			t.Fatal("duplicate lookup", name)
+		}
+		seen[name] = true
+		return os.Getenv(name)
+	})
 	if err != nil {
 		t.Fatalf("load opened configuration handle: %v", err)
 	}
-	if !found || loaded.model != "file-model" {
+	if !report.FileLoaded || loaded.Provider.Model != "file-model" {
 		t.Fatalf("loaded replacement path instead of opened handle: %#v", loaded)
 	}
 }
@@ -268,7 +316,7 @@ func TestLoadTOCTOUFailsClosedWhenPathBecomesSymlinkBeforeOpen(t *testing.T) {
 		return openConfigFileNoFollow(openPath)
 	})
 
-	_, _, err := loadFileWithOpener(path, true, opener)
+	_, _, err := loadFileWithOpener(path, true, opener, new(CheckStage))
 	assertInvalidConfiguration(t, err)
 }
 
@@ -277,14 +325,14 @@ func TestLoadValidatesTypeAndPermissionsFromOpenedHandle(t *testing.T) {
 	directory := t.TempDir()
 	_, _, err := loadFileWithOpener("ignored", true, configFileOpenerFunc(func(string) (*os.File, error) {
 		return os.Open(directory)
-	}))
+	}), new(CheckStage))
 	assertInvalidConfiguration(t, err)
 
 	if runtime.GOOS == "windows" {
 		return
 	}
 	path := writeConfig(t, t.TempDir(), validFile, 0o644)
-	_, _, err = loadFileWithOpener(path, true, configFileOpenerFunc(os.Open))
+	_, _, err = loadFileWithOpener(path, true, configFileOpenerFunc(os.Open), new(CheckStage))
 	assertInvalidConfiguration(t, err)
 }
 
@@ -309,6 +357,10 @@ func TestLoadChecksSecretFilePermissions(t *testing.T) {
 			_, err := Load(path)
 			if test.wantErr {
 				assertInvalidConfiguration(t, err)
+				report, inspectErr := Inspect(path)
+				if inspectErr == nil || report.Stage != CheckPermissions || report.APIKey != "" {
+					t.Fatal(report, inspectErr)
+				}
 				if !strings.Contains(err.Error(), "chmod 600") {
 					t.Fatalf("permission hint missing: %v", err)
 				}
@@ -336,6 +388,16 @@ func TestLoadAllowsWidePermissionsWithoutFileAPIKey(t *testing.T) {
 func TestLoadEnvironmentOverridesNonEmptyFields(t *testing.T) {
 	clearEnvironment(t)
 	path := writeConfig(t, t.TempDir(), validFile, 0o600)
+	t.Setenv("EASYCODE_MODEL", "file-model")
+	t.Setenv("EASYCODE_API_KEY", " ")
+	for _, value := range []string{"private", "https://example.com/v1?", "https://example.com/v1#"} {
+		t.Setenv("EASYCODE_BASE_URL", value)
+		report, err := Inspect(path)
+		if err == nil || report.Stage != CheckBaseURL || report.BaseURL != SourceOverride ||
+			report.APIKey != SourceFile || report.Model != SourceOverride || report.Family != "openai" {
+			t.Fatal(report, err)
+		}
+	}
 	t.Setenv("EASYCODE_MODEL", "env-model")
 	t.Setenv("EASYCODE_BASE_URL", "")
 

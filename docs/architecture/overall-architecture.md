@@ -1106,9 +1106,10 @@ input-only 崩溃尾部先在本地 durable 收口；工具安全点的 steering
 
 - JSON 提供基础值，非空 `EASYCODE_*` 环境变量逐字段覆盖；默认文件不存在时允许纯环境变量启动。
 - 包含明文 API key 的 Unix 配置文件必须使用用户私有权限，例如 `0600`；读取后立即包装为 secret type，并在 String/GoString/slog/JSON diagnostic 中脱敏。
-- macOS/Linux 配置文件使用 no-follow opener，并从同一实际 handle 校验普通文件类型、大小和权限后读取；Windows 等未实现等价 secure opener 的平台当前明确失败关闭，不回退到 `Lstat` 后再 `Open`。
+- macOS/Linux 以 no-follow 和非阻塞方式打开配置文件，避免等待 FIFO 写端。普通文件类型、大小、内容与权限均基于同一实际描述符。Windows 等缺少等价安全打开能力的平台明确失败关闭。
+- `easycode doctor` 复用[配置加载](../../internal/config/config.go)的单次检查。配置包决定检查顺序，通过[只读结论](../../internal/config/inspection.go)提供允许展示的字段来源、检查进度及已确认策略，[App](../../internal/app/doctor.go)补充各适配器编译支持，CLI 输出报告。帮助、用法与报告复用命令行的管道借入、取消和归还逻辑。该路径不初始化聊天、存储、扩展或网络服务。
 - 配置文件路径、JSON 正文和 key 不进入 Provider 请求错误或 TUI snapshot；显式配置文件缺失时不得静默回退。
-- base_url 拒绝 userinfo/query/fragment；当前不提供自定义 header/query 配置面。错误不回显地址中的敏感内容。
+- 配置包对合并后的 `base_url` 统一拒绝用户信息、查询与片段，包括空查询和空片段。当前不提供自定义 header/query 配置面。错误不回显地址中的敏感内容。
 - 不实现账号登录、设备码、OAuth 或订阅系统。
 
 ## 15. 日志与可观测性
