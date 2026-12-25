@@ -24,6 +24,7 @@
 ## 规划与经验
 
 - [产品与工程 Roadmap](roadmap/product-roadmap.md)
+- [近期功能开发计划与第一迭代评审](roadmap/feature-development-plan.md)
 - [架构治理与复审](roadmap/architecture-governance.md)
 - [踩坑与经验记录](roadmap/pitfall-log.md)
 

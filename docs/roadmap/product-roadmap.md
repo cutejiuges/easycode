@@ -1,5 +1,7 @@
 # EasyCode 产品与工程 Roadmap
 
+[近期功能开发计划](feature-development-plan.md)第一迭代已实现 F01a 启动错误与帮助、F01b 离线配置诊断、F03 运行中回合审阅。三个变更已于 2026-12-25 完成[联合验收](../../openspec/changes/archive/2026-12-25-add-turn-change-review/tasks.md#归档前联合验收)并分别归档，当前范围见[能力清单](capability-status.md)。
+
 **2026-12-20 结束集中架构治理，正式恢复新功能开发。** [全仓复审](architecture-governance.md#本次全仓复审)未发现新增 P1 故障，[G28 单人仓库主线保护](../testing.md#g28-单人仓库主线保护方案)已启用并核验。按[恢复开发决定](architecture-governance.md#恢复开发决定)继续以独立功能切片走 OpenSpec 和 PR。[剩余治理](architecture-governance.md#后续治理顺序)优先安排 G29，G30–G33、G34 其余维护和 G28 静态检查补强随实际变化推进。
 
 2026-12-18 暂停新功能开发后，按[架构治理与重构计划](architecture-governance.md)推进八个阶段。G01–G04 已合入并归档，第一阶段 G08 和 G05 已完成 Session 回放取消与恢复状态治理，四份主规格已同步，两个变更均已归档。第二阶段的 Provider 能力绑定（G10）与 Runtime 回合状态隔离（G06）已通过实现复核、全量 race、联合回归与真实双协议兼容端点验收，两份主规格已同步，两个变更均已归档并合入。第三阶段的[工具组提交、结果校验与预览限额](architecture-governance.md#第三阶段工具组治理)已于 2026-12-19 按 G07、G15、G16 顺序完成实施和独立验收。实现复核修复了回执顺序、执行证据及恢复额度问题，全量 race 与双协议真实兼容端点联合回归通过，三份主规格已同步，三个变更均已归档并合入。[第四阶段资源生命周期治理](architecture-governance.md#第四阶段资源生命周期治理)按 G09、G11 顺序完成 HTTP SSE 与宿主生命周期治理，实现复核修复了取消交接、并行关闭、错误保留和候选发布身份问题。全量 race 和两种真实兼容协议的跨进程续写、流式中断与再次恢复均通过，两份主规格已同步，两个变更已归档并通过 [PR #66](https://github.com/cutejiuges/easycode/pull/66) 合入。HTTP SSE 已禁止自动重定向，使用网关时填写最终 API 前缀。
