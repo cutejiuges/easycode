@@ -43,19 +43,20 @@ type approvalSubmitErrorMsg struct {
 }
 
 type transcriptMessage struct {
-	admitted    bool
-	hook        *protocol.HookActivityPayload
-	unfinished  bool
-	local       uint64
-	sourceStart int
-	cursor      protocol.TranscriptCursor
-	more        bool
-	excerpt     bool
-	activity    *protocol.ToolActivityPayload
-	preview     string
-	saving      string
-	role        string
-	text        string
+	admitted     bool
+	hook         *protocol.HookActivityPayload
+	postSequence uint64
+	unfinished   bool
+	local        uint64
+	sourceStart  int
+	cursor       protocol.TranscriptCursor
+	more         bool
+	excerpt      bool
+	activity     *protocol.ToolActivityPayload
+	preview      string
+	saving       string
+	role         string
+	text         string
 }
 
 type turnState uint8
@@ -179,10 +180,19 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return model, nil
 		}
 		next = model
-	case transcriptReply:
-		if !model.history.receiveTranscriptPage(value) {
+	case changeReply:
+		if !model.acceptChanges(value) {
 			return model, nil
 		}
+		read := model.history.refreshChangeDetail()
+		cmd = model.readDetail(read)
+		next = model
+	case transcriptReply:
+		read, accepted := model.history.receiveTranscriptPage(value)
+		if !accepted {
+			return model, nil
+		}
+		cmd = model.readDetail(read)
 		next = model
 	case mainTranscriptReply:
 		if value.generation != model.history.main.generation || model.history.main.request == nil {
@@ -193,9 +203,20 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		next, cmd = model.update(message)
 	}
 	updated := next.(Model)
+	if updated.approval != nil || updated.hookTrust != nil || updated.question != nil {
+		updated.history.review.pin()
+	}
+	if refresh := updated.scheduleChanges(); refresh != nil {
+		cmd = tea.Batch(cmd, refresh)
+	}
 	var projection tea.Cmd
 	if !key.local {
 		projection = updated.refreshChatProjection(message)
+	} else if model.history.review.open && !updated.history.review.open {
+		// 缓存命中不会再有补读回执，归还主线时先恢复可见排版，不触发输入补全。
+		updated.history.main.resumeHydration()
+		updated.history.prepareMarkdownView(updated.widthOrDefault(), updated.transcriptHeight(), updated.planReview.open, updated.state == stateStreaming)
+		projection = updated.scheduleHydration()
 	}
 	// 本地帮助按键也属于用户交互，必须撤销回合结束后的空闲提醒。
 	notice := updated.updateReminder(message, time.Now())
@@ -271,6 +292,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		model.history.browser.markdown.preserveAnchor = true
 		model.width = value.Width
 		model.height = value.Height
+		model.history.review.fit(model.changeRows())
 		model.creation.wrap(model.widthOrDefault())
 		if model.editor.recalledSend == rewindProceed && !model.recalledSendFits() {
 			model.editor.recalledSend = rewindBack
@@ -289,6 +311,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		model.editor.closeFileQueries()
 		model.revokeDecision()
 		model.closeStatusPanel()
+		model.closeChanges()
 		model.clearPromptHookPresentation()
 		model.sessionStartControlClosed = model.compaction.sessionStart.present() || model.sessionStart.pending()
 		failure := "session_failed: session control stream closed"

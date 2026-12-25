@@ -22,7 +22,7 @@ func TestCompletionLocalDispatchAndInvalidArguments(t *testing.T) {
 	if len(s.queries) != 1 {
 		t.Fatal("cache was not queried exactly once")
 	}
-	for _, command := range []string{"/context bad", "/cache bad", "/skills bad", "/hooks bad", "/plugins bad", "/usa @src"} {
+	for _, command := range []string{"/context bad", "/cache bad", "/skills bad", "/hooks bad", "/plugins bad", "/usa @src", "/cha @src"} {
 		m := completionModel(t, command)
 		m.editor.composer.moveTo(strings.IndexByte(command, ' '))
 		m.prepareCompletion(true)
@@ -41,9 +41,9 @@ func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 	plugin.Source = domain.SkillSource{Scope: "plugin", Directory: "qa", Kind: "claude"}
 	plugin.Metadata.Source = plugin.Source
 	base := NewModel(testOperations{context.Background()}, "test", session).WithFileQueries(files).WithSkills([]domain.SkillListEntry{
-		local, plugin, completionSkillEntry(t, "status", "Inspect"), completionSkillEntry(t, "usage", "Usage"),
+		local, plugin, completionSkillEntry(t, "changes", "Skill"), completionSkillEntry(t, "status", "Inspect"), completionSkillEntry(t, "usage", "Usage"),
 	})
-	for prefix, expected := range map[string]string{"/hel": "/help ", "$hel": "$help ", "/qa:hel": "/qa:help "} {
+	for prefix, expected := range map[string]string{"/hel": "/help ", "$hel": "$help ", "/qa:hel": "/qa:help ", "/cha": "/changes ", "$cha": "$changes "} {
 		m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(prefix)})
 		m, cmd := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyTab})
 		if cmd != nil || m.help.surface == helpPanel || m.editor.composer.text != expected {
@@ -51,7 +51,7 @@ func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 		}
 	}
 	enter := tea.KeyMsg{Type: tea.KeyEnter}
-	for _, command := range []string{"/help @src", "/status @src"} {
+	for _, command := range []string{"/help @src", "/status @src", "/changes @src"} {
 		m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(command)})
 		m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 4})
 		m, cmd := updateModelWithCommand(t, m, enter)
@@ -63,7 +63,7 @@ func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 	m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/skills")})
 	m = updateModel(t, m, enter)
 	panel := m
-	for _, invocation := range []string{"$help ", "/qa:help ", "$status ", "$usage "} {
+	for _, invocation := range []string{"$help ", "/qa:help ", "$changes ", "$status ", "$usage "} {
 		choice := updateModel(t, panel, enter)
 		if !strings.Contains(panel.View(), "> "+invocation) || choice.directory.skillsOpen || choice.editor.composer.text != invocation {
 			t.Fatalf("display and insertion must agree on %q: %s", invocation, panel.View())
@@ -176,6 +176,24 @@ func TestVisiblePanelChoicePrecedesHandoff(t *testing.T) {
 		if shell.chat.editor.composer.text != tc.restored || shell.chat.editor.composer.cursor != tc.cursor || shell.chat.editor.completion.rows != 0 {
 			t.Fatalf("closing %s lost the intended draft or left stale candidates", tc.selected)
 		}
+	}
+}
+
+func TestChangesPreservesPrefixAndContinuation(t *testing.T) {
+	m := completionModel(t, "/cha").WithTranscriptQueries(resumeThreadA, &reviewQueries{}).WithTurnReview("")
+	m, _ = browserKey(t, m, tea.KeyEnter)
+	if !m.history.review.open {
+		t.Fatal("visible change review candidate was ignored")
+	}
+	m, _ = browserKey(t, m, tea.KeyEsc)
+	if m.editor.composer.text != "/cha" || m.editor.composer.cursor != 4 || m.editor.completion.rows != 0 {
+		t.Fatal("review lost the prefix or reopened completion")
+	}
+	m.restoreComposer(newComposer())
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/changes \\"), Paste: true})
+	m, _ = browserKey(t, m, tea.KeyEnter)
+	if m.editor.composer.text != "/changes \n" || m.history.review.open {
+		t.Fatal("paste or line continuation triggered review")
 	}
 }
 

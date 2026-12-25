@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -170,6 +171,12 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 					thread := resources.identity.ThreadID
 					live, err := resources.transcriptQueries.ListTranscript(context.Background(), protocol.TranscriptListQuery{Mode: protocol.TranscriptDetail, ThreadID: thread, Limit: 50})
 					requireNoError(t, err)
+					query := protocol.TurnChangeQuery{ThreadID: thread, TurnID: resources.transcriptQueries.changes.turn}
+					changes, err := resources.transcriptQueries.ListTurnChanges(t.Context(), query)
+					requireNoError(t, err)
+					if len(changes.Items) != 1 || !changes.Items[0].Rewritten {
+						t.Fatal("lost rewritten call", changes.Total)
+					}
 					closeAppTestResources(t, resources)
 					_, plan := loadToolLoopPlan(t, root, thread)
 					if len(plan.Tools) != 2 {
@@ -255,6 +262,30 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 					defer resumed.close(context.Background())
 					restored, err := resumed.transcriptQueries.ListTranscript(context.Background(), protocol.TranscriptListQuery{Mode: protocol.TranscriptDetail, ThreadID: thread, Limit: 50})
 					requireNoError(t, err)
+					recovered, err := resumed.transcriptQueries.ListTurnChanges(t.Context(), query)
+					if err != nil || !reflect.DeepEqual(recovered, changes) {
+						t.Fatal("turn changes differ after restore", err)
+					}
+					row := changes.Items[0]
+					if row.Call.Activity.Status != string(entry.Result.Status()) || (changes.Paths == 1) != (capability != domain.HookExec && entry.Result.Status() == tool.ResultSuccess) {
+						t.Fatal("incorrect success attribution", changes)
+					}
+					if capability == domain.HookExec {
+						input := protocol.TranscriptBodyQuery{ThreadID: thread, Cursor: row.Call.Cursor, Source: protocol.TranscriptInput, Limit: 64 << 10}
+						if _, err := resumed.transcriptQueries.ReadTranscriptBody(t.Context(), input); err != protocol.TranscriptChanged {
+							t.Fatal("accepted input from before the first check", err)
+						}
+						input.OriginalInput = true
+						original, err := resumed.transcriptQueries.ReadTranscriptBody(t.Context(), input)
+						if err != nil || !strings.HasPrefix(original.Text, "Original request O") || strings.Contains(original.Text, "rewritten-marker") {
+							t.Fatal("lost original command", err)
+						}
+						if changes.Commands != 1 || !strings.Contains(row.Call.Activity.Summary, "rewritten-marker") || mutated && (!row.Call.Activity.ExitKnown || row.Call.Activity.ExitCode != 7) {
+							t.Fatal("incorrect process outcome", row)
+						}
+					} else if row.Call.Activity.Target != "effective.txt" || row.Patch != nil && (row.Patch.Added != 1 || row.Patch.Removed != 1 || row.Patch.Replacements != 1) || row.Write != nil && (row.Write.Created || row.Write.Lines != 1) {
+						t.Fatal("incorrect mutation", row)
+					}
 					first, _ := json.Marshal(live)
 					second, _ := json.Marshal(restored)
 					if !bytes.Equal(first, second) {

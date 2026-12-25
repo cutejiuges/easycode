@@ -110,6 +110,8 @@ func (m *Model) retireOperations() {
 	m.queue.pending, m.queue.retracting = nil, nil
 	m.queue.pendingContext, m.activeRequest, m.interruptNext = "", "", false
 	m.clearTurnStop()
+	m.history.review.cancel()
+	m.history.review.queries = nil
 	m.history.browser.invalidate()
 	m.history.main.invalidate()
 	m.history.browser.queries = nil

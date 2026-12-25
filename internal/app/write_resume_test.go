@@ -107,6 +107,11 @@ func TestWriteRecoveryPairsEveryTailWithoutReplayingFilesOrGrants(t *testing.T) 
 					mu.Lock()
 					after := len(requests)
 					mu.Unlock()
+					review, err := resumed.transcriptQueries.ListTurnChanges(t.Context(), protocol.TurnChangeQuery{ThreadID: thread, TurnID: record.TurnID})
+					if err != nil || len(review.Items) != 1 || (review.FileOperations == 1) != (record.EventKind == session.EventToolCallResult) ||
+						(review.Items[0].Call.Activity.Status == "outcome_uncertain") != (record.EventKind == session.EventToolExecutionStarted) {
+						t.Fatal("unexpected recovery review", err, review)
+					}
 					if after != before {
 						t.Fatal("resume called Provider")
 					}

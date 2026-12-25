@@ -1039,9 +1039,10 @@ Bubble Tea 根循环消费有序的 `ControlItem`。模型只保存操作身份�
 
 [接纳回执](../../internal/tui/chat_control.go)中的 `starting` 已占用请求身份，只有 `queued` 输入可取回。回合标识尚未发布时先保留停止意图，等同一请求开始后定向中断一次。自动压缩与所属回合共用[停止句柄](../../internal/tui/operation.go)，手动压缩独立。终态撤销未执行的停止命令，交付失败撤下等待提示并保留已确认的阶段。等待停止期间，迟到的阻塞交互不能再提交决定。
 
-- [转录](../../internal/tui/transcript_state.go)管理实时增量、已提交窗口、推理交接、详情与阅读位置。[四页预算](../../internal/tui/transcript_pages.go)覆盖主线、列表、正文、已保存输出和预取。发起补读前仅探测，返回时重新核对当前保护页。主页面先安装，附加页按余量保留。同一游标上的工具或检查状态变化会使关联的缓存与在途读取失效。进度增量无需查询。
-- [详情浏览](../../internal/tui/transcript_browser.go)从离开实时输出时的阅读锚点进入。新提交推进列表上界，正在阅读的已提交正文保留到退出，返回列表时按原选中游标刷新。压缩后的最新页可能包含后续记录，已安装的检查点与页面上界分别保存，旧提交不能回滚压缩窗口。
+- [转录](../../internal/tui/transcript_state.go)管理实时增量、已提交窗口、推理交接、详情与阅读位置。[四页预算](../../internal/tui/transcript_pages.go)覆盖主线、列表、正文、已保存输出和预取。发起补读前仅探测，返回时重新核对当前保护页。跟随底部时，只有主线需要补读的助手回答按完整游标享有较新正文优先权。交接期间按新主线判断，交接后按可见回答判断。阅读锚点独立于正文缓存。退出详情后，用户消息、推理和分页分片可回收。主线在当前窗口内保留已确认的分页状态，避免重复自动补读。优先回收离屏页，满载时只有完整的新回答可以替换最早的可让出可见正文。回看时优先保护锚点及可见范围内可直接展示的完整助手正文。命令结果按完整页键关联输入和首个可读流，只预取缺页。主页面先安装，附加页按余量保留。首个主线页迟到时优先回收可选输出流。命令结果首页加载和安装时都按调用及输入来源保护已展示的原输入。补读与在途结果争用最后一页时，退出审阅后再恢复可见回答。对应页成功入缓存后清除预取失败，随后逐出按预算提示折叠。[审阅详情](../../internal/tui/turn_review_detail.go)以当前列表为准，确认结果后才读取正文及预取。审阅与 Ctrl+O 均按调用和已安装的来源序号识别迟到通知，保留未变的在途读取与位置。主线按计划和提交序号独立推进后置检查，保留工具终态。App 从同一份冻结结果向列表、结果正文和授权读取的保存输出提供适用的模型缩减、搜索范围和历史摘要提示。结果预览仅用于结果首页。输入查询与缓存键区分首次前置检查前后的表示，App 按快照核对 `OriginalInput`，错配返回 `transcript_changed`。工具详情、用户消息和工具活动的阅读锚点不占用 Markdown 文档名额。返回主线时恢复排版，只补读缺失的可见单页。跟随底部时优先排版最新完整回答，回看时优先锚点所在的完整回答。进度增量无需查询。
+- [详情浏览](../../internal/tui/transcript_browser.go)首次打开时在首屏内匹配主线阅读锚点。初始详情查询保留最新范围，主线首项只描述已筛选的主线页。显式提交、新检查点和 SessionStart 关闭序号推进详情范围。切换到显式上界时，范围须覆盖本次挂载已安装的最新详情，主线仍独立确认提交。向上翻页的有效空回复只确认当前上界已到顶。列表失效时沿用原查询方向与游标刷新，按条目身份恢复选择，保留向下边界。自动刷新时，已选项离开当前页且仍在查询上界内，才以该项为首行补查一页。实时推理按提交绑定的完整游标定位。当前页已有对应的正式行时移除临时行，保留正式顺序和选择。页外绑定仍按原选择刷新，定位失败明确提示，主动翻页不恢复旧选择。同一范围刷新后仍然到顶，上界推进后允许再次向上查询。工具或检查更新会淘汰过期列表页，若游标能证明该调用在查询范围外，则保留在途翻页。新提交推进列表上界，正在阅读的已提交正文保留到退出，返回列表时按原选中游标刷新。压缩后的最新页可能包含后续记录，已安装的检查点与页面上界分别保存，旧提交不能回滚压缩窗口。
 - [编辑器](../../internal/tui/composer.go)维护草稿、召回和两种候选。[提交分派](../../internal/tui/chat_composer.go)在执行本地命令前确定返回稿。[输入队列](../../internal/tui/input.go)按 EntryID 结算接纳、认领、返还与取回。任务面板借用阅读锚点，退出时保留期间新增的历史和输入。缩放只重算布局，不发起文件检索和历史补读。
+- [回合审阅](../../internal/tui/turn_review.go)从 Session 回放取得最近开始的本地回合，分支不继承审阅目标。运行时以已确认的回合开始切换显示范围，首条输入提交后才读新轮。[转录投影](../../internal/app/transcript_projection.go)遍历主线时，由[单轮索引](../../internal/app/turn_changes.go)登记本地工具位置。App 从同一快照生成整轮统计和当前页，协议校验页内身份、文件摘要与统计关系。通知触发合并刷新，TUI 按当前调用的检查序号核对正文。审阅和 Ctrl+O 各自提供标题和状态，共用[详情布局](../../internal/tui/transcript_browser_view.go)与四页预算。短屏保留标题、模型缩减和搜索范围提示。输入或保存流加载或失败时利用空出的正文行显示读取状态。成功后按可用行列合并保存状态与分页说明，列宽不足时优先保留完整状态。查询不扫描 journal，不改写原生历史。
 - 审批、问卷与 Hook 信任独立管理编辑和匹配回执。根按进入时的焦点交付一次按键。帮助、目录、状态和任务等面板只维护各自选择与快照。任务进度可以更新已打开的任务面板，不能改写冻结的转录，也不能重绑聊天身份。
 
 #### Hook 浏览和聊天切换
@@ -1087,7 +1088,7 @@ Provider 当前 native kind 封闭为 `user_inputs`/`sample`/`tool_outputs`/`hoo
 input-only 崩溃尾部先在本地 durable 收口；工具安全点的 steering 尾部复用现有工具补偿路径，不重跑工具或自动联网。内存队列与 returned tray 不持久化，重启不猜测未保存输入。外部 headless JSONL 仍为 v1，自动 admission 增加 entry_id，input.status 不含正文；一次性 text/JSON 过滤新增内部输入事件。
 
 
-已实现多行、字素编辑、显式粘贴与有界历史。粘贴识别以 Bubble Tea 解码后的事件为准。原始终端缓冲和 RuneError 的限制见[踩坑记录](../roadmap/pitfall-log.md)。当前本地命令为 `/help`、`/status`、`/usage`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level|auto|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/clear [标题]`、`/new [标题]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan [off|review]`，显式 Skill 使用 `/<name>` / `$name`。已支持命令和显式 Skill 的首词补全。尚无 `/model`、`/provider`、`/permissions`、`/mcp`、`/agents`、`/cost`、`/doctor`。`easycode resume` 是独立 CLI 入口。
+已实现多行、字素编辑、显式粘贴与有界历史。粘贴识别以 Bubble Tea 解码后的事件为准。原始终端缓冲和 RuneError 的限制见[踩坑记录](../roadmap/pitfall-log.md)。当前本地命令为 `/help`、`/changes`、`/status`、`/usage`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level|auto|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/clear [标题]`、`/new [标题]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan [off|review]`，显式 Skill 使用 `/<name>` / `$name`。已支持命令和显式 Skill 的首词补全。尚无 `/model`、`/provider`、`/permissions`、`/mcp`、`/agents`、`/cost`、`/doctor`。`easycode resume` 是独立 CLI 入口。
 
 `/rewind` 只向终端投影有界摘要和回合编号。确认先创建分支，源 owner 完成关闭并激活目标后，才将原始用户正文作为临时草稿放入编辑框。未编辑时普通提交键只打开默认返回的发送确认。实际编辑或主动选择原样发送后，强类型输入草稿依据原首词是否保留，选择普通分派、正文或显式 Skill 解释。新输入按当前工作区和权限准备附件，冷恢复使用普通空编辑框。 [终端选择器](../../internal/tui/rewind_picker.go) · [草稿回填](../../internal/tui/rewind_draft.go) · [输入契约](../../internal/domain/file_mentions.go)
 
@@ -1265,7 +1266,7 @@ ADR 存放在 `docs/architecture/adr/`，模板见该目录的 `README.md`，并
 
 ### 助手正文的流式 Markdown 投影
 
-TUI 在 Update 中按消息身份准备布局。未提交文字按本地身份追加，持久化正文按 transcript cursor 读取。两种来源按已提交序号交接，查询等待期间保留可见行。阅读位置使用原文 UTF-8 偏移，缩放终端和切换原文时按新行宽定位。
+TUI 在 Update 中按消息身份准备布局。未提交文字按本地身份追加，持久化正文按 transcript cursor 读取。两种来源按已提交序号交接，查询等待期间保留可见行。阅读位置使用原文 UTF-8 偏移，缩放终端和切换原文时按新行宽定位。推理详情按扣除状态提示后的可见行数限制滚动。同一推理块提交时交接可见首行的位置，切换条目时从头显示。主线和详情直接使用排版行携带的原文偏移，排版预算不足时显示的节选也保留这些偏移。
 
 Goldmark 的块起点与围栏闭合事件决定稳定前缀。未闭合围栏先展示代码，收口后由实例词法扫描器着色。扫描器和语法树共享 32768 个节点预算，布局、映射和高亮容量共享 2 MiB。主线、历史列表、正文与命令附页共享四个查询缓存位置。超出单页的持久化正文通过原文字节范围查询浏览。
 
@@ -1312,7 +1313,7 @@ queued/工具安全点/Stop discard-rebuild 不重读文件；恢复和离线预
 
 PreparedSample 持有 `domain.SamplePresentation`，将展示 block 绑定到完成时的 native item ordinal，不进入 envelope 或 Session。Runtime 为每次真实采样绑定 sample_index，核对全部块完成和映射后进入既有 WithoutCancel 提交；成功 Sync/finalize/宿主投影后发 sample 来源的 `transcript_committed`，输入来源单独发布。失败可带当前 sample 的 not_committed/durable/uncertain 解析，Session turn_failed record 不增加该字段。取消抑制 Delta，仍验证和转发生命周期边界，completed 胜出时不遗留活动块。
 
-`protocol.IsTransientPresentation` 同时用于 publication 生产和 AgentLoop 消费，Started/Delta/Completed 都沿用 committed context/cache。app 的 main 查询先排除 reasoning 再分页，detail 包含全部真实 cursor；两个模式必填并分别缓存。TUI 的活动组件共享 64 KiB/50 项，使用 typed 临时键，提交时立刻升级准确 cursor，慢查询期间保留有界画面和源偏移。活动正文与浏览器共享字符串，已提交正文、工具页和列表共用四页缓存；构造、View/resize 不执行 I/O。headless 三模式共用严格 projector，消费内部状态但保持外部词汇不变。
+`protocol.IsTransientPresentation` 同时用于 publication 生产和 AgentLoop 消费，Started/Delta/Completed 都沿用 committed context/cache。app 的 main 查询先过滤推理和保存的上下文再分页，detail 包含全部真实 cursor。两个模式必填并分别缓存。TUI 的活动组件共享 64 KiB/50 项，使用 typed 临时键，提交时立刻升级准确 cursor，慢查询期间保留有界画面和源偏移。正式推理命中缓存与异步返回共用交接逻辑，仅同一块传递阅读模式和源锚点，按正式正文重新排版。活动正文与浏览器共享字符串，已提交正文、工具页和列表共用四页缓存；构造、View/resize 不执行 I/O。headless 三模式共用严格 projector，消费内部状态但保持外部词汇不变。
 
 启动和恢复时，宿主全量校验 native 提交与 ready facts。实时发布只读取已 finalize 的原生后缀。不显示的 outputs 仍推进 ordinal，复合 Stop 的原生反馈及用户输入在一次更新中可见。工具快照使用调用索引更新，独立摘要保留 terminal seq。主线只索引可见条目，详情页按同一 cursor 定位。恢复前缀和实时追加块独立保留，避免实时追加复制既有条目。
 

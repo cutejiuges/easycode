@@ -40,25 +40,26 @@ type chatRuntimeJournal interface {
 }
 
 type assembledSession struct {
-	invocations    session.InvocationHistory
-	creationCWD    string
-	hookRecovery   []session.RecordDraft
-	title          domain.SessionTitle
-	parentThreadID domain.ThreadID
-	threadUsage    domain.ThreadUsage
-	compactions    []compactionTranscript
-	nativeCommits  []session.NativeCommitRecord
-	tools          []session.ToolHistoryEntry
-	identity       session.Identity
-	conversation   provider.Conversation
-	bound          chatRuntime.BoundConversation
-	projector      provider.TranscriptProjector
-	writer         managedJournal
-	history        domain.SemanticHistoryView
-	repair         session.RepairReport
-	pendingTurn    session.TurnRecovery
-	stops          []session.ReplayedStop
-	tasks          domain.TaskProgressState
+	latestLocalTurn domain.TurnID
+	invocations     session.InvocationHistory
+	creationCWD     string
+	hookRecovery    []session.RecordDraft
+	title           domain.SessionTitle
+	parentThreadID  domain.ThreadID
+	threadUsage     domain.ThreadUsage
+	compactions     []compactionTranscript
+	nativeCommits   []session.NativeCommitRecord
+	tools           []session.ToolHistoryEntry
+	identity        session.Identity
+	conversation    provider.Conversation
+	bound           chatRuntime.BoundConversation
+	projector       provider.TranscriptProjector
+	writer          managedJournal
+	history         domain.SemanticHistoryView
+	repair          session.RepairReport
+	pendingTurn     session.TurnRecovery
+	stops           []session.ReplayedStop
+	tasks           domain.TaskProgressState
 }
 
 func newSessionService(repository *session.Repository) *sessionService {
@@ -349,9 +350,9 @@ func (service *sessionService) restore(
 		tools:         plan.Tools,
 		invocations:   plan.Invocations,
 		stops:         plan.Stops,
-		nativeCommits: plan.NativeCommits,
-		history:       conversation.ProjectHistory(),
-		tasks:         tasks,
+		nativeCommits: plan.NativeCommits, latestLocalTurn: plan.LatestLocalTurn,
+		history: conversation.ProjectHistory(),
+		tasks:   tasks,
 	}, plan, nil
 }
 

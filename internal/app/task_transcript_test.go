@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"sort"
 	"strings"
@@ -141,5 +142,134 @@ func TestTranscriptSuffixPreservesCursorAndRejectsInvalidBatch(t *testing.T) {
 	empty, err := q.ListTranscript(ctx, query)
 	if err != nil || len(empty.Items) != 0 || empty.NextBefore.Valid() {
 		t.Fatalf("paging beyond latest should return an empty page: %+v, %v", empty, err)
+	}
+}
+
+func TestTurnChangeSnapshotAcrossPages(t *testing.T) {
+	thread := domain.ThreadID("01900000-0000-7000-8000-000000000001")
+	sid := domain.SessionID("01900000-0000-7000-8000-000000000002")
+	turn := domain.TurnID("01900000-0000-7000-8000-000000000003")
+	q := newTranscriptQueries(thread, nil)
+	defer q.Close()
+	q.changes.turn = turn
+	projector := &taskTranscriptProjector{view: domain.TranscriptView{Provider: domain.ProviderOpenAI}}
+	var commits []session.NativeCommitRecord
+	var facts []session.ToolHistoryEntry
+	// 历史正文与压缩边界不占用本轮位置。
+	for i := range 150 {
+		text, _ := domain.NewTranscriptAssistant(domain.TranscriptPosition{Entry: uint64(i)}, domain.TurnID(thread), "history")
+		projector.view.Items = append(projector.view.Items, text)
+		commits = append(commits, session.NativeCommitRecord{Sequence: uint64(2*i + 1)})
+	}
+	for i := range 51 {
+		name := fmt.Sprintf("call-%d", i)
+		input, _ := tool.NewWriteInput("a.txt", "x")
+		call, _ := tool.NewWriteReadyCall(tool.ProviderCallID(name), input)
+		id, _ := tool.GenerateInvocationID()
+		inv, err := tool.NewInvocation(id, call)
+		requireNoError(t, err)
+		origin, _ := tool.NewToolCallOrigin(sid, thread, turn, uint32(i/17), uint32(i%17))
+		seq := uint64(400 + i/17*100)
+		entry := session.ToolHistoryEntry{
+			Origin: origin, Invocation: inv, TurnID: turn,
+			SampleIndex: origin.SampleIndex, CallIndex: origin.CallIndex,
+			Sequence: seq + uint64(i%17) + 1, NativeSequence: seq,
+		}
+		if i%17 == 0 {
+			commits = append(commits, session.NativeCommitRecord{Sequence: seq})
+		}
+		anchor, err := domain.NewTranscriptCall(domain.TranscriptPosition{Entry: uint64(len(commits) - 1), Item: uint64(i % 17)}, turn, name, "Write")
+		requireNoError(t, err)
+		projector.view.Items = append(projector.view.Items, anchor)
+		facts = append(facts, entry)
+	}
+	projector.end = uint64(len(commits))
+	requireNoError(t, q.bindTranscript(projector, mustAppToolCatalog(t), commits, facts, []compactionTranscript{{sequence: 499}}))
+	query := protocol.TurnChangeQuery{ThreadID: thread, TurnID: turn}
+	read := func(start int) protocol.TurnChangePage {
+		request := query
+		request.Start = start
+		page, err := q.ListTurnChanges(t.Context(), request)
+		requireNoError(t, err)
+		return page
+	}
+	for _, i := range []int{0, 50} {
+		entry := facts[i]
+		admission, _ := tool.NewExecutionAdmission(entry.Invocation.InvocationID(), entry.Sequence+20)
+		requireNoError(t, q.ToolStarted(entry.Invocation.InvocationID(), admission))
+		page := read(i)
+		if len(page.Items) != min(50, 51-i) || !page.Items[0].Call.ExecutionAdmitted || page.FileOperations != i/50 || page.Total != 51 {
+			t.Fatal("wrong pending snapshot")
+		}
+		operation := tool.WriteCreate
+		if i == 50 {
+			operation = tool.WriteOverwrite
+		}
+		meta, _ := tool.NewWriteResultMetadata("a.txt", operation, 1, 1, 0)
+		preview, _ := tool.NewModelPreview("saved")
+		write, _ := entry.Invocation.Write()
+		result, err := tool.NewWriteInvocationResult(write, tool.ResultSuccess, "ok", preview, meta)
+		requireNoError(t, err)
+		selection, err := entry.InputSelection()
+		requireNoError(t, err)
+		evidence, err := tool.NewInputResultEvidence(selection, admission, tool.InputResultExecution)
+		requireNoError(t, err)
+		// 与安装并发的读可以位于提交前或后，页内证据与跨页总数必须同时变化。
+		installed := make(chan error, 1)
+		go func() { installed <- q.ToolResult(entry.Sequence+21, result, evidence) }()
+		current := read(i)
+		requireNoError(t, <-installed)
+		if (current.Items[0].Write != nil) != (current.FileOperations == i/50+1) {
+			t.Fatal("mixed call and total snapshots")
+		}
+	}
+	first, last := read(0), read(50)
+	call := first.Items[0].Call
+	body, err := q.ReadTranscriptBody(t.Context(), protocol.TranscriptBodyQuery{ThreadID: thread, Cursor: call.Cursor, Source: protocol.TranscriptResult, Limit: 1024})
+	if err != nil || !body.SummaryOnly || body.TranscriptResultNotes != call.TranscriptResultNotes {
+		t.Fatal("write detail lost its historical summary notice", err)
+	}
+	if first.Paths != 1 || first.FileOperations != 2 || first.Items[0].PathOperations != 2 || !first.Items[0].Write.Created ||
+		last.Items[0].Write.Created || last.Items[0].PathOperations != 2 || !first.Items[49].Call.Cursor.Before(last.Items[0].Call.Cursor) {
+		t.Fatal("page totals or order diverged")
+	}
+	last.Items[0].Write.Bytes = -1
+	if last.Validate() == nil {
+		t.Fatal("accepted invalid write metadata")
+	}
+	first.Items[1].Call.Activity.InvocationID = first.Items[0].Call.Activity.InvocationID
+	if first.Validate() == nil {
+		t.Fatal("accepted repeated identity at a different cursor")
+	}
+	first = read(0)
+	first.Commands++
+	if first.Validate() == nil {
+		t.Fatal("one remaining row cannot be both a command and a write")
+	}
+	first.Commands, first.Total = 0, 50
+	if first.Validate() == nil {
+		t.Fatal("complete page omitted a confirmed operation")
+	}
+	for _, bad := range []protocol.TurnChangeQuery{{ThreadID: thread, TurnID: turn, Start: 100}, {ThreadID: thread, TurnID: turn, Start: 1}, {ThreadID: domain.ThreadID(turn), TurnID: turn}} {
+		if _, err := q.ListTurnChanges(t.Context(), bad); err == nil {
+			t.Fatal("accepted invalid target")
+		}
+	}
+	for i, next := range []domain.TurnID{turn, domain.TurnID(thread)} {
+		input, err := domain.NewTranscriptUser(domain.TranscriptPosition{Entry: projector.end}, next, domain.InputID(next), "more")
+		requireNoError(t, err)
+		projector.view.Items = append(projector.view.Items, input)
+		projector.end++
+		requireNoError(t, q.NativeCommitted(uint64(800+i), nil))
+		if i == 0 && read(0).FileOperations != 2 {
+			t.Fatal("same turn input reset review")
+		}
+	}
+	if _, err := q.ListTurnChanges(t.Context(), query); err == nil {
+		t.Fatal("prior turn still queryable")
+	}
+	query.TurnID = domain.TurnID(thread)
+	if read(0).Total != 0 {
+		t.Fatal("empty turn inherited history")
 	}
 }

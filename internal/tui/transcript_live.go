@@ -69,6 +69,17 @@ func (h *transcriptState) appendDelta(payload protocol.AssistantTextDeltaPayload
 	item.sourceStart += total - len(item.text)
 }
 
+func hasToolResult(activity protocol.ToolActivityPayload) bool {
+	return activity.Status != "waiting" && activity.Status != "running"
+}
+
+// 快照发布先于通知。终态覆盖启动，单独的准入只确认启动。
+func (b *transcriptBrowser) pruneToolLists(id string, call *protocol.TranscriptListItem, kind protocol.EventKind) (protocol.TranscriptCursor, bool) {
+	return b.pruneCallLists(id, call, func(item protocol.TranscriptListItem) bool {
+		return hasToolResult(item.Activity) || kind == protocol.EventToolStarted && item.ExecutionAdmitted
+	})
+}
+
 // applyTool 把实时进度留在当前投影，只有调用状态改变时才替换关联的查询。
 func (h *transcriptState) applyTool(event protocol.Event, turn domain.TurnID) (*detailRead, string) {
 	payload, err := protocol.DecodeToolActivity(event)
@@ -116,27 +127,36 @@ func (h *transcriptState) applyTool(event protocol.Event, turn domain.TurnID) (*
 	} else {
 		h.toolActivities[payload.InvocationID] = toolActivityState{activity: payload}
 	}
+	if h.review.open && event.Kind != protocol.EventToolProgress && (payload.Tool == protocol.ToolShell || payload.Tool == protocol.ToolPatch || payload.Tool == protocol.ToolWrite) {
+		h.review.dirty = true
+	}
 	if event.Kind == protocol.EventToolStarted || event.Kind == protocol.EventToolTerminal {
+		if h.review.open {
+			h.reviewToolCommitted(payload.InvocationID, event.Kind)
+			return nil, ""
+		}
 		b := &h.browser
-		b.invalidateCall(payload.InvocationID, protocol.TranscriptResult, false)
-		for i := range b.items {
-			item := &b.items[i]
-			if item.Activity.InvocationID != payload.InvocationID {
-				continue
-			}
+		item, selected := b.currentCall(payload.InvocationID)
+		cursor, confirmed := b.pruneToolLists(payload.InvocationID, item, event.Kind)
+		if confirmed {
+			return nil, ""
+		}
+		if item != nil {
 			item.Activity = payload
 			if event.Kind == protocol.EventToolStarted {
 				item.ExecutionAdmitted = true
 			} else {
 				item.Preview = terminalPayload.ResultPreview
+				item.ModelShortened = payload.Truncated
 				item.Stdout, item.Stderr, item.Search = terminalPayload.Stdout.Summary, terminalPayload.Stderr.Summary, terminalPayload.Search.Summary
 			}
 		}
-		if h.detailOpen && b.detail && b.selected < len(b.items) && b.items[b.selected].Activity.InvocationID == payload.InvocationID && (b.source == protocol.TranscriptResult || b.stream != "") {
+		b.invalidateSource(payload.InvocationID, protocol.TranscriptResult, false)
+		if h.detailOpen && b.detail && selected && (b.source == protocol.TranscriptResult || b.stream != "") {
 			b.offset, b.previous = 0, nil
 			return h.loadTranscriptDetail(), ""
 		}
-		return h.refreshChangedList(), ""
+		return h.refreshChangedList(cursor), ""
 	}
 
 	return nil, ""

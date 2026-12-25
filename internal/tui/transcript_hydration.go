@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"easycode/internal/protocol"
@@ -13,6 +14,7 @@ type hydrationState uint8
 const (
 	hydrationUnrequested hydrationState = iota
 	hydrationRequested
+	hydrationSinglePage
 	hydrationFailed
 	hydrationPaged
 )
@@ -23,6 +25,26 @@ type transcriptHydration struct {
 	cursor     protocol.TranscriptCursor
 	page       protocol.TranscriptBodyPage
 	err        error
+}
+
+func (item transcriptMessage) needsBody() bool {
+	return item.role == "Assistant" && item.more
+}
+
+// 详情和主线可按任意顺序到达。只记住当前窗口中已确认不能单页展示的回答。
+func (main *mainTranscript) observeBody(p cachedTranscriptPage) {
+	if p.key.mainBody() && p.body.NextOffset < p.body.TotalBytes && slices.ContainsFunc(main.items, func(item transcriptMessage) bool {
+		return item.cursor == p.key.cursor && item.needsBody()
+	}) {
+		main.recordHydration(p.key.cursor, hydrationPaged)
+	}
+}
+
+func (main *mainTranscript) recordHydration(cursor protocol.TranscriptCursor, state hydrationState) {
+	if main.attempted == nil {
+		main.attempted = make(map[protocol.TranscriptCursor]hydrationState)
+	}
+	main.attempted[cursor] = state
 }
 
 func (model transcriptState) assistantBody(message transcriptMessage) (string, bool) {
@@ -62,10 +84,39 @@ func (model *transcriptState) receiveHydration(reply transcriptHydration) bool {
 		model.main.attempted[reply.cursor] = hydrationPaged
 		return true
 	}
-	if !model.browser.install(page, false) {
-		model.main.attempted[reply.cursor] = hydrationPaged
-	}
+	// 即使返回时已无空位，完整单页也只受本轮补读限制。
+	model.main.attempted[reply.cursor] = hydrationSinglePage
+	priority, keep := model.hydrationPolicy(page.key)
+	model.browser.install(page, priority, keep...)
 	return true
+}
+
+func (h *transcriptState) hydrationPolicy(key transcriptPageKey) (transcriptPagePriority, []transcriptPageKey) {
+	if h.reading.detached || h.main.handoff == nil && !h.browser.visibleBody(key) {
+		return pageOptional, nil
+	}
+	// 交接时可见行还属于旧屏，额外保留新主线中已补齐的较新回答。
+	var keep []transcriptPageKey
+	if h.main.handoff != nil && h.browser.cache.full() {
+		for _, item := range h.main.items {
+			if !item.needsBody() || !key.cursor.Before(item.cursor) {
+				continue
+			}
+			if _, complete := h.assistantBody(item); complete {
+				keep = append(keep, transcriptPageKey{kind: transcriptBodyPage, cursor: item.cursor, source: protocol.TranscriptText})
+			}
+		}
+	}
+	return pageFollowing, keep
+}
+
+// 审阅可能逐出可见正文。仅让已读完的单页重新参与缓存命中判断。
+func (main *mainTranscript) resumeHydration() {
+	for cursor, state := range main.attempted {
+		if state == hydrationSinglePage {
+			delete(main.attempted, cursor)
+		}
+	}
 }
 
 func (main *mainTranscript) resetHydration() {
@@ -74,7 +125,11 @@ func (main *mainTranscript) resetHydration() {
 		main.hydrationCancel = nil
 	}
 	main.hydrationEpoch++
-	main.attempted = nil
+	for cursor, state := range main.attempted {
+		if state != hydrationPaged {
+			delete(main.attempted, cursor)
+		}
+	}
 	main.hydrating = false
 }
 
@@ -105,7 +160,7 @@ func (h *transcriptState) nextHydration(width, height int) (protocol.TranscriptC
 	candidate := protocol.TranscriptCursor{}
 	for i := len(h.main.items) - 1; i >= 0; i-- {
 		item := h.main.items[i]
-		if item.role != "Assistant" || !item.more || !visible[item.cursor] || h.main.attempted[item.cursor] != hydrationUnrequested {
+		if !item.needsBody() || !visible[item.cursor] || h.main.attempted[item.cursor] != hydrationUnrequested {
 			continue
 		}
 		if _, complete := h.assistantBody(item); complete {
@@ -123,13 +178,11 @@ func (h *transcriptState) nextHydration(width, height int) (protocol.TranscriptC
 		return protocol.TranscriptCursor{}, nil
 	}
 	key := transcriptPageKey{kind: transcriptBodyPage, cursor: candidate, source: protocol.TranscriptText}
-	if h.browser.slot(key, false) < 0 {
+	priority, keep := h.hydrationPolicy(key)
+	if h.browser.slot(key, priority, keep...) < 0 {
 		return protocol.TranscriptCursor{}, nil
 	}
-	if h.main.attempted == nil {
-		h.main.attempted = make(map[protocol.TranscriptCursor]hydrationState)
-	}
-	h.main.attempted[candidate] = hydrationRequested
+	h.main.recordHydration(candidate, hydrationRequested)
 	h.main.hydrating = true
 	handle := &operationHandle{}
 	h.main.hydrationCancel = handle.revoke

@@ -133,6 +133,9 @@ func TestSessionBranchPreservesNativeContinuation(t *testing.T) {
 				t.Fatal("branch did not retire the adopted source independently", end)
 			}
 			// 只有源实例注入了测试执行器。分支使用本机执行器，仅继承声明，不继承信任和运行状态。
+			if branch.latestLocalTurn != "" || source.transcriptQueries.changes.turn == "" {
+				t.Fatal("branch retained ancestor turn or source lost current turn")
+			}
 			fresh := branch.session.HookEntries()
 			if len(fresh) != len(checks) {
 				t.Fatalf("branch retained %d of %d hook declarations", len(fresh), len(checks))

@@ -16,6 +16,7 @@ const (
 	transcriptListPage transcriptPageKind = iota
 	transcriptBodyPage
 	transcriptOutputPage
+	transcriptReviewPage
 )
 
 type transcriptPageKey struct {
@@ -26,6 +27,7 @@ type transcriptPageKey struct {
 	detailSequence uint64
 	through        uint64
 	backward       bool
+	originalInput  bool
 	kind           transcriptPageKind
 	cursor         protocol.TranscriptCursor
 	source         protocol.TranscriptBodySource
@@ -34,6 +36,7 @@ type transcriptPageKey struct {
 }
 
 type cachedTranscriptPage struct {
+	changes          *protocol.TurnChangePage
 	stale            bool
 	inputUnavailable bool
 	unavailable      bool
@@ -58,37 +61,39 @@ type transcriptDetailPosition struct {
 }
 
 type transcriptBrowser struct {
-	preferLive         bool
-	mainListKey        transcriptPageKey
-	mainListPinned     bool
-	listKey            transcriptPageKey
-	listPinned         bool
-	entryCursor        protocol.TranscriptCursor
-	markdown           transcriptMarkdownDetail
-	anchorCursor       protocol.TranscriptCursor
-	visibleCursors     []protocol.TranscriptCursor
-	positions          [9]transcriptDetailPosition
-	queries            protocol.TranscriptQueries
-	thread             domain.ThreadID
-	generation         uint64
-	cancel             context.CancelFunc
-	items              []transcriptDetailItem
-	selected           int
-	before, nextBefore protocol.TranscriptCursor
-	detail             bool
-	source             protocol.TranscriptBodySource
-	stream             protocol.ToolOutputSource
-	offset             uint64
-	previous           []uint64
-	page               *cachedTranscriptPage
-	cache              transcriptPages
-	requested          transcriptPageKey
-	listDirty          bool
-	selection          reasoningKey
-	loading            bool
-	errorText          string
+	preferLive     bool
+	mainListKey    transcriptPageKey
+	mainListPinned bool
+	listKey        transcriptPageKey
+	listPinned     bool
+	entryCursor    protocol.TranscriptCursor
+	markdown       transcriptMarkdownDetail
+	anchorCursor   protocol.TranscriptCursor
+	visibleCursors []protocol.TranscriptCursor
+	positions      [9]transcriptDetailPosition
+	queries        protocol.TranscriptQueries
+	thread         domain.ThreadID
+	generation     uint64
+	cancel         context.CancelFunc
+	items          []transcriptDetailItem
+	selected       int
+	canPageUp      bool
+	nextBefore     protocol.TranscriptCursor
+	detail         bool
+	source         protocol.TranscriptBodySource
+	stream         protocol.ToolOutputSource
+	offset         uint64
+	previous       []uint64
+	page           *cachedTranscriptPage
+	cache          transcriptPages
+	requested      transcriptPageKey
+	listDirty      bool
+	selection      reasoningKey
+	loading        bool
+	errorText      string
 
-	sessionStartThrough uint64
+	contextThrough  uint64
+	observedThrough uint64
 }
 
 // WithTranscriptQueries 只装配宿主端口，首个查询通过 Init 或按键命令显式执行。
@@ -97,6 +102,8 @@ func (model Model) WithTranscriptQueries(thread domain.ThreadID, queries protoco
 		thread, queries = "", nil
 	}
 	h := &model.history
+	h.review.cancel()
+	h.review = turnReview{}
 	h.browser.invalidate()
 	h.main.invalidate()
 	color := h.markdown.color
@@ -140,6 +147,7 @@ func (model *transcriptState) openTranscriptBrowser() *detailRead {
 	}
 	model.browser.detail = false
 	model.browser.entryCursor = protocol.TranscriptCursor{}
+	model.browser.selection = reasoningKey{}
 	if model.reading.detached {
 		model.browser.entryCursor = model.reading.anchor.key.cursor
 	}
@@ -148,12 +156,17 @@ func (model *transcriptState) openTranscriptBrowser() *detailRead {
 }
 
 func (h *transcriptState) detailThrough() uint64 {
-	return max(h.main.sequence, h.browser.mainListKey.through, h.browser.sessionStartThrough)
+	// 主线过滤了保存的上下文，首项不能代表详情上界。初次挂载保留最新范围。
+	through := max(h.main.sequence, h.browser.contextThrough)
+	if through == 0 {
+		return 0
+	}
+	return max(through, h.browser.observedThrough)
 }
 
-// refreshSessionStartTranscript 按真实关闭序号更新详情上界，保留已阅读的正文与锚点。
-func (model *transcriptState) refreshSessionStartTranscript(sequence uint64) *detailRead {
-	model.browser.sessionStartThrough = max(model.browser.sessionStartThrough, sequence)
+// 仅按本次挂载确认的新检查点或 SessionStart 关闭序号推进上下文范围。
+func (model *transcriptState) refreshContextTranscript(sequence uint64) *detailRead {
+	model.browser.contextThrough = max(model.browser.contextThrough, sequence)
 	return model.refreshDetailList()
 }
 
@@ -165,14 +178,34 @@ func (model *transcriptState) refreshDetailList() *detailRead {
 	}
 	key := b.currentList()
 	through := model.detailThrough()
-	if !b.listDirty && key.through >= through {
+	if !b.listDirty && max(key.through, b.observedThrough) >= through {
 		return nil
-	}
-	if !b.entryCursor.Valid() && b.selected < len(b.items) {
-		b.entryCursor = b.items[b.selected].Cursor
 	}
 	key.through = max(key.through, through)
 	return model.loadTranscriptPage(key)
+}
+
+// 两个入口均以所选行的终态为准，确认前保留选择，不读结果及其附加页。
+func (b *transcriptBrowser) pendingResult() bool {
+	return b.detail && b.source == protocol.TranscriptResult && !hasToolResult(b.items[b.selected].Activity)
+}
+
+// 翻页成功前 offset 仍指向上一页。预览和命令输入只属于结果首页。
+func (b *transcriptBrowser) resultStart() bool {
+	if !b.detail || b.stream != "" || b.source != protocol.TranscriptResult {
+		return false
+	}
+	if b.page == nil {
+		return b.requested.offset == 0
+	}
+	return b.offset == 0
+}
+
+func (b *transcriptBrowser) displayedInput() (cachedTranscriptPage, bool) {
+	if !b.resultStart() || b.selected >= len(b.items) || b.pendingResult() || b.items[b.selected].Activity.Tool != protocol.ToolShell {
+		return cachedTranscriptPage{}, false
+	}
+	return b.cache.lookup(b.items[b.selected].pageKey(protocol.TranscriptInput, ""))
 }
 
 func (model *transcriptState) loadTranscriptPage(key transcriptPageKey) *detailRead {
@@ -180,43 +213,50 @@ func (model *transcriptState) loadTranscriptPage(key transcriptPageKey) *detailR
 	if key.kind == transcriptOutputPage && b.selected < len(b.items) && inheritedOutputOrigin(b.items[b.selected].TranscriptListItem).Valid() {
 		return nil
 	}
-	b.invalidate()
 	b.page = nil
 	b.markdown = transcriptMarkdownDetail{}
 	model.detailScroll = 0
+	return model.requestTranscriptPage(key)
+}
+
+// 普通导航已清空上一页，只有同一推理块的正式读取保留实时画面直到交接。
+func (model *transcriptState) requestTranscriptPage(key transcriptPageKey) *detailRead {
+	b := &model.browser
+	b.invalidate()
+	if b.pendingResult() {
+		return nil
+	}
+	if model.awaitingChangeSource(key) {
+		model.review.reloadDetail = true
+		return nil
+	}
 	if b.queries == nil {
 		b.errorText = "Transcript unavailable"
 		return nil
 	}
 	if key.kind == transcriptListPage {
-		if b.selected >= 0 && b.selected < len(b.items) {
+		// 只有原范围的刷新继承当前选择。主动翻页从目标页开始，定位补查保留原游标。
+		if b.listPinned && key.cursor == b.listKey.cursor && key.backward == b.listKey.backward && b.selected < len(b.items) {
 			current := b.items[b.selected]
-			if !b.entryCursor.Valid() {
-				b.entryCursor = current.Cursor
-			}
-			b.selection = current.temporary
+			b.entryCursor, b.selection = current.Cursor, current.temporary
 		}
 		b.detail = false
 	}
 	b.loading = true
 	b.requested = key
 	if cached, ok := b.cache.lookup(key); ok {
-		model.receiveTranscriptPage(transcriptReply{generation: b.generation, page: cached})
-		return nil
+		read, _ := model.receiveTranscriptPage(transcriptReply{generation: b.generation, page: cached})
+		return read
 	}
 	handle := &operationHandle{}
 	b.cancel = handle.revoke
 	read := &detailRead{generation: b.generation, key: key, handle: handle}
 	if key.kind == transcriptBodyPage && key.source == protocol.TranscriptResult && key.offset == 0 && b.selected < len(b.items) {
-		item := b.items[b.selected].TranscriptListItem
+		item := b.items[b.selected]
 		if item.Activity.Tool == protocol.ToolShell {
-			read.extras = append(read.extras, transcriptPageKey{kind: transcriptBodyPage, cursor: key.cursor, invocation: key.invocation, source: protocol.TranscriptInput})
-			if !inheritedOutputOrigin(item).Valid() && (item.Stdout.Readable || item.Stderr.Readable) {
-				stream := protocol.ToolStdout
-				if !item.Stdout.Readable {
-					stream = protocol.ToolStderr
-				}
-				read.extras = append(read.extras, transcriptPageKey{kind: transcriptOutputPage, cursor: key.cursor, invocation: key.invocation, source: key.source, stream: stream})
+			read.extras = append(read.extras, item.pageKey(protocol.TranscriptInput, ""))
+			if stream, _ := readableOutput(item.TranscriptListItem); stream != "" {
+				read.extras = append(read.extras, item.pageKey(protocol.TranscriptResult, stream))
 			}
 		}
 	}
@@ -230,69 +270,113 @@ func (b *transcriptBrowser) currentList() transcriptPageKey {
 	return b.listKey
 }
 
-func (model *transcriptState) receiveTranscriptPage(reply transcriptReply) bool {
+// receiveDetailList 在安装列表前恢复阅读目标，定位期间不发布错误的首行选择。
+func (model *transcriptState) receiveDetailList(p cachedTranscriptPage) *detailRead {
 	b := &model.browser
-	p := reply.page
-	if !model.detailOpen || !b.loading || reply.generation != b.generation || p.key != b.requested {
-		return false
+	if !validDetailList(p.list, p.key) {
+		b.errorText = "Invalid transcript page"
+		return nil
 	}
-	b.loading = false
-	b.cancel = nil
-	b.page = nil
-	b.markdown = transcriptMarkdownDetail{}
-	if reply.err != nil {
-		b.errorText = "Content unavailable"
-		if p.key.kind == transcriptOutputPage {
-			b.errorText = "Saved output unavailable"
-		}
-		return true
+	if p.key.backward && len(p.list.Items) == 0 {
+		// 空回复只确认到顶。保留当前位置，翻页期间失效的原列表仍须刷新。
+		b.canPageUp = false
+		b.entryCursor = protocol.TranscriptCursor{}
+		b.selection = reasoningKey{}
+		model.mergeLiveReasoning()
+		return model.refreshDetailList()
 	}
-	if p.key.kind == transcriptListPage {
-		if !validDetailList(p.list, p.key) {
-			b.errorText = "Invalid transcript page"
-			return true
+	selected := 0
+	if target := b.entryCursor; target.Valid() {
+		selected = slices.IndexFunc(p.list.Items, func(item protocol.TranscriptListItem) bool { return item.Cursor == target })
+		// 首次打开只在首屏内匹配主线锚点。已选中的列表条目才需要跨页恢复。
+		if selected < 0 && b.listPinned {
+			// Before 是严格上界。只补查一次以选中项开头的页，边界不作为条目身份。
+			key := p.key
+			key.backward, key.cursor = false, target
+			key.cursor.Item++
+			if key == p.key || !key.inListRange(target) {
+				b.errorText = "Selected entry unavailable"
+				return nil
+			}
+			return model.loadTranscriptPage(key)
 		}
-		old, pinned := b.listKey, b.listPinned
-		b.listKey, b.listPinned = p.key, true
-		if !b.install(p, true) {
-			b.listKey, b.listPinned = old, pinned
-			b.errorText = "Display cache budget"
-			return true
-		}
-		b.before, b.nextBefore = p.key.cursor, p.list.NextBefore
-		b.listDirty = false
-		b.items = detailItems(p.list.Items)
-		b.selected = 0
+	}
+	old, pinned := b.listKey, b.listPinned
+	b.listKey, b.listPinned = p.key, true
+	if !b.install(p, pageRequired) {
+		b.listKey, b.listPinned = old, pinned
+		b.errorText = "Display cache budget"
+		return nil
+	}
+	// 最新页可能先于同批通知到达。只记录已安装的降序详情，主线仍独立核对提交。
+	if p.key.through == 0 && len(p.list.Items) > 0 {
+		b.observedThrough = max(b.observedThrough, p.list.Items[0].Cursor.Sequence)
+	}
+	// 原页刷新保留到顶结论。换页或推进上界后才重新允许向上查询。
+	if !pinned || old != p.key {
+		b.canPageUp = p.key.cursor.Valid()
+	}
+	b.nextBefore = p.list.NextBefore
+	b.listDirty = false
+	b.items = detailItems(p.list.Items)
+	b.selected = max(0, selected)
+	b.entryCursor = protocol.TranscriptCursor{}
+	model.mergeLiveReasoning()
+	if b.selection.live {
 		for i, item := range b.items {
-			if item.Cursor == b.entryCursor {
+			if item.temporary == b.selection {
 				b.selected = i
 				break
 			}
 		}
-		b.entryCursor = protocol.TranscriptCursor{}
-		model.mergeLiveReasoning()
-		if b.selection.live {
-			for i, item := range b.items {
-				if item.temporary == b.selection {
-					b.selected = i
-					break
-				}
-			}
-		}
-		b.selection = reasoningKey{}
-		return true
 	}
-	if !b.matchesDetail(p.key) || !p.validDetail() {
+	b.selection = reasoningKey{}
+	return nil
+}
+
+func (model *transcriptState) receiveTranscriptPage(reply transcriptReply) (*detailRead, bool) {
+	b := &model.browser
+	p := reply.page
+	if !model.detailOpen || !b.loading || reply.generation != b.generation || p.key != b.requested {
+		return nil, false
+	}
+	b.loading = false
+	b.cancel = nil
+	position := b.markdown
+	b.page = nil
+	b.markdown = transcriptMarkdownDetail{}
+	if reply.err != nil {
+		if model.review.open && p.key.source == protocol.TranscriptInput && reply.err == protocol.TranscriptChanged {
+			// 首次检查已发布，等列表安装新来源后再读，不重试旧查询。
+			model.review.dirty = true
+			return nil, true
+		}
+		b.errorText = "Content unavailable"
+		if p.key.kind == transcriptOutputPage {
+			b.errorText = "Saved output unavailable"
+		}
+		return nil, true
+	}
+	if p.key.kind == transcriptListPage {
+		return model.receiveDetailList(p), true
+	}
+	notes, offset := p.body.TranscriptResultNotes, p.body.Offset
+	if p.key.kind == transcriptOutputPage {
+		notes, offset = p.output.TranscriptResultNotes, p.output.Offset
+	}
+	if !b.matchesDetail(p.key) || !p.validDetail() || !notes.ValidFor(b.items[b.selected].Activity.Tool) {
 		b.errorText = "Invalid transcript body"
 		if p.key.kind == transcriptOutputPage {
 			b.errorText = "Invalid saved output page"
 		}
-		return true
+		return nil, true
 	}
-	if !b.install(p, true) {
+	keep := b.resultExtras(p.extras)
+	if !b.install(p, pageRequired, keep...) {
 		b.errorText = "Display cache budget"
-		return true
+		return nil, true
 	}
+	model.main.observeBody(p)
 	if !p.key.backward && p.key.offset > b.offset {
 		if len(b.previous) == 4 {
 			b.previous = b.previous[1:]
@@ -301,19 +385,41 @@ func (model *transcriptState) receiveTranscriptPage(reply transcriptReply) bool 
 	} else if p.key.offset < b.offset && len(b.previous) > 0 {
 		b.previous = b.previous[:len(b.previous)-1]
 	}
-	b.offset = p.body.Offset
-	if p.key.kind == transcriptOutputPage {
-		b.offset = p.output.Offset
-	}
+	b.offset = offset
 	b.page = &p
+	if position.rows != nil {
+		// 命中和异步回执都只交接阅读选择，不复用实时正文的派生行。
+		b.markdown = transcriptMarkdownDetail{raw: position.raw, sourceAnchor: position.sourceAnchor, preserveAnchor: true}
+	}
+	if p.key.source == protocol.TranscriptResult {
+		// 正文和保存输出均可先于列表补齐提示，保留终态已确认的缩减信息。
+		item := &b.items[b.selected]
+		item.ModelShortened = item.ModelShortened || notes.ModelShortened
+		item.CoverageIncomplete = item.CoverageIncomplete || notes.CoverageIncomplete
+		item.SummaryOnly = item.SummaryOnly || notes.SummaryOnly
+	}
 	for _, extra := range reply.extras {
-		if !slices.Contains(p.extras, extra.key) || !extra.validDetail() {
+		if !slices.Contains(keep, extra.key) || !extra.validDetail() {
 			continue
 		}
-		b.install(extra, false)
+		b.install(extra, pageOptional, keep...)
 	}
 	model.mergeLiveReasoning()
-	return true
+	return nil, true
+}
+
+// 这里只判断查询边界。落在范围内的调用不一定在这一页，仍须核对。
+func (key transcriptPageKey) inListRange(cursor protocol.TranscriptCursor) bool {
+	if key.through != 0 && cursor.Sequence > key.through {
+		return false
+	}
+	if !key.cursor.Valid() {
+		return true
+	}
+	if key.backward {
+		return key.cursor.Before(cursor)
+	}
+	return cursor.Before(key.cursor)
 }
 
 func validDetailList(page protocol.TranscriptListPage, key transcriptPageKey) bool {
@@ -321,10 +427,7 @@ func validDetailList(page protocol.TranscriptListPage, key transcriptPageKey) bo
 		return false
 	}
 	for _, item := range page.Items {
-		if key.through != 0 && item.Cursor.Sequence > key.through {
-			return false
-		}
-		if key.cursor.Valid() && (key.backward && !key.cursor.Before(item.Cursor) || !key.backward && !item.Cursor.Before(key.cursor)) {
+		if !key.inListRange(item.Cursor) {
 			return false
 		}
 	}
@@ -336,6 +439,9 @@ func (p cachedTranscriptPage) validDetail() bool {
 	start, end := p.body.Offset, p.body.NextOffset
 	switch key.kind {
 	case transcriptBodyPage:
+		if key.source != protocol.TranscriptResult && p.body.TranscriptResultNotes != (protocol.TranscriptResultNotes{}) {
+			return false
+		}
 		if p.body.Validate() != nil || p.body.DetailSequence != key.detailSequence {
 			return false
 		}
@@ -380,24 +486,37 @@ func (b *transcriptBrowser) matchesDetail(key transcriptPageKey) bool {
 }
 
 func (b *transcriptBrowser) detailKey(backward bool) transcriptPageKey {
-	key := transcriptPageKey{invocation: b.items[b.selected].Activity.InvocationID, kind: transcriptBodyPage, cursor: b.items[b.selected].Cursor, source: b.source, offset: b.offset, backward: backward}
-	if b.stream != "" {
+	key := b.items[b.selected].pageKey(b.source, b.stream)
+	key.offset, key.backward = b.offset, backward
+	return key
+}
+
+func (item transcriptDetailItem) pageKey(source protocol.TranscriptBodySource, stream protocol.ToolOutputSource) transcriptPageKey {
+	key := transcriptPageKey{invocation: item.Activity.InvocationID, kind: transcriptBodyPage, cursor: item.Cursor, source: source}
+	if stream != "" {
 		// 保存的输出只属于调用和流，从输入或检查切换过来仍复用同一页。
-		key.kind, key.stream, key.source = transcriptOutputPage, b.stream, protocol.TranscriptResult
+		key.kind, key.stream, key.source = transcriptOutputPage, stream, protocol.TranscriptResult
 		return key
 	}
-	if b.source == protocol.TranscriptStopHooks {
-		if stop := b.items[b.selected].StopHook; stop != nil {
+	switch source {
+	case protocol.TranscriptInput:
+		// 首个前置检查将输入摘要切换为原始请求，后续检查不再改变原文。
+		key.originalInput = item.PreHook != nil
+	case protocol.TranscriptResult:
+		// Shell 结果连同输入一起预取，不能命中另一个输入来源的组合。
+		key.originalInput = item.Activity.Tool == protocol.ToolShell && item.PreHook != nil
+	case protocol.TranscriptStopHooks:
+		if stop := item.StopHook; stop != nil {
 			key.detailSequence = stop.DetailSequence
 			key.stopTarget = stop.Target
 			key.stopPlanDigest = stop.PlanDigest
 		}
-	}
-	if b.source == protocol.TranscriptPostHooks {
-		key.detailSequence = b.items[b.selected].DetailSequence
-	}
-	if b.source == protocol.TranscriptPreHooks && b.items[b.selected].PreHook != nil {
-		key.detailSequence = b.items[b.selected].PreHook.PreInput.Sequence()
+	case protocol.TranscriptPostHooks:
+		key.detailSequence = item.DetailSequence
+	case protocol.TranscriptPreHooks:
+		if item.PreHook != nil {
+			key.detailSequence = item.PreHook.PreInput.Sequence()
+		}
 	}
 	return key
 }
@@ -445,6 +564,23 @@ func (h *transcriptState) resetHookDetail(source protocol.TranscriptBodySource) 
 	return h.loadTranscriptDetail()
 }
 
+// 预取、方向键和提示共用首个可读流。只有两个命令流都可读时才能切换。
+func readableOutput(item protocol.TranscriptListItem) (first protocol.ToolOutputSource, dual bool) {
+	if inheritedOutputOrigin(item).Valid() {
+		return "", false
+	}
+	switch {
+	case item.Search.Readable:
+		return protocol.ToolSearchResult, false
+	case item.Stdout.Readable:
+		return protocol.ToolStdout, item.Stderr.Readable
+	case item.Stderr.Readable:
+		return protocol.ToolStderr, false
+	default:
+		return "", false
+	}
+}
+
 func (model *transcriptState) handleTranscriptBrowserKey(key tea.KeyMsg) *detailRead {
 	b := &model.browser
 
@@ -476,7 +612,7 @@ func (model *transcriptState) handleTranscriptBrowserKey(key tea.KeyMsg) *detail
 				return model.loadTranscriptPage(transcriptPageKey{mode: protocol.TranscriptDetail, kind: transcriptListPage, cursor: b.nextBefore, through: b.listKey.through})
 			}
 		case tea.KeyPgUp:
-			if b.before.Valid() && len(b.items) > 0 {
+			if b.canPageUp && len(b.items) > 0 {
 				return model.loadTranscriptPage(transcriptPageKey{mode: protocol.TranscriptDetail, kind: transcriptListPage, cursor: b.items[0].Cursor, backward: true, through: b.listKey.through})
 			}
 		case tea.KeyEnter:
@@ -484,6 +620,7 @@ func (model *transcriptState) handleTranscriptBrowserKey(key tea.KeyMsg) *detail
 				item := b.items[b.selected]
 
 				b.detail = true
+				model.detailScroll = 0
 				b.markdown = transcriptMarkdownDetail{}
 				b.positions = [9]transcriptDetailPosition{}
 				b.stream = ""
@@ -492,7 +629,7 @@ func (model *transcriptState) handleTranscriptBrowserKey(key tea.KeyMsg) *detail
 				b.source = protocol.TranscriptText
 				if item.Kind == domain.TranscriptCall {
 					b.source = protocol.TranscriptResult
-					if item.Activity.Status == "waiting" || item.Activity.Status == "running" {
+					if !hasToolResult(item.Activity) {
 						b.source = protocol.TranscriptInput
 					}
 				}
@@ -502,14 +639,14 @@ func (model *transcriptState) handleTranscriptBrowserKey(key tea.KeyMsg) *detail
 		return nil
 	}
 	item := b.items[b.selected]
-	if key.Type == tea.KeyRunes && string(key.Runes) == "r" && (item.Kind == domain.TranscriptAssistant || item.Kind == domain.TranscriptReasoning) && b.source != protocol.TranscriptStopHooks && b.page != nil && b.page.body.Offset == 0 && b.page.body.NextOffset == b.page.body.TotalBytes {
+	if key.Type == tea.KeyRunes && string(key.Runes) == "r" && b.hasMarkdownDetail() && b.page.body.Offset == 0 && b.page.body.NextOffset == b.page.body.TotalBytes {
 		b.markdown.raw = !b.markdown.raw
 		b.markdown.preserveAnchor = true
 		return nil
 	}
 	switch key.Type {
 	case tea.KeyTab:
-		if item.Activity.Tool == protocol.ToolShell && !inheritedOutputOrigin(item.TranscriptListItem).Valid() {
+		if _, dual := readableOutput(item.TranscriptListItem); dual {
 			stream := protocol.ToolStdout
 			if b.stream == "" || b.stream == protocol.ToolStdout {
 				stream = protocol.ToolStderr
@@ -529,10 +666,10 @@ func (model *transcriptState) handleTranscriptBrowserKey(key tea.KeyMsg) *detail
 				b.switchDetail(protocol.TranscriptResult, "")
 			} else if b.source == protocol.TranscriptResult && b.stream == "" && item.DetailSequence > 0 && (item.PreHook == nil || item.PostHook != nil || item.DetailSequence > item.PreHook.PreInput.Sequence()) {
 				b.switchDetail(protocol.TranscriptPostHooks, "")
-			} else if item.Search.Readable {
-				b.switchDetail(b.source, protocol.ToolSearchResult)
-			} else if item.Stdout.Readable {
-				b.switchDetail(b.source, protocol.ToolStdout)
+			} else if first, _ := readableOutput(item.TranscriptListItem); first != "" && b.stream == "" {
+				b.switchDetail(b.source, first)
+			} else {
+				return nil
 			}
 			return model.loadTranscriptDetail()
 		}
@@ -580,29 +717,70 @@ func (model *transcriptState) handleTranscriptBrowserKey(key tea.KeyMsg) *detail
 			return model.loadTranscriptPage(key)
 		}
 	case tea.KeyUp:
-		b.markdown.anchorKnown = false
 		model.detailScroll = max(0, model.detailScroll-1)
 	case tea.KeyDown:
-		b.markdown.anchorKnown = false
 		model.detailScroll++
 	}
 	return nil
 }
 
-// 工具与检查更新时，即使页面已关闭也要失效快照。读取中的列表尚无已知成员。
-func (b *transcriptBrowser) invalidateCall(id string, source protocol.TranscriptBodySource, firstPre bool) {
+func (b *transcriptBrowser) currentCall(id string) (*protocol.TranscriptListItem, bool) {
+	for i := range b.items {
+		if b.items[i].Activity.InvocationID == id {
+			return &b.items[i].TranscriptListItem, i == b.selected
+		}
+	}
+	return nil, false
+}
+
+// 前置和后置检查各自使用正文查询绑定的序号。
+func (b *transcriptBrowser) pruneCheckLists(id string, call *protocol.TranscriptListItem, source protocol.TranscriptBodySource, sequence uint64) (protocol.TranscriptCursor, bool) {
+	return b.pruneCallLists(id, call, func(row protocol.TranscriptListItem) bool {
+		item := transcriptDetailItem{TranscriptListItem: row}
+		return item.pageKey(source, "").detailSequence >= sequence
+	})
+}
+
+// 淘汰过期页时保留调用位置。当前行优先，主线页只能定位，不能证明通知早于翻页。
+func (b *transcriptBrowser) pruneCallLists(id string, call *protocol.TranscriptListItem, confirms func(protocol.TranscriptListItem) bool) (cursor protocol.TranscriptCursor, confirmed bool) {
+	if call != nil {
+		cursor, confirmed = call.Cursor, confirms(*call)
+	}
 	b.discard(func(p cachedTranscriptPage) bool {
 		for _, item := range p.list.Items {
 			if item.Activity.InvocationID == id {
-				return true
+				cursor = item.Cursor
+				if confirms == nil || !confirms(item) {
+					return true
+				}
+				if call == nil && p.key.mode == protocol.TranscriptDetail {
+					confirmed = true
+				}
+				return false
 			}
 		}
-		return p.key.invocation == id && (p.key.source == source || firstPre && p.key.source == protocol.TranscriptInput)
+		return false
+	})
+	return cursor, confirmed
+}
+
+func (b *transcriptBrowser) invalidateCall(id string, source protocol.TranscriptBodySource, firstPre bool) {
+	b.pruneCallLists(id, nil, nil)
+	b.invalidateSource(id, source, firstPre)
+}
+
+func (b *transcriptBrowser) invalidateSource(id string, source protocol.TranscriptBodySource, firstPre bool) {
+	b.discard(func(p cachedTranscriptPage) bool {
+		return p.key.invocation == id && (p.key.source == source || firstPre && p.key.source == protocol.TranscriptInput && !p.key.originalInput)
 	})
 }
-func (model *transcriptState) refreshChangedList() *detailRead {
+
+func (model *transcriptState) refreshChangedList(changed protocol.TranscriptCursor) *detailRead {
 	b := &model.browser
 	if !model.detailOpen || b.detail || !b.loading && !b.listDirty {
+		return nil
+	}
+	if b.loading && changed.Valid() && !b.requested.inListRange(changed) {
 		return nil
 	}
 	return model.loadTranscriptPage(b.currentList())

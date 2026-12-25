@@ -120,6 +120,9 @@ func TestArtifactResumeKeepsNativeRequestAndReadOnlyHistory(t *testing.T) {
 			if err != nil || page.Text != "warning" || !page.SourceComplete {
 				t.Fatalf("stderr: %+v %v", page, err)
 			}
+			if !item.ModelShortened || page.TranscriptResultNotes != item.TranscriptResultNotes || prefixEnd.TranscriptResultNotes != item.TranscriptResultNotes {
+				t.Fatal("saved streams lost frozen result limits")
+			}
 			artifacts := filepath.Join(root, "artifacts")
 			requireNoError(t, os.Chmod(artifacts, 0755))
 			if denied, err := resources.transcriptQueries.ReadToolOutput(ctx, query); err != tool.ArtifactReadUnavailable || denied != (protocol.ToolOutputPage{}) {

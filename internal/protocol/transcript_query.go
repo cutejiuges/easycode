@@ -45,6 +45,19 @@ func (q TranscriptListQuery) Validate() error {
 	return nil
 }
 
+// TranscriptResultNotes 供列表、结果正文与保存输出共用，独立于保存流的完整性。
+type TranscriptResultNotes struct {
+	ModelShortened     bool `json:"model_shortened"`
+	CoverageIncomplete bool `json:"coverage_incomplete"`
+	SummaryOnly        bool `json:"summary_only"`
+}
+
+// ValidFor 仅允许搜索和文件修改携带各自的专属提示。
+func (n TranscriptResultNotes) ValidFor(tool ToolName) bool {
+	return (!n.CoverageIncomplete || tool == ToolGlob || tool == ToolGrep) &&
+		(!n.SummaryOnly || tool == ToolPatch || tool == ToolWrite)
+}
+
 // TranscriptListItem 只携带短摘要，完整正文必须通过范围查询获取。
 type TranscriptListItem struct {
 	SessionStartSource domain.SessionStartSource `json:"session_start_source,omitempty"`
@@ -61,16 +74,14 @@ type TranscriptListItem struct {
 	Stdout             ToolOutputSummary         `json:"stdout"`
 	Stderr             ToolOutputSummary         `json:"stderr"`
 	Search             ToolOutputSummary         `json:"search"`
-	ModelShortened     bool                      `json:"model_shortened"`
-	CoverageIncomplete bool                      `json:"coverage_incomplete"`
-	SummaryOnly        bool                      `json:"summary_only"`
-	Cursor             TranscriptCursor          `json:"cursor"`
-	Kind               domain.TranscriptKind     `json:"kind"`
-	TurnID             domain.TurnID             `json:"turn_id"`
-	InputID            domain.InputID            `json:"input_id"`
-	Text               string                    `json:"text"`
-	More               bool                      `json:"more"`
-	Activity           ToolActivityPayload       `json:"activity"`
+	TranscriptResultNotes
+	Cursor   TranscriptCursor      `json:"cursor"`
+	Kind     domain.TranscriptKind `json:"kind"`
+	TurnID   domain.TurnID         `json:"turn_id"`
+	InputID  domain.InputID        `json:"input_id"`
+	Text     string                `json:"text"`
+	More     bool                  `json:"more"`
+	Activity ToolActivityPayload   `json:"activity"`
 }
 
 const sessionStartTranscriptSummary = "SessionStart context saved"
@@ -146,7 +157,7 @@ func (v TranscriptListItem) Validate() error {
 	if len(v.Preview) > 4096 || !utf8.ValidString(v.Preview) {
 		return errors.New("invalid transcript preview")
 	}
-	if v.Kind != domain.TranscriptCall && (v.Preview != "" || v.Stdout != (ToolOutputSummary{}) || v.Stderr != (ToolOutputSummary{}) || v.Search != (ToolOutputSummary{}) || v.ModelShortened || v.CoverageIncomplete || v.SummaryOnly) {
+	if v.Kind != domain.TranscriptCall && (v.Preview != "" || v.Stdout != (ToolOutputSummary{}) || v.Stderr != (ToolOutputSummary{}) || v.Search != (ToolOutputSummary{}) || v.TranscriptResultNotes != (TranscriptResultNotes{})) {
 		return errors.New("invalid text transcript metadata")
 	}
 	if v.Stdout.Validate() != nil || v.Stderr.Validate() != nil || v.Search.Validate() != nil || !v.Cursor.Valid() || len(v.Text) > 512 || !utf8.ValidString(v.Text) {
@@ -213,11 +224,11 @@ func (v TranscriptListItem) Validate() error {
 		if v.Activity.Tool != ToolShell && (v.Stdout != (ToolOutputSummary{}) || v.Stderr != (ToolOutputSummary{})) {
 			return errors.New("invalid command output metadata")
 		}
-		if v.Activity.Tool != ToolGlob && v.Activity.Tool != ToolGrep && (v.Search != (ToolOutputSummary{}) || v.CoverageIncomplete) {
+		if v.Activity.Tool != ToolGlob && v.Activity.Tool != ToolGrep && v.Search != (ToolOutputSummary{}) {
 			return errors.New("invalid search output metadata")
 		}
-		if v.SummaryOnly && v.Activity.Tool != ToolPatch && v.Activity.Tool != ToolWrite {
-			return errors.New("invalid change summary metadata")
+		if !v.TranscriptResultNotes.ValidFor(v.Activity.Tool) {
+			return errors.New("invalid transcript result metadata")
 		}
 		kind := EventToolTerminal
 		if v.Activity.Status == "waiting" {
@@ -292,12 +303,16 @@ type TranscriptBodyQuery struct {
 	ThreadID       domain.ThreadID      `json:"thread_id"`
 	Cursor         TranscriptCursor     `json:"cursor"`
 	Source         TranscriptBodySource `json:"source"`
+	OriginalInput  bool                 `json:"original_input"` // 仅输入查询可声明已绑定前置检查的原始请求。
 	Offset         uint64               `json:"offset"`
 	Backward       bool                 `json:"backward"`
 	Limit          uint32               `json:"limit"`
 }
 
 func (q TranscriptBodyQuery) Validate() error {
+	if q.OriginalInput && q.Source != TranscriptInput {
+		return errors.New("invalid transcript input binding")
+	}
 	if (q.StopHook != nil) != (q.Source == TranscriptStopHooks) || q.StopHook != nil && q.StopHook.Validate() != nil {
 		return errors.New("invalid stop query binding")
 	}
@@ -312,6 +327,7 @@ func (q TranscriptBodyQuery) Validate() error {
 
 // TranscriptBodyPage 保持 UTF-8 边界与实际正文偏移，不以屏幕行号分页。
 type TranscriptBodyPage struct {
+	TranscriptResultNotes
 	DetailSequence uint64 `json:"detail_sequence"`
 	Offset         uint64 `json:"offset"`
 	NextOffset     uint64 `json:"next_offset"`

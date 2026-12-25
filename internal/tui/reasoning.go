@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -26,6 +27,10 @@ func detailItems(items []protocol.TranscriptListItem) []transcriptDetailItem {
 		result[i].TranscriptListItem = item
 	}
 	return result
+}
+
+func (b *transcriptBrowser) cursorIndex(cursor protocol.TranscriptCursor) int {
+	return slices.IndexFunc(b.items, func(row transcriptDetailItem) bool { return row.Cursor == cursor })
 }
 
 type reasoningPreview struct {
@@ -176,7 +181,7 @@ func (m *transcriptState) mergeLiveReasoning() {
 		m.prepareLiveReasoningPage()
 		return
 	}
-	if b.detail || b.before.Valid() {
+	if b.detail || b.canPageUp {
 		return
 	}
 	if b.preferLive {
@@ -195,14 +200,7 @@ func (m *transcriptState) mergeLiveReasoning() {
 	for i := len(m.reasoning.items) - 1; i >= 0; i-- {
 		item := m.reasoning.items[i]
 		if item.cursor.Valid() {
-			exists := false
-			for _, durable := range b.items {
-				if durable.Cursor == item.cursor {
-					exists = true
-					break
-				}
-			}
-			if exists {
+			if b.cursorIndex(item.cursor) >= 0 {
 				continue
 			}
 			live = append(live, transcriptDetailItem{TranscriptListItem: protocol.TranscriptListItem{Cursor: item.cursor, Kind: domain.TranscriptReasoning, TurnID: item.key.turn, Reasoning: &protocol.ReasoningSummaryPayload{Source: item.source, Availability: item.availability, TotalBytes: item.total}}})
@@ -254,18 +252,18 @@ func (m *transcriptState) commitReasoning(payload protocol.TranscriptCommittedPa
 	m.reasoning.sample++
 	b := &m.browser
 	selected := m.selectedReasoning()
-	m.upgradeReasoning(*payload.Sample, payload.Sequence)
+	outsidePage := m.upgradeReasoning(*payload.Sample, payload.Sequence)
+	// 最新页可能已覆盖提交序号，却不含刚绑定的条目。正文返回时再定位，进行中的列表翻页自行交付。
+	if outsidePage && b.listPinned && payload.Sequence <= b.observedThrough && (b.detail || !b.loading) {
+		b.listDirty = true
+	}
 	m.reasoning.items = nil
 	m.reasoning.status = ""
 	if selected.live && b.detail && b.selected < len(b.items) && b.items[b.selected].Cursor.Valid() {
-		previousPage, previousMarkdown, scroll := b.page, b.markdown, m.detailScroll
-		b.invalidate()
-		read := m.loadTranscriptDetail()
-		// 保存成功后的查询可延迟；当前有界画面和源锚点持续保留到新页接管。
-		if read != nil {
-			b.page, b.markdown, m.detailScroll = previousPage, previousMarkdown, scroll
+		if b.page != nil {
+			return m.requestTranscriptPage(b.detailKey(false)), nil
 		}
-		return read, nil
+		return m.loadTranscriptDetail(), nil
 	}
 	return nil, nil
 }
@@ -306,8 +304,8 @@ func (m Model) reasoningStatus() string {
 	return m.history.reasoning.status
 }
 
-// upgradeReasoning 只使用提交绑定升级当前条目，不触发查询或文本去重。
-func (m *transcriptState) upgradeReasoning(sample protocol.SampleCommitPayload, sequence uint64) {
+// upgradeReasoning 按提交绑定升级临时行，报告是否有游标不在已安装的正式行中。
+func (m *transcriptState) upgradeReasoning(sample protocol.SampleCommitPayload, sequence uint64) (outsidePage bool) {
 	b := &m.browser
 	for i := range m.reasoning.items {
 		preview := &m.reasoning.items[i]
@@ -321,7 +319,8 @@ func (m *transcriptState) upgradeReasoning(sample protocol.SampleCommitPayload, 
 			}
 		}
 	}
-	for i := range b.items {
+	// 列表可能先于事件拿到正式行。倒序移除对应临时行，保留正式顺序和当前选择。
+	for i := len(b.items) - 1; i >= 0; i-- {
 		item := &b.items[i]
 		if !item.temporary.live || item.temporary.sample != sample.SampleIndex {
 			continue
@@ -330,7 +329,19 @@ func (m *transcriptState) upgradeReasoning(sample protocol.SampleCommitPayload, 
 			if item.temporary.block != binding.Block {
 				continue
 			}
-			item.Cursor = protocol.TranscriptCursor{Sequence: sequence, Item: uint64(binding.Item)}
+			cursor := protocol.TranscriptCursor{Sequence: sequence, Item: uint64(binding.Item)}
+			if existing := b.cursorIndex(cursor); existing >= 0 {
+				if b.selected == i {
+					b.selected = existing
+				}
+				if b.selected > i {
+					b.selected--
+				}
+				b.items = slices.Delete(b.items, i, i+1)
+				break
+			}
+			outsidePage = true
+			item.Cursor = cursor
 			total := uint64(0)
 			if preview := m.reasoning.find(item.temporary); preview != nil {
 				total = preview.total
@@ -340,6 +351,7 @@ func (m *transcriptState) upgradeReasoning(sample protocol.SampleCommitPayload, 
 			break
 		}
 	}
+	return outsidePage
 }
 
 // reasoningPreviewForItem 将失败快照按真实 cursor 或临时键查找，不匹配正文。

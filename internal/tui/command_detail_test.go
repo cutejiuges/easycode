@@ -62,7 +62,8 @@ func commandDetailModel(t *testing.T, terminal bool, status, code string, trunca
 		completed.TurnID = approval.TurnID
 		model = updateModel(t, model, RuntimeEventMsg{Event: completed})
 	}
-	item := protocol.TranscriptListItem{Cursor: protocol.TranscriptCursor{Sequence: 1}, Kind: domain.TranscriptCall, TurnID: model.activeTurnID, Activity: activity, ModelShortened: truncated}
+	item := protocol.TranscriptListItem{Cursor: protocol.TranscriptCursor{Sequence: 1}, Kind: domain.TranscriptCall, TurnID: model.activeTurnID, Activity: activity}
+	item.ModelShortened = truncated
 	preview := ""
 	if terminal {
 		preview = "stdout:\nhead retained\n[... 128 bytes omitted ...]\ntail retained\nstderr:\nwarning"
@@ -90,6 +91,48 @@ func (q snapshotTranscriptQueries) ReadTranscriptBody(_ context.Context, query p
 }
 func (snapshotTranscriptQueries) ReadToolOutput(context.Context, protocol.ToolOutputQuery) (protocol.ToolOutputPage, error) {
 	return protocol.ToolOutputPage{}, nil
+}
+
+func TestCommandSnapshotAfterProgress(t *testing.T) {
+	m, _ := commandDetailModel(t, false, "", "", false)
+	q := m.history.browser.queries.(snapshotTranscriptQueries)
+	a := q.item.Activity
+	q.item.Activity = protocol.ToolActivityPayload{Tool: a.Tool, InvocationID: a.InvocationID, Summary: a.Summary, Status: "waiting"}
+	q.item.ExecutionAdmitted = true
+	q.preview = "confirmed output"
+	m.history.browser.queries = q
+	m, list := browserKey(t, m, tea.KeyCtrlO)
+	m = updateModel(t, m, list())
+	if !strings.Contains(m.View(), "Shell · running") {
+		t.Fatal(m.View())
+	}
+	m, read := browserKey(t, m, tea.KeyEnter)
+	m = updateModel(t, m, read())
+	if view := m.View(); !strings.Contains(view, "Shell · running") || !strings.Contains(view, "recent output") {
+		t.Fatal(view)
+	}
+	m.history.toolActivities = nil
+	if view := m.View(); !strings.Contains(view, "Shell · admitted") || strings.Contains(view, "recent output") {
+		t.Fatal(view)
+	}
+	m, read = browserKey(t, m, tea.KeyRight)
+	if read != nil || !strings.Contains(m.View(), "Result not confirmed") {
+		t.Fatal("admission triggered a result read", m.View())
+	}
+	a.Status, a.Code, a.ExitKnown, a.Recent, a.Truncated = "success", "ok", true, "", true
+	terminal, err := protocol.NewToolTerminal(protocol.ToolTerminalPayload{ToolActivityPayload: a, ResultPreview: "preview"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminal.TurnID = m.activeTurnID
+	m, read = updateModelWithCommand(t, m, RuntimeEventMsg{Event: terminal})
+	if read == nil || !strings.Contains(m.View(), "Model saw a shortened result") {
+		t.Fatal("terminal did not resume selected result with its truncation notice", m.View())
+	}
+	m = updateModel(t, m, read())
+	if view := m.View(); !strings.Contains(view, q.preview) || !strings.Contains(view, "Shell · success") || !strings.Contains(view, "Model saw a shortened result") {
+		t.Fatal(view)
+	}
 }
 
 func TestCommandInterruptKeepsDraftBlockedUntilTurnCleanupTerminal(t *testing.T) {

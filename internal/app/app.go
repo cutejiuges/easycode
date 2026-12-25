@@ -170,6 +170,7 @@ func assembleChatModel(ctx context.Context, resources *chatResources) (tui.Model
 		WithMarkdownColor(color).
 		WithInputHistory(resources.history).
 		WithTranscriptQueries(resources.identity.ThreadID, resources.transcriptQueries).
+		WithTurnReview(resources.latestLocalTurn).
 		WithFileQueries(resources.fileSource), nil
 }
 

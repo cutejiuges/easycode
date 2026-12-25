@@ -11,6 +11,12 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+// 交接只冻结可见行，保留每行的消息归属和正文位置。
+type transcriptHandoffRow struct {
+	text   string
+	anchor transcriptAnchor
+}
+
 // mainTranscript 持有最新五十个逻辑项；未提交增量与查询快照分开拥有。
 type mainTranscript struct {
 	initialReady       bool
@@ -19,7 +25,7 @@ type mainTranscript struct {
 	hydrating          bool
 	hydrationCancel    context.CancelFunc
 	attempted          map[protocol.TranscriptCursor]hydrationState
-	handoff            []string
+	handoff            []transcriptHandoffRow
 	generation         uint64
 	sequence           uint64
 	checkpoint         uint64
@@ -28,16 +34,17 @@ type mainTranscript struct {
 	items              []transcriptMessage
 }
 type mainTranscriptReply struct {
-	generation uint64
-	page       protocol.TranscriptListPage
-	err        error
+	afterCompaction bool
+	generation      uint64
+	page            protocol.TranscriptListPage
+	err             error
 }
 
 func (model Model) initialTranscriptQuery() tea.Cmd {
 	if model.history.main.initialReady {
 		return nil
 	}
-	return model.queryMainTranscript()
+	return model.queryMainTranscript(false)
 }
 
 // LoadInitialTranscript 显式取得目标首个有界主线页，失败时不得提供可接管的模型。
@@ -82,7 +89,7 @@ func validMainPage(page protocol.TranscriptListPage, through uint64) bool {
 	return true
 }
 
-func (model Model) queryMainTranscript() tea.Cmd {
+func (model Model) queryMainTranscript(afterCompaction bool) tea.Cmd {
 	queries, thread := model.history.browser.queries, model.history.browser.thread
 	handle, generation, through := model.history.main.request, model.history.main.generation, model.history.main.through
 	if queries == nil || handle == nil {
@@ -90,7 +97,7 @@ func (model Model) queryMainTranscript() tea.Cmd {
 	}
 	return model.operation(handle, func(ctx context.Context) tea.Msg {
 		page, err := queries.ListTranscript(ctx, mainTranscriptQuery(thread, through))
-		return mainTranscriptReply{generation: generation, page: page, err: err}
+		return mainTranscriptReply{generation: generation, page: page, err: err, afterCompaction: afterCompaction}
 	}, mainTranscriptReply{generation: generation, err: context.Canceled})
 }
 
@@ -115,14 +122,18 @@ func (model Model) replaceMain(through uint64) (tea.Model, tea.Cmd) {
 		model.history.main.sequence = through
 		list = model.history.refreshDetailList()
 		start, end := model.history.reading.visibleRange(len(model.history.markdown.lines), model.transcriptHeight())
-		model.history.main.handoff = append([]string(nil), model.history.markdown.lines[start:end]...)
+		for i := start; i < end; i++ {
+			model.history.main.handoff = append(model.history.main.handoff, transcriptHandoffRow{
+				text: model.history.markdown.lines[i], anchor: model.history.reading.anchors[i],
+			})
+		}
 		model.history.transcript = nil
 		model.history.assistantItem = -1
 		model.history.toolItems = nil
 		model.history.toolClosed = nil
 		model.history.toolActivities = nil
 	}
-	return model, tea.Batch(model.queryMainTranscript(), model.readDetail(list))
+	return model, tea.Batch(model.queryMainTranscript(through == 0), model.readDetail(list))
 }
 
 func (model Model) receiveMainTranscript(reply mainTranscriptReply) (tea.Model, tea.Cmd) {
@@ -134,8 +145,8 @@ func (model Model) receiveMainTranscript(reply mainTranscriptReply) (tea.Model, 
 		return model, nil
 	}
 	model.history = model.history.applyMainTranscript(reply.page)
-	if model.history.main.through == 0 {
-		read := model.history.refreshDetailList()
+	if reply.afterCompaction {
+		read := model.history.refreshContextTranscript(model.history.main.checkpoint)
 		return model, model.readDetail(read)
 	}
 	return model, nil
@@ -171,6 +182,7 @@ func (model transcriptState) applyMainTranscript(page protocol.TranscriptListPag
 			if item.PostHook != nil {
 				summary := *item.PostHook
 				message.hook = &summary
+				message.postSequence = item.DetailSequence
 			}
 			message.preview = item.Preview
 			message.saving = savingNotice(item.Stdout, item.Stderr, item.Search)
@@ -183,8 +195,16 @@ func (model transcriptState) applyMainTranscript(page protocol.TranscriptListPag
 	}
 	model.browser.mainListKey = transcriptPageKey{mode: protocol.TranscriptMain, kind: transcriptListPage, through: through}
 	model.browser.mainListPinned = true
-	model.browser.install(cachedTranscriptPage{key: model.browser.mainListKey, list: page}, true)
+	model.browser.install(cachedTranscriptPage{key: model.browser.mainListKey, list: page}, pageRequired)
 	model.main.items = messages
+	for cursor := range model.main.attempted {
+		if len(messages) == 0 || cursor.Before(messages[0].cursor) {
+			delete(model.main.attempted, cursor)
+		}
+	}
+	for _, p := range model.browser.cache {
+		model.main.observeBody(p)
+	}
 	model.main.awaitingProjection = true
 	return model
 }
@@ -200,7 +220,14 @@ func (model transcriptState) visibleTranscript() []transcriptMessage {
 	for _, message := range model.transcript {
 		if message.activity != nil {
 			if i, ok := indices[message.activity.InvocationID]; ok {
-				messages[i] = message
+				// 结果已冻结时，只有同一计划的后置检查还能独立推进。
+				row := &messages[i]
+				if !hasToolResult(*row.activity) {
+					*row = message
+				} else if message.postSequence > row.postSequence && (row.postSequence == 0 ||
+					row.hook.State == protocol.HookActivityChecking && row.hook.PlanDigest == message.hook.PlanDigest) {
+					row.hook, row.postSequence = message.hook, message.postSequence
+				}
 				continue
 			}
 		}
@@ -242,6 +269,7 @@ type transcriptState struct {
 	markdown       markdownViewCache
 	main           mainTranscript
 	browser        transcriptBrowser
+	review         turnReview
 	reasoning      activeReasoning
 	transcript     []transcriptMessage
 	assistantItem  int

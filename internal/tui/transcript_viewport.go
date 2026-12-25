@@ -53,11 +53,12 @@ func (model *transcriptState) navigateTranscript(key tea.KeyMsg, height int) {
 	view.notice = ""
 	if !view.detached {
 		view.newContent = false
+		view.anchor = transcriptAnchor{}
+		return
 	}
 	if view.scroll < len(view.anchors) {
 		view.anchor = view.anchors[view.scroll]
 	}
-
 }
 func (view *transcriptViewport) restore(anchors []transcriptAnchor) {
 	view.anchors = anchors

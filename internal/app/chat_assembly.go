@@ -47,6 +47,7 @@ type chatResources struct {
 	service           *sessionService
 	artifactStore     *artifact.Store
 	transcriptQueries *transcriptQueries
+	latestLocalTurn   domain.TurnID
 	writer            managedJournal
 	runtime           *chatRuntime.Runtime
 	session           *chatRuntime.ChatSession
@@ -157,7 +158,7 @@ func openChatResourcesWithHooks(
 	resources := &chatResources{inference: plan.settings.Inference, title: assembled.title,
 		fileSource: fileSource,
 		plugins:    extensions.views,
-		roots:      roots, artifactStore: reader.store, transcriptQueries: queries,
+		roots:      roots, artifactStore: reader.store, transcriptQueries: queries, latestLocalTurn: assembled.latestLocalTurn,
 		identity: assembled.identity, creationCWD: assembled.creationCWD,
 		provider: providerInstance, service: service, writer: assembled.writer,
 		skills: skillSource.Entries(), runtime: runtimeInstance, history: assembled.history,

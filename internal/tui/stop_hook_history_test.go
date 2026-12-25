@@ -96,7 +96,7 @@ func TestStopHistoryInvalidatesOnlyBoundPagesAndRejectsLateReplies(t *testing.T)
 	for range 8 {
 		extra := stable
 		extra.key.offset = uint64(len(m.history.browser.cache) + 100)
-		m.history.browser.install(extra, true)
+		m.history.browser.install(extra, pageRequired)
 	}
 	if len(m.history.browser.cache) > 4 {
 		t.Fatal("Stop escaped global page bound")

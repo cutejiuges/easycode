@@ -8,7 +8,7 @@
 
 ### Requirement: Completion offers only available explicit actions
 
-TUI SHALL 为 `/` 提供已实现的 `/help`、`/cache`、`/context`、`/compact`、`/effort`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename`、`/resume`、`/plan`、`/branch`、`/fork`、`/rewind`、`/clear`、`/new`、`/status`、`/usage` 和可显式调用 Skill，为 `$` 仅提供可显式调用 Skill。`/help`、`/status` 和 `/usage` 只在交互聊天保留。`/resume`、`/plan`、`/branch`、`/fork`、`/rewind`、`/clear` 和 `/new` 按当前交互宿主启用的能力保留。Skill SHALL 来自本会话冻结的展示目录，仅包含状态 available、user-invocable=true 的获胜条目；disable-model-invocation=true 不得排除合法手动调用。invalid、unsupported、shadowed、unavailable 和 model-only 条目 MUST NOT 成为可接受候选。
+TUI SHALL 为 `/` 提供已实现的 `/help`、`/changes`、`/cache`、`/context`、`/compact`、`/effort`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename`、`/resume`、`/plan`、`/branch`、`/fork`、`/rewind`、`/clear`、`/new`、`/status`、`/usage` 和可显式调用 Skill，为 `$` 仅提供可显式调用 Skill。`/help`、`/changes`、`/status` 和 `/usage` 只在交互聊天保留。`/resume`、`/plan`、`/branch`、`/fork`、`/rewind`、`/clear` 和 `/new` 按当前交互宿主启用的能力保留。Skill SHALL 来自本会话冻结的展示目录，仅包含状态 available、user-invocable=true 的获胜条目；disable-model-invocation=true 不得排除合法手动调用。invalid、unsupported、shadowed、unavailable 和 model-only 条目 MUST NOT 成为可接受候选。
 
 内置命令 SHALL 优先占用同名 slash；同名 Skill SHALL 仍可在 `$` 列表发现。候选 SHALL 包含名称、简短说明，以及 Skill 的参数提示和不含绝对路径的来源；参数提示只供展示，不写入调用参数。不提供未实现命令。
 
@@ -74,6 +74,11 @@ TUI SHALL 为 `/` 提供已实现的 `/help`、`/cache`、`/context`、`/compact
 - **WHEN** 冻结目录中存在用户可调用的 help 与 qa:help，用户在聊天输入中查询 `/hel`、`$hel` 和 `/qa:hel`
 - **THEN** 可分别找到内置命令、手动 Skill 和限定插件 Skill。`/skills` 对可显式调用条目按实际调用拼写展示，选择裸名时显示并填入 `$help`，限定名仍为 `/qa:help`。原有禁用项、仅模型项和来源诊断不变，内置项不占用 Skill 名额
 
+#### Scenario: Discover review and a skill with the same name
+
+- **WHEN** 交互目录同时包含内置审阅、可手动调用的裸名 changes 和插件限定名 qa:changes
+- **THEN** 补全和帮助的 Commands 显示 `/changes`，Skills 与 `/skills` 对相应条目使用 `$changes` 和 `/qa:changes`，不挤占 Skill 容量
+
 ### Requirement: Completion applies to the editable first token only
 
 命令与 Skill 的 /、$ 补全 SHALL 只在首个非空白 token 以 `/` 或 `$` 开始且光标位于 sigil 之后、名称结尾之内时激活，包括名称末尾。前导空白允许保留；裸名编辑区仅允许最多 64 个 ASCII 字母、数字或连字符；插件限定名编辑区允许恰好一个冒号、两段各最多 64 个同类字符，总长最多 129 bytes。裸 sigil 允许空查询，编辑前缀可暂时以 qa: 这样的冒号结尾，但不能有第二个冒号或空 namespace。光标前名称片段 SHALL 作为查询，接受时 SHALL 替换整个名称 token，保持原 sigil。光标已进入参数、其他正文 token、代码围栏，或名称含额外路径分隔符等不合法字符时 SHALL 不激活。
@@ -104,7 +109,7 @@ TUI SHALL 为 `/` 提供已实现的 `/help`、`/cache`、`/context`、`/compact
 
 命令与 Skill 的名称匹配 SHALL 使用 ASCII 大小写无关查询，按完全匹配、前缀匹配、名称子序列、说明子串依次排序；只保留命中项。同一等级 SHALL 按内置命令优先、规范名称 ASCII 升序、来源身份升序稳定排序。空查询 SHALL 依相同类别及名称/来源次序提供全部候选。不使用时间、随机值、文件枚举顺序、历史调用次数或远端结果排序。
 
-↑/↓ SHALL 在当前匹配列表循环选择；当编辑后的完整首词新近精确命中小写 `/status`、`/usage`、`/clear` 或 `/new`，对应内置命令已启用且光标在名称末尾，SHALL 将高亮移至该内置项。其他查询变化中仍命中的选择 SHALL 按稳定候选身份保留，否则选首项。目录或编辑目标改变时 SHALL 重新验证选择。无匹配项 SHALL 关闭候选，不吞掉普通 Enter、上下键或 Esc。
+↑/↓ SHALL 在当前匹配列表循环选择；当编辑后的完整首词新近精确命中小写 `/changes`、`/status`、`/usage`、`/clear` 或 `/new`，对应内置命令已启用且光标在名称末尾，SHALL 将高亮移至该内置项。其他查询变化中仍命中的选择 SHALL 按稳定候选身份保留，否则选首项。目录或编辑目标改变时 SHALL 重新验证选择。无匹配项 SHALL 关闭候选，不吞掉普通 Enter、上下键或 Esc。
 
 #### Scenario: Prefer a precise command name
 - **WHEN** 查询与一个名称完全匹配，同时与其他名称前缀或说明命中
@@ -125,6 +130,11 @@ TUI SHALL 为 `/` 提供已实现的 `/help`、`/cache`、`/context`、`/compact
 #### Scenario: Align a newly typed fresh session command without overriding a later choice
 - **WHEN** 用户逐字输入至精确的 `/new`，另有名称仍匹配的 `/new-feature` 技能
 - **THEN** 此刻高亮内置 new。若随后主动改选 new-feature 再按 Enter，只填入技能，当前会话保持原状
+
+#### Scenario: Select the exact local review command
+
+- **WHEN** 已高亮其他仍匹配的候选，用户刚输入完整小写 `/changes` 且光标在名称末尾
+- **THEN** 可见高亮移到该内置命令，之后仍可手动改选
 
 ### Requirement: Accepting and executing have explicit separate behavior
 
@@ -236,7 +246,7 @@ Alt+Enter、Ctrl+J 和反斜杠换行 SHALL 优先执行原有换行语义，不
 
 文件 @ 补全 SHALL 在正文任意位置按当前光标的路径编辑区确定目标，共用显式文件引用语法；不得把命令/Skill 的首词限制扩大到文件，也不得改变 /、$ 的原有激活范围。目标 MUST 在字符和字素合法边界内，允许未闭合引号作为编辑中状态；email、转义、@@、行内/围栏代码不得激活。光标进入 #L 范围、引用之后或其他正文 MUST 不激活路径补全；已有范围与 token 外正文保留，不 fuzzy 修正范围。
 
-精确内置命令的参数 SHALL 按原命令语义保持文字，文件目标识别前沿用共同内置命令的保留名判断。交互宿主已启用的专属命令（`/help`、`/status`、`/usage`、`/resume`、`/branch`、`/fork`、`/rewind`、`/clear`、`/new`、`/plan`）的参数同样不得开启文件搜索或规则读取，补全与提交使用同一个精确识别规则。保留原首词的历史草稿按 `tui/rewind` 感知正文或显式 Skill 意图，仍遵循文件语法中的跨宿主保留名限制。既有内置命令、256 项 Skill 容量、同名 Skill 的 $ 入口 MUST 保持。通过 `$name` 或插件限定名调用的合法 Skill 仍可在交互正文参数中明确附带文件。
+精确内置命令的参数 SHALL 按原命令语义保持文字，文件目标识别前沿用共同内置命令的保留名判断。交互宿主已启用的专属命令（`/help`、`/changes`、`/status`、`/usage`、`/resume`、`/branch`、`/fork`、`/rewind`、`/clear`、`/new`、`/plan`）的参数同样不得开启文件搜索或规则读取，补全与提交使用同一个精确识别规则。保留原首词的历史草稿按 `tui/rewind` 感知正文或显式 Skill 意图，仍遵循文件语法中的跨宿主保留名限制。既有内置命令、256 项 Skill 容量、同名 Skill 的 $ 入口 MUST 保持。通过 `$name` 或插件限定名调用的合法 Skill 仍可在交互正文参数中明确附带文件。
 
 #### Scenario: Complete a file in the middle of a multiline draft
 - **WHEN** 用户在多行正文中间的 @src/ma 光标处选择 src/main.go，后面已有行范围及文字
@@ -261,6 +271,11 @@ Alt+Enter、Ctrl+J 和反斜杠换行 SHALL 优先执行原有换行语义，不
 #### Scenario: Keep file references available for a resume-named Skill
 - **WHEN** 用户分别编辑精确内置 `/resume @src/ma` 和合法 Skill 调用 `$resume @src/ma`
 - **THEN** 前者没有文件候选，普通提交时报告参数非法。后者按既有文件语义开启候选，正式提交时正常准备附件
+
+#### Scenario: Do not look up files in a review command
+
+- **WHEN** 编辑 `/changes @src/file` 或 `$changes @src/file`
+- **THEN** 前者不查询工作区或规则文件，提交时本地拒绝参数。后者在该 Skill 可用时仍遵循既有附件语义
 
 ### Requirement: File candidates are bounded asynchronous metadata with generation validation
 
@@ -549,3 +564,22 @@ Tab SHALL 只补全首词并保持原空白和参数。仅显式普通提交才 
 #### Scenario: Preserve protected input
 - **WHEN** 历史分支回填以 `/new` 开头的原正文且仍保留首词意图，或非交互宿主收到同名输入
 - **THEN** 前者按原确认规则提交正文，后者走原输入分派，均不切换会话
+
+### Requirement: Change review consumes only the intended local submission
+
+交互聊天 SHALL 仅在普通提交明确选中内置审阅，或没有可接受候选且精确小写首词为 `/changes` 时响应。原有回填正文或显式 Skill 意图、粘贴、显式换行与反斜杠续行优先。完整后缀只允许空白，非法参数 MUST 本地拒绝，返回不含原文的英文 `invalid_command`。此命令及其非法参数不得进入输入回顾、队列、附件、模型或 Hook。headless 不新增保留名。
+
+#### Scenario: Separate completion from local execution
+
+- **WHEN** 用户对可见的审阅候选按 Tab、按普通 Enter，或先关闭补全再提交缩写
+- **THEN** Tab 仅补全，Enter 对可见选择仅打开一次审阅，已关闭的候选不会把缩写解释成命令
+
+#### Scenario: Preserve the right draft
+
+- **WHEN** 用户成功提交精确无参命令、接受缩写候选打开面板，或提交非法参数
+- **THEN** 成功提交的完整命令被消费。缩写补全前的原稿与光标保留。非法参数或无法打开时保留提交前原稿、字素光标及回顾位置，不自动重开候选
+
+#### Scenario: Respect original input intent
+
+- **WHEN** 用户粘贴 `/changes`、编辑仍保留原意的历史正文，或在一次性模式提交相同文本
+- **THEN** 粘贴只编辑，历史正文和非交互输入保持各自语义，均不自动打开本地审阅
