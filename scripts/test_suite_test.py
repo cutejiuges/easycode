@@ -31,8 +31,8 @@ class TestSizeTests(unittest.TestCase):
                 tempfile.TemporaryDirectory(prefix="easycode-size-test-") as directory:
             root = Path(directory)
             subprocess.run(["git", "init", "-q", str(root)], check=True)
-            fixtures = {"internal/p/main.go": "package p\n// 业务\nfunc run() {}\n",
-                        "internal/p/check_darwin_test.go": "package p\n// Darwin\n",
+            fixtures = {"internal/p/main.go": "package p\n\n// 业务入口\nfunc run() int {\n\treturn 1\n}\n",
+                        "internal/p/check_darwin_test.go": "package p\n\nfunc helper() int {\n\treturn run()\n}\n",
                         "scripts/run.py": "pass\n", "internal/p/testdata/input.json": "{}\n"}
             for name, content in fixtures.items():
                 path = root / name
@@ -40,19 +40,19 @@ class TestSizeTests(unittest.TestCase):
                 path.write_text(content)
             (root / ".gitignore").write_text("ignored_test.go\n")
             (root / "ignored_test.go").write_text("not source\n")
-            policy = {"minimum_production_per_test": {"production": 3, "tests": 2},
-                      "maximum_test_script_lines": 1}
+            policy = json.loads(Path(__file__).with_name("test_size_policy.json").read_text(encoding="utf-8"))
+            policy["maximum_test_script_lines"] = 1
             report = test_ratio.measure(root, test_ratio.source_paths(root))
-            self.assertEqual((report["production"], report["tests"], report["scripts"]), (3, 2, 1))
+            self.assertEqual((report["production"], report["tests"], report["scripts"]), (6, 5, 1))
             self.assertEqual((report["fixture_files"], report["fixture_bytes"]), (1, 3))
             self.assertEqual(test_ratio.violations(report, policy), [])
             target = root / "internal/p/testsupport/helper.go"
             target.parent.mkdir()
             (root / "internal/p/check_darwin_test.go").rename(target)
             moved = test_ratio.measure(root, test_ratio.source_paths(root))
-            self.assertEqual((moved["production"], moved["tests"]), (3, 2))
-            for change in ({"tests": 3}, {"production": 2}, {"scripts": 2},
-                           {"production": 29999, "tests": 20000}):
+            self.assertEqual((moved["production"], moved["tests"]), (6, 5))
+            for change in ({"tests": 6}, {"production": 5}, {"scripts": 2},
+                           {"production": 59999, "tests": 50000}):
                 with self.subTest(change=change):
                     self.assertEqual(len(test_ratio.violations({**moved, **change}, policy)), 1)
             policy_path = root / "scripts/test_size_policy.json"

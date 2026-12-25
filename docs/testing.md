@@ -17,17 +17,23 @@
 
 导入图取所有平台文件的并集。同名类型保留各平台定义。预留身份检查覆盖可识别的 `protocol.Event` 值和指针。版本分派要求各分支实际选用不同解码器，共享头部不会遮蔽分派，仅读取额外元数据不会触发诊断。语法检查不能证明跨包间接别名、多层包装或动态派发的行为。无法确定接收者类型的字段访问、无标记的新占位及内容修订的业务含义仍需评审。
 
-## 当前规则（2026-11-25）
+## 当前规则（2026-12-22）
 
 测试长期保持保守克制：只覆盖关键业务链路、必要契约、已知缺陷及安全、持久化、并发和资源所有权等高风险。已有用例能检出同一风险时扩充或复用；不逐函数配测试，不因比例有余量增加 getter、透传、实现镜像或排列组合。普通交互优先由少量代表集成与原生 PTY 承接。
 
-用户已明确将原 2:1 目标修订为业务 Go 与测试 Go **至少 3:2**，采用整数 `2P >= 3T`。`make verify` 先调用同一 `make test-ratio`，超额时不进入编译和测试发现；pre-commit 与 CI 复用该基础质量门。本地 pre-commit 依次执行分支检查、`make verify`、`make smoke`，任一步失败立即停止并阻止提交，不缓存成功或按变更文件跳过。仅保留 pre-commit，不恢复重复 pre-push；远端交付检查只保留 `branch-governance` 与 `verify`，取消 smoke job。
+全仓业务 Go 行数 P 与测试 Go 行数 T 的最低比例为 **1.2:1（6:5）**。按整数 `5P >= 6T` 判断，测试行数上限是 `floor(5P/6)`，不能按显示的四位小数判断。余量用于后续功能和必要回归，不设逐包或逐 PR 配额。每次变更优先扩充已有用例，说明独立风险、净增行数和耗时。
+
+`make verify` 先执行 `make test-ratio`，超额时不进入编译和测试发现。pre-commit 与 CI 复用该基础质量门。本地 pre-commit 依次执行分支检查、`make verify`、`make smoke`，任一步失败立即停止并阻止提交，不缓存成功或按变更文件跳过。仅保留 pre-commit，不恢复重复 pre-push。远端交付检查只保留 `branch-governance` 与 `verify`，取消 smoke job。
 
 唯一策略源是 `scripts/test_size_policy.json`。统计包含完整工作树的受版本管理和未忽略新文件，覆盖所有平台/build tag；使用含注释和空行的物理行数。P 仅含 cmd/internal 的业务 Go，T 包含所有 `_test.go` 及 testsupport/testutil 普通 Go；第三方/生成业务源码与固定 fixture 不扩充分母。fixture 数量/字节和非空行数另列，明显未分类的测试支持/脚本报错；禁止搬迁、压行或无业务价值代码规避。
 
 Python/Shell 测试、smoke、runner、度量及支持共用 **4,933 行**预算，按本轮实际脚本总量锁定（含提交阶段 Git hook 环境隔离修复的 3 行）；检查只读，增长须在对应 OpenSpec 中说明独立风险和净成本，不自动刷新预算。临时本地验收证据保留在忽略目录，不转移常驻断言规避预算。
 
-2026-11-25 归档时 P=88,048、T=58,485，约 1.5055:1；上限 `floor(2P/3)=58,698`，余量 213 行。P 不变再增加 214 行测试会失败；删除业务代码也会降低 T 上限。这是全仓约束，不要求每个包或每个 PR 单独满足比例。
+2026-12-22 调整门槛时，P=100,997、T=67,265，上限 84,164 行。当时的测试余量为 16,899 行。删除业务代码也会降低上限，提交前以实际工作树为准。详见[测试规模主规格](../openspec/specs/engineering/test-execution/spec.md#requirement-repository-test-size-obeys-a-persistent-ratio-gate)和[比例调整验收记录](../openspec/changes/archive/2026-12-25-adjust-go-test-ratio/tasks.md#验收记录)。
+
+## 2026-11-25 测试精简验收
+
+归档时 P=88,048、T=58,485，约 1.5055:1。按当时的 3:2 门槛，上限为 `floor(2P/3)=58,698`，余量 213 行。
 
 本轮相对合入的 main 净减 4,848 行 Go 测试，全部 helper 已计入 T。第二轮净减 2,453：app 844、Provider 214、核心 1,087、TUI 308。共享成功装配与相同错误检查，保留生命周期和故障断言；TUI 将重复的 composer 终端链路并入 `completion_terminal_test.go`，接受删除普通展开、label 重排、展示分组与冗余高度/overlay 排列，保留关键固定快照、hydration、过期结果、scope、frozen、审批/取消/关闭。
 

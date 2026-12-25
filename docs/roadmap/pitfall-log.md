@@ -1311,7 +1311,7 @@ Linux CI 回归补充：TurnStarted 只证明回合接纳，不能证明输入�
 
 精简时，删除测试也会暴露仅由测试引用的生产包装函数和遗留辅助类型，应删除无消费者的代码，不能靠恢复无价值测试或抑制 Staticcheck 消警。核实引用时必须包含 build tag 对应的其它平台：`unsupportedProcessLauncher` 在 Darwin 未使用，但仍由其它平台执行器消费，保留并按实际平台约束编译。自行 `go build` 普通 CLI 的测试不会因父进程使用 race 而检测 CLI；重执行 race 测试二进制的 helper 才继承检测，不能把两者等同。原始日志、profile 与中间清单只存本地或 CI artifact，归档保留简短结论与必要元数据，清理同步维护链接。当前范围与验证见[测试维护说明](../testing.md)。
 
-2026-11-25 当前测试维护约束：全仓业务/测试 Go 至少 3:2，测试脚本预算保持 4,933 行。用户明确要求将原生交互验收放入每次本地 pre-commit：分支检查通过后执行 `make verify`，成功后再执行 `make smoke`，任一步失败阻止提交；不缓存成功、不按变更文件跳过，不恢复 pre-push。smoke 当前仅支持原生 macOS，其他本地平台明确失败。远端只保留 `branch-governance` 与 `verify`，不再运行或要求 smoke；历史本地验收不能代替新 hook 的实际成功记录。
+2026-11-25 验收时全仓业务/测试 Go 至少 3:2。2026-12-22 按[测试维护说明](../testing.md)调整为至少 1.2:1，测试脚本预算保持 4,933 行。本地 pre-commit 仍需在分支检查通过后执行 `make verify`，成功后再执行 `make smoke`，任一步失败阻止提交。不缓存成功、不按变更文件跳过，不恢复 pre-push。smoke 当前仅支持原生 macOS，其他本地平台明确失败。远端只保留 `branch-governance` 与 `verify`，不再运行或要求 smoke。历史本地验收不能代替新 hook 的实际成功记录。
 
 ### [P2][2026-11-19] Writer 等待超时不能作为会话已经关闭的证据
 
