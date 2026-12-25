@@ -1,0 +1,69 @@
+# cli/command-discovery Specification
+
+## Purpose
+
+让首次使用 EasyCode 的用户在没有模型配置和会话存储时也能发现已实现的命令，理解交互入口与脚本入口的参数边界，并安全纠正启动用法错误。
+
+## Requirements
+
+### Requirement: Help describes available entry points without startup
+
+根帮助 SHALL 列出当前可执行的公开子命令、默认交互、一次性文本与 JSON、流式控制、配置路径及版本用法，区分交互选择、精确恢复、按目录继续和离线列表。插件说明 SHALL 准确区分原生插件的 Skill 和受限 Hook 声明与导入格式的 Skill 子集，不承诺自动信任。帮助 MUST NOT 加载配置、发现项目、加载插件、访问会话存储、读取 prompt 或连接服务。
+
+#### Scenario: Discover commands in an empty home
+
+- **WHEN** 用户未配置任何服务，在非终端环境请求根 `-h` 或 `--help`
+- **THEN** 退出 0，stderr 展示 `resume`、`sessions list`、`--resume`、`--continue`、`--config` 及默认路径、`--print`、`--json`、`--input-format stream-json` 和 `--version`，stdout 为空，不列私有入口或未实现能力
+
+#### Scenario: Receive scoped help without local resources
+
+- **WHEN** 用户分别请求 `resume --help`、`sessions --help` 和 `sessions list --help`
+- **THEN** 各自退出 0，选择器帮助写入 stderr，列表帮助写入 stdout。选择器和根帮助的插件说明一致，离线列表不宣称可用聊天选项
+
+### Requirement: Public command routing inspects only the first argument
+
+CLI SHALL 仅在原始首参数精确匹配已注册子命令时进入相应解析，子命令自行处理余下参数。对仅凭参数和终端条件即可判定的用法错误，CLI MUST 在消费 stdin、加载配置、访问会话或连接服务前拒绝，正常写出诊断时返回 2。stdout 保持空，stderr 只含固定安全英文诊断与对应帮助入口或用法。未知参数、非法选项值、插件目录、控制字节或 prompt 原文 MUST NOT 被回显。一次性输入的内容错误与读取失败遵循 `headless/text-output`，各命令保留既有输出失败及通道隔离规则。
+
+#### Scenario: Reject a misspelling before configuration
+
+- **WHEN** 用户执行 `easycode sesions list` 或 `easycode --config missing.json resume`
+- **THEN** 提示查看根帮助并退出 2，不尝试启动聊天、选择器或读取指定文件
+
+#### Scenario: Do not reinterpret data as a subcommand
+
+- **WHEN** 用户输入 `easycode --print resume`、`easycode --json "sessions list"` 或 `easycode --config resume`
+- **THEN** 前两者分别进入原有 prompt 解析，末者将 `resume` 当作路径，均不进入子命令
+
+#### Scenario: Preserve a failure to write usage
+
+- **WHEN** `sessions list` 收到越界的 `--limit`，且用法诊断写入失败或短写
+- **THEN** 按 `session/list-command` 返回 1，不重试、不改写 stdout、不访问存储
+
+#### Scenario: Interrupt blocked local output
+
+- **WHEN** 在 macOS 或 Linux 上，根命令、选择器或离线列表通过管道或套接字写帮助或用法，对端已关闭，或写入阻塞且进程收到 SIGINT 或 SIGTERM
+- **THEN** 写入不可完成时 SHALL 复原借入的描述符标志、释放副本并退出 1，不依赖对端恢复消费，不重发或切换通道。健康的慢读端仍有背压
+
+#### Scenario: Reject a blank resume target
+
+- **WHEN** 除已选帮助或版本外，任一次 `--resume` 显式传入空串或纯空白，包括另有非空 ID 或 `--continue`
+- **THEN** SHALL 在诊断正常交付或按隔离规则抑制时按用法错误退出 2，不读输入或配置，不访问会话、不选取最近线程或调用服务
+
+#### Scenario: Keep invalid input private
+
+- **WHEN** 未知选项或非法布尔值含私有字符串、控制序列或路径，或 `resume` 接收到非法插件目录
+- **THEN** 用法失败，诊断不含任何原值，亦不打印包含用户输入的动态默认值
+
+### Requirement: Distinguish omitted and explicitly empty configuration paths
+
+除按原规则已选中帮助或版本的路径外，根命令和 `resume` SHALL 仅在省略 `--config` 时选择默认文件。显式空串或仅含空白的路径 MUST 作为参数错误拒绝。多次提供的路径均非空时，仍仅使用最后一次提供的路径。
+
+#### Scenario: Reject a blank selection before reading anything
+
+- **WHEN** 用户执行 `easycode --config=`、`easycode --print --config "" -` 或 `easycode resume --config "  "`
+- **THEN** 诊断正常交付或按隔离规则抑制时返回 2，不读取 stdin、默认配置或显式文件，即使已有完整环境变量也不回退
+
+#### Scenario: Keep the last valid explicit selection
+
+- **WHEN** 根命令或 `resume` 收到 `--config missing.json --config selected.json`，其余启动条件合法
+- **THEN** 只尝试读取 `selected.json`。若其中任一选项改为空值则整组参数被拒绝

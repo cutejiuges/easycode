@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 
 	"github.com/charmbracelet/x/term"
 
@@ -25,6 +26,81 @@ import (
 )
 
 const cliHeadlessHelperEnv = "EASYCODE_TEST_CLI_HEADLESS_HELPER"
+
+func TestOfflineHelpAndCommandRouting(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, arg := range []string{"--help", "resume -h", "sessions --help", "sessions list --help", "--version"} {
+		var out, diag bytes.Buffer
+		in := strings.NewReader("x")
+		code := run(t.Context(), strings.Fields(arg), in, &out, &diag, false)
+		if code != 0 || in.Len() != 1 || (strings.HasPrefix(arg, "sessions") || arg == "--version") != (out.Len() > 0 && diag.Len() == 0) {
+			t.Fatalf("offline %s: %d %q %q", arg, code, &out, &diag)
+		}
+		if arg == "--help" || arg == "resume -h" {
+			if out.Len() != 0 || !strings.Contains(diag.String(), "restricted Hook") || (arg == "--help" && !strings.Contains(diag.String(), "sessions list")) {
+				t.Fatal(&diag)
+			}
+		}
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
+	}
+}
+
+type shortCLIWriter struct{ calls int }
+
+func (w *shortCLIWriter) Write(p []byte) (int, error) {
+	w.calls++
+	return len(p) - 1, nil
+}
+
+func TestCLIUsageBeforeStartup(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, args := range [][]string{
+		{"sesions", "private"},
+		{"--config", "private", "resume"},
+		{"--private\x1b"},
+		{"--print=private"},
+		{"resume", "--plugin-dir", "private\x00"},
+		{"--print", "--config", "", "-"},
+		{"--config=", "--config", "private"},
+		{"resume", "--config", " "},
+		{"--resume="},
+		{"--print", "--resume", " \t", "-"},
+		{"--json", "--resume=", "--continue", "-"},
+		{"--resume=", "--resume", "private"},
+		{"--json", "a", "b"},
+	} {
+		var out, diag bytes.Buffer
+		in := strings.NewReader("x")
+		if run(t.Context(), args, in, &out, &diag, false) != 2 || in.Len() != 1 || out.Len() != 0 || strings.Contains(diag.String(), "private") || !strings.Contains(diag.String(), "--help") {
+			t.Fatal(args, &out, &diag)
+		}
+	}
+	for _, args := range [][]string{{"sessions", "list", "--limit", "201"}, {"--json", "a", "b"}} {
+		short := &shortCLIWriter{}
+		if run(t.Context(), args, nil, io.Discard, short, false) != 1 || short.calls != 1 {
+			t.Fatal("usage short write", args)
+		}
+	}
+}
+
+func TestSingleInputRouting(t *testing.T) {
+	for _, arg := range []string{"--print resume", "--json -- --help", "--print sessions"} {
+		var out, diag bytes.Buffer
+		if run(t.Context(), strings.Fields(arg), iotest.ErrReader(errors.New("private")), &out, &diag, false) != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "read prompt") || strings.Contains(diag.String(), "private") {
+			t.Fatal(arg, &out, &diag)
+		}
+	}
+	for _, content := range []string{" ", "\xff", strings.Repeat("x", headless.MaxPromptBytes+5)} {
+		var out, diag bytes.Buffer
+		in := strings.NewReader(content)
+		if run(t.Context(), []string{"--json", "-"}, in, &out, &diag, false) != 2 || out.Len() != 0 || in.Len() != max(0, len(content)-headless.MaxPromptBytes-1) {
+			t.Fatal(in.Len(), &out, &diag)
+		}
+	}
+}
 
 func TestRunRejectsConflictingSessionSelectorsBeforeConfigurationAndPrompt(t *testing.T) {
 	var output bytes.Buffer
@@ -84,8 +160,7 @@ func TestSingleCompletionCleanupDiagnostic(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer merged.Close()
-	var pipes singlePipes
-	code := renderOutcome(outcome, headless.ModeJSON, merged, pipes.diagnostic(t.Context(), merged, merged))
+	code := renderOutcome(outcome, headless.ModeJSON, merged, independentDiagnostic(merged, merged))
 	if info, err := merged.Stat(); err != nil || info.Size() != 0 || code != 1 {
 		t.Fatal("merged file contains a diagnostic after completion", err)
 	}
@@ -115,6 +190,7 @@ func TestHeadlessProcessExitCodesAndJSONStdout(t *testing.T) {
 		{name: "stream turn failure is reported", mode: "stream-failure", configPath: writeCLIConfig(t, failureServer.URL), wantType: `"type":"turn.failed"`},
 		{name: "stream malformed input", mode: "stream-malformed", configPath: writeCLIConfig(t, successServer.URL), wantExit: 1, wantType: `"type":"error"`},
 		{name: "stream explicit shutdown", mode: "stream-shutdown", configPath: writeCLIConfig(t, successServer.URL), wantType: `"type":"control.response"`},
+		{name: "startup failure", mode: "configuration", configPath: writeCLIConfig(t, "https://private.example/?private"), wantExit: 1, wantType: `"type":"error"`},
 		{name: "usage failure", mode: "usage", wantExit: 2, wantStderr: "mutually exclusive"},
 	}
 	for _, test := range tests {
@@ -152,6 +228,9 @@ func TestHeadlessProcessExitCodesAndJSONStdout(t *testing.T) {
 					if !codec.Valid([]byte(line)) {
 						t.Fatalf("invalid JSONL line: %q", line)
 					}
+				}
+				if test.mode == "configuration" && (strings.Count(stdout.String(), "\n") != 1 || strings.Contains(stdout.String(), "private") || strings.Contains(stdout.String(), test.configPath) || !strings.Contains(stdout.String(), "invalid_configuration")) {
+					t.Fatal("unsafe configuration error frame")
 				}
 				if test.mode == "success" {
 					assertCLICompletionUsage(t, stdout.String())

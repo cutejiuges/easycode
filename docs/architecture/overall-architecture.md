@@ -505,7 +505,7 @@ Anthropic input_tokens 是 uncached 输入；OpenAI total 包含 cached 子集�
 
 `--print` 在内存中聚合文本，仅在 Runtime 确认持久化 `turn_completed` 且事件流正常闭合后输出最终值。`--json` 可实时输出 delta，成功同样要求收到真实终态并确认事件流正常闭合。首帧写失败不提交新输入。活动中交付失败会幂等中断并排空 Runtime。已完成回合的输出失败只改变进程交付状态，保留 Session 终态与用量。
 
-[单次 CLI](../../cmd/easycode/single_command.go) 在模式分派后管理输入、应用输出和最终报告。[macOS 和 Linux 管道](../../cmd/easycode/single_pipes_unix.go)借入私有描述符，检查读写方向并按需设置非阻塞位。串行读写者同时等数据和取消通知。[macOS](../../cmd/easycode/single_wait_darwin.go) 用 select 感知命名 FIFO 对端关闭，准备阶段检查数据副本及唤醒读端是否在描述符集合范围内。[Linux](../../cmd/easycode/single_wait_linux.go) 用 poll，挂断后以实际读写判定剩余数据、EOF 和断管。根取消只关闭唤醒写端。读取放弃未完成输入，写入仍可交付立即可写的后缀，再次需要等待即判输出不可用。stdout 与 stderr 指向同一管道或同一普通文件时抑制诊断。等待者退出并确认回调结束后，命令逆序复原标志并关闭副本。普通文件、TTY、其他平台和流式入口保持原有 I/O 路径。
+[单次 CLI](../../cmd/easycode/single_command.go) 在模式分派后管理输入、应用输出和最终报告。[macOS 和 Linux 的标准流适配](../../cmd/easycode/single_pipes_unix.go)为管道读写和套接字输出借入私有描述符，检查方向并按需设置非阻塞位。双向套接字可同时用作输入和诊断，读完提示词后才切换写端标志。串行读写者同时等待数据和取消通知。唤醒端就绪直接结束等待，空就绪不会触发忙重试。[macOS](../../cmd/easycode/single_wait_darwin.go) 用 select 感知命名 FIFO 对端关闭，准备阶段检查数据副本及唤醒读端是否在描述符集合范围内。[Linux](../../cmd/easycode/single_wait_linux.go) 用 poll，挂断后以实际读写判定剩余数据、EOF 和断管。根取消只关闭唤醒写端。读取放弃未完成输入，写入仍可交付立即可写的后缀，再次需要等待即判输出不可用。stdout 与 stderr 指向同一管道、套接字端点或普通文件时抑制诊断，用法错误仍返回 2。独立诊断端借入或交付失败时，用法错误返回 1，无需诊断的成功路径不受影响。等待者退出并确认回调结束后，命令复原标志并关闭副本，最后归还诊断端。套接字输入、普通文件、TTY、其他平台和流式入口保持原有 I/O 路径。
 
 当 App 检出单次成功结果已交付而清理失败，[报告状态](../../internal/app/outcome.go)为 `ReportDiagnosticOnly`，进程以 `1` 退出，只向可用的独立 stderr 报告。已报告失败、已损坏输出、端点归还错误均不会重开机器流。流式正常 EOF 可能尚未报告清理失败，仍可走原有 `ReportPending` 路径。
 

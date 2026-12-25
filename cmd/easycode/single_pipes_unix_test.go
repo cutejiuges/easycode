@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -32,7 +33,30 @@ func cliPipe(t *testing.T) (*os.File, *os.File) {
 	return r, w
 }
 
-// 仅当输入已被读走或输出管道已满时才发信号。观察端不改变管道内容。
+// 子进程在安装信号处理和归还资源后各通知一次，父进程核对完毕再允许退出。
+func startPipeProcess(t *testing.T, cmd *exec.Cmd) (ready, release *os.File) {
+	t.Helper()
+	ready, notify := cliPipe(t)
+	gate, release := cliPipe(t)
+	cmd.ExtraFiles = []*os.File{notify, gate}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	})
+	notify.Close()
+	var status [1]byte
+	if _, err := io.ReadFull(ready, status[:]); err != nil || status[0] != 'R' {
+		t.Fatal("signal handler not ready", err)
+	}
+	return ready, release
+}
+
+// 只确认子进程已借入且描述符未就绪，不能据此判断它是否已进入系统等待。
 func waitPipeBackpressure(t *testing.T, ctx context.Context, fd int32, events int16) {
 	t.Helper()
 	fds := []unix.PollFd{{Fd: fd, Events: events}}
@@ -46,7 +70,11 @@ func waitPipeBackpressure(t *testing.T, ctx context.Context, fd int32, events in
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n == 0 {
+		flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 && flags&unix.O_NONBLOCK != 0 {
 			return
 		}
 		select {
@@ -77,9 +105,7 @@ func TestSinglePipeSignalAndLease(t *testing.T) {
 			cmd.Dir = t.TempDir()
 			input, send := cliPipe(t)
 			receive, output := cliPipe(t)
-			returned, notify := cliPipe(t)
-			gate, release := cliPipe(t)
-			cmd.Stdin, cmd.Stdout, cmd.ExtraFiles = input, output, []*os.File{notify, gate}
+			cmd.Stdin, cmd.Stdout = input, output
 			var diag bytes.Buffer
 			cmd.Stderr = &diag
 			fd, events, sig := int32(output.Fd()), int16(unix.POLLOUT), syscall.SIGTERM
@@ -91,20 +117,8 @@ func TestSinglePipeSignalAndLease(t *testing.T) {
 			} else {
 				send.Close()
 			}
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			defer func() {
-				if cmd.ProcessState == nil {
-					cmd.Process.Kill()
-					cmd.Wait()
-				}
-			}()
-			notify.Close()
+			returned, release := startPipeProcess(t, cmd)
 			var status [1]byte
-			if _, err := io.ReadFull(returned, status[:]); err != nil || status[0] != 'R' {
-				t.Fatal("signal handler not ready", err)
-			}
 			waitPipeBackpressure(t, ctx, fd, events)
 
 			root := filepath.Join(home, ".easycode", "sessions")
@@ -246,6 +260,112 @@ func TestSingleFIFODirectionAndEOF(t *testing.T) {
 	}
 }
 
+func TestSingleSocketDiagnostics(t *testing.T) {
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, peer := os.NewFile(uintptr(pair[0]), "out"), os.NewFile(uintptr(pair[1]), "peer")
+	defer out.Close()
+	defer peer.Close()
+	fd, err := unix.Dup(pair[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := os.NewFile(uintptr(fd), "merged")
+	defer merged.Close()
+	if independentDiagnostic(out, merged) != io.Discard || independentDiagnostic(out, peer) != peer {
+		t.Fatal("incorrect socket diagnostic isolation")
+	}
+
+	// 同一端点先按本地用法普通归还，再按单次命令最后归还。对端始终不读。
+	checkSocketWake(t, out, peer, false)
+	checkSocketWake(t, out, peer, true)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var stdout bytes.Buffer
+	cmd := headlessProcess(ctx, t.TempDir(), "pipe-json", "")
+	cmd.Stdout, cmd.Stderr = &stdout, out
+	ready, release := startPipeProcess(t, cmd)
+	var status [1]byte
+	waitPipeBackpressure(t, ctx, int32(pair[0]), unix.POLLOUT)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(ready, status[:]); err != nil || status[0] != 1 {
+		t.Fatal("blocked socket diagnostic", err)
+	}
+	if flags, err := unix.FcntlInt(uintptr(pair[0]), unix.F_GETFL, 0); err != nil || flags&unix.O_NONBLOCK != 0 {
+		t.Fatal("socket flags changed", err)
+	}
+	release.Close()
+	if err := cmd.Wait(); cmd.ProcessState.ExitCode() != 1 || stdout.Len() != 0 {
+		t.Fatal("unexpected socket exit or stdout", err)
+	}
+	// 只有在真实标准错误描述符上断开对端，才能捕获 SIGPIPE 导致的异常退出。
+	peer.Close()
+	cmd = headlessProcess(ctx, t.TempDir(), "usage", "")
+	cmd.Stderr = out
+	if data, err := cmd.Output(); cmd.ProcessState.ExitCode() != 1 || len(data) != 0 {
+		t.Fatal("broken socket diagnostic", err)
+	}
+}
+
+func checkSocketWake(t *testing.T, out, peer *os.File, diagnosticLast bool) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fd := out.Fd()
+	var socket unix.Stat_t
+	if err := unix.Fstat(int(fd), &socket); err != nil {
+		t.Fatal(err)
+	}
+	borrowed := -1
+	var pipes singlePipes
+	writer, err := pipes.output(ctx, out)
+	defer func() {
+		diagnostic := io.Discard
+		if diagnosticLast {
+			diagnostic = writer
+		}
+		if err := pipes.finish(diagnostic, false); err != nil {
+			t.Error("socket cleanup failed", err)
+		}
+		// 标志复原不能证明副本已关闭。编号可能已被其他资源复用。
+		var current unix.Stat_t
+		if err := unix.Fstat(borrowed, &current); err != unix.EBADF && (err != nil || current.Dev == socket.Dev && current.Ino == socket.Ino) {
+			t.Errorf("borrowed socket not released (diagnostic last %t): %v", diagnosticLast, err)
+		}
+		if flags, err := unix.FcntlInt(fd, unix.F_GETFL, 0); err != nil || flags&unix.O_NONBLOCK != 0 {
+			t.Error("socket not restored before reuse", err)
+		}
+	}()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipe := writer.(*singlePipe)
+	borrowed = pipe.fd
+	if flags, err := unix.FcntlInt(uintptr(pipe.fd), unix.F_GETFL, 0); err != nil || flags&unix.O_NONBLOCK == 0 {
+		t.Fatal("socket write would block", err)
+	}
+	block := make([]byte, 4096)
+	for err == nil || err == unix.EINTR {
+		_, err = unix.Write(pipe.fd, block)
+	}
+	if err != unix.EAGAIN {
+		t.Fatal("expected socket backpressure", err)
+	}
+	// 隔离快速取消检查，验证写端依赖唤醒端就绪。不能据此区分阻塞等待和零超时轮询。
+	// 超时关闭对端仅用于解阻。
+	pipes.cancelled = nil
+	guard := time.AfterFunc(3*time.Second, func() { peer.Close() })
+	cancel()
+	n, err := writer.Write(block)
+	if !guard.Stop() || n != 0 || err != context.Canceled {
+		t.Fatal("socket write did not wake on cancellation", n, err)
+	}
+}
+
 func TestSinglePipeCancellationAndOwnership(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -258,8 +378,25 @@ func TestSinglePipeCancellationAndOwnership(t *testing.T) {
 	merged := os.NewFile(uintptr(alias), "merged")
 	defer merged.Close()
 	var normal singlePipes
-	if normal.diagnostic(ctx, w, merged) != io.Discard {
+	if independentDiagnostic(w, merged) != io.Discard {
 		t.Fatal("merged diagnostics would corrupt stdout")
+	}
+	for _, args := range [][]string{{"--json", "--unknown"}, {"--print", "--resume="}, {"--json", "--json=invalid"}} {
+		if run(ctx, args, nil, w, merged, false) != 2 {
+			t.Fatal(args)
+		}
+	}
+	for _, args := range [][]string{{"--json", "--config=", "X"}, {"--json", "X", "Y"}, {"--print", "-"}} {
+		var stdout bytes.Buffer
+		if run(ctx, args, strings.NewReader(" "), &stdout, r, false) != 1 || stdout.Len() != 0 {
+			t.Fatal("read-only diagnostic pipe", args)
+		}
+		if run(ctx, args, strings.NewReader(" "), w, merged, false) != 2 {
+			t.Fatal("suppressed diagnostic changed exit code", args)
+		}
+	}
+	if n, err := unix.Poll([]unix.PollFd{{Fd: int32(r.Fd()), Events: unix.POLLIN}}, 0); err != nil || n != 0 {
+		t.Fatal("early diagnostic reached stdout", err)
 	}
 	// 正常完成先撤销回调，随后取消同一根上下文只能唤醒下一次借入。
 	if _, err := normal.output(ctx, w); err != nil {
@@ -296,5 +433,9 @@ func TestSinglePipeCancellationAndOwnership(t *testing.T) {
 	flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
 	if err != nil || flags&unix.O_NONBLOCK != 0 {
 		t.Fatal("borrowed pipe not restored", err)
+	}
+	r.Close()
+	if run(ctx, []string{"--help"}, nil, io.Discard, w, false) != 1 {
+		t.Fatal("broken help pipe reported success")
 	}
 }

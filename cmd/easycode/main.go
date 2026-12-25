@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -13,7 +12,6 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"easycode/internal/app"
-	"easycode/internal/config"
 	"easycode/internal/fault"
 	"easycode/internal/headless"
 	"easycode/internal/tool/builtin"
@@ -41,36 +39,37 @@ func run(
 	errorOutput io.Writer,
 	stdinIsTerminal bool,
 ) int {
-	if len(arguments) > 0 && arguments[0] == "resume" {
-		return runResume(ctx, arguments[1:], input, output, errorOutput, stdinIsTerminal, outputIsTerminal(output))
-	}
-	if len(arguments) > 0 && arguments[0] == "sessions" {
-		return runSessions(ctx, arguments[1:], output, errorOutput)
+	if len(arguments) > 0 {
+		switch arguments[0] {
+		case "resume":
+			return runResume(ctx, arguments[1:], input, output, errorOutput, stdinIsTerminal, outputIsTerminal(output))
+		case "sessions":
+			return runSessions(ctx, arguments[1:], output, errorOutput)
+		}
 	}
 	flags := flag.NewFlagSet("easycode", flag.ContinueOnError)
-	flags.SetOutput(errorOutput)
+	flags.SetOutput(io.Discard)
 	pluginDirs := pluginDirectoryFlags(flags)
 	showVersion := flags.Bool("version", false, "print version and exit")
-	printMode := flags.Bool("print", false, "print only the final assistant text")
-	jsonMode := flags.Bool("json", false, "stream versioned JSONL events")
+	printMode := modeFlag(flags, "print", "print only the final assistant text")
+	jsonMode := modeFlag(flags, "json", "stream versioned JSONL events")
 	inputFormat := flags.String("input-format", "text", "input format: text or stream-json")
-	resumeThreadID := flags.String("resume", "", "resume an existing root thread or branch by UUIDv7")
+	resume := selectionFlag(flags, "resume", "resume an existing root thread or branch by UUIDv7 `ID`")
 	continueSession := flags.Bool("continue", false, "continue the latest compatible root thread or branch in the current directory")
-	configPath := flags.String(
-		"config",
-		"",
-		"configuration file selected by --config (default: "+config.DefaultPathDisplay+")",
-	)
-	parseErr := flags.Parse(arguments)
-	if pluginDirs.err != nil {
-		_, _ = fmt.Fprintln(errorOutput, "error: "+pluginDirs.err.Error())
-		return 2
+	path := configFlag(flags)
+	help, problem := parseChatFlags(flags, pluginDirs, arguments)
+	if help {
+		return writeChatHelp(ctx, flags, errorOutput, rootHelp)
 	}
-	if parseErr != nil {
-		if errors.Is(parseErr, flag.ErrHelp) {
-			return 0
+	usage := func(message string) int {
+		diagnostic := errorOutput
+		if *printMode || *jsonMode {
+			diagnostic = independentDiagnostic(output, errorOutput)
 		}
-		return 2
+		return chatUsageError(ctx, flags, diagnostic, message)
+	}
+	if problem != "" {
+		return usage(problem)
 	}
 
 	mode := headless.ModeInteractive
@@ -80,30 +79,30 @@ func run(
 			headless.ModeInteractive, output, errorOutput,
 		)
 	}
-	if *printMode && *jsonMode {
-		_, _ = fmt.Fprintln(errorOutput, "error: --print and --json are mutually exclusive")
-		return 2
+	if path.blank {
+		return usage("--config requires a non-empty path")
 	}
-	if *continueSession && *resumeThreadID != "" {
-		_, _ = fmt.Fprintln(errorOutput, "error: --resume and --continue are mutually exclusive")
-		return 2
+	if resume.blank {
+		return usage("--resume requires a non-empty thread ID")
+	}
+	if *printMode && *jsonMode {
+		return usage("--print and --json are mutually exclusive")
+	}
+	if *continueSession && resume.value != "" {
+		return usage("--resume and --continue are mutually exclusive")
 	}
 	if *inputFormat != "text" && *inputFormat != "stream-json" {
-		_, _ = fmt.Fprintln(errorOutput, "error: --input-format must be text or stream-json")
-		return 2
+		return usage("--input-format must be text or stream-json")
 	}
 	if *inputFormat == "stream-json" {
 		if !*jsonMode || *printMode {
-			_, _ = fmt.Fprintln(errorOutput, "error: stream-json input requires --json and cannot use --print")
-			return 2
+			return usage("stream-json input requires --json and cannot use --print")
 		}
 		if len(flags.Args()) != 0 {
-			_, _ = fmt.Fprintln(errorOutput, "error: stream-json mode does not accept a prompt or -")
-			return 2
+			return usage("stream-json mode does not accept a prompt or -")
 		}
 		if stdinIsTerminal {
-			_, _ = fmt.Fprintln(errorOutput, "error: stream-json mode requires non-terminal stdin")
-			return 2
+			return usage("stream-json mode requires non-terminal stdin")
 		}
 		mode = headless.ModeStreamJSON
 	}
@@ -113,12 +112,15 @@ func run(
 		mode = headless.ModeJSON
 	}
 
+	if mode == headless.ModeInteractive && flags.NArg() != 0 {
+		return usage("unexpected argument in interactive mode")
+	}
 	options := app.Options{
 		ShowVersion:     *showVersion,
 		Mode:            mode,
-		ConfigPath:      *configPath,
+		ConfigPath:      path.value,
 		PluginDirs:      pluginDirs.Values(),
-		ResumeThreadID:  *resumeThreadID,
+		ResumeThreadID:  resume.value,
 		ContinueSession: *continueSession,
 		Input:           input,
 		Output:          output,

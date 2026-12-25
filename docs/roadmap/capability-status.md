@@ -8,7 +8,7 @@
 | 能力 | 当前实现 | 边界与证据 |
 | --- | --- | --- |
 | 双 Provider | Anthropic Messages、OpenAI Responses；HTTP/SSE，OpenAI 可显式启用 WebSocket | 不隐式支持 Chat Completions，不实现登录/OAuth/订阅鉴权；`cmd/easycode/main.go`、`internal/provider/{anthropic,openai,transport}` |
-| CLI | 默认 TUI、`--version`、`--config`、`--plugin-dir PATH`、`--resume ID`、`--continue`、`--print`、`--json`、`--json --input-format stream-json` | `--resume` 与 `--continue` 互斥；没有独立的命令行分支创建入口、`doctor`、`provider probe` 或模型切换命令；`cmd/easycode/*_test.go` |
+| CLI | `--help` 列出公开入口，默认 TUI 拒绝多余参数，显式空配置路径或空恢复目标报用法错误。支持 `--version`、`--config`、`--plugin-dir PATH`、`--resume ID`、`--continue`、`--print`、`--json`、`--json --input-format stream-json` | `--resume` 与 `--continue` 互斥；没有独立的命令行分支创建入口、`provider probe` 或模型切换命令；`cmd/easycode/*_test.go` |
 | 会话发现与切换 | `sessions list [--all] [--limit N]`、`resume [--all] [--config PATH]` 启动选择器、聊天内 `/resume [thread-id]` | 离线 list 无需模型配置，选择器需要配置及终端。标题纳入最近至多 200 条元数据搜索，预览从日志读取已验证标题。聊天内要求空闲且目录与配置兼容，可用完整 ID 直达。见 `internal/app/picker_handoff_test.go` 与 `scripts/session-picker-smoke.py` |
 | 新建会话 | 空闲时用 `/clear [标题]` 或 `/new [标题]` 新建独立根会话，Ctrl+G 查看返回命令。同名技能用 `$clear` 或 `$new` | 复用启动配置和当前工作区，重新建立历史、用量和权限。保存后取消切换仍可恢复，空会话参与 `--continue` 排序。源实例的 `SessionEnd` 匹配 `clear`。 [新会话规格](../../openspec/specs/session/fresh-session/spec.md) |
 | 会话分支 | 空闲时用 `/branch [标题]` 或 `/fork [标题]` 从最新已提交历史创建并进入分支，在 `/resume`、会话列表和 `--continue` 使用独立 ThreadID | 同一工作区、Provider、wire 和模型。保留有效原生窗口、任务清单与历史工具预览。原文访问、写入证据和临时批准按当前线程重新建立。 [分支规格](../../openspec/specs/session/branch/spec.md) |
