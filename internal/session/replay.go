@@ -73,6 +73,8 @@ func (h InvocationHistory) Contains(id tool.InvocationID) bool {
 
 // ReplayPlan 是创建 Provider Conversation 前的不可变语义恢复计划。
 type ReplayPlan struct {
+	// LatestLocalTurn 只追踪最后一个线程段已开始的回合，允许该回合没有输入。
+	LatestLocalTurn   domain.TurnID
 	independent       independentRecovery
 	Invocations       InvocationHistory
 	Stops             []ReplayedStop

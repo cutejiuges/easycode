@@ -6,11 +6,31 @@
 
 默认配置文件为 `~/.config/easycode/config.json`。复制[示例](../config.example.json)后，把 `model` 改成服务可用的模型名。可在权限为 `0600` 的本机文件中填写 `api_key`，也可以通过 `EASYCODE_API_KEY` 提供。非空的 `EASYCODE_PROVIDER`、`EASYCODE_BASE_URL`、`EASYCODE_API_KEY` 和 `EASYCODE_MODEL` 会逐项覆盖文件中的值。
 
-`provider` 可选 `openai`（OpenAI Responses）或 `anthropic`（Anthropic Messages）。`base_url` 填写最终 API 路径前缀，例如 `https://api.openai.com/v1`。HTTP SSE 请求不会自动跟随重定向，使用网关时请直接填写跳转后的服务前缀。仅提供 Chat Completions 的服务暂不支持。其他配置文件可用 `--config PATH` 指定。[配置参考](../openspec/specs/config/json-file/spec.md)
+`provider` 可选 `openai`（OpenAI Responses）或 `anthropic`（Anthropic Messages）。`base_url` 填写最终 API 路径前缀，例如 `https://api.openai.com/v1`。地址不得含用户信息、查询或片段，即使末尾只有 `?` 或 `#` 也会被拒绝。路径中的 `%3F` 和 `%23` 仍按路径数据处理。HTTP SSE 请求不会自动跟随重定向，使用网关时请直接填写跳转后的服务前缀。仅提供 Chat Completions 的服务暂不支持。其他配置文件可用 `--config PATH` 指定。[配置参考](../openspec/specs/config/json-file/spec.md)
+
+## 离线检查配置
+
+运行 `easycode doctor` 检查默认配置，或用 `easycode doctor --config ./config.json` 指定一个文件。只接受一个非空路径，以短横线开头的文件名请写作 `./-name` 或使用等号形式。单独运行 `easycode doctor --help` 查看用法。
+
+下面是只有环境变量、未设置窗口时的部分输出。报告只显示字段来源、验证状态、策略和预算，不显示路径、实际模型名、URL 或密钥。
+
+```text
+Configuration    default file missing
+Provider         openai / responses (environment)
+Base URL         configured (environment)
+API key          present (environment)
+Model            configured (environment)
+```
+
+`environment override` 表示非空环境变量覆盖了已有文件值。失败时 stdout 保留已确认的部分，`not checked` 表示尚未检查，stderr 给出首个错误和修复建议。退出码 0 表示本地配置通过，1 表示检查或输出失败，2 表示用法错误。平台部分只列构建支持，可选功能缺失不会使有效配置失败。检查不验证鉴权、连通性、模型可用性或实际执行权限，不启动聊天、Hook 或工具，不写入文件。
 
 ## 启动与恢复
 
-在要处理的项目目录中运行 `easycode`。
+在要处理的项目目录中运行 `easycode`。首次使用可先查看 `easycode --help`。根帮助与 `easycode resume --help` 写到 stderr，`easycode sessions list --help` 写到 stdout。帮助与 `--version` 都不需要模型配置。
+
+`resume` 打开选择器，`--resume ID` 指定线程，`--continue` 继续当前目录最近的兼容会话。两者不能同时使用。任一次 `--resume` 传入空串或纯空白，启动时都会返回 2，不会新建或续接其他会话。`sessions list` 离线列出会话。子命令必须放在首位。交互启动不接受额外的位置参数，传入会返回 2。根命令与选择器省略 `--config` 时采用默认文件，重复提供非空路径时以最后一个为准，任一次为空或纯空白都会返回 2。
+
+配置加载先检查整个文件的结构，再检查独立约束和权限，再合并环境变量，依次检查 `provider`、`base_url`、`api_key`、`model` 及依赖 Provider 的策略。`doctor` 和正常启动执行相同检查。将 `anthropic_thinking.budget_tokens` 写成字符串会报 `structure failed`，为 `enabled` 设置过低的整数预算会报 `constraints failed`，并提示检查该预算。
 
 ```bash
 easycode
@@ -21,9 +41,11 @@ easycode resume
 
 ## 单次调用与管道
 
-用 `--print` 只取最终文本，用 `--json` 逐行读取事件。无位置参数或显式传 `-` 时从 stdin 读取。已有提示词时，管道输入会追加到提示词末尾。合并后须为有效 UTF-8，最多 4 MiB。
+提示词与命令重名时可直接使用 `easycode --print resume`，以选项开头时使用 `easycode --print -- --help`。用 `--print` 只取最终文本，用 `--json` 逐行读取事件。无位置参数或显式传 `-` 时从 stdin 读取。已有提示词时，管道输入会追加到提示词末尾。合并后须为有效 UTF-8，最多 4 MiB。
 
-在 macOS 和 Linux 上，即使管道对端保持打开且停止读写，SIGINT 或 SIGTERM 也能解除单次命令的等待。正常慢读会继续等待。若必需的管道读写方向错误，或 macOS 上管道副本或唤醒读端的描述符达到 1024，命令会在启动会话前报错。取消可能只交付部分内容，请同时检查退出码和 JSONL 终态。输出或清理失败时退出码为 `1`，已提交的回合仍可恢复。请分开接收 stdout 和 stderr，合并到同一管道或普通文件时会抑制单次命令的诊断。
+在 macOS 和 Linux 上，单次命令等待管道读写或套接字输出时，可用 SIGINT 或 SIGTERM 中断。正常慢读会继续等待。若必需的管道读写方向错误，或 macOS 上必需的数据端副本或唤醒读端的描述符达到 1024，命令会在启动会话前报错。取消可能只交付部分内容，请同时检查退出码和 JSONL 终态。输出或清理失败时退出码为 `1`，已提交的回合仍可恢复。请分开接收 stdout 和 stderr，合并到同一管道、套接字端点或普通文件时，已选中 `--json` 或 `--print` 的命令会抑制诊断，包括后续的参数解析错误。
+
+一次性命令的参数或提示词用法错误通常返回 2，按隔离规则抑制诊断时也返回 2。独立 stderr 无法准备或写入时返回 1，不改用 stdout。成功请求无需诊断时不受影响。在 macOS 和 Linux 上，帮助、用法和 `doctor` 的本地输出遇到断管、套接字断开，或写入受阻时收到 SIGINT、SIGTERM，都会在无法交付时返回 1。
 
 ## 交互与帮助
 
@@ -34,6 +56,20 @@ easycode resume
 输入或选中 `/help`，按 Enter 打开只读帮助。该命令不接受参数，打开成功后清空输入框，失败时保留原稿。同名技能用 `$help` 调用。在帮助页用 Tab、Shift+Tab 或左右键切换 General、Commands 和 Skills，用上下键浏览。页内 Enter 不执行命令。
 
 查看帮助或速查时，Esc 只关闭当前界面。Ctrl+C 会停止正在进行的回合或手动压缩。空闲时，Ctrl+C 在完整帮助页只关闭该页，在速查中会退出程序。
+
+## 审阅本轮修改和命令
+
+在交互聊天中输入 `/changes` 并按 Enter。工作期间面板随已提交的调用和结果刷新，空闲或恢复后显示本线程最近开始的一轮。若本轮只有讨论，面板会显示本轮没有相关调用。新分支只有继承历史时会提示尚无本地回合。看到 `Unavailable · retrying` 时，面板正在重新读取。若显示 `Reopen to retry`，可关闭后重开。用 Ctrl+O 查看更早的历史。
+
+- 顶部按完整相对路径去重，只统计已确认成功的文件操作。同一路径先创建再覆盖会显示一个路径、两次操作。每次 Write 显示写入总行数和字节数，每次 Patch 单列增删行与替换次数。
+- Shell 独立列出命令、已知耗时和退出码。等待、检查中、已准入、拒绝、冲突、失败和取消均不算成功写入。提前切到结果页会显示 `Result not confirmed`，列表确认结果后自动展示正文。`unconfirmed` 表示回合已结束但没有确认结果，`outcome_uncertain` 表示已经记录结果不确定。
+- `Rewritten` 表示前置检查改写了生效输入。`Post failed` 表示后置检查失败，列表和详情仍保留工具本身的执行结论。首个前置检查确认后，输入页显示原始请求。检查更新时，正在查看的检查正文会自动刷新。已显示的结果不会因迟到的通知跳回开头。
+- 用 ↑/↓ 选择，PgUp/PgDn 翻页，Enter 打开原调用，左右键查看输入、结果及可用的检查或保存输出。只有一个可读流时，向右即可进入该流。stdout 和 stderr 都可读时，用 Tab 切换。结果预览只出现在结果首页。保存输出加载中或读取失败时，可按 ← 返回模型结果。再次打开保存输出并读取成功后，对应错误会清除。`display cache budget` 表示页面因缓存上限而折叠。`partial prefix` 表示只保存了前缀，`End of saved content` 只表示到了保存内容的末尾。审批、问卷和信任请求优先。浏览详情时保留当前选择，返回列表移到末项后恢复跟随。
+- Esc 从详情回列表，再按一次关闭。返回聊天时直接显示已缓存的回答，自动补读被详情挤出缓存的可见单页正文。已显示的长回答占满缓存时，跟随底部会优先显示较新的完整回答，较早的回答可能折叠为节选。回看时优先保持阅读位置。看到 `Paged text excerpt` 时，按 Ctrl+O 可分页阅读，当前窗口不会反复补读这份长回答。按 PgDn 回到底部或退出浏览恢复跟随时，会重新优先补齐较新的可见回答。Ctrl+C 关闭审阅，有正在运行且可停止的操作时也会请求中断。精确命令打开成功后清空输入框，选中缩写打开则保留原稿。命令不接受参数，同名技能用 `$changes`。
+
+恢复压缩过的会话后，按 Ctrl+O 可以查看检查点之后保存的 SessionStart 上下文。新提交到达时仍会选中原条目，即使它已移出最新页。实时推理保存后会保留原文或 Markdown 模式和当前阅读位置。滚到底部后按一次 ↑ 就能回退，打开另一条推理从头显示。原位置超出可读范围时会提示已定位到邻近行。按 PgUp 可查看更新的内容，PgDn 可翻向更早的记录。`admitted` 表示调用已获准执行。收到启动或进度后，列表和详情显示 `running`。提前切到结果页会显示 `Result not confirmed`，停留在该页即可等结果自动显示。首次打开结果时即可看到适用的提示，包括模型收到的内容已缩减、搜索范围受限或历史修改只保留了摘要。直接打开保存输出也能看到相关提示。首次打开结果、切换保存流、翻页或返回结果首页时，已知限制在加载中和读取失败时仍然可见。即使输出已完整保存，搜索范围仍可能受限。短屏下，模型结果首页可能将保存状态放在方向键提示旁。列宽不足时会省略字节数，优先显示完整的保存状态。保存页中的搜索流可能简写为 `search`。流名旁的 `complete` 或 `partial` 表示完整保存或只保存前缀，`More` 或 `End` 表示保存内容还有下一页或已到末尾。返回主线后，迟到的进度不会覆盖已确认的结果，后置检查仍会独立更新。从前置检查返回结果首页时，已显示的原输入在加载期间仍然可见。缓存空间有限时优先保留输入，仍可用方向键打开已保存的输出。
+
+审阅不会重读工作区、向模型发消息或重跑工具。手工编辑、命令和 Hook 可能造成的其他文件变化不计入汇总。历史记录没有逐行 diff，面板也不提供回滚。
 
 ## 在当前工作区开始新会话
 

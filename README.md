@@ -29,7 +29,7 @@ if [ ! -e "$config" ]; then
 fi
 ```
 
-在 `~/.config/easycode/config.json` 中填入模型名 `model`。密钥可以写入 `api_key`，也可以通过环境变量 `EASYCODE_API_KEY` 提供。使用其他服务时，按[配置指南](docs/usage.md#连接模型服务)调整 `provider` 和 `base_url`。请勿把密钥提交到仓库。
+在 `~/.config/easycode/config.json` 中填入模型名 `model`。密钥可以写入 `api_key`，也可以通过环境变量 `EASYCODE_API_KEY` 提供。使用其他服务时，按[配置指南](docs/usage.md#连接模型服务)调整 `provider` 和 `base_url`。请勿把密钥提交到仓库。运行 `easycode doctor` 可以[离线检查配置](docs/usage.md#离线检查配置)，不会请求模型。
 
 ## 试着读懂这个仓库
 
@@ -37,7 +37,7 @@ fi
 
 > 从 `cmd/easycode/main.go` 开始，追踪一次 `easycode --print` 调用。请求失败时，哪里决定进程的退出码？请列出关键文件和函数。
 
-换到自己的项目目录也可以这样开始。输入 `/help` 查看交互帮助。下次回到同一目录，运行 `easycode --continue` 继续最近的兼容会话。
+换到自己的项目目录也可以这样开始。输入 `/help` 查看交互帮助，工作时用 `/changes` [审阅本轮修改和命令](docs/usage.md#审阅本轮修改和命令)。下次回到同一目录，运行 `easycode --continue` 继续最近的兼容会话。
 
 ## 参与贡献
 

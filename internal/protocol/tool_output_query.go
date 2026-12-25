@@ -44,8 +44,9 @@ func (q ToolOutputQuery) Validate() error {
 	return nil
 }
 
-// ToolOutputPage 的偏移以原始 bytes 计量，Text 为已校验范围的展示副本。
+// ToolOutputPage 的偏移以原始字节计量，Text 为已校验范围的展示副本。
 type ToolOutputPage struct {
+	TranscriptResultNotes
 	Offset         uint64 `json:"offset"`
 	NextOffset     uint64 `json:"next_offset"`
 	StoredBytes    uint64 `json:"stored_bytes"`

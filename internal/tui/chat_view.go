@@ -40,6 +40,8 @@ func (model Model) chatView() string {
 		return model.modalWorkModeView(model.approval.render(model.widthOrDefault(), model.heightOrDefault(), model.turnStop != nil))
 	case focusHelp:
 		return model.modalWorkModeView(model.renderHelp())
+	case focusChanges:
+		return model.modalWorkModeView(model.renderChanges())
 	case focusStatus:
 		return model.modalWorkModeView(model.renderStatusPanel())
 	case focusHooks:
@@ -72,7 +74,7 @@ func (model Model) chatView() string {
 		}
 		if status == "" && model.errorSummary != "" {
 			head, _ := domain.SplitInputHead(model.editor.composer.text)
-			if head == "/"+helpCommandName || isStatusSlash(head) || head == "/rename" || isCreationSlash(head) || head == "/"+rewindCommandName || model.workMode.enabled {
+			if head == "/"+helpCommandName || head == "/"+changesCommandName || isStatusSlash(head) || head == "/rename" || isCreationSlash(head) || head == "/"+rewindCommandName || model.workMode.enabled {
 				status = "Error: " + model.errorSummary
 			}
 		}

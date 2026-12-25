@@ -187,6 +187,7 @@ func (c *replayCursor) acceptFork(record Record) error {
 	if err != nil || c.active != nil || !plan.hasCommittedInput || record.ParentThreadID != plan.Identity.ThreadID {
 		return replayCorrupt("thread fork is outside a closed conversation boundary")
 	}
+	plan.LatestLocalTurn = ""
 	plan.Identity.ThreadID = record.ThreadID
 	plan.ThreadMetadata = ThreadMetaPayload{ParentThreadID: record.ParentThreadID}
 	plan.Branch = &BranchMetadata{ParentThreadID: record.ParentThreadID, CreatedAt: record.Timestamp, SourceSequence: payload.SourceSequence}
@@ -213,6 +214,7 @@ func (c *replayCursor) beginTurn(batch []Record) error {
 		plan.historical.begin(record, plan.hasCommittedInput, len(plan.runs.pending) != 0)
 	}
 	plan.runs.activations[record.TurnID] = started.ActivationID
+	plan.LatestLocalTurn = record.TurnID
 	c.active = &activeReplayTurn{
 		position: replayPosition{phase: awaitingInitialInput},
 		runs:     &plan.runs, activationID: started.ActivationID, artifacts: &c.artifacts,

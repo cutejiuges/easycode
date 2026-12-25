@@ -22,14 +22,14 @@ Resume with: easycode --resume <thread-id>
 
 func runSessions(ctx context.Context, args []string, output, errorOutput io.Writer) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		return writeSessionsHelp(output)
+		return writeCLIText(ctx, output, sessionsHelp, 0)
 	}
 	if len(args) == 0 || args[0] != "list" {
-		return sessionsUsageError(errorOutput)
+		return sessionsUsageError(ctx, errorOutput)
 	}
 	args = args[1:]
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		return writeSessionsHelp(output)
+		return writeCLIText(ctx, output, sessionsHelp, 0)
 	}
 	flags := flag.NewFlagSet("sessions list", flag.ContinueOnError)
 	// 解析器可能回显任意参数，外部只报告固定英文诊断。
@@ -37,27 +37,15 @@ func runSessions(ctx context.Context, args []string, output, errorOutput io.Writ
 	all := flags.Bool("all", false, "")
 	limit := flags.Int("limit", catalog.DefaultListLimit, "")
 	if err := flags.Parse(args); err != nil {
-		return sessionsUsageError(errorOutput)
+		return sessionsUsageError(ctx, errorOutput)
 	}
 	if len(flags.Args()) != 0 || *limit < 1 || *limit > catalog.MaximumListLimit {
-		return sessionsUsageError(errorOutput)
+		return sessionsUsageError(ctx, errorOutput)
 	}
 	return renderOutcome(app.ListSessions(ctx, app.SessionListOptions{All: *all, Limit: *limit, Output: output, ErrorOutput: errorOutput}), headless.ModeInteractive, output, errorOutput)
 }
 
-func writeSessionsHelp(output io.Writer) int {
-	n, err := io.WriteString(output, sessionsHelp)
-	if err != nil || n != len(sessionsHelp) {
-		return 1
-	}
-	return 0
-}
-
-func sessionsUsageError(output io.Writer) int {
+func sessionsUsageError(ctx context.Context, output io.Writer) int {
 	const message = "error: invalid_input: expected sessions list [--all] [--limit N], with N between 1 and 200\n"
-	n, err := io.WriteString(output, message)
-	if err != nil || n != len(message) {
-		return 1
-	}
-	return 2
+	return writeCLIText(ctx, output, message, 2)
 }

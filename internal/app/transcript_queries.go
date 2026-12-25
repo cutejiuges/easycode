@@ -64,25 +64,34 @@ func transcriptListItem(thread domain.ThreadID, node transcriptNode, entry sessi
 		item.More = len(item.Text) < len(node.item.Text) || node.item.HasSkill || files.Total() > 0
 		return item, nil
 	}
+	call, _, err := transcriptToolItem(thread, node.cursor, entry)
+	return call, err
+}
+
+// transcriptToolItem 从相同的生效输入投影摘要和改写标记，不从裁剪后的文本比较。
+func transcriptToolItem(thread domain.ThreadID, cursor protocol.TranscriptCursor, entry session.ToolHistoryEntry) (protocol.TranscriptListItem, bool, error) {
+	item := protocol.TranscriptListItem{Cursor: cursor, Kind: domain.TranscriptCall, TurnID: entry.TurnID}
+	rewritten := false
 	item.DetailSequence = entry.DetailSequence
 	item.ExecutionAdmitted = entry.Admission.Sequence() != 0
 	item.Activity = tool.ProjectActivity(entry.Invocation)
 	if g := entry.PreHooks; g != nil {
 		if err := g.Validate(entry.Invocation); err != nil {
-			return protocol.TranscriptListItem{}, err
+			return protocol.TranscriptListItem{}, false, err
 		}
 		summary, err := tool.ProjectPreActivity(entry.Invocation, g.Plan, g.Finished, g.Started, g.Decision, entry.PreDetailSequence)
 		if err != nil {
-			return protocol.TranscriptListItem{}, err
+			return protocol.TranscriptListItem{}, false, err
 		}
 		item.PreHook = &summary
 		if g.Decision != nil {
 			selection, err := entry.InputSelection()
 			if err != nil {
-				return protocol.TranscriptListItem{}, err
+				return protocol.TranscriptListItem{}, false, err
 			}
 			if effective, ok := selection.EffectiveInvocation(); ok {
 				item.Activity = tool.ProjectActivity(effective)
+				rewritten = !effective.Equal(entry.Invocation)
 			}
 		}
 	}
@@ -116,7 +125,7 @@ func transcriptListItem(thread domain.ThreadID, node transcriptNode, entry sessi
 		r := entry.Result
 		item.Preview = tool.ActivityText(r.Preview().Text(), 4096)
 		item.Activity.Status, item.Activity.Code = string(r.Status()), r.Code()
-		item.ModelShortened = r.Budget().Reason() != tool.BudgetPreserved
+		item.TranscriptResultNotes = transcriptResultNotes(r)
 		switch r.Capability() {
 		case tool.CapabilityQuestion:
 			item.Preview = tool.QuestionResultSummary(r)
@@ -124,15 +133,8 @@ func transcriptListItem(thread domain.ThreadID, node transcriptNode, entry sessi
 			item.Preview = tool.SkillResultSummary(r)
 		case tool.CapabilityRead:
 			item.Activity.Target = r.ReadMetadata().RelativePath()
-			item.ModelShortened = item.ModelShortened || r.ReadMetadata().OutputTruncated() || r.ReadMetadata().LongLineTruncated()
-		case tool.CapabilityGlob:
+		case tool.CapabilityGlob, tool.CapabilityGrep:
 			item.Search = toolOutputSummary(r.SearchSaving(), 0, thread, entry.Origin.ThreadID)
-			m := r.GlobMetadata()
-			item.CoverageIncomplete = m.IncompleteReason() != tool.SearchComplete || m.OmittedMatches() > m.ModelOmittedMatches()
-		case tool.CapabilityGrep:
-			item.Search = toolOutputSummary(r.SearchSaving(), 0, thread, entry.Origin.ThreadID)
-			m := r.GrepMetadata()
-			item.CoverageIncomplete = m.IncompleteReason() != tool.SearchComplete || m.OmittedMatches() > m.ModelOmittedMatches()
 		case tool.CapabilityExec:
 			m := r.ExecMetadata()
 			item.Activity.ExitCode, item.Activity.ExitKnown = m.ExitCode()
@@ -140,14 +142,31 @@ func transcriptListItem(thread domain.ThreadID, node transcriptNode, entry sessi
 			item.Activity.StdoutBytes = m.Stdout().ObservedBytes()
 			item.Activity.StderrBytes = m.Stderr().ObservedBytes()
 			item.Activity.Truncated = m.OutputTruncated()
-			item.ModelShortened = item.ModelShortened || m.OutputTruncated()
 			item.Stdout = toolOutputSummary(m.StdoutSaving(), m.Stdout().ObservedBytes(), thread, entry.Origin.ThreadID)
 			item.Stderr = toolOutputSummary(m.StderrSaving(), m.Stderr().ObservedBytes(), thread, entry.Origin.ThreadID)
-		case tool.CapabilityPatch, tool.CapabilityWrite:
-			item.SummaryOnly = true
 		}
 	}
-	return item, nil
+	return item, rewritten, nil
+}
+
+func transcriptResultNotes(r tool.InvocationResult) protocol.TranscriptResultNotes {
+	notes := protocol.TranscriptResultNotes{ModelShortened: r.Budget().Reason() != tool.BudgetPreserved}
+	switch r.Capability() {
+	case tool.CapabilityRead:
+		m := r.ReadMetadata()
+		notes.ModelShortened = notes.ModelShortened || m.OutputTruncated() || m.LongLineTruncated()
+	case tool.CapabilityExec:
+		notes.ModelShortened = notes.ModelShortened || r.ExecMetadata().OutputTruncated()
+	case tool.CapabilityGlob:
+		m := r.GlobMetadata()
+		notes.CoverageIncomplete = m.IncompleteReason() != tool.SearchComplete || m.OmittedMatches() > m.ModelOmittedMatches()
+	case tool.CapabilityGrep:
+		m := r.GrepMetadata()
+		notes.CoverageIncomplete = m.IncompleteReason() != tool.SearchComplete || m.OmittedMatches() > m.ModelOmittedMatches()
+	case tool.CapabilityPatch, tool.CapabilityWrite:
+		notes.SummaryOnly = true
+	}
+	return notes
 }
 
 func (q *transcriptQueries) ListTranscript(ctx context.Context, query protocol.TranscriptListQuery) (protocol.TranscriptListPage, error) {
@@ -256,6 +275,7 @@ func (q *transcriptQueries) ReadTranscriptBody(ctx context.Context, query protoc
 		}
 		return protocol.NewTranscriptBodyPage(protocol.TranscriptBodyPage{Offset: page.Offset, NextOffset: page.NextOffset, TotalBytes: page.TotalBytes, Text: page.Text})
 	}
+	var notes protocol.TranscriptResultNotes
 	text := ""
 	if query.Source == protocol.TranscriptStopHooks {
 		text = stopDetail(*stop)
@@ -276,7 +296,10 @@ func (q *transcriptQueries) ReadTranscriptBody(ctx context.Context, query protoc
 	} else {
 		switch query.Source {
 		case protocol.TranscriptInput:
-			if entry.PreHooks != nil {
+			if query.OriginalInput != (entry.PreHooks != nil) {
+				return protocol.TranscriptBodyPage{}, protocol.TranscriptChanged
+			}
+			if query.OriginalInput {
 				input, err := tool.HookInputForInvocation(entry.Invocation)
 				if err != nil {
 					return protocol.TranscriptBodyPage{}, err
@@ -304,6 +327,7 @@ func (q *transcriptQueries) ReadTranscriptBody(ctx context.Context, query protoc
 			if !entry.HasResult {
 				return protocol.TranscriptBodyPage{}, tool.ArtifactReadUnavailable
 			}
+			notes = transcriptResultNotes(entry.Result)
 			text = entry.Result.Preview().Text()
 			if question, ok := entry.Invocation.Question(); ok {
 				text = tool.QuestionResultText(question.Input(), entry.Result)
@@ -389,5 +413,8 @@ func (q *transcriptQueries) ReadTranscriptBody(ctx context.Context, query protoc
 	if query.Source == protocol.TranscriptStopHooks {
 		detailSequence = stop.DetailSequence
 	}
-	return protocol.NewTranscriptBodyPage(protocol.TranscriptBodyPage{DetailSequence: detailSequence, Offset: start, NextOffset: end, TotalBytes: uint64(len(text)), Text: strings.Clone(text[start:end])})
+	return protocol.NewTranscriptBodyPage(protocol.TranscriptBodyPage{
+		TranscriptResultNotes: notes, DetailSequence: detailSequence,
+		Offset: start, NextOffset: end, TotalBytes: uint64(len(text)), Text: strings.Clone(text[start:end]),
+	})
 }

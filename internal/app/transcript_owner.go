@@ -24,6 +24,7 @@ type transcriptQueries struct {
 	samples       map[domain.TurnID]uint32
 	nativeOrdinal uint64
 	lastSequence  uint64
+	changes       turnChangeIndex
 	nodes         transcriptRows[transcriptNode]
 	mainNodes     transcriptRows[int]
 	mu            sync.Mutex
@@ -217,7 +218,15 @@ func (q *transcriptQueries) ReadToolOutput(ctx context.Context, query protocol.T
 		}
 		return protocol.ToolOutputPage{}, tool.ArtifactReadUnavailable
 	}
-	return protocol.ToolOutputPage{Offset: page.Offset(), NextOffset: page.NextOffset(), StoredBytes: page.SavedBytes(), StoredEOF: page.EOF(), SourceComplete: page.SourceComplete(), Text: page.Text()}, nil
+	return protocol.ToolOutputPage{
+		TranscriptResultNotes: transcriptResultNotes(entry.Result),
+		Offset:                page.Offset(),
+		NextOffset:            page.NextOffset(),
+		StoredBytes:           page.SavedBytes(),
+		StoredEOF:             page.EOF(),
+		SourceComplete:        page.SourceComplete(),
+		Text:                  page.Text(),
+	}, nil
 }
 
 // PostHooksCommitted 安装已确定持久化的同一调用快照，并保留原工具锚点。

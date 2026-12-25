@@ -74,29 +74,31 @@ func (platformConfigFileOpener) Open(path string) (*os.File, error) {
 
 // Load 从默认或显式 JSON 文件读取配置，再使用非空环境变量逐字段覆盖。
 func Load(path string) (Config, error) {
-	resolvedPath, explicit, err := resolvePath(path)
-	if err != nil {
-		return Config{}, err
-	}
+	loaded, _, err := loadConfig(path, platformConfigFileOpener{}, os.Getenv)
+	return loaded, err
+}
 
-	fileValues, found, err := loadFile(resolvedPath, explicit)
+func loadConfig(path string, opener configFileOpener, getenv func(string) string) (Config, Inspection, error) {
+	resolved, explicit, err := resolvePath(path)
+	report := Inspection{Explicit: explicit, Stage: CheckFile}
 	if err != nil {
-		return Config{}, err
+		return Config{}, report, err
 	}
-	loaded := Config{}
-	if found {
-		loaded = fileValues.toConfig()
+	values, found, err := loadFileWithOpener(resolved, explicit, opener, &report.Stage)
+	if err != nil {
+		return Config{}, report, err
 	}
-	loaded = mergeEnvironment(loaded)
-	if err := loaded.ValidateProvider(); err != nil {
-		return Config{}, err
+	report.FileLoaded = found
+	loaded := mergeEnvironment(values.toConfig(), getenv, &report)
+	if err := loaded.resolveProvider(&report); err != nil {
+		return Config{}, report, err
 	}
-	return loaded, nil
+	return loaded, report, nil
 }
 
 // LoadFromEnv 从环境变量读取最小 provider 配置。
 func LoadFromEnv() Config {
-	return mergeEnvironment(Config{})
+	return mergeEnvironment(Config{}, os.Getenv, &Inspection{})
 }
 
 // DefaultPath 返回当前用户 home 下的默认配置路径。
@@ -132,11 +134,7 @@ func resolvePath(path string) (string, bool, error) {
 	return filepath.Clean(trimmed), true, nil
 }
 
-func loadFile(path string, explicit bool) (fileConfig, bool, error) {
-	return loadFileWithOpener(path, explicit, platformConfigFileOpener{})
-}
-
-func loadFileWithOpener(path string, explicit bool, opener configFileOpener) (fileConfig, bool, error) {
+func loadFileWithOpener(path string, explicit bool, opener configFileOpener, stage *CheckStage) (fileConfig, bool, error) {
 	if opener == nil {
 		return fileConfig{}, false, fault.New(fault.CodeInvalidConfiguration, "configuration file opener is unavailable")
 	}
@@ -165,10 +163,12 @@ func loadFileWithOpener(path string, explicit bool, opener configFileOpener) (fi
 	if len(content) > maxConfigBytes {
 		return fileConfig{}, false, fault.New(fault.CodeInvalidConfiguration, "configuration file is too large")
 	}
-	decoded, err := decodeFile(content)
+	*stage = CheckStructure
+	decoded, err := decodeFile(content, stage)
 	if err != nil {
 		return fileConfig{}, false, err
 	}
+	*stage = CheckPermissions
 	if decoded.apiKey != "" && runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		return fileConfig{}, false, fault.New(
 			fault.CodeInvalidConfiguration,
@@ -178,24 +178,24 @@ func loadFileWithOpener(path string, explicit bool, opener configFileOpener) (fi
 	return decoded, true, nil
 }
 
-func decodeFile(content []byte) (fileConfig, error) {
+func decodeFile(content []byte, stage *CheckStage) (fileConfig, error) {
 	members, err := codec.ObjectMembers(content)
 	if err != nil {
 		return fileConfig{}, invalidFileError()
 	}
 	decoded := fileConfig{}
-	var window, reservedOutput, safetyMargin optionalUint64
+	var window, reservedOutput, safetyMargin, output optionalUint64
+	var thinking *thinkingFields
+	var emptyInferenceOption bool
 	anthropic, cacheKey, transport := string(domain.AnthropicCacheDisabled), string(domain.OpenAICacheOmit), string(domain.OpenAIHTTPSSE)
 	for key, rawValue := range members {
 		switch key {
 		case "anthropic_thinking":
-			decoded.inference.thinking, err = decodeThinking(rawValue)
+			thinking, err = decodeThinking(rawValue)
 		case "anthropic_effort", "openai_reasoning_effort", "openai_reasoning_summary":
 			var value string
 			value, err = decodeStringField(rawValue)
-			if err == nil && value == "" {
-				err = invalidInference()
-			}
+			emptyInferenceOption = emptyInferenceOption || value == ""
 			switch key {
 			case "anthropic_effort":
 				decoded.inference.anthropicEffort = domain.AnthropicEffort(value)
@@ -205,12 +205,7 @@ func decodeFile(content []byte) (fileConfig, error) {
 				decoded.inference.summary = domain.ReasoningSummary(value)
 			}
 		case "max_output_tokens":
-			var output optionalUint64
 			output, err = decodeUint64Field(rawValue)
-			if err == nil && (output.value == 0 || output.value > domain.MaxInferenceOutputTokens) {
-				err = invalidInference()
-			}
-			decoded.inference.output = output.value
 		case "anthropic_prompt_cache":
 			anthropic, err = decodeStringField(rawValue)
 		case "openai_prompt_cache_key":
@@ -246,6 +241,21 @@ func decodeFile(content []byte) (fileConfig, error) {
 		return fileConfig{}, fault.New(fault.CodeInvalidConfiguration, "configuration file must not be empty")
 	}
 
+	// 成员遍历无序，全文件结构通过后才能报告独立约束错误。
+	*stage = CheckConstraints
+	if thinking != nil {
+		decoded.inference.thinking, err = thinking.settings()
+		if err != nil {
+			return fileConfig{}, err
+		}
+	}
+	if emptyInferenceOption {
+		return fileConfig{}, invalidInference()
+	}
+	if output.present && (output.value == 0 || output.value > domain.MaxInferenceOutputTokens) {
+		return fileConfig{}, fault.New(fault.CodeInvalidConfiguration, "inference max_output_tokens must be between 1 and 65536")
+	}
+	decoded.inference.output = output.value
 	decoded.cachePolicy, err = domain.NewCachePolicy(domain.AnthropicCacheMode(anthropic), domain.OpenAICacheKeyMode(cacheKey), domain.OpenAITransportMode(transport))
 	if err != nil {
 		return fileConfig{}, fault.New(fault.CodeInvalidConfiguration, "cache policy is invalid")
@@ -320,17 +330,25 @@ func (values fileConfig) toConfig() Config {
 	}, ContextBudget: values.budget, compactionOutput: values.compactionOutput, autoCompact: values.autoCompact, cachePolicy: values.cachePolicy, inference: values.inference}
 }
 
-func mergeEnvironment(base Config) Config {
-	if value := strings.TrimSpace(os.Getenv("EASYCODE_PROVIDER")); value != "" {
+func mergeEnvironment(base Config, getenv func(string) string, report *Inspection) Config {
+	value := strings.TrimSpace(getenv("EASYCODE_PROVIDER"))
+	report.Provider = fieldSource(base.Provider.Family != "", value != "")
+	if value != "" {
 		base.Provider.Family = domain.ProviderFamily(strings.ToLower(value))
 	}
-	if value := strings.TrimSpace(os.Getenv("EASYCODE_BASE_URL")); value != "" {
+	value = strings.TrimSpace(getenv("EASYCODE_BASE_URL"))
+	report.BaseURL = fieldSource(base.Provider.BaseURL != "", value != "")
+	if value != "" {
 		base.Provider.BaseURL = value
 	}
-	if value := strings.TrimSpace(os.Getenv("EASYCODE_API_KEY")); value != "" {
+	value = strings.TrimSpace(getenv("EASYCODE_API_KEY"))
+	report.APIKey = fieldSource(!base.Provider.APIKey.Empty(), value != "")
+	if value != "" {
 		base.Provider.APIKey = secret.New(value)
 	}
-	if value := strings.TrimSpace(os.Getenv("EASYCODE_MODEL")); value != "" {
+	value = strings.TrimSpace(getenv("EASYCODE_MODEL"))
+	report.Model = fieldSource(base.Provider.Model != "", value != "")
+	if value != "" {
 		base.Provider.Model = value
 	}
 	return base
@@ -345,44 +363,71 @@ type ProviderSettings struct {
 
 // ResolveProvider 校验启动请求所需的配置并返回已解析的运行策略。
 func (config Config) ResolveProvider() (ProviderSettings, error) {
-	inference, err := config.InferenceSettings()
-	if err != nil {
+	var report Inspection
+	if err := config.resolveProvider(&report); err != nil {
 		return ProviderSettings{}, err
 	}
-	cache := config.CachePolicy()
-	if err := cache.ValidateFamily(config.Provider.Family); err != nil {
-		return ProviderSettings{}, fault.New(fault.CodeInvalidConfiguration, "cache policy does not match provider")
-	}
-	auto, err := config.AutoCompactionPolicy()
-	if err != nil {
-		return ProviderSettings{}, err
-	}
-	if err := validateCompactionOutput(config.compactionOutput, config.ContextBudget); err != nil {
-		return ProviderSettings{}, err
-	}
-	if err := config.ContextBudget.Validate(); err != nil {
-		return ProviderSettings{}, fault.New(fault.CodeInvalidConfiguration, "context token budget is invalid")
+	return report.Settings, nil
+}
+
+func (config Config) resolveProvider(report *Inspection) error {
+	report.Stage = CheckProvider
+
+	if config.Provider.Family == "" {
+		return fault.New(fault.CodeInvalidConfiguration, "provider is required. Set provider in the configuration file or EASYCODE_PROVIDER.")
 	}
 	if !config.Provider.Family.Valid() {
-		return ProviderSettings{}, fault.New(fault.CodeInvalidConfiguration, "provider must be anthropic or openai")
+		return fault.New(fault.CodeInvalidConfiguration, "provider must be anthropic or openai. Check provider or EASYCODE_PROVIDER.")
 	}
+	report.Family = config.Provider.Family
+	report.Stage = CheckBaseURL
 	if config.Provider.BaseURL == "" {
-		return ProviderSettings{}, fault.New(fault.CodeInvalidConfiguration, "base URL is required")
+		return fault.New(fault.CodeInvalidConfiguration, "base_url is required. Set base_url or EASYCODE_BASE_URL.")
 	}
 	parsedURL, err := url.Parse(config.Provider.BaseURL)
 	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" || parsedURL.Hostname() == "" {
-		return ProviderSettings{}, fault.New(fault.CodeInvalidConfiguration, "base URL is invalid")
+		return fault.New(fault.CodeInvalidConfiguration, "base_url must be an HTTP or HTTPS URL with a host. Check base_url or EASYCODE_BASE_URL.")
 	}
-	if parsedURL.User != nil || parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
-		return ProviderSettings{}, fault.New(fault.CodeInvalidConfiguration, "base URL must not contain userinfo, query, or fragment")
+	// 原串中的分隔符也能识别空查询和空片段，路径里的 %3F 和 %23 仍是普通数据。
+	if parsedURL.User != nil || strings.ContainsAny(config.Provider.BaseURL, "?#") {
+		return fault.New(fault.CodeInvalidConfiguration, "base_url must not contain userinfo, query, or fragment. Check base_url or EASYCODE_BASE_URL.")
 	}
+	report.Stage = CheckAPIKey
 	if config.Provider.APIKey.Empty() {
-		return ProviderSettings{}, fault.New(fault.CodeInvalidConfiguration, "API key is required")
+		return fault.New(fault.CodeInvalidConfiguration, "api_key is required. Set api_key or EASYCODE_API_KEY.")
 	}
+	report.Stage = CheckModel
 	if config.Provider.Model == "" {
-		return ProviderSettings{}, fault.New(fault.CodeInvalidConfiguration, "model is required")
+		return fault.New(fault.CodeInvalidConfiguration, "model is required. Set model or EASYCODE_MODEL.")
 	}
-	return ProviderSettings{Inference: inference, Cache: cache, AutoCompaction: auto}, nil
+	report.Stage = CheckInference
+	inference, err := config.InferenceSettings()
+	if err != nil {
+		return err
+	}
+	report.Settings.Inference = inference
+	report.Stage = CheckCache
+	cache := config.CachePolicy()
+	if err := cache.ValidateFamily(config.Provider.Family); err != nil {
+		return fault.New(fault.CodeInvalidConfiguration, "cache or transport policy does not match provider")
+	}
+	report.Settings.Cache = cache
+	report.Stage = CheckBudget
+	auto, err := config.AutoCompactionPolicy()
+	if err != nil {
+		return err
+	}
+	if err := validateCompactionOutput(config.compactionOutput, config.ContextBudget); err != nil {
+		return err
+	}
+	if err := config.ContextBudget.Validate(); err != nil {
+		return fault.New(fault.CodeInvalidConfiguration, "context token budget is invalid")
+	}
+	report.Settings.AutoCompaction = auto
+	report.Budget = config.ContextBudget
+	report.SummaryOutput = config.CompactionOutputTokens()
+	report.Stage = ChecksPassed
+	return nil
 }
 
 // ValidateProvider 校验启动真实模型请求前必须具备的字段。

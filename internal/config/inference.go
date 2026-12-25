@@ -17,41 +17,46 @@ type inferenceFields struct {
 	output          uint64
 }
 
-func decodeThinking(raw json.RawMessage) (domain.ThinkingSettings, error) {
+type thinkingFields struct {
+	mode, display string
+	hasDisplay    bool
+	budget        optionalUint64
+}
+
+func decodeThinking(raw json.RawMessage) (*thinkingFields, error) {
 	members, err := codec.ObjectMembers(raw)
 	if err != nil {
-		return domain.ThinkingSettings{}, invalidInference()
+		return nil, invalidInference()
 	}
-	var mode string
-	var display string
-	var budget optionalUint64
+	if _, present := members["type"]; !present {
+		return nil, invalidInference()
+	}
+	var f thinkingFields
 	for key, value := range members {
 		switch key {
 		case "type":
-			mode, err = decodeStringField(value)
+			f.mode, err = decodeStringField(value)
 		case "display":
-			display, err = decodeStringField(value)
-			if display == "" {
-				return domain.ThinkingSettings{}, invalidInference()
-			}
+			f.hasDisplay = true
+			f.display, err = decodeStringField(value)
 		case "budget_tokens":
-			budget, err = decodeUint64Field(value)
+			f.budget, err = decodeUint64Field(value)
 		default:
-			return domain.ThinkingSettings{}, invalidInference()
+			return nil, invalidInference()
 		}
 		if err != nil {
-			return domain.ThinkingSettings{}, invalidInference()
+			return nil, invalidInference()
 		}
 	}
-	if mode == "" || (budget.present && mode != "enabled") {
-		return domain.ThinkingSettings{}, invalidInference()
-	}
-	if _, present := members["display"]; present && mode != "adaptive" && mode != "enabled" {
-		return domain.ThinkingSettings{}, invalidInference()
-	}
-	thinking, err := domain.NewThinkingSettings(domain.ThinkingMode(mode), budget.value, domain.ThinkingDisplay(display))
-	if err != nil {
-		return domain.ThinkingSettings{}, invalidInference()
+	return &f, nil
+}
+
+func (f thinkingFields) settings() (domain.ThinkingSettings, error) {
+	// 显式提供的空值与省略不同。数值范围和选项组合交给领域构造器。
+	thinking, err := domain.NewThinkingSettings(domain.ThinkingMode(f.mode), f.budget.value, domain.ThinkingDisplay(f.display))
+	if err != nil || f.mode == "" || f.hasDisplay && f.display == "" || f.budget.present && f.mode != "enabled" {
+		return domain.ThinkingSettings{}, fault.New(fault.CodeInvalidConfiguration,
+			"inference settings are invalid. Check anthropic_thinking type, display and budget_tokens for enabled thinking.")
 	}
 	return thinking, nil
 }
@@ -68,22 +73,22 @@ func (config Config) InferenceSettings() (domain.InferenceSettings, error) {
 	switch config.Provider.Family {
 	case domain.ProviderAnthropic:
 		if f.openaiEffort != "" || f.summary != "" {
-			return settings, invalidInference()
+			return settings, fault.New(fault.CodeInvalidConfiguration, "inference settings do not match provider")
 		}
 		settings, err = domain.NewAnthropicInference(f.thinking, f.anthropicEffort, f.output)
 	case domain.ProviderOpenAI:
 		if f.thinking.Mode() != domain.ThinkingOmit || f.anthropicEffort != "" {
-			return settings, invalidInference()
+			return settings, fault.New(fault.CodeInvalidConfiguration, "inference settings do not match provider")
 		}
 		settings, err = domain.NewOpenAIInference(f.openaiEffort, f.summary, f.output)
 	default:
-		return settings, invalidInference()
+		return settings, fault.New(fault.CodeInvalidConfiguration, "inference settings do not match provider")
 	}
 	if err != nil {
 		return domain.InferenceSettings{}, invalidInference()
 	}
 	if config.ContextBudget.ValidateInference(settings) != nil {
-		return domain.InferenceSettings{}, invalidInference()
+		return domain.InferenceSettings{}, fault.New(fault.CodeInvalidConfiguration, "inference output does not fit the context budget. Check max_output_tokens and reserved_output_tokens.")
 	}
 	return settings, nil
 }

@@ -159,8 +159,8 @@ func (q *transcriptQueries) bindTranscript(projector provider.TranscriptProjecto
 		q.tools[entry.Invocation.InvocationID()] = entry
 	}
 	q.nodes.restored = mergeCompactionTranscript(initial.nodes, compactions)
-	q.mainNodes.restored = mainTranscriptIndices(q.nodes.restored, 0)
-	return nil
+	q.mainNodes.restored, err = indexTranscript(q.thread, &q.changes, q.nodes.restored, 0, false)
+	return err
 }
 
 // NativeCommitted 由唯一 Runtime owner 在 finalize 后发布一个原生提交与对应 ready 批次。
@@ -203,7 +203,11 @@ func (q *transcriptQueries) nativeBatchCommitted(batch []uint64, ready []session
 	if err != nil {
 		return err
 	}
-	mainIndices := mainTranscriptIndices(suffix.nodes, q.nodes.len())
+	changes := q.changes
+	mainIndices, err := indexTranscript(q.thread, &changes, suffix.nodes, q.nodes.len(), true)
+	if err != nil {
+		return err
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed || q.invalid {
@@ -218,6 +222,7 @@ func (q *transcriptQueries) nativeBatchCommitted(batch []uint64, ready []session
 	for turn, next := range suffix.samples {
 		q.samples[turn] = next
 	}
+	q.changes = changes
 	q.nodes.append(suffix.nodes)
 	q.mainNodes.append(mainIndices)
 	q.nativeOrdinal, q.lastSequence = end, batch[len(batch)-1]
@@ -249,13 +254,17 @@ func (q *transcriptQueries) prepareTranscriptTools(facts []session.ToolHistoryEn
 	return entries, nil
 }
 
-// mainTranscriptIndices 只为可见主线条目保存索引。
-func mainTranscriptIndices(nodes []transcriptNode, start int) []int {
+// indexTranscript 在一次遍历中保留主线位置与最近本地回合的工具位置。
+func indexTranscript(thread domain.ThreadID, changes *turnChangeIndex, nodes []transcriptNode, start int, live bool) ([]int, error) {
 	result := make([]int, 0, len(nodes))
-	for index, node := range nodes {
+	for index := range nodes {
+		node := &nodes[index]
+		if err := changes.observe(thread, node, start+index, live); err != nil {
+			return nil, err
+		}
 		if node.item.Kind != domain.TranscriptReasoning && node.item.Kind != domain.TranscriptSessionStartContext && node.item.Kind != domain.TranscriptPromptContext && node.item.Kind != domain.TranscriptAsyncHookContext {
 			result = append(result, start+index)
 		}
 	}
-	return result
+	return result, nil
 }

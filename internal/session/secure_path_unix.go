@@ -330,3 +330,6 @@ func (root *secureRoot) Close() error {
 	root.file = nil
 	return file.Close()
 }
+
+// StorageSupported 表示构建包含完整本地会话存储适配，不检查运行环境。
+const StorageSupported = true

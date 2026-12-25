@@ -58,6 +58,98 @@ func TestMarkdownHandoffWaitsForBodyAndRetainsNewDelta(t *testing.T) {
 	model.history.main.invalidate()
 }
 
+func TestMarkdownFollowsNewAnswerAfterFourVisibleReplies(t *testing.T) {
+	q := &markdownHydrationQueries{text: strings.Repeat("new reply ", 60) + "last line"}
+	item := protocol.TranscriptListItem{Kind: domain.TranscriptAssistant, TurnID: mustApprovalRequested(t).TurnID, Text: "short"}
+	for seq := uint64(4); seq > 0; seq-- {
+		item.Cursor.Sequence = seq
+		q.page.Items = append(q.page.Items, item)
+	}
+	m := completionModel(t, "").WithTranscriptQueries(resumeThreadA, q)
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = updateModel(t, m, m.initialTranscriptQuery()())
+	item.Cursor.Sequence, item.Text, item.More = 5, q.text[:512], true
+	q.page.Items = append([]protocol.TranscriptListItem{item}, q.page.Items...)
+	next, commit := m.replaceMain(5)
+	m, read := updateModelWithCommand(t, next.(Model), commit())
+	m, follow := updateModelWithCommand(t, m, read())
+	if view := m.View(); !strings.Contains(view, "last line") || len(m.history.markdown.entries) > 4 || q.reads != 1 || follow != nil {
+		t.Fatal("latest answer lost its layout", view)
+	}
+
+	// 同次提交的四条长回答共享三个正文名额，旧屏交接期间也应从最新一条开始保留。
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 50})
+	q.page.Items = nil
+	for i := uint64(4); i > 0; i-- {
+		item.Cursor = protocol.TranscriptCursor{Sequence: 6, Item: i - 1}
+		q.page.Items = append(q.page.Items, item)
+	}
+	next, commit = m.replaceMain(6)
+	m, read = updateModelWithCommand(t, next.(Model), commit())
+	for read != nil && q.reads <= 4 {
+		m, read = updateModelWithCommand(t, m, read())
+	}
+	view := m.View()
+	excerpt := strings.Index(view, "display cache budget")
+	if read != nil || q.reads != 4 || strings.Count(view, "last line") != 3 || excerpt < 0 || excerpt > strings.Index(view, "last line") {
+		t.Fatal("unexpected body selection", q.reads, view)
+	}
+
+	// 上一屏的三份正文仍在，追加回答时只让最早的两份让位。
+	q.text = item.Text + " fresh tail"
+	for i := range 2 {
+		item.Cursor = protocol.TranscriptCursor{Sequence: 7, Item: uint64(i)}
+		q.page.Items = append([]protocol.TranscriptListItem{item}, q.page.Items...)
+	}
+	next, commit = m.replaceMain(7)
+	m, read = updateModelWithCommand(t, next.(Model), commit())
+	for read != nil && q.reads <= 6 {
+		m, read = updateModelWithCommand(t, m, read())
+	}
+	view = m.View()
+	if read != nil || q.reads != 6 || strings.Count(view, "fresh tail") != 2 || !strings.Contains(view, "last line") ||
+		strings.LastIndex(view, "display cache budget") > strings.Index(view, "last line") {
+		t.Fatal("older visible bodies displaced new answers", q.reads, view)
+	}
+
+	// 回看期间保留旧正文，交接已结束后再返回底部也应让最新回答补齐。
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 100})
+	m, _ = browserKey(t, m, tea.KeyPgUp)
+	item.Cursor = protocol.TranscriptCursor{Sequence: 8}
+	q.text = item.Text + " newest tail"
+	q.page.Items = append([]protocol.TranscriptListItem{item}, q.page.Items...)
+	next, commit = m.replaceMain(8)
+	m, read = updateModelWithCommand(t, next.(Model), commit())
+	if read != nil || !strings.Contains(m.View(), "last line") {
+		t.Fatal("reading was interrupted", m.View())
+	}
+	m, read = browserKey(t, m, tea.KeyPgDown)
+	if read == nil {
+		t.Fatal("following the bottom did not restore the newest answer")
+	}
+	m, follow = updateModelWithCommand(t, m, read())
+	if view := m.View(); follow != nil || !strings.Contains(view, "newest tail") || strings.Count(view, "fresh tail") != 2 || strings.Contains(view, "last line") {
+		t.Fatal("did not keep the three newest answers", view)
+	}
+
+	// 同次提交中更晚的推理详情离屏后，不应挤占三份可见回答。
+	item.Cursor.Item, item.Kind, item.Text, item.More = 1, domain.TranscriptReasoning, "note", false
+	item.Reasoning = &protocol.ReasoningSummaryPayload{Source: domain.ReasoningOpenAISummary, Availability: domain.ReasoningReadable, TotalBytes: 4}
+	q.page.Items = append([]protocol.TranscriptListItem{item}, q.page.Items...)
+	q.text = "note"
+	m, read = browserKey(t, m, tea.KeyCtrlO)
+	m, read = browserKey(t, updateModel(t, m, read()), tea.KeyEnter)
+	m = updateModel(t, m, read())
+	q.text = "restored tail"
+	m, read = browserKey(t, m, tea.KeyCtrlO)
+	for read != nil && q.reads <= 10 {
+		m, read = updateModelWithCommand(t, m, read())
+	}
+	if read != nil || q.reads != 10 || len(m.history.browser.cache) > 4 || strings.Count(m.View(), " tail") != 3 {
+		t.Fatal("detail displaced a visible answer", q.reads, m.View())
+	}
+}
+
 func TestHelpKeepsTranscriptReadsAndScrollIndependent(t *testing.T) {
 	queries := &markdownHydrationQueries{text: strings.Repeat("older line\n\n", 40)}
 	m := completionModel(t, "/help").WithTranscriptQueries(resumeThreadA, queries)
@@ -126,6 +218,81 @@ func TestDetachedTranscriptHydratesRowsRevealedByResize(t *testing.T) {
 	if !m.history.reading.detached || m.history.reading.anchor != anchor || !strings.Contains(m.View(), "older body") {
 		t.Fatalf("hydration changed the reading position or skipped the older body: %s", m.View())
 	}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyPgDown})
+	if m.history.reading.detached || m.history.browser.anchorCursor.Valid() {
+		t.Fatal("following live output still pins an old body")
+	}
+}
+
+func TestMarkdownExcerptKeepsPositionOnResizeAndRawSwitch(t *testing.T) {
+	q := &markdownHydrationQueries{text: "first\nsecond\ntarget\n" + strings.Repeat("line\n", 20) + strings.Repeat("*", markdownNodeLimit/4)}
+	q.page.Items = []protocol.TranscriptListItem{{Cursor: protocol.TranscriptCursor{Sequence: 1}, Kind: domain.TranscriptAssistant, TurnID: mustApprovalRequested(t).TurnID, Text: "excerpt", More: true}}
+	m := completionModel(t, "").WithTranscriptQueries(resumeThreadA, q)
+	m, list := browserKey(t, m, tea.KeyCtrlO)
+	m, read := browserKey(t, updateModel(t, m, list()), tea.KeyEnter)
+	m = updateModel(t, m, read())
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 70, Height: 8})
+	if !strings.Contains(m.View(), "Markdown unavailable") {
+		t.Fatal("expected the bounded fallback excerpt")
+	}
+	for range 3 {
+		m, _ = browserKey(t, m, tea.KeyDown)
+	}
+	for _, msg := range []tea.Msg{tea.WindowSizeMsg{Width: 60, Height: 8}, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")}} {
+		m, read = updateModelWithCommand(t, m, msg)
+		if read != nil || !strings.Contains(m.View(), "\ntarget\n") || strings.Contains(m.View(), "second") {
+			t.Fatal("lost excerpt position", m.View())
+		}
+	}
+}
+
+func TestPagedAnchorLeavesRoomForCompleteAnswers(t *testing.T) {
+	m, _, _ := browserModel(t)
+	m.history.main.invalidate()
+	for seq := uint64(1); seq <= 5; seq++ {
+		m.history.main.items = append(m.history.main.items, transcriptMessage{
+			role: "Assistant", cursor: protocol.TranscriptCursor{Sequence: seq}, text: "answer", more: seq == 1,
+		})
+	}
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m, body := browserKey(t, m, tea.KeyPgUp)
+	page := body().(transcriptHydration)
+	page.page = protocol.TranscriptBodyPage{Text: strings.Repeat("x", 64<<10), NextOffset: 64 << 10, TotalBytes: 70000}
+	m = updateModel(t, m, page)
+	if view := m.View(); !strings.Contains(view, "Paged text excerpt") || strings.Contains(view, "Markdown collapsed") || len(m.history.markdown.entries) != 4 {
+		t.Fatal("paged anchor displaced a complete answer", view)
+	}
+	m, read := browserKey(t, m, tea.KeyPgDown)
+	if read != nil || !strings.Contains(m.View(), "Paged text excerpt") {
+		t.Fatal("navigation retried a known paged answer", m.View())
+	}
+}
+
+func TestTranscriptReturnsThreeAnswersAfterReadingExcerpt(t *testing.T) {
+	q := &markdownHydrationQueries{text: "complete tail"}
+	item := protocol.TranscriptListItem{Kind: domain.TranscriptAssistant, TurnID: mustApprovalRequested(t).TurnID, Text: "summary", More: true}
+	for seq := uint64(4); seq > 0; seq-- {
+		item.Cursor.Sequence = seq
+		q.page.Items = append(q.page.Items, item)
+	}
+	m := completionModel(t, "").WithTranscriptQueries(resumeThreadA, q)
+	m, read := updateModelWithCommand(t, m, m.initialTranscriptQuery()())
+	if read == nil {
+		t.Fatal("expected an outstanding body read")
+	}
+	// 自动补读尚未完成就打开详情，只有这次显式读取能确认分页。
+	m, read = browserKey(t, m, tea.KeyCtrlO)
+	m, read = browserKey(t, updateModel(t, m, read()), tea.KeyEnter)
+	reply := read().(transcriptReply)
+	reply.page.body.TotalBytes++
+	m = updateModel(t, m, reply)
+	m, read = browserKey(t, m, tea.KeyCtrlO)
+	for read != nil && q.reads < 5 {
+		m, read = updateModelWithCommand(t, m, read())
+	}
+	if view := m.View(); read != nil || q.reads != 4 || strings.Count(view, "complete tail") != 3 || !strings.Contains(view, "Paged text excerpt") {
+		t.Fatal("partial detail displaced a complete answer", q.reads, view)
+	}
 }
 
 func TestHydrationRechecksProtectionBeforeEviction(t *testing.T) {
@@ -135,7 +302,7 @@ func TestHydrationRechecksProtectionBeforeEviction(t *testing.T) {
 	h.main.items = []transcriptMessage{{role: "Assistant", more: true, cursor: protocol.TranscriptCursor{Sequence: 10}}}
 	h.main.awaitingProjection = true
 	for seq := uint64(1); seq <= 4; seq++ {
-		h.browser.install(cachedTranscriptPage{key: transcriptPageKey{kind: transcriptBodyPage, source: protocol.TranscriptText, cursor: protocol.TranscriptCursor{Sequence: seq}}}, true)
+		h.browser.install(cachedTranscriptPage{key: transcriptPageKey{kind: transcriptBodyPage, source: protocol.TranscriptText, cursor: protocol.TranscriptCursor{Sequence: seq}}}, pageRequired)
 	}
 	cmd := m.scheduleHydration()
 	if cmd == nil || len(h.browser.cache) != 4 {

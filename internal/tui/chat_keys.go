@@ -60,6 +60,9 @@ func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
 			return model, model.submitApproval()
 		}
 		return model, nil
+	case focusChanges:
+		press.local = true
+		return model.handleChangeKey(key)
 	case focusStatus:
 		return model.handleStatusKey(key)
 	case focusHooks:

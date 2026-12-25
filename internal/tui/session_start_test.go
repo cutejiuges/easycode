@@ -121,7 +121,7 @@ func (q *sessionStartBrowserQueries) ListTranscript(ctx context.Context, query p
 			page.Items[i].Cursor.Sequence += query.Before.Sequence
 		}
 	}
-	if query.Through >= 9 {
+	if query.Mode == protocol.TranscriptDetail && (query.Through == 0 || query.Through >= 9) {
 		item, itemErr := protocol.NewSessionStartTranscriptListItem(protocol.TranscriptCursor{Sequence: 9}, domain.SessionStartTarget{
 			Source: domain.SessionStartResume, TurnID: "018f1d8a-7b5c-7def-8123-456789abcdea",
 		})
@@ -131,6 +131,26 @@ func (q *sessionStartBrowserQueries) ListTranscript(ctx context.Context, query p
 		page.Items = append([]protocol.TranscriptListItem{item}, page.Items...)
 	}
 	return page, err
+}
+
+func TestInitialMainDoesNotLimitSavedContext(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		m, _, _ := browserModel(t)
+		m.history.browser.queries = &sessionStartBrowserQueries{}
+		initial := m.initialTranscriptQuery()()
+		if !late {
+			m = updateModel(t, m, initial)
+		}
+		m, read := browserKey(t, m, tea.KeyCtrlO)
+		m = updateModel(t, m, read())
+		if late {
+			m = updateModel(t, m, initial)
+		}
+		m, read = browserKey(t, m, tea.KeyEnter)
+		if read == nil || !strings.Contains(updateModel(t, m, read()).View(), "SessionStart (resume)") {
+			t.Fatal("saved context lost after initial main page", late, m.View())
+		}
+	}
 }
 
 func TestSessionStartSavedContextAdvancesOpenTranscriptWithoutMovingAnchor(t *testing.T) {
@@ -147,7 +167,7 @@ func TestSessionStartSavedContextAdvancesOpenTranscriptWithoutMovingAnchor(t *te
 	model = updateModel(t, model, model.readDetail(reverse)())
 	model, _ = browserKey(t, model, tea.KeyDown)
 	anchor := model.history.browser.items[1].Cursor
-	read := model.history.refreshSessionStartTranscript(9)
+	read := model.history.refreshContextTranscript(9)
 	command = model.readDetail(read)
 	model = updateModel(t, model, stale)
 	if command == nil || model.history.browser.items[model.history.browser.selected].Cursor != anchor {

@@ -66,7 +66,7 @@ func (m *transcriptState) refreshStop(p protocol.StopHookCommittedPayload, turn 
 		return false
 	})
 	if m.detailOpen && !b.detail {
-		return m.refreshChangedList()
+		return m.refreshChangedList(protocol.TranscriptCursor{})
 	}
 	if m.detailOpen && b.detail && selected {
 		return m.resetHookDetail(protocol.TranscriptStopHooks)

@@ -67,6 +67,10 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 		}
 		model.rememberCommittedPlanInput(payload)
 		model.history.appendInput(payload)
+		if r := &model.history.review; r.turn == event.TurnID && !r.readable {
+			r.readable = true
+			r.dirty = r.open
+		}
 	case protocol.EventTurnStarted:
 		if !event.TurnID.Valid() || protocol.ValidateTurnStarted(event) != nil {
 			model.errorSummary = "stream_protocol_error: invalid turn start"
@@ -80,6 +84,7 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 		model.stopStatus = ""
 		model.sessionStart = sessionStartView{}
 		model.sessionStartStatus = ""
+		model.history.beginReviewTurn(event.TurnID)
 		model.history.startTurn()
 	case protocol.EventAssistantReasoning:
 		if err := model.history.acceptReasoning(event, model.activeTurnID); err != nil {
@@ -171,6 +176,9 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 		}
 	}
 	if terminal {
+		if r := &model.history.review; r.turn == event.TurnID && r.readable && r.open {
+			r.dirty = true
+		}
 		model.history.assistantItem = -1
 		model.stopStatus = ""
 		model.interruptNext = false

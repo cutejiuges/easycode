@@ -285,36 +285,9 @@ func (m Model) projectHookEvent(e protocol.Event) (tea.Model, tea.Cmd) {
 			}
 			return m, m.readDetail(read)
 		}
-		index, ok := m.history.toolItems[p.InvocationID()]
-		if !ok || index >= len(m.history.transcript) {
-			return m, nil
-		}
-		if m.history.toolClosed[p.InvocationID()] && p.Reference.Event == domain.HookPreToolUse {
-			return m, nil
-		}
-		if p.State == "checking" && m.history.toolClosed[p.InvocationID()] {
-			post, ok := m.history.postHooks[p.InvocationID()]
-			if !ok || post.Phase != protocol.PostHookStarted {
-				return m, nil
-			}
-		}
 		if p.Reference.Event.Post() {
-			post, exists := m.history.postHooks[p.InvocationID()]
-			if !exists || post.PlanDigest != p.PlanDigest {
-				return m, nil
-			}
-			if !m.history.toolClosed[p.InvocationID()] {
-				return m, nil
-			}
-			activity := m.history.transcript[index].activity
-			if activity == nil {
-				return m, nil
-			}
-			if p.Reference.Event == domain.HookPostToolUse && activity.Status != "success" || p.Reference.Event == domain.HookPostToolUseFailure && activity.Status != "error" && activity.Status != "conflict" {
-				return m, nil
-			}
+			m.history.projectPostActivity(p)
 		}
-		m.history.transcript[index].hook = &p
 	}
 	return m, nil
 }

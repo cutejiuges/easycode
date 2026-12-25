@@ -32,6 +32,6 @@ func (d *pluginDirectories) Set(value string) error {
 func (d *pluginDirectories) Values() []string { return append([]string(nil), d.values...) }
 func pluginDirectoryFlags(flags *flag.FlagSet) *pluginDirectories {
 	dirs := &pluginDirectories{}
-	flags.Var(dirs, "plugin-dir", "load a local skills-only plugin directory (repeatable; session only)")
+	flags.Var(dirs, "plugin-dir", "load a local plugin for this session (repeatable). Native: skills and restricted Hook declarations requiring trust. Imported: skills only.")
 	return dirs
 }

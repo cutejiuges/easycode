@@ -87,6 +87,7 @@ func bindChatTools(roots *chatRoots, tools workspaceTools, reader artifactRangeR
 
 func bindChatQueries(assembled *assembledSession, reader artifactRangeReader, catalog tool.CatalogSnapshot, cleanup *resourceCleanup) (*transcriptQueries, error) {
 	queries := newTranscriptQueries(assembled.identity.ThreadID, reader)
+	queries.changes.turn = assembled.latestLocalTurn
 	cleanup.add(queries.Close)
 	for _, state := range assembled.stops {
 		if err := queries.StopHooksCommitted(state); err != nil {

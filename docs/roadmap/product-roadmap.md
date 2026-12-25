@@ -1,5 +1,7 @@
 # EasyCode 产品与工程 Roadmap
 
+[近期功能开发计划](feature-development-plan.md)第一迭代已实现 F01a 启动错误与帮助、F01b 离线配置诊断、F03 运行中回合审阅。三个变更已于 2026-12-25 完成[联合验收](../../openspec/changes/archive/2026-12-25-add-turn-change-review/tasks.md#归档前联合验收)并分别归档，当前范围见[能力清单](capability-status.md)。
+
 **2026-12-20 结束集中架构治理，正式恢复新功能开发。** [全仓复审](architecture-governance.md#本次全仓复审)未发现新增 P1 故障，[G28 单人仓库主线保护](../testing.md#g28-单人仓库主线保护方案)已启用并核验。按[恢复开发决定](architecture-governance.md#恢复开发决定)继续以独立功能切片走 OpenSpec 和 PR。[剩余治理](architecture-governance.md#后续治理顺序)优先安排 G29，G30–G33、G34 其余维护和 G28 静态检查补强随实际变化推进。
 
 2026-12-18 暂停新功能开发后，按[架构治理与重构计划](architecture-governance.md)推进八个阶段。G01–G04 已合入并归档，第一阶段 G08 和 G05 已完成 Session 回放取消与恢复状态治理，四份主规格已同步，两个变更均已归档。第二阶段的 Provider 能力绑定（G10）与 Runtime 回合状态隔离（G06）已通过实现复核、全量 race、联合回归与真实双协议兼容端点验收，两份主规格已同步，两个变更均已归档并合入。第三阶段的[工具组提交、结果校验与预览限额](architecture-governance.md#第三阶段工具组治理)已于 2026-12-19 按 G07、G15、G16 顺序完成实施和独立验收。实现复核修复了回执顺序、执行证据及恢复额度问题，全量 race 与双协议真实兼容端点联合回归通过，三份主规格已同步，三个变更均已归档并合入。[第四阶段资源生命周期治理](architecture-governance.md#第四阶段资源生命周期治理)按 G09、G11 顺序完成 HTTP SSE 与宿主生命周期治理，实现复核修复了取消交接、并行关闭、错误保留和候选发布身份问题。全量 race 和两种真实兼容协议的跨进程续写、流式中断与再次恢复均通过，两份主规格已同步，两个变更已归档并通过 [PR #66](https://github.com/cutejiuges/easycode/pull/66) 合入。HTTP SSE 已禁止自动重定向，使用网关时填写最终 API 前缀。
@@ -86,7 +88,7 @@
 make verify
 ```
 
-当前 `make verify` 先执行全仓业务/测试 Go 至少 3:2 及测试脚本总预算的只读硬校验，再覆盖分支策略回归、`gofmt -l .`、`go vet ./...`、固定版本的 `staticcheck`、测试调度器自检和当前平台全量普通测试与经审计的必要 race 测试；其中全量测试包含 AST/import graph 架构守卫。`scripts/test_suite.py` 枚举并核对 Test/Example/Fuzz seed，使用 `-count=1`、有界进程及无默认总时限的耗时记录；默认 race 仅编译和执行 `scripts/race_policy.json` 正向列出的关键并发路径，新增普通测试不自动进入 race，`make test-race-full` 可手动执行全量 race。测试以少量关键风险回归为主；本地 pre-commit 依次执行分支检查、`make verify`、`make smoke`，任一步失败立即停止并阻止提交，不恢复重复 pre-push。smoke 仅支持原生 macOS，其他本地平台明确失败，不自动跳过。远端交付检查仅保留 `branch-governance` 与 `verify`，取消 smoke job；仓库文件不自动启用远端 required checks。维护与精简口径见 [测试维护说明](../testing.md)。如果新增 lint 规则，必须同步更新 Makefile、pre-commit 和本文。
+`make verify` 先只读校验全仓业务 Go 与测试 Go 的最低比例 1.2:1（`5P >= 6T`）及测试脚本总预算，再执行分支策略回归、`gofmt -l .`、`go vet ./...`、固定版本的 `staticcheck`、测试调度器自检和当前平台全量普通测试与经审计的必要 race 测试。其中全量测试包含 AST/import graph 架构守卫。`scripts/test_suite.py` 枚举并核对 Test/Example/Fuzz seed，使用 `-count=1`、有界进程及无默认总时限的耗时记录。默认 race 仅编译和执行 `scripts/race_policy.json` 正向列出的关键并发路径，新增普通测试不自动进入 race，`make test-race-full` 可手动执行全量 race。测试以少量关键风险回归为主。本地 pre-commit 依次执行分支检查、`make verify`、`make smoke`，任一步失败立即停止并阻止提交，不恢复重复 pre-push。smoke 仅支持原生 macOS，其他本地平台明确失败，不自动跳过。远端交付检查仅保留 `branch-governance` 与 `verify`，取消 smoke job。仓库文件不自动启用远端 required checks。维护与精简口径见 [测试维护说明](../testing.md)。如果新增 lint 规则，必须同步更新 Makefile、pre-commit 和本文。
 
 ## 3. 阶段总览
 
@@ -133,7 +135,7 @@ make verify
 
 ### 4.4 交付物
 
-- 已交付 `easycode --version`；`easycode doctor` 仍是未实现的诊断目标。
+- 已实现 `easycode --version` 和离线配置诊断 `easycode doctor [--config PATH]`。
 - 可版本化的 protocol package。
 - 最小配置解析和脱敏诊断。
 - cache fingerprint 单元测试。
@@ -146,7 +148,7 @@ make verify
 - 相同 cache segment 输入重复运行 100 次得到完全相同的 canonical bytes/hash。
 - 任意 secret 在 Debug、Display、错误链和配置诊断中均被脱敏。
 - 依赖图不存在环，domain/protocol 不依赖 HTTP、数据库或 TUI。
-- 未来 doctor 的目标是报告配置来源且不显示 secret；当前使用 CLI 安全错误和 `/context`、`/cache` 查询。
+- `easycode doctor` 报告配置来源、首个故障和构建支持，隐藏凭据、路径、服务地址与实际模型名。会话内使用 `/context`、`/cache` 查询。
 
 ### 4.6 已知踩坑与规避
 
@@ -225,7 +227,7 @@ make verify
 - `anthropic.Provider` 和 `openai.Provider`，通过 Provider Factory 创建满足小型 `provider.Conversation` 接口的会话实例。
 - 两套 typed native item 和 stream reducer。
 - request/response golden fixture 集。
-- `easycode provider probe` 或 doctor 检查属于尚未实现目标；当前没有这些子命令。
+- F01b `easycode doctor` 已实现离线配置检查。真实请求与服务探测单列为 F02 `easycode provider probe`，尚未实现。
 
 ### 5.5 验收标准
 

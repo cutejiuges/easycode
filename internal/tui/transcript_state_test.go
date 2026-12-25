@@ -37,6 +37,10 @@ func TestOpenTranscriptFollowsConfirmedRangeWithoutLosingReader(t *testing.T) {
 	if m.history.browser.selected != 1 {
 		t.Error("opened at the newest row instead of the detached anchor")
 	}
+	// 宿主已同时发布上下文和输入。迟到的上下文通知不能让 Enter 等待更旧的列表。
+	if m.history.refreshContextTranscript(2) != nil {
+		t.Fatal("delayed context narrowed the installed detail page")
+	}
 	m, cmd = browserKey(t, m, tea.KeyEnter)
 	m = updateModel(t, m, cmd())
 	start := protocol.NewTurnStarted()
@@ -57,6 +61,24 @@ func TestOpenTranscriptFollowsConfirmedRangeWithoutLosingReader(t *testing.T) {
 	m = updateModel(t, m, cmd())
 	if b := m.history.browser; b.listKey.through != 5 || b.selected != 2 || b.items[b.selected].Cursor != item(3).Cursor {
 		t.Fatal("list refresh did not preserve the selected cursor")
+	}
+
+	// 新提交把选中项挤出最新页，自动定位期间不能打开替代行。
+	q.page.Items = nil
+	for seq := uint64(53); seq > 3; seq-- {
+		q.page.Items = append(q.page.Items, item(seq))
+	}
+	refresh := m.history.refreshContextTranscript(53)
+	stale := m.readDetail(refresh)()
+	m, cmd = updateModelWithCommand(t, m, stale)
+	if cmd == nil {
+		t.Fatal("silently selected newest instead of recovering the displaced item")
+	}
+	q.page.Items = []protocol.TranscriptListItem{item(3), item(2)}
+	m = updateModel(t, updateModel(t, m, stale), cmd())
+	m, _ = browserKey(t, m, tea.KeyEnter)
+	if page := m.history.browser.page; page == nil || page.key.cursor != item(3).Cursor || !strings.Contains(m.View(), "reading") {
+		t.Fatal("lost displaced selection", m.View())
 	}
 }
 

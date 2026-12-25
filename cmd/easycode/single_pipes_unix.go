@@ -65,13 +65,10 @@ func (p *singlePipes) borrow(ctx context.Context, file *os.File, access int) (io
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&os.ModeNamedPipe == 0 {
+	outputSocket := access == os.O_WRONLY && info.Mode()&os.ModeSocket != 0
+	if !outputSocket && info.Mode()&os.ModeNamedPipe == 0 {
 		return file, nil
 	}
-	return p.borrowPipe(ctx, file, access)
-}
-
-func (p *singlePipes) borrowPipe(ctx context.Context, file *os.File, access int) (io.ReadWriter, error) {
 	raw, err := file.SyscallConn()
 	if err != nil {
 		return nil, err
@@ -226,7 +223,7 @@ func (pipe *singlePipe) release() error {
 	return errors.Join(err, unix.Close(pipe.fd))
 }
 
-// 诊断端最先借入、最后释放。清理时不再进入等待，也不重试已经失败的报告。
+// 诊断端最后释放。清理时不再进入等待，也不重试已经失败的报告。
 func (p *singlePipes) finish(diagnostic io.Writer, report bool) error {
 	var err error
 	if p.wake != nil {

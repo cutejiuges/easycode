@@ -54,7 +54,13 @@ func TestReplayPlannerRejectsParallelCompletionOrderPersistence(t *testing.T) {
 func TestReplayPlannerReportsToolRecoveryStates(t *testing.T) {
 	fixture := newReplayFixture(t)
 	fixture.appendMetadata()
+	if replayBoth(t, fixture.loaded()).LatestLocalTurn != "" {
+		t.Fatal("unexpected initial turn")
+	}
 	fixture.appendBatch(mustDraft(t, EventTurnStarted, testTurnID, TurnStartedPayload{}))
+	if replayBoth(t, fixture.loaded()).LatestLocalTurn != testTurnID {
+		t.Fatal("lost turn before first input")
+	}
 	fixture.appendInitialInputs(testTurnID)
 	invocation := testReplayInvocation(t, "01890f3e-7bcd-7abc-8abc-0123456789ab", "call-1")
 	sample := mustDraft(t, EventProviderNativeCommit, testTurnID, validNativeCommit())

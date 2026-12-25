@@ -121,7 +121,7 @@ func (model Model) finishSessionStartPresentation(value protocol.SessionStartPay
 		}
 	}
 	if value.State == protocol.SessionStartApplied {
-		read := model.history.refreshSessionStartTranscript(value.Sequence)
+		read := model.history.refreshContextTranscript(value.Sequence)
 		return model, model.readDetail(read)
 	}
 	return model, nil

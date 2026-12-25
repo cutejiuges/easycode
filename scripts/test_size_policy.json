@@ -1,4 +1,4 @@
 {
-  "minimum_production_per_test": {"production": 3, "tests": 2},
+  "minimum_production_per_test": {"production": 6, "tests": 5},
   "maximum_test_script_lines": 4933
 }
