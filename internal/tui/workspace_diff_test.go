@@ -269,25 +269,12 @@ func TestWorkspaceDiffKeepsContextObservationWithoutReopening(t *testing.T) {
 	m.editor.composer = composerWithText(t, "/context")
 	m, command := browserKey(t, m, tea.KeyEnter)
 	m = updateModel(t, m, testAdmissionMessage(m, command))
-	id := m.panelQuery.id
-	policy, _ := protocol.NewCachePolicyPayload(domain.DefaultCachePolicy())
-	metrics := protocol.ContextMetricsPayload{
-		CachePolicy: policy, Scope: "committed", Activity: "idle", Model: "test", AutoCompactionState: "disabled", AutoCompactionReason: "disabled",
-		BudgetState: "not_enforced", Total: protocol.ContextEstimatePayload{Method: "test", State: domain.TokenEstimateUnknown},
-	}
-	for _, kind := range []string{"provider_profile", "tool_catalog", "committed_history", "current_input"} {
-		metrics.Sources = append(metrics.Sources, protocol.ContextSourcePayload{Kind: kind, Revision: "test", Estimate: metrics.Total})
-	}
-	snapshot, err := protocol.NewContextSnapshot(taskTestSession, taskTestThread, protocol.ContextSnapshotPayload{ContextMetricsPayload: metrics, Effort: testEffortSnapshot("idle")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	late, _ := protocol.NewCorrelatedContextItem(id, snapshot)
+	late := contextFixtureItem(t, m.panelQuery.id)
 	m, read := openDiff(t, m, &diffFixture{})
 	m, stop := browserKey(t, m, tea.KeyCtrlC)
 	m = updateModel(t, m, read())
 	m = updateModel(t, m, late)
-	if stop != nil || m.quitRequested || m.interruptNext || m.effort.selection == nil || m.focus() != focusComposer || m.panelQuery.id != "" || m.inspection.contextPanel != nil {
+	if stop != nil || m.quitRequested || m.interruptNext || m.effort.selection == nil || m.focus() != focusComposer || m.panelQuery.id != "" || m.inspection.contextPanel != nil || session.reads != 0 {
 		t.Fatal("idle review interrupted work, discarded effort or reopened context")
 	}
 }

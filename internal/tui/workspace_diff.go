@@ -9,7 +9,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"easycode/internal/domain"
-	"easycode/internal/protocol"
 )
 
 const diffCommandName = "diff"
@@ -96,13 +95,6 @@ func (m Model) openWorkspaceDiff(head, remainder string) (tea.Model, tea.Cmd) {
 		m.effort.clearFeedback()
 		if head == "/"+diffCommandName {
 			m.editor.composer.clear()
-		}
-		if q := &m.panelQuery; q.accepted && (q.kind == protocol.CommandQueryContext || q.kind == protocol.CommandQueryCache) {
-			// 只撤掉旧展示意图。已接纳的上下文查询仍可提供权威的设置观测。
-			if q.kind == protocol.CommandQueryContext {
-				m.inspection.retiredContext = q.id
-			}
-			q.clear()
 		}
 		m.diff.open, m.diff.anchor = true, m.history.reading.anchor
 		cmd := m.queryWorkspaceDiff(diffReadList)

@@ -207,6 +207,7 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		next, cmd = model.update(message)
 	}
 	updated := next.(Model)
+	updated.retireSupersededInspection()
 	updated.invalidateStaleStatus()
 	if !refresh {
 		return updated, cmd

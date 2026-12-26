@@ -195,3 +195,25 @@ Default · OpenAI / demo · high · next low                  Ctx ~66k/90k · 73
 缓存读取比例按累计输入计算。缺少缓存写入量时，比例显示为不可用。面板不估算费用或账户配额。详见[面板交互](../openspec/specs/tui/session-status/spec.md)和[计量规则](../openspec/specs/runtime/session-status/spec.md)。
 
 需要在特定事件执行本地脚本时，先阅读 [Hooks 配置与信任范围](hooks.md)。
+
+## 查看项目指令来源
+
+在交互聊天中输入完整的 `/context` 并按 Enter。用 `PgDn` 翻到预算和缓存摘要后的 **Project instructions**。长清单可用 `End` 直达末项，`PgUp` 向前翻页，`Esc` 返回聊天。首屏放不下分组时，常规宽度的页脚会提示向下查看。
+
+```text
+Project instructions · frozen for this process
+Paths relative to project root
+2 files · truncated by byte limit
+  1. "AGENTS.md"
+  2. "services/支付/CLAUDE.md"
+```
+
+路径从项目根算起，编号按从根目录到启动目录的实际注入顺序排列。同一目录优先使用 `AGENTS.md`，缺失时才使用 `CLAUDE.md`。没有项目边界时只看启动目录。窄屏下以 `|` 标明路径续行。
+
+启动目录的祖先是符号链接时，清单按实际项目根显示路径。若启动目录本身是符号链接，请从实际目录启动。Hook 配置会独立检查路径，遇到 `hook_config_invalid` 时也可先从实际目录重新启动。
+
+`complete` 表示全部入选，`none loaded` 表示未发现指令。`truncated by byte limit` 表示项目指令的 32 KiB 总预算舍弃了部分正文或后续文件，即使显示 0 份也可能发生。提示针对整个快照，不能据此判断哪份文件被截断或模型上下文是否已满。面板只列来源，不展开正文。
+
+正式进入聊天时，首次成功加载的清单会固定下来。浏览启动选择器不会提前加载。修改文件后，在同一进程中重新打开面板、新建会话、创建分支、恢复或压缩都沿用原快照。要加载新规则，请从预期目录重新启动 EasyCode。新进程恢复旧会话也以本次启动目录为准。
+
+清单表示本地选入的指令，不能证明模型已遵从。恢复会话时，有效历史或摘要中可能保留旧回答的信息。查看清单不会把指令写入会话，但普通对话会将入选内容发送给配置的服务，模型可能在回答或推理中复述它们。请勿在项目指令里放入密钥。

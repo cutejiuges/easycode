@@ -23,7 +23,7 @@ type resumeTestHost struct {
 
 type compactingResumeSession struct {
 	sessionTitleFixture
-	contextSession
+	compactionSession
 	cancelled domain.CompactionID
 }
 

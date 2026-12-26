@@ -35,7 +35,7 @@ func (model Model) WithTaskProgressScope(sessionID domain.SessionID, threadID do
 	model.closeStatusPanel()
 	model = model.WithWorkspaceDiffQueries(nil)
 	model.tasks.endQuery()
-	model.panelQuery.clear()
+	model.cancelInspectionQuery()
 	if bound := model.history.browser.thread; bound.Valid() && (bound != threadID || model.scope.valid()) {
 		model = model.WithTranscriptQueries("", nil)
 	}
