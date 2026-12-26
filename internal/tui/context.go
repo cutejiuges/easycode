@@ -7,14 +7,19 @@ import (
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/x/ansi"
 
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
 )
 
-type contextSession interface {
+const contextCommandName = "context"
+
+type contextQuerySession interface {
 	QueryContext(context.Context, protocol.RequestID) (protocol.CommandResult, error)
+	ProjectInstructionSources() ([]string, bool)
+}
+
+type compactionSession interface {
 	CompactContext(context.Context, string) (protocol.CommandResult, error)
 	CancelCompaction(context.Context, domain.CompactionID) (protocol.CommandResult, error)
 }
@@ -38,7 +43,7 @@ func parseContextCommand(word, remainder string) (localContextCommand, error) {
 			return localContextCommand{}, fmt.Errorf("/cache does not accept arguments")
 		}
 		return localContextCommand{kind: protocol.CommandQueryCache}, nil
-	case "/context":
+	case "/" + contextCommandName:
 		if remainder != "" {
 			return localContextCommand{}, fmt.Errorf("/context does not accept arguments")
 		}
@@ -53,39 +58,50 @@ func parseContextCommand(word, remainder string) (localContextCommand, error) {
 	}
 }
 
-func (model Model) submitContextCommand(command localContextCommand) (tea.Model, tea.Cmd) {
+func (model Model) submitContextCommand(head, remainder string, draft composer) (tea.Model, tea.Cmd) {
+	command, err := parseContextCommand(head, remainder)
+	if err != nil {
+		model.restoreComposer(draft)
+		model.errorSummary = "invalid_command: " + err.Error()
+		return model, nil
+	}
 	model.queue.submissionGeneration++
 	var cmd tea.Cmd
-	if command.kind == protocol.CommandQueryCache {
+	switch command.kind {
+	case protocol.CommandQueryCache:
 		target, ok := model.session.(cacheSession)
 		if !ok {
 			model.errorSummary = "invalid_command: cache control is unavailable"
 			return model, nil
 		}
 		cmd = model.startPanelQuery(command.kind, target.QueryCache)
-	} else {
-		target, ok := model.session.(contextSession)
+	case protocol.CommandQueryContext:
+		target, ok := model.session.(contextQuerySession)
+		if !ok {
+			model.restoreComposer(draft)
+			model.errorSummary = "invalid_command: context control is unavailable"
+			return model, nil
+		}
+		cmd = model.startPanelQuery(command.kind, target.QueryContext)
+	case protocol.CommandCompactContext:
+		target, ok := model.session.(compactionSession)
 		if !ok {
 			model.errorSummary = "invalid_command: context control is unavailable"
 			return model, nil
 		}
-		if command.kind == protocol.CommandQueryContext {
-			cmd = model.startPanelQuery(command.kind, target.QueryContext)
-		} else {
-			model.panelQuery.clear()
-			handle := &operationHandle{}
-			model.queue.pendingCancel = handle.revoke
-			generation := model.queue.submissionGeneration
-			cmd = model.operation(handle, func(ctx context.Context) tea.Msg {
-				if _, err := target.CompactContext(ctx, command.instructions); err != nil {
-					return submissionFailedMsg{kind: command.kind, generation: generation, err: err}
-				}
-				return nil
-			}, submissionFailedMsg{kind: command.kind, generation: generation, err: context.Canceled})
-		}
+		model.panelQuery.clear()
+		handle := &operationHandle{}
+		model.queue.pendingCancel = handle.revoke
+		generation := model.queue.submissionGeneration
+		cmd = model.operation(handle, func(ctx context.Context) tea.Msg {
+			if _, err := target.CompactContext(ctx, command.instructions); err != nil {
+				return submissionFailedMsg{kind: command.kind, generation: generation, err: err}
+			}
+			return nil
+		}, submissionFailedMsg{kind: command.kind, generation: generation, err: context.Canceled})
 	}
-	snapshot := model.editor.composer
-	model.queue.pending = &snapshot
+	// 等待接纳时输入框保留实际提交文本，拒绝或撤销时恢复补全前的原稿。
+	model.queue.pending = &draft
 	model.queue.pendingContext = command.kind
 	model.state = stateSubmitting
 	model.errorSummary = ""
@@ -98,7 +114,7 @@ func (model Model) cancelActiveCompaction() tea.Cmd {
 	}
 	id := model.activeCompactionID
 	refused := compactionCancelFailedMsg{id, "session_failed: compaction cancellation unavailable"}
-	target, ok := model.session.(contextSession)
+	target, ok := model.session.(compactionSession)
 	if !ok {
 		return func() tea.Msg { return refused }
 	}
@@ -126,7 +142,7 @@ func (model Model) projectContextResult(result protocol.CommandResult) (tea.Mode
 	}
 	if result.Status() == protocol.CommandStatusAccepted {
 		if result.CommandKind() != protocol.CommandQueryCache {
-			model.editor.composer.history.add(model.queue.pending.text)
+			model.editor.composer.history.add(model.editor.composer.text)
 		}
 		model.editor.composer.clear()
 		if result.CommandKind() == protocol.CommandCompactContext {
@@ -169,8 +185,9 @@ func (model Model) projectContextEvent(event protocol.Event) (tea.Model, tea.Cmd
 		if !model.effort.recordSelection(payload.Effort) {
 			return model, nil
 		}
-		model.inspection.close()
-		model.inspection.contextPanel = &payload
+		// 查询已由当前挂载接纳。仅在真正打开面板时读取同一宿主的冻结来源。
+		paths, truncated := model.session.(contextQuerySession).ProjectInstructionSources()
+		model.inspection.openContext(payload, paths, truncated, model.widthOrDefault())
 	case protocol.EventCompactionStarted:
 		payload, err := protocol.DecodeCompactionStarted(event)
 		if err != nil {
@@ -249,75 +266,11 @@ func formatContextEstimate(value protocol.ContextEstimatePayload) string {
 	return fmt.Sprintf("%d", *value.Tokens)
 }
 
-func (model inspectionView) contextPanelLines(screenWidth int) []string {
-	payload := model.contextPanel
-	if payload == nil {
-		return nil
-	}
-	lines := []string{"Context · committed snapshot", fmt.Sprintf("Model: %s · revision %d · %s", safeComposerText(payload.Model), payload.Revision, payload.Activity), ""}
-	lines = append(lines, model.inferenceLines()...)
-	lines = append(lines, effortSummary(payload.Effort)...)
-	lines = append(lines, fmt.Sprintf("Selection revision: %d", payload.Effort.SelectionRevision))
-	if payload.Effort.Active != nil {
-		lines = append(lines, fmt.Sprintf("Captured revision: %d", payload.Effort.Active.SelectionRevision()))
-	}
-	allowed := make([]string, len(payload.Effort.AllowedLevels))
-	for i, level := range payload.Effort.AllowedLevels {
-		allowed[i] = string(level)
-	}
-	lines = append(lines, "Locally allowed levels: "+strings.Join(allowed, " "), "Captured configuration; transmission not implied")
-	lines = append(lines, "")
-	for _, source := range payload.Sources {
-		lines = append(lines, strings.ReplaceAll(source.Kind, "_", " ")+": "+formatContextEstimate(source.Estimate)+" tokens ("+string(source.Estimate.State)+")")
-	}
-	lines = append(lines, "", "Total: "+formatContextEstimate(payload.Total)+" tokens · "+payload.Total.Method)
-	if payload.WindowConfigured {
-		lines = append(lines, fmt.Sprintf("Window: %d · output reserve: %d · safety: %d", payload.Window, payload.ReservedOutput, payload.SafetyMargin))
-		lines = append(lines, panelInputLimit(protocol.NewStatusWindowPayload(payload.ContextMetricsPayload)))
-	} else {
-		lines = append(lines, "Context window not configured")
-	}
-	auto := "Auto compact: " + payload.AutoCompactionState
-	if payload.AutoCompactionReason != "" {
-		auto += " (" + payload.AutoCompactionReason + ")"
-	}
-	if payload.AutoCompactionThreshold != nil {
-		auto += fmt.Sprintf(" at %d tokens", *payload.AutoCompactionThreshold)
-	}
-	lines = append(lines, auto, "Budget: "+payload.BudgetState, fmt.Sprintf("Cache: %s · key %s · %s", payload.CachePolicy.Anthropic, payload.CachePolicy.Key, payload.CachePolicy.Transport))
-	width := max(1, screenWidth)
-	rendered := make([]string, 0, len(lines))
-	for _, line := range lines {
-		for _, wrapped := range strings.Split(ansi.Hardwrap(line, width, true), "\n") {
-			rendered = append(rendered, strings.TrimRight(wrapped, " "))
-		}
-	}
-	return rendered
-}
-
 func (model inspectionView) scrollLimit(screenWidth, screenHeight int) int {
 	if model.cachePanel != nil {
 		return max(0, len(model.cacheLines(screenWidth))-max(1, screenHeight-1))
 	}
-	return max(0, len(model.contextPanelLines(screenWidth))-max(0, screenHeight-1))
-}
-
-func (model inspectionView) renderContextPanel(screenWidth, screenHeight int) string {
-	lines := model.contextPanelLines(screenWidth)
-	if lines == nil {
-		return ""
-	}
-	width, height := max(1, screenWidth), max(1, screenHeight)
-	capacity := height - 1
-	start := min(model.contextScroll, max(0, len(lines)-capacity))
-	end := min(len(lines), start+capacity)
-	rendered := append([]string(nil), lines[start:end]...)
-	footer := "Esc: close"
-	if len(lines) > capacity {
-		footer += " · ↑/↓ PgUp/PgDn: scroll"
-	}
-	rendered = append(rendered, ansi.Truncate(footer, width, ""))
-	return strings.Join(rendered, "\n")
+	return max(0, len(model.contextPanel.lines)-max(0, screenHeight-1))
 }
 
 func (model Model) handleContextPanelKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -344,6 +297,8 @@ func (p *inspectionView) navigate(key tea.KeyType, width, height int) {
 		offset = &p.cacheScroll
 	} else if p.contextPanel == nil {
 		return
+	} else if p.contextPanel.width != width {
+		p.contextPanel = p.contextPanel.layout(width)
 	}
 	limit := p.scrollLimit(width, height)
 	switch key {
@@ -368,7 +323,7 @@ type inspectionView struct {
 	retiredContext protocol.RequestID
 	cachePanel     *protocol.CacheSnapshotPayload
 	cacheScroll    int
-	contextPanel   *protocol.ContextSnapshotPayload
+	contextPanel   *contextPanel
 	inference      domain.InferenceSettings
 	contextScroll  int
 }

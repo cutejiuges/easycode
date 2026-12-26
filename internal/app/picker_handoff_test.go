@@ -241,12 +241,19 @@ func TestInChatResumeFreezesSourcesAndRejectsReplacementRoots(t *testing.T) {
 	defer environment.close()
 	defer source.close(context.Background())
 	oldInstructions, oldExtensions := environment.instructions, environment.extensions
-	writeAppTestFile(t, instructions, []byte("changed on disk"), 0600)
+	replacement := filepath.Join(cwd, "CLAUDE.md")
+	requireNoError(t, os.Rename(instructions, replacement))
+	writeAppTestFile(t, replacement, []byte("changed on disk"), 0600)
 	request := tui.PickerRequest{ID: 1, Operation: tui.PickerOpen, Source: source.identity.ThreadID, ThreadID: target}
 	operations := newPickerOperations(paths, cwd, nil, environment)
 	candidate := operations.execute(ctx, ctx, request, resumeTarget{cfg: &cfg})
 	if candidate.result.Error != "" || candidate.resources == nil {
 		t.Fatalf("target did not recover with frozen sources: %q", candidate.result.Error)
+	}
+	for _, chat := range []*chatResources{source, candidate.resources} {
+		if sources, truncated := chat.session.ProjectInstructionSources(); truncated || len(sources) != 1 || sources[0] != "AGENTS.md" {
+			t.Errorf("thread %s lost its frozen project instruction source", chat.identity.ThreadID)
+		}
 	}
 	if err := candidate.resources.close(context.Background()); err != nil {
 		t.Fatal(err)

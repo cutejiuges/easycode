@@ -418,6 +418,17 @@ func (session *ChatSession) QueryContext(ctx context.Context, requestID protocol
 	return session.submitInteractive(ctx, command)
 }
 
+// ProjectInstructionSources 按注入顺序返回冻结快照保留的相对路径及整体截断状态。
+func (session *ChatSession) ProjectInstructionSources() ([]string, bool) {
+	snapshot := session.runtime.projectInstructions
+	documents := snapshot.Documents()
+	sources := make([]string, len(documents))
+	for i, document := range documents {
+		sources[i] = document.Source()
+	}
+	return sources, snapshot.Truncated()
+}
+
 // CompactContext 请求空闲时执行手动压缩。
 func (session *ChatSession) CompactContext(ctx context.Context, instructions string) (protocol.CommandResult, error) {
 	command, err := protocol.NewCompactContextCommand(session.requestID("host-compact"), instructions)

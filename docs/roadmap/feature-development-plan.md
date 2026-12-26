@@ -1,6 +1,6 @@
 # EasyCode 近期功能开发计划
 
-**2026-12-26 第二迭代 F02、F04、F05a 与第三迭代 F06、F08 已归档 · 规划基线 `main@2d16fd25`**。集中治理已结束。第一迭代让用户能独立检查首次配置、核对本轮操作。第二迭代已交付显式服务探测和会话元数据检索，输入区已支持持续查看长会话上下文压力。第三迭代已交付 F06 工作区 Git 审阅与 F08 命名模型配置。当前默认面向 macOS 日常开发和自定义模型服务。按单人维护估算，三个迭代共约 4–6 周，每轮结束按验收结果重新排序。
+**2026-12-26 第二迭代 F02、F04、F05a 与第三迭代 F06、F08、F05b 已归档 · 规划基线 `main@2d16fd25`**。集中治理已结束。第一迭代让用户能独立检查首次配置、核对本轮操作。第二迭代已交付显式服务探测和会话元数据检索，输入区已支持持续查看长会话上下文压力。第三迭代已交付 F06 工作区 Git 审阅、F08 命名模型配置和 F05b 项目指令来源查看。当前默认面向 macOS 日常开发和自定义模型服务。按单人维护估算，三个迭代共约 4–6 周，每轮结束按验收结果重新排序。
 
 [产品路线图](product-roadmap.md)定义 P0–P8 的长期目标和退出条件，[能力清单](capability-status.md)记录已交付行为。[治理计划](architecture-governance.md#后续治理顺序)继续使用 G 编号。下文 F 编号只标识功能，表内顺序表示建议排期。第一迭代的三项功能已通过联合验收并分别归档。第二迭代的 F02、F04 与 F05a 已验收归档，其余未标注交付的功能仍为候选。
 
@@ -47,7 +47,7 @@ F02 已通过[本机双协议联合验收和 DeepSeek 端到端验证](../../ope
 
 **F05a 验收**　`add-context-status-line` 的[提案](../../openspec/changes/archive/2026-12-26-add-context-status-line/proposal.md)、[设计](../../openspec/changes/archive/2026-12-26-add-context-status-line/design.md)、[任务](../../openspec/changes/archive/2026-12-26-add-context-status-line/tasks.md)和[验收记录](../../openspec/changes/archive/2026-12-26-add-context-status-line/verification.md)已归档。主规格覆盖 [Runtime 状态观察](../../openspec/specs/runtime/session-status/spec.md)、[输入区与面板](../../openspec/specs/tui/session-status/spec.md)、[上下文与推理设置](../../openspec/specs/tui/context-commands/spec.md)、[模式操作](../../openspec/specs/tui/plan-mode/spec.md)和[任务补位](../../openspec/specs/tui/task-progress/spec.md)。
 
-常驻行复用[交互宿主和控制循环](../architecture/overall-architecture.md#输入区常驻状态)，双协议本机恢复对照保持原生续写请求和缓存指纹等价。DeepSeek 的 Messages 和 Responses 兼容端点均完成切换 effort、冻结面板、恢复、压缩和取消验收。1 轮及 256 轮历史下，4,096 字节响应拆为 1、64 或 1,024 个增量时，历史投影与规划次数均保持不变。等待清理后的空闲值再退出时，各组均构造 6 份状态，额外待发峰值 1 份。项目指令来源查看仍属 F05b。
+常驻行复用[交互宿主和控制循环](../architecture/overall-architecture.md#输入区常驻状态)，双协议本机恢复对照保持原生续写请求和缓存指纹等价。DeepSeek 的 Messages 和 Responses 兼容端点均完成切换 effort、冻结面板、恢复、压缩和取消验收。1 轮及 256 轮历史下，4,096 字节响应拆为 1、64 或 1,024 个增量时，历史投影与规划次数均保持不变。等待清理后的空闲值再退出时，各组均构造 6 份状态，额外待发峰值 1 份。
 
 ## 第三迭代 · 工作区审阅与模型选择
 
@@ -57,7 +57,11 @@ F02 已通过[本机双协议联合验收和 DeepSeek 端到端验证](../../ope
 |---|---|---|---|
 | 8 | [F06 工作区 Git 差异审阅](../usage.md#查看工作区-git-差异) | 已实现 | Darwin 交互命令 `/diff` 分别展示未暂存、已暂存、未跟踪和冲突项。按需预览，刷新整个列表后按来源与原始路径恢复选择。只读，不提供暂存、提交、回滚或历史重建。 |
 | 9 | [F08 命名模型配置](../usage.md#在聊天中选择模型) | 已实现 | 启动、诊断与探测按命令行、环境、文件默认的顺序整项选择。`/model` 默认新建独立根，同目录同协议同模型换址须另行授权携史。恢复按线程服务复核，同址不区分账号。 |
-| 10 | F05b 项目指令来源查看 | 中高 / 小至中 | 在 `/context` 中经宿主只读查询显示实际冻结的相对来源、顺序和截断。文件后续变化不改变展示，不将来源或正文写入 RuntimeEvent、Session 或诊断日志 |
+| 10 | [F05b 项目指令来源查看](../usage.md#查看项目指令来源) | 已实现 | `/context` 按注入顺序列出冻结的项目根相对路径和整体截断状态。仅聊天面板可见，磁盘后续变化不改变进程内结果 |
+
+**F05b 验收**　[来源投影](../architecture/overall-architecture.md#项目指令来源查看)复用启动快照。原生 macOS 终端验证逐字输入、27 份入选来源、截断、窄屏和关闭恢复，查看期间没有网络请求。两家协议的本地模拟对照验证完整请求、原生顺序与缓存指纹。同进程交接后仍使用原规则，新进程恢复时读取新规则。DeepSeek 双协议实测中，查看与未查看的恢复请求正文指纹一致。模型可能沿用历史回答，遵从性需与加载结果分开判断。
+
+F05b 的[提案](../../openspec/changes/archive/2026-12-26-add-project-instruction-sources/proposal.md)、[设计](../../openspec/changes/archive/2026-12-26-add-project-instruction-sources/design.md)、[任务](../../openspec/changes/archive/2026-12-26-add-project-instruction-sources/tasks.md)和[验收记录](../../openspec/changes/archive/2026-12-26-add-project-instruction-sources/verification.md)已归档。主规格见[项目指令](../../openspec/specs/context/project-instructions/spec.md)、[上下文命令](../../openspec/specs/tui/context-commands/spec.md)和[输入补全](../../openspec/specs/tui/input-completion/spec.md)。
 
 **F06 验收**　[提案](../../openspec/changes/archive/2026-12-26-add-workspace-git-diff/proposal.md)、[设计](../../openspec/changes/archive/2026-12-26-add-workspace-git-diff/design.md)、[任务](../../openspec/changes/archive/2026-12-26-add-workspace-git-diff/tasks.md)和[验收记录](../../openspec/changes/archive/2026-12-26-add-workspace-git-diff/verification.md)已归档。主规格见[工作区读取](../../openspec/specs/workspace/git-diff/spec.md)、[审阅面板](../../openspec/specs/tui/workspace-git-diff/spec.md)和[输入补全](../../openspec/specs/tui/input-completion/spec.md)。
 

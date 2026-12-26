@@ -160,6 +160,10 @@ func (model Model) submitCandidate(head, remainder string, original composer) (t
 	case model.handoffEnabled && isHandoffSlash(head):
 		model.restoreComposer(original)
 		return model.submitHandoff(head, remainder)
+	case head == "/"+contextCommandName:
+		// 撤销时返回的是原首词，不能让 /co 自动重开并选中 /compact。
+		model.editor.completion.suppress(completionModal)
+		return model.submitContextCommand(head, remainder, original)
 	case isStatusSlash(head), head == "/tasks", head == "/skills", head == "/plugins", head == "/hooks", head == "/rename" && !hasSessionTitleArgument(remainder):
 		model.restoreComposer(original)
 	}
@@ -204,13 +208,8 @@ func (model Model) submitComposer(head, remainder string) (tea.Model, tea.Cmd) {
 		return model, nil
 	}
 	switch head {
-	case "/cache", "/context", "/compact":
-		command, err := parseContextCommand(head, remainder)
-		if err != nil {
-			model.errorSummary = "invalid_command: " + err.Error()
-			return model, nil
-		}
-		return model.submitContextCommand(command)
+	case "/cache", "/" + contextCommandName, "/compact":
+		return model.submitContextCommand(head, remainder, model.editor.composer)
 	}
 	if !model.queue.canRetainInput(model.editor.composer.text) {
 		model.errorSummary = "input_queue_full: take or discard returned inputs first"

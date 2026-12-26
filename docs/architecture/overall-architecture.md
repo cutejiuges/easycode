@@ -671,6 +671,18 @@ P3 当前已实现 Read、Glob、Grep、Anthropic structured Edit/OpenAI custom 
 
 ContextPlanner 必须明确每一项的来源、优先级、稳定性、token 估算和生命周期；来源生命周期与 cache stability 是两个正交强类型概念，不能复用一个字符串表达。
 
+#### 项目指令来源查看
+
+[聊天环境](../../internal/app/chat_environment.go)在首次正式装配成功读取指令时冻结快照。启动选择器浏览和预览不触发加载。已加载的空快照也可复用，装配后续步骤失败不会解除冻结。新进程按自己的启动目录重新发现，旧会话的创建目录只作元数据。
+
+[指令发现](../../internal/context/projectinstructions/secure_unix.go)沿已打开的目录向上定位实际项目根。首次需要标注子目录时解析启动路径，用各父目录下不跟随链接的条目与已打开的子目录核对身份，再从根到叶生成相对来源。无法核实时拒绝加载。启动路径中的祖先别名不参与来源和指纹计算。Hook、插件与工作区保留各自的安全边界。
+
+交互式 `/context` 在当前挂载接纳查询并收到匹配、有效的窗口快照后，才调用 [ChatSession.ProjectInstructionSources](../../internal/runtime/session.go)。该方法从普通请求使用的同一快照按序取出保留文档的相对路径副本与整体截断位。完整文档边界已入选时，正文为空也保留来源。零份入选时继续省略窗口估算中的 `project_instructions` 分类，面板独立区分无候选与预算截断。
+
+[面板查询](../../internal/tui/panel_query.go)区分接纳与展示。后续输入提交、模式变更等操作需要独占取消键时，旧查询不再打开面板，仍允许有效的推理设置观测。审批或会话选择器可暂时遮挡当前挂载。[上下文面板](../../internal/tui/context_panel.go)安装时转义路径，宽度变化时重排，关闭后丢弃。滚动和重绘只读本次布局。
+
+来源投影不经过 RuntimeEvent、Session、Catalog、日志或 headless `context.snapshot`，不引入网络计量或逐文件 token 估算。模型自行生成的回答和推理仍遵循原生历史契约，其中可能包含来源或指令片段。
+
 ### 9.2 历史不变量
 
 - tool call 必须有对应 output。
@@ -1262,7 +1274,7 @@ Session record 写入复用 checksum envelope 的 Sonic 字节，追加固定 ch
 13. Session 当前 draft/decoder 强类型且按 kind 与当前字段结构校验，不通过 `any` 或反射 registry 传播核心 payload。
 14. 配置与 Session 的类型、权限和 symlink 安全判断绑定实际打开句柄；无法提供等价语义的平台必须失败关闭。
 15. 生产包级 `var` 只允许私有 sentinel error 和编译期接口断言；依赖方向、核心动态类型与占位 reachability 由 `internal/architecture` 的 AST/import graph 回归守卫。
-16. 项目指令只由当前进程启动目录的一次安全发现产生；它可以进入 ContextPlan 与 Provider 临时请求上下文，但不得进入 native commit、Session、RuntimeEvent 或语义历史。
+16. 项目指令在正式装配聊天时从进程启动目录安全发现，首次成功加载后冻结。快照供 ContextPlan 和 Provider 临时请求使用。快照与来源投影不得直接写入 native commit、Session、RuntimeEvent 或语义历史。模型自行复述的内容仍按原生历史契约保存。
 
 ## 19. 架构决策和踩坑记录
 

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -14,66 +16,94 @@ func loadHierarchy(
 	startupDirectory string,
 	maxBytes int,
 	hooks loaderHooks,
-) (map[int]discoveredDocument, int, bool, error) {
+) ([]discoveredDocument, error) {
 	fd, err := unix.Open(startupDirectory, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
 	if err != nil {
-		return nil, 0, false, fmt.Errorf("open startup directory: %w", err)
+		return nil, fmt.Errorf("open startup directory: %w", err)
 	}
 	directories := []*os.File{os.NewFile(uintptr(fd), "startup-directory")}
+	defer func() { closeDirectories(directories) }()
 	for {
 		current := directories[len(directories)-1]
 		boundary, boundaryErr := hasProjectBoundary(current, hooks)
 		if boundaryErr != nil {
-			closeDirectories(directories)
-			return nil, 0, false, boundaryErr
+			return nil, boundaryErr
 		}
 		if boundary {
-			rootDistance := len(directories) - 1
-			documents, readErr := readInstructionHierarchy(directories, rootDistance, maxBytes, hooks)
-			closeDirectories(directories)
-			return documents, rootDistance, true, readErr
+			return readInstructionHierarchy(startupDirectory, directories, maxBytes, hooks)
 		}
 		parentFD, parentErr := unix.Openat(
 			int(current.Fd()), "..", unix.O_RDONLY|unix.O_CLOEXEC|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0,
 		)
 		if parentErr != nil {
-			closeDirectories(directories)
-			return nil, 0, false, fmt.Errorf("open project instruction parent directory: %w", parentErr)
+			return nil, fmt.Errorf("open project instruction parent directory: %w", parentErr)
 		}
 		parent := os.NewFile(uintptr(parentFD), "project-instruction-parent")
+		directories = append(directories, parent)
 		same, compareErr := sameFileDescriptor(current, parent)
 		if compareErr != nil {
-			_ = parent.Close()
-			closeDirectories(directories)
-			return nil, 0, false, compareErr
+			return nil, compareErr
 		}
 		if same {
-			_ = parent.Close()
-			documents, readErr := readInstructionHierarchy(directories[:1], 0, maxBytes, hooks)
-			closeDirectories(directories)
-			return documents, 0, false, readErr
+			return readInstructionHierarchy(startupDirectory, directories[:1], maxBytes, hooks)
 		}
-		directories = append(directories, parent)
 	}
 }
 
 func readInstructionHierarchy(
+	startupDirectory string,
 	directories []*os.File,
-	rootDistance int,
 	maxBytes int,
 	hooks loaderHooks,
-) (map[int]discoveredDocument, error) {
-	documents := make(map[int]discoveredDocument)
-	for distance := rootDistance; distance >= 0; distance-- {
+) ([]discoveredDocument, error) {
+	var documents []discoveredDocument
+	var components []string
+	root := len(directories) - 1
+	for distance := root; distance >= 0; distance-- {
 		document, exists, err := readDirectoryInstruction(directories[distance], maxBytes, hooks)
 		if err != nil {
 			return nil, err
 		}
-		if exists {
-			documents[distance] = document
+		if !exists {
+			continue
 		}
+		if distance < root {
+			if components == nil {
+				components, err = projectDirectoryNames(startupDirectory, directories)
+				if err != nil {
+					return nil, err
+				}
+			}
+			document.source = strings.Join(components[:root-distance], "/") + "/" + document.source
+		}
+		documents = append(documents, document)
 	}
 	return documents, nil
+}
+
+// 启动目录的祖先链接可能跨越多层。解析结果只提供候选名，逐层用已打开的父子目录核实。
+func projectDirectoryNames(startupDirectory string, directories []*os.File) ([]string, error) {
+	resolved, err := filepath.EvalSymlinks(startupDirectory)
+	if err != nil {
+		return nil, errUnsafePath
+	}
+	names := make([]string, len(directories)-1)
+	for i := range names {
+		name := filepath.Base(resolved)
+		if name == "/" {
+			return nil, errUnsafePath
+		}
+		var child, entry unix.Stat_t
+		if err := unix.Fstat(int(directories[i].Fd()), &child); err != nil {
+			return nil, err
+		}
+		if err := unix.Fstatat(int(directories[i+1].Fd()), name, &entry, unix.AT_SYMLINK_NOFOLLOW); err != nil || !sameStat(child, entry) {
+			return nil, errUnsafePath
+		}
+		names[len(names)-1-i] = name
+		resolved = filepath.Dir(resolved)
+	}
+	return names, nil
 }
 
 func closeDirectories(directories []*os.File) {
@@ -106,7 +136,7 @@ func readDirectoryInstruction(
 		if closeErr != nil {
 			return discoveredDocument{}, false, closeErr
 		}
-		return discoveredDocument{name: name, content: content}, true, nil
+		return discoveredDocument{source: name, content: content}, true, nil
 	}
 	return discoveredDocument{}, false, nil
 }

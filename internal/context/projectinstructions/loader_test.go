@@ -3,6 +3,7 @@
 package projectinstructions
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -19,25 +20,54 @@ func TestLoaderDiscoversRootToStartupWithFixedPrecedence(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	mustMkdir(t, filepath.Join(root, ".git"))
-	nested := filepath.Join(root, "one", "two")
+	nested := filepath.Join(root, "one", "two", "leaf")
 	mustMkdir(t, nested)
-	mustWrite(t, filepath.Join(root, "AGENTS.md"), "root agents")
+	mustWrite(t, filepath.Join(root, "AGENTS.md"), "")
 	mustWrite(t, filepath.Join(root, "CLAUDE.md"), "ignored root claude")
 	mustWrite(t, filepath.Join(root, "one", "CLAUDE.md"), "one claude")
 	mustWrite(t, filepath.Join(nested, "AGENTS.md"), "nested agents")
 
 	snapshot := mustLoad(t, nested, DefaultMaxBytes)
-	wantSources := []string{"AGENTS.md", "one/CLAUDE.md", "one/two/AGENTS.md"}
-	if len(snapshot.Documents()) != len(wantSources) {
-		t.Fatalf("documents = %#v", snapshot.Documents())
+	wantSources := []string{"AGENTS.md", "one/CLAUDE.md", "one/two/leaf/AGENTS.md"}
+	documents := snapshot.Documents()
+	if len(documents) != len(wantSources) {
+		t.Fatalf("documents = %#v", documents)
 	}
 	for index, source := range wantSources {
-		if snapshot.Documents()[index].Source() != source {
-			t.Fatalf("source %d = %q, want %q", index, snapshot.Documents()[index].Source(), source)
+		if documents[index].Source() != source {
+			t.Fatalf("source %d = %q, want %q", index, documents[index].Source(), source)
 		}
 	}
 	if strings.Contains(snapshot.RenderedText(), root) || strings.Contains(snapshot.RenderedText(), "ignored root claude") {
 		t.Fatalf("rendered text leaked absolute or fallback content: %q", snapshot.RenderedText())
+	}
+
+	alias := filepath.Join(t.TempDir(), "shortcut")
+	if err := os.Symlink(filepath.Dir(nested), alias); err != nil {
+		t.Fatal(err)
+	}
+	startup := filepath.Join(alias, "leaf")
+	viaAlias := mustLoad(t, startup, DefaultMaxBytes)
+	if !bytes.Equal(snapshot.CanonicalJSON(), viaAlias.CanonicalJSON()) || snapshot.Revision() != viaAlias.Revision() {
+		t.Fatal("ancestor alias changed project instruction sources")
+	}
+
+	// 在目录链已打开后换到同根下另一个真实目录，别名解析成功也不能采信错误的分量。
+	other := filepath.Join(root, "one", "other")
+	mustMkdir(t, filepath.Join(other, "leaf"))
+	loader, _ := NewLoader(DefaultMaxBytes)
+	loader.hooks.beforeOpenName = func(name string) {
+		if name == ".git" {
+			if err := os.Remove(alias); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(other, alias); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := loader.Load(startup); !errors.Is(err, &fault.Error{Code: fault.CodeProjectInstructionsUnsafe}) {
+		t.Fatalf("changed alias error = %v", err)
 	}
 }
 

@@ -57,6 +57,9 @@ func (s *completionState) refreshTarget(c composer) {
 	s.target, s.valid = findCompletionTarget(c.text, c.cursor)
 	s.parsed, s.revision, s.cursor = true, c.revision, c.cursor
 	if !s.valid {
+		if c.text == "" {
+			s.suppressedToken = ""
+		}
 		s.matches = nil
 		s.selected, s.top = 0, 0
 		s.layoutReady = false
@@ -67,7 +70,8 @@ func (s *completionState) refreshTarget(c composer) {
 	}
 	// 刚输完精确命令时让高亮和提交意图一致，之后的显式改选仍然有效。
 	exactBuiltin := c.cursor == s.target.end && previous.token != s.target.token &&
-		(isStatusSlash(s.target.token) || s.target.token == "/"+modelCommandName || s.target.token == "/"+changesCommandName || s.target.token == "/"+diffCommandName ||
+		(isStatusSlash(s.target.token) || s.target.token == "/"+contextCommandName || s.target.token == "/"+modelCommandName ||
+			s.target.token == "/"+changesCommandName || s.target.token == "/"+diffCommandName ||
 			s.catalog != nil && s.catalog.handoffEnabled && isFreshSlash(s.target.token))
 	sameTarget := previousValid && previous.start == s.target.start && previous.sigil == s.target.sigil
 	if sameTarget && !exactBuiltin && previous.query == s.target.query {
