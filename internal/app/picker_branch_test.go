@@ -515,7 +515,7 @@ func TestBranchInvalidProviderEvidenceClosesSourceWritesBeforePublication(t *tes
 	}
 	binding := testSessionProvider(instance, "responses")
 	creation := &journalCreation{
-		branchSource: source, sourceConfig: rootConfig(binding, "gpt-test", "/fixture/project"),
+		branchSource: source, origin: currentBranch(rootConfig(binding, "gpt-test", "/fixture/project")),
 		target: session.Identity{SessionID: loaded.Identity.SessionID, ThreadID: target},
 		admit: func(session.Identity) bool {
 			t.Error("invalid provider evidence reached publication")

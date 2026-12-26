@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"sync/atomic"
 	"testing"
 
@@ -380,8 +381,9 @@ func TestWebSocketPostCreateErrorDoesNotRetry(t *testing.T) {
 }
 
 func TestWebSocketSummaryUsesSeparateFullConnectionAndResets(t *testing.T) {
-	for _, failure := range []bool{false, true} {
-		t.Run(fmt.Sprint(failure), func(t *testing.T) {
+	for _, mode := range []string{"checkpoint", "failure", "fork"} {
+		t.Run(mode, func(t *testing.T) {
+			failure, fork := mode == "failure", mode == "fork"
 			bodies := make(chan []byte, 4)
 			var connects, posts atomic.Int32
 			events := func(id string) []string {
@@ -460,7 +462,17 @@ func TestWebSocketSummaryUsesSeparateFullConnectionAndResets(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := testsupport.Footprint(t, c)
-			prepared, err := c.RunCompaction(context.Background(), "01900000-0000-7000-8000-000000000009", preview)
+			var prepared *provider.PreparedCompaction
+			if fork {
+				baseline := c.baseline
+				var result provider.ForkSummaryResult
+				result, err = c.RunForkSummary(t.Context(), "01900000-0000-7000-8000-000000000009", preview)
+				if !result.Observed || result.Summary.Text() != "goal; tests passed; next task" || !reflect.DeepEqual(c.baseline, baseline) {
+					t.Fatal("fork summary changed successful baseline", err)
+				}
+			} else {
+				prepared, err = c.RunCompaction(context.Background(), "01900000-0000-7000-8000-000000000009", preview)
+			}
 			if (err != nil) != failure {
 				t.Fatalf("summary result: %v", err)
 			}
@@ -470,10 +482,10 @@ func TestWebSocketSummaryUsesSeparateFullConnectionAndResets(t *testing.T) {
 				t.Fatal("summary was not a separate full create")
 			}
 			var records []provider.RestoreRecord
-			if failure {
+			if failure || fork {
 				after := testsupport.Footprint(t, c)
 				if before != after {
-					t.Fatal("failed summary changed window")
+					t.Fatal("uninstalled summary changed window")
 				}
 			} else {
 				receipt, err := prepared.Receipt()
@@ -503,7 +515,10 @@ func TestWebSocketSummaryUsesSeparateFullConnectionAndResets(t *testing.T) {
 			if codec.Unmarshal(normalWire, &normal) != nil || normal.PreviousResponseID != "" || normal.ToolChoice != "" || normal.Instructions != contextplan.WorkModeInstructions(domain.WorkModePlan) || len(normal.Tools) != 7 || connects.Load() != 3 {
 				t.Fatal("summary left a reusable continuation connection")
 			}
-			if !failure {
+			if fork && !bytes.Contains(normalWire, []byte("old history")) {
+				t.Fatal("full request lost original history after fork")
+			}
+			if !failure && !fork {
 				receipt, err := next.PreparedSample().Receipt()
 				if err != nil || receipt.Mode != domain.RequestFull || receipt.Reason != domain.ResetCompacted ||
 					bytes.Count(normalWire, []byte(websocketCompactContext)) != 1 {

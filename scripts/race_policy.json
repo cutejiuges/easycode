@@ -13,9 +13,10 @@
   {
     "package": "easycode/internal/app",
     "tests": [
-      "TestChatResourcesShutdownTimeoutEscalatesAndClosesDependencies"
+      "TestChatResourcesShutdownTimeoutEscalatesAndClosesDependencies",
+      "TestShutdownUnblocksForkSummaryWithoutResultConsumer"
     ],
-    "reason": "关闭超时后升级清理，仍持有依赖所有权"
+    "reason": "关闭超时后升级清理，仍持有依赖所有权。分支摘要无人接收时仍能关闭阻塞的流并释放真实租约"
   },
   {
     "package": "easycode/internal/app",
@@ -195,10 +196,11 @@
     "package": "easycode/internal/runtime",
     "tests": [
       "TestResumePermitSerializesPreparationAndDirectControls",
+      "TestForkSummaryOwnerHoldsPermitThroughAsyncSettlement",
       "TestWorkModeHostReservationAndAcceptedCancellation",
       "TestPlanApprovalStartsOneLiteralInput"
     ],
-    "reason": "交接许可、输入准备与模式接纳互斥，方案确认后的取消不影响已认领的唯一初始输入"
+    "reason": "交接许可、输入准备与模式接纳互斥，分支摘要终态与异步结算完成前不可移交。方案确认后的取消不影响已认领的唯一初始输入"
   },
   {
     "package": "easycode/internal/runtime",

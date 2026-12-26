@@ -124,6 +124,9 @@ func (state *agentLoopRunState) activeChannels() (<-chan runtimePublication, <-c
 
 func (state *agentLoopRunState) cancelActive() {
 	if state.compaction != nil {
+		if state.compaction.fork != nil {
+			state.compaction.fork.stop()
+		}
 		state.compaction.worker.requestCancel()
 	}
 	state.cancelActiveTurn()

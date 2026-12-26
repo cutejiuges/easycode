@@ -40,6 +40,7 @@ type chatResources struct {
 	title             domain.SessionTitle
 	inference         domain.InferenceSettings
 	skills            []domain.SkillListEntry
+	catalog           tool.CatalogSnapshot
 	plugins           []domain.PluginListEntry
 	pluginSources     *plugin.Sources
 	fileSource        *workspaceInputSource
@@ -118,6 +119,13 @@ func openChatResourcesWithHooks(
 	}
 	cleanup.add(providerInstance.Close)
 	binding := plan.binding.bindSession(providerInstance, plan.settings, target.ServiceID())
+	if creation := hooks.creation; creation != nil {
+		if summary, ok := creation.origin.(*summaryTransfer); ok {
+			if err := summary.preflight(plan, hooks.environment, rootConfig(binding, target.Model, creationCWD)); err != nil {
+				return nil, err
+			}
+		}
+	}
 	assembled, err := service.openTarget(ctx, binding,
 		target.Model, creationCWD, resumeThreadID, hooks.creation, roots.layout)
 	if err != nil {
@@ -139,7 +147,7 @@ func openChatResourcesWithHooks(
 	if err != nil {
 		return nil, err
 	}
-	restored := resumeThreadID != "" || hooks.creation != nil && hooks.creation.branchSource != nil
+	restored := resumeThreadID != "" || hooks.creation != nil && hooks.creation.origin != nil
 	journal := hooks.recovery.journalForRecovery(assembled.writer)
 	runtimeConfig := plan.runtimeConfig(&assembled, restored, journal, toolBinding, queries, reader)
 	runtimeInstance, err := chatRuntime.New(assembled.bound, runtimeConfig)
@@ -165,7 +173,7 @@ func openChatResourcesWithHooks(
 		roots:      roots, artifactStore: reader.store, transcriptQueries: queries, latestLocalTurn: assembled.latestLocalTurn,
 		identity: assembled.identity, creationCWD: assembled.creationCWD,
 		provider: providerInstance, service: service, writer: assembled.writer,
-		skills: skillSource.Entries(), runtime: runtimeInstance, history: assembled.history,
+		catalog: toolBinding.Catalog(), skills: skillSource.Entries(), runtime: runtimeInstance, history: assembled.history,
 		repair: assembled.repair, resumed: restored, sharedRoots: hooks.environment != nil,
 	}
 	if mode != headless.ModeStreamJSON {

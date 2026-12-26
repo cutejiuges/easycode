@@ -27,6 +27,9 @@ func (node transcriptNode) toolSnapshotLocked() session.ToolHistoryEntry {
 }
 
 func transcriptListItem(thread domain.ThreadID, node transcriptNode, entry session.ToolHistoryEntry) (protocol.TranscriptListItem, error) {
+	if node.imported != nil {
+		return protocol.NewImportedSummaryTranscriptListItem(), nil
+	}
 	if node.compaction != nil {
 		return protocol.TranscriptListItem{Cursor: node.cursor, Kind: domain.TranscriptCompaction, CompactionID: node.compaction.id, Text: "Conversation compacted", More: true}, nil
 	}
@@ -290,7 +293,9 @@ func (q *transcriptQueries) ReadTranscriptBody(ctx context.Context, query protoc
 		for _, file := range node.item.Files.Items() {
 			text += fmt.Sprintf("\n\n--- File attachment: %s ---\nSource lines: %d; included: %d-%d; truncated: %t; partial last line: %t\n", file.Reference().String(), file.TotalLines(), file.ActualStartLine(), file.ActualEndLine(), file.Truncated(), file.EndsMidLine()) + file.Content()
 		}
-		if node.compaction != nil {
+		if node.imported != nil {
+			text = node.imported.Text()
+		} else if node.compaction != nil {
 			text = node.compaction.summary.Text()
 		}
 	} else {

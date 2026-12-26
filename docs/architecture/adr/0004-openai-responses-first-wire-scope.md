@@ -1,6 +1,6 @@
 # ADR-0004：首版 OpenAI Wire 仅支持 Responses
 
-> 当前对照（2026-11-06）：当前支持 Anthropic Messages 与 OpenAI Responses；没有隐式 Chat Completions、provider probe 或 doctor。Session metadata 保存 family/wire/model，本文讨论的 capability revision 不等于现有持久化字段；跨 wire fork 尚未实现。 [当前能力清单](../../roadmap/capability-status.md)。
+> 当前对照（2026-12-26）。当前支持 Anthropic Messages 与 OpenAI Responses 及显式文本探测，没有隐式 Chat Completions。恢复须匹配目标线程的 family、wire、模型和有效服务标识。不同 wire 间只能创建用户审阅授权的摘要分支，不迁移原生内容或响应身份。本文讨论的 capability revision 不作为持久化字段。 [当前能力清单](../../roadmap/capability-status.md)。
 
 - 状态：accepted
 - 日期：2026-09-18

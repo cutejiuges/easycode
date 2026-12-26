@@ -153,5 +153,6 @@ func (repository *Repository) PrepareRoot(ctx context.Context, id Identity, conf
 
 // InitialRoot 根据已通过回放校验的提交前缀识别空白根，未提交的可修复尾部不参与判断。
 func (loaded LoadResult) InitialRoot() bool {
-	return len(loaded.Records) == 2 || len(loaded.Records) == 3 && loaded.Records[2].EventKind == EventSessionTitleUpdated
+	return len(loaded.Records) >= 2 && loaded.Records[0].EventKind == EventSessionMeta &&
+		(len(loaded.Records) == 2 || len(loaded.Records) == 3 && loaded.Records[2].EventKind == EventSessionTitleUpdated)
 }

@@ -2,6 +2,13 @@
 
 > 本文按事件发生时记录事实，不作为当前功能清单。版本数字、工具数量、平台验收和当时未实现项需结合后续条目与[当前能力清单](capability-status.md)阅读；当前内部格式没有 canary/schema_version 等版本门禁。
 
+## 跨协议分支的审阅与恢复
+
+- 计费和发布各有一次肯定选择。相同正文和滚动位置下，选中项发生变化也需要新的实际终端写入回执。折行标记不能与选中项相同。极窄窗口下，单个字素也可能超过正文可用列数，必须先按可用列数转义再折行。见[选择器回归](../../internal/tui/chat_resume_test.go)。
+- `thread_summary_forked` 自己就是目标本地第 1 条记录。父切点只能说明来源，不能用于排除本地用量，也不能作为首次恢复时的祖先读取位置。`fork_summary_started` 和 `fork_summary_finished` 属于源，失败或中断后只结算尚未确认的事实。见[恢复回归](../../internal/app/fork_summary_recovery_test.go)与[双向续写](../../internal/app/session_branch_e2e_test.go)。
+- 一次生成可能已经计费，但没有可发布的正文。先核对流中起始项、拒答、完成项和终帧快照的一致性，再固定可信计量并选取终答。后续正常文本不能覆盖先前的拒答。取消不应重放请求或把新的结算当成压缩安装。见[终态回归](../../internal/provider/openai/compaction_stream_test.go)。
+- 源日志合法追加和旧前缀损坏可能同时发生。先核对审阅过的前缀，确认完整后才能把新增提交当作选择过期。摘要选择过期需重新打开 `/model`。见[来源复验](../../internal/session/summary_fork_test.go)。
+
 ## 确认历史转移前要看到实际输出的每一页
 
 Bubble Tea 能把同一次刷新前的多次更新合成最后一帧。在 32×10 的终端上连续输入 22 次 PgDn、Tab 和 Enter，原先仅按滚动位置判断会跳过未输出的披露。现在[终端输出边界](../../internal/tui/model_presentation.go)剥离内部页号，完整写入成功后才确认该页。换页、重排和重新选择都要重新确认。旧页回执、短写、写失败与无关输出都不能解锁。参见[授权交互回归](../../internal/tui/chat_resume_test.go)。

@@ -9,8 +9,9 @@ import (
 )
 
 type predecessorRecord struct {
-	Root         bool                `json:"root"`
-	CheckpointID domain.CompactionID `json:"checkpoint_id,omitempty"`
+	Root           bool                 `json:"root"`
+	CheckpointID   *domain.CompactionID `json:"checkpoint_id,omitempty"`
+	ImportedSHA256 *string              `json:"imported_sha256,omitempty"`
 }
 
 type compactionSourceRecord struct {
@@ -28,7 +29,14 @@ func (source CompactionSource) MarshalJSON() ([]byte, error) {
 	if err := source.Validate(); err != nil {
 		return nil, err
 	}
-	return codec.MarshalStable(compactionSourceRecord{Family: source.family, Wire: source.wire, Model: source.model, CommittedRevision: source.committedRevision, ContextRevision: source.contextRevision, Previous: predecessorRecord{Root: source.previous.IsRoot(), CheckpointID: source.previous.ID()}, Digest: source.digest})
+	previous := predecessorRecord{Root: source.previous.IsRoot()}
+	if source.previous.ID() != "" {
+		previous.CheckpointID = &source.previous.id
+	}
+	if source.previous.ImportedSHA256() != "" {
+		previous.ImportedSHA256 = &source.previous.importedSHA256
+	}
+	return codec.MarshalStable(compactionSourceRecord{Family: source.family, Wire: source.wire, Model: source.model, CommittedRevision: source.committedRevision, ContextRevision: source.contextRevision, Previous: previous, Digest: source.digest})
 }
 
 // UnmarshalJSON 严格校验来源字段并仅在全部成功后赋值。
@@ -37,7 +45,19 @@ func (source *CompactionSource) UnmarshalJSON(data []byte) error {
 	if err := codec.UnmarshalRecord(data, &record); err != nil {
 		return fmt.Errorf("compaction source encoding is invalid")
 	}
-	previous := CompactionPredecessor{root: record.Previous.Root, id: record.Previous.CheckpointID}
+	previous := CompactionPredecessor{root: record.Previous.Root}
+	if id := record.Previous.CheckpointID; id != nil {
+		if *id == "" {
+			return fmt.Errorf("compaction predecessor ID is empty")
+		}
+		previous.id = *id
+	}
+	if digest := record.Previous.ImportedSHA256; digest != nil {
+		if *digest == "" {
+			return fmt.Errorf("imported summary digest is empty")
+		}
+		previous.importedSHA256 = *digest
+	}
 	value, err := NewCompactionSource(record.Family, record.Wire, record.Model, record.CommittedRevision, record.ContextRevision, previous, record.Digest)
 	if err != nil {
 		return err

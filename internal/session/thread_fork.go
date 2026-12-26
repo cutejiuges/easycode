@@ -29,6 +29,7 @@ type ThreadForkedPayload struct {
 type BranchMetadata struct {
 	ParentThreadID domain.ThreadID
 	CreatedAt      time.Time
+	// SourceSequence 是本文件复制来的最后序号。独立摘要起点没有复制段，值为零。
 	SourceSequence uint64
 }
 

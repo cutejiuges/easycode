@@ -26,25 +26,25 @@ var errRewindPromptUnavailable = errors.New("historical prompt is unavailable; r
 // branchSnapshot 在源交接许可内共用原生恢复校验，读取方式决定是否需要回溯索引。
 func (source *chatResources) branchSnapshot(ctx context.Context, cwd string,
 	read func(*session.JournalWriter, context.Context) (session.LoadResult, error),
-) (session.ReplayPlan, domain.SemanticHistoryView, error) {
+) (session.ReplayPlan, assembledSession, error) {
 	var empty session.ReplayPlan
-	var history domain.SemanticHistoryView
+	var unavailable assembledSession
 	if source.creationCWD != cwd {
-		return empty, history, fault.Wrap(fault.CodeSessionIncompatible, "session working directory is incompatible", errResumeDirectory)
+		return empty, unavailable, fault.Wrap(fault.CodeSessionIncompatible, "session working directory is incompatible", errResumeDirectory)
 	}
 	writer, ok := source.writer.(*session.JournalWriter)
 	if !ok {
-		return empty, history, fault.New(fault.CodeSessionWrite, "source session journal is unavailable")
+		return empty, unavailable, fault.New(fault.CodeSessionWrite, "source session journal is unavailable")
 	}
 	if err := source.roots.layout.Check(ctx); err != nil {
-		return empty, history, fault.Wrap(fault.CodeInvalidConfiguration, "session workspace or storage is unavailable", err)
+		return empty, unavailable, fault.Wrap(fault.CodeInvalidConfiguration, "session workspace or storage is unavailable", err)
 	}
 	loaded, err := read(writer, ctx)
 	if err != nil {
 		if session.IsBranchSourceUnsafe(err) {
-			return empty, history, fault.Wrap(fault.CodeSessionCorruption, "source session committed history is unavailable", err)
+			return empty, unavailable, fault.Wrap(fault.CodeSessionCorruption, "source session committed history is unavailable", err)
 		}
-		return empty, history, fault.Wrap(fault.CodeInvalidInput, "session history is unavailable", err)
+		return empty, unavailable, fault.Wrap(fault.CodeInvalidInput, "session history is unavailable", err)
 	}
 	service := *source.service
 	service.expectedResumeCWD = cwd
@@ -55,28 +55,28 @@ func (source *chatResources) branchSnapshot(ctx context.Context, cwd string,
 		case fault.CodeSessionCorruption, fault.CodeSessionIncompatible:
 			err = fault.Wrap(fault.CodeSessionCorruption, "source session committed history is invalid", writer.MarkBranchSourceUnsafe(err))
 		}
-		return empty, history, err
+		return empty, unavailable, err
 	}
 	if loaded.Identity != source.identity {
 		err := writer.MarkBranchSourceUnsafe(errors.New("session branch requires a closed source journal"))
-		return empty, history, fault.Wrap(fault.CodeSessionCorruption, "source session committed history is invalid", err)
+		return empty, unavailable, fault.Wrap(fault.CodeSessionCorruption, "source session committed history is invalid", err)
 	}
 	if replay.HasRecoveryWork() {
-		return empty, history, fault.New(fault.CodeSessionBusy, "session has unsettled work")
+		return empty, unavailable, fault.New(fault.CodeSessionBusy, "session has unsettled work")
 	}
-	return replay, restored.history, nil
+	return replay, restored, nil
 }
 
 func newRewindPickerExecutor(cwd string) pickerRewindExecutor {
 	return func(ctx context.Context, request tui.PickerRequest, source *chatResources) (tui.PickerResult, map[tui.RewindSelection]rewindCandidate) {
 		result := tui.PickerResult{Request: request}
-		replay, history, err := source.branchSnapshot(ctx, cwd, (*session.JournalWriter).ReadHistorySnapshot)
+		replay, restored, err := source.branchSnapshot(ctx, cwd, (*session.JournalWriter).ReadHistorySnapshot)
 		if err != nil {
 			result.Error = pickerFailure(err)
 			result.Fatal = session.IsBranchSourceUnsafe(err)
 			return result, nil
 		}
-		entries, candidates, more, err := rewindEntries(ctx, replay, history)
+		entries, candidates, more, err := rewindEntries(ctx, replay, restored.history)
 		if err != nil {
 			result.Error = pickerFailure(fault.Wrap(fault.CodeInvalidInput, "session rewind prompts are unavailable", err))
 			return result, nil

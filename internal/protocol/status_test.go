@@ -27,6 +27,8 @@ func TestStatusQueryRestrictsScopeAndPreservesIndependentUsage(t *testing.T) {
 	missing, _ := domain.NewSampleUsage(unknown, unknown, unknown, unknown, unknown)
 	usage.FailedCompactions.Add(missing)
 	usage.UnavailableCompactions = 1
+	usage.ForkSummaries.Add(missing)
+	usage.UnavailableForkSummaries = 2
 	large, _ := domain.NewSampleUsage(domain.KnownUsageMetric(math.MaxUint64), unknown, unknown, unknown, unknown)
 	usage.Samples.Add(large)
 	usage.Samples.Add(large)
@@ -49,12 +51,14 @@ func TestStatusQueryRestrictsScopeAndPreservesIndependentUsage(t *testing.T) {
 	failed := got.Usage.FailedCompactions
 	if err != nil || got.Model != p.Model || got.Window == nil || got.Usage.Samples != (StatusUsageGroup{Count: 2, State: StatusUsageOverflow}) ||
 		got.Usage.Compactions != (StatusUsageGroup{State: StatusUsageEmpty}) || got.Usage.UnavailableCompactions != 1 ||
+		got.Usage.ForkSummaries.Count != 1 || got.Usage.UnavailableForkSummaries != 2 ||
 		failed.Count != 1 || failed.State != StatusUsageObserved || failed.Usage == nil || failed.Usage.Output.State != domain.UsageMetricUnknown {
 		t.Fatal("status query lost observation boundaries", err)
 	}
 
 	raw := string(event.Payload)
 	for _, invalid := range []string{
+		strings.Replace(raw, `,"unavailable_fork_summaries":2`, "", 1),
 		strings.Replace(raw, `"count":0,`, "", 1),
 		strings.Replace(raw, `"count":0`, `"count":1`, 1),
 		strings.Replace(raw, `"count":2`, `"count":2,"count":2`, 1),

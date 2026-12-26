@@ -16,6 +16,7 @@ const (
 	TranscriptHook                TranscriptKind = "hook"
 	TranscriptSessionStartContext TranscriptKind = "session_start_context"
 	TranscriptUser                TranscriptKind = "user"
+	TranscriptImportedSummary     TranscriptKind = "imported_summary"
 	TranscriptCompaction          TranscriptKind = "compaction"
 	TranscriptAssistant           TranscriptKind = "assistant"
 	TranscriptCall                TranscriptKind = "call"

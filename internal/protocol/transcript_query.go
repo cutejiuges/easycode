@@ -86,6 +86,11 @@ type TranscriptListItem struct {
 
 const sessionStartTranscriptSummary = "SessionStart context saved"
 
+// NewImportedSummaryTranscriptListItem 只允许指向摘要分支的独立首条记录。
+func NewImportedSummaryTranscriptListItem() TranscriptListItem {
+	return TranscriptListItem{Kind: domain.TranscriptImportedSummary, Cursor: TranscriptCursor{Sequence: 1}, Text: "Summary imported", More: true}
+}
+
 // NewSessionStartTranscriptListItem 只展示事件来源和位置，正文由详情范围查询读取。
 func NewSessionStartTranscriptListItem(cursor TranscriptCursor, target domain.SessionStartTarget) (TranscriptListItem, error) {
 	if err := target.Validate(); err != nil {
@@ -178,6 +183,13 @@ func (v TranscriptListItem) Validate() error {
 	}
 	if v.SessionStartSource != "" {
 		return errors.New("unexpected session start transcript source")
+	}
+	if v.Kind == domain.TranscriptImportedSummary {
+		if v.Cursor != (TranscriptCursor{Sequence: 1}) || v.Text != "Summary imported" || !v.More ||
+			v.TurnID != "" || v.InputID != "" || v.CompactionID != "" || v.Activity != (ToolActivityPayload{}) {
+			return errors.New("invalid imported summary transcript item")
+		}
+		return nil
 	}
 	if v.Kind == domain.TranscriptCompaction {
 		if !v.CompactionID.Valid() || v.TurnID != "" || v.InputID != "" || v.Activity != (ToolActivityPayload{}) {

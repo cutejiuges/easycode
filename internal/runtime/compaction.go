@@ -13,6 +13,8 @@ import (
 	"easycode/internal/session"
 )
 
+const summaryNetworkTimeout = 120 * time.Second
+
 func (runtime *Runtime) contextPlanFor(profile contextplan.ProviderProfile) (contextplan.ContextPlan, error) {
 	plan, _, err := runtime.contextPlanWithRevision(profile)
 	return plan, err
@@ -26,15 +28,8 @@ func (runtime *Runtime) contextPlanWithRevision(profile contextplan.ProviderProf
 	return plan, view.Revision(), err
 }
 func (runtime *Runtime) planWindowFor(profile contextplan.ProviderProfile, view domain.ActiveContextView, footprint domain.NativeHistoryFootprint) (contextplan.ContextPlan, error) {
-	input, err := contextplan.NewPlanningInput(profile, runtime.toolCatalogFor(profile.WorkMode()), runtime.projectInstructions, view, footprint, contextplan.NewSamplingInput(), runtime.budget)
-	if err != nil {
-		return contextplan.ContextPlan{}, err
-	}
-	input, err = input.WithSkillCatalog(runtime.skillCatalog)
-	if err != nil {
-		return contextplan.ContextPlan{}, err
-	}
-	input, err = input.WithTaskProgress(runtime.TaskProgress())
+	input, err := contextplan.NewWindowPlanningInput(profile, runtime.toolCatalogFor(profile.WorkMode()), runtime.projectInstructions,
+		runtime.skillCatalog, runtime.TaskProgress(), view, footprint, runtime.budget)
 	if err != nil {
 		return contextplan.ContextPlan{}, err
 	}
@@ -80,27 +75,27 @@ type compactionAdmission struct {
 	next    provider.SessionStartContinuation
 }
 
-func (runtime *Runtime) preflightCompactionFor(profile contextplan.ProviderProfile, instructions string) (compactionAdmission, protocol.ControlErrorCode) {
+func (runtime *Runtime) preflightSummaryFor(profile contextplan.ProviderProfile, instructions string) (compactionAdmission, provider.ContextWindowProjection, protocol.ControlErrorCode) {
 	kernel := runtime.providerOperations.compaction
 	if kernel == nil {
-		return compactionAdmission{}, protocol.ControlErrorInvalidCommand
+		return compactionAdmission{}, nil, protocol.ControlErrorInvalidCommand
 	}
 	// 摘要按实际摘要 wire 预算，普通候选窗口仍使用本次捕获的操作策略。
 	summaryProfile, err := profile.WithWorkMode(domain.WorkModeDefault)
 	if err != nil {
-		return compactionAdmission{}, protocol.ControlErrorInvalidCommand
+		return compactionAdmission{}, nil, protocol.ControlErrorInvalidCommand
 	}
 	sampling, err := runtime.samplingInputFor(summaryProfile)
 	if err != nil {
-		return compactionAdmission{}, protocol.ControlErrorInvalidCommand
+		return compactionAdmission{}, nil, protocol.ControlErrorInvalidCommand
 	}
 	input, err := provider.NewCompactionInput(sampling, instructions, runtime.compactionOutputTokens)
 	if err != nil {
-		return compactionAdmission{}, protocol.ControlErrorInvalidCommand
+		return compactionAdmission{}, nil, protocol.ControlErrorInvalidCommand
 	}
 	input, err = input.WithTaskProgress(runtime.TaskProgress())
 	if err != nil {
-		return compactionAdmission{}, protocol.ControlErrorInvalidCommand
+		return compactionAdmission{}, nil, protocol.ControlErrorInvalidCommand
 	}
 	preview, projectWindow, err := kernel.PreflightCompaction(input)
 	if err != nil {
@@ -108,31 +103,39 @@ func (runtime *Runtime) preflightCompactionFor(profile contextplan.ProviderProfi
 		if errors.As(err, &failure) {
 			switch failure.Code() {
 			case provider.CompactionNothing:
-				return compactionAdmission{}, protocol.ControlErrorNothingToCompact
+				return compactionAdmission{}, nil, protocol.ControlErrorNothingToCompact
 			case provider.CompactionBudgetExceeded:
-				return compactionAdmission{}, protocol.ControlErrorCompactionBudgetExceeded
+				return compactionAdmission{}, nil, protocol.ControlErrorCompactionBudgetExceeded
 			case provider.CompactionBusy:
-				return compactionAdmission{}, protocol.ControlErrorSessionBusy
+				return compactionAdmission{}, nil, protocol.ControlErrorSessionBusy
 			}
 		}
-		return compactionAdmission{}, protocol.ControlErrorInvalidCommand
+		return compactionAdmission{}, nil, protocol.ControlErrorInvalidCommand
 	}
 	if err := contextplan.CheckCompactionRequest(preview.Estimate(), input.OutputTokens(), runtime.budget); err != nil {
 		var rejection *contextplan.CompactionBudgetError
 		if errors.As(err, &rejection) && rejection.Reason() == contextplan.CompactionBudgetUnknown {
-			return compactionAdmission{}, protocol.ControlErrorCompactionBudgetUnknown
+			return compactionAdmission{}, nil, protocol.ControlErrorCompactionBudgetUnknown
 		}
-		return compactionAdmission{}, protocol.ControlErrorCompactionBudgetExceeded
+		return compactionAdmission{}, nil, protocol.ControlErrorCompactionBudgetExceeded
+	}
+	return compactionAdmission{profile: profile, kernel: kernel, preview: preview}, projectWindow, ""
+}
+
+func (runtime *Runtime) preflightCompactionFor(profile contextplan.ProviderProfile, instructions string) (compactionAdmission, protocol.ControlErrorCode) {
+	admission, projectWindow, code := runtime.preflightSummaryFor(profile, instructions)
+	if code != "" {
+		return compactionAdmission{}, code
 	}
 	view, footprint, err := projectWindow()
 	if err != nil {
 		return compactionAdmission{}, protocol.ControlErrorInvalidCommand
 	}
-	before, err := runtime.planWindowFor(profile, view, footprint)
+	admission.before, err = runtime.planWindowFor(profile, view, footprint)
 	if err != nil {
 		return compactionAdmission{}, protocol.ControlErrorInvalidCommand
 	}
-	return compactionAdmission{profile: profile, kernel: kernel, preview: preview, before: before}, ""
+	return admission, ""
 }
 
 func (op *operation) runCompaction(ctx context.Context, id domain.CompactionID, admission compactionAdmission) (resultErr error) {
@@ -236,7 +239,7 @@ func (op *operation) runCompactionOwned(ctx context.Context, id domain.Compactio
 	if err := request.enter(ctx); err != nil {
 		return fail(compactionFailureCode(ctx, err), true, nil)
 	}
-	networkCtx, cancel := runtime.compactionDeadline(ctx, 120*time.Second)
+	networkCtx, cancel := runtime.compactionDeadline(ctx, summaryNetworkTimeout)
 	prepared, err := admission.kernel.RunCompaction(networkCtx, id, admission.preview)
 	request.endNetwork()
 	code := compactionFailureCode(networkCtx, err)
@@ -419,6 +422,10 @@ func compactionFailureCode(ctx context.Context, err error) protocol.CompactionFa
 	if ctx.Err() != nil {
 		return protocol.CompactionFailureCancelled
 	}
+	return compactionErrorCode(err)
+}
+
+func compactionErrorCode(err error) protocol.CompactionFailureCode {
 	var budget *contextplan.CompactionBudgetError
 	if errors.As(err, &budget) {
 		switch budget.Reason() {

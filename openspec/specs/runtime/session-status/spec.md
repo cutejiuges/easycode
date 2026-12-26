@@ -8,11 +8,11 @@
 
 ### Requirement: A status query returns one coherent local snapshot
 
-当前交互宿主 SHALL 能在空闲、普通回合、工具等待及手动或自动压缩期间，通过一个带合法请求身份的内部 `query_status` 获取当前线程的已发布快照。该命令只接受请求身份，以专用构造器和准入校验限制输入。不得增设 JSON 命令入口。其他宿主、直接向通用循环提交及已关闭的宿主 MUST NOT 获得快照。查询沿用接收顺序、取消、去重和关闭边界，持有会话交接许可时仍可纯读，不消费许可或待审阅方案。
+当前交互宿主 SHALL 能在空闲、普通回合、工具等待、手动或自动压缩及交接中的分支摘要生成期间，通过一个带合法请求身份的内部 `query_status` 获取当前线程的已发布快照。该命令只接受请求身份，以专用构造器和准入校验限制输入。不得增设 JSON 命令入口。其他宿主、直接向通用循环提交及已关闭的宿主 MUST NOT 获得快照。查询沿用接收顺序、取消、去重和关闭边界，持有会话交接许可时仍可纯读，不消费许可或待审阅方案。
 
 成功时 SHALL 依次交付一次 `status=accepted, disposition=queried` 接纳结果及一个同请求的 `status_snapshot`，拒绝或调用失败不发布快照。事件仅有会话和线程作用域，必须强类型构造、严格解码并校验。原始载荷和稳定编码的整个事件各自不得超过 32 KiB。请求身份由关联控制项携带。
 
-状态 SHALL 给出当前线程身份、存在时的直接父线程、Provider、受限模型标识、普通请求工作模式、活动阶段、已捕获与后续选定的 effort、已提交普通上下文估算及窗口约束，以及本线程用量。活动与 effort 以 `runtime/effort-control` 为准。活动时窗口对应已捕获设置，空闲时对应当前选择。窗口与用量 MUST 取自同一已发布视图，缓存单独更新和流式展示不能制造跨次组合。窗口观测失败时仅该部分不可用，不得沿用旧估算或丢弃已发布用量。未配置窗口与估算未知分别表达。排队输入、生成中的输出和暂存摘要不属于已提交事实。
+状态 SHALL 给出当前线程身份、存在时的直接父线程、Provider、受限模型标识、普通请求工作模式、活动阶段、已捕获与后续选定的 effort、已提交普通上下文估算及窗口约束，以及本线程用量。活动与 effort 以 `runtime/effort-control` 为准。分支摘要生成属于用户单独发起的手动摘要，快照复用 `manual_compaction` 身份及 `compacting` 活动和真实阶段，交互宿主按本次申请独立标识分支用途。该活动不代表安装了新窗口。活动时窗口对应已捕获设置，空闲时对应当前选择。窗口与用量 MUST 取自同一已发布视图，缓存单独更新和流式展示不能制造跨次组合。窗口观测失败时仅该部分不可用，不得沿用旧估算或丢弃已发布用量。未配置窗口与估算未知分别表达。排队输入、生成中的输出和暂存摘要不属于已提交事实。
 
 #### Scenario: Inspect pending settings during automatic compaction
 - **WHEN** high 回合进入自动压缩，后续 effort 已选为 low，新的输入仍在排队
@@ -108,11 +108,11 @@
 
 ### Requirement: Resume and branch preserve ownership without side effects
 
-恢复 SHALL 仅在既有日志关联、所属 Provider 原生证据及压缩计量校验通过后使用已验证事实初始化统计。根线程覆盖全部本地事实，分支只累计最后一次有效 `thread_forked` 后本线程的事实。所有祖先仍须通过完整校验。切换、重启和重建不得重复累计，压缩前用量不因窗口替换丢失。中断压缩的恢复补偿只有在失败记录 Sync 成功后才计一次无观测。
+恢复 SHALL 仅在既有日志关联、所属 Provider 原生证据及压缩计量校验通过后使用已验证事实初始化统计。根线程与以 `thread_summary_forked` 起始的线程覆盖全部本地事实。存在 `thread_forked` 时只累计最后一次该标记后本段的事实。切点 `source_seq` 位于父日志，只有逐字节继承的分支才可用其界定继承范围。日志中实际包含的所有祖先段仍须通过完整校验，不打开外部父日志。切换、重启和重建不得重复累计，压缩前用量不因窗口替换丢失。中断压缩的恢复补偿只有在失败记录 Sync 成功后才计一次无观测。
 
 若普通采样或压缩完成记录已 Sync，但本进程无法 finalize，MUST 沿用现有不可继续状态，不提前发布成功视图，不把本地失败通知计为已保存的失败。再次恢复按实际通过校验的持久化记录归类。
 
-查询 SHALL 只读内存，禁止读取日志、工作区和配置、重新规划窗口、生成输入、推进修订、调用 Provider、工具或 Hook。除已有受控会话标识和设置外，快照不得携带提示词、原生正文、原始计量、密钥、地址、请求头或文件路径。模型标识仅可为受限名称或不可逆摘要。相同条件下检查前后及恢复续写的原生顺序、请求 canonical bytes 和相关 fingerprint MUST 等价。已有进程级 `/cache`、普通回合用量、持久化格式、外部 headless 输出和命令集保持不变。
+查询 SHALL 只读内存，禁止读取日志、工作区和配置、重新规划窗口、生成输入、推进修订、调用 Provider、工具或 Hook。除已有受控会话标识和设置外，快照不得携带提示词、原生正文、原始计量、密钥、地址、请求头或文件路径。模型标识仅可为受限名称或不可逆摘要。相同条件下检查前后及恢复续写的原生顺序、请求 canonical bytes 和相关 fingerprint MUST 等价。已有进程级 `/cache`、普通回合用量、外部 headless 输出和命令集保持不变。
 
 #### Scenario: Recover a durable completion despite local installation failure
 - **WHEN** `compaction_completed` 成功 Sync 后安装失败，本进程仅发出未持久化的失败通知，下次恢复通过完整校验
@@ -133,6 +133,11 @@
 #### Scenario: Resume without changing continuation
 - **WHEN** 两家 Provider 各自从相同已提交历史以相同设置和输入续写，其中一路中途查询和恢复
 - **THEN** 查询前后日志字节不变，续写请求满足等价要求，缓存诊断仍保留原进程作用域和恢复基线
+
+#### Scenario: A large parent sequence cannot mask local usage
+
+- **WHEN** A 的切点为 5000，B 的摘要分支在自己的前 50 条记录内完成一次普通采样和一次压缩，再从 B 派生 C
+- **THEN** 即时查看和重启 B 都包含这两笔用量，C 的初始统计为空。A 的生成用量只属于 A
 
 ### Requirement: The current interactive host can observe status without an admission gap
 
@@ -207,3 +212,12 @@
 #### Scenario: Preserve provider continuation across observation
 - **WHEN** 两家协议分别以相同输入和已提交历史比较无观察、开启观察和中途恢复续写，并改变同一响应的增量分片数
 - **THEN** 分片不产生额外状态构造或规划，观察没有额外请求、日志写入或工具执行，续写的原生顺序、请求 canonical bytes 和相关 fingerprint 分别等价，外部宿主无观察入口或输出
+
+### Requirement: Fork summary accounting follows the source terminal
+
+交互宿主的线程统计 SHALL 另列分支摘要的有观测组和无证据次数。源侧每个已 Sync 的 `fork_summary_finished` 恰入其中一组一次。有观测组使用同一线程聚合和五项状态规则，含有可信观测的失败或取消。无证据表示无可核验的用量，不能推断无成本或实际请求次数。两组与普通采样及三类切窗压缩统计互斥。复用已安装摘要、导入、撤销发布、目标恢复与反复查询均不产生操作计量。成功终态同步后仅推进用量事实，窗口仍指向同一已提交修订。不得新增摘要正文或原始计量到事件、常驻行或诊断。
+
+#### Scenario: The meter follows the terminal even when the user cancels
+
+- **WHEN** 源生成已保存观测，用户在授权页取消，再次查询并恢复
+- **THEN** 分支摘要有观测组保持一次，已安装压缩组不变。若源在开始后中断，只有恢复确认写入中断终态才增加一次无证据计数

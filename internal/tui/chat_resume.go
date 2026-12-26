@@ -173,7 +173,8 @@ func (n *creationFeedback) wrap(width int) {
 	}
 }
 
-func (model *Model) showReturnPath(result PickerResult, source mountedProfile, target ModelProfile) {
+func (model *Model) showReturnPath(result PickerResult, source mountedProfile, selection ModelSelection) {
+	target := selection.Target
 	id := result.Request.Source
 	kind, action := "Branched session ", "Return to source: "
 	if result.Request.Operation == PickerFresh {
@@ -181,6 +182,9 @@ func (model *Model) showReturnPath(result PickerResult, source mountedProfile, t
 		kind, action = "New session ", "Return to previous session with "
 	}
 	text := kind + string(result.CreatedThreadID)
+	if result.Request.Operation == PickerBranch && selection.MaySummarize {
+		text += "\nSummary imported · Ctrl+O to view"
+	}
 	if target.Name != "" {
 		text += "\nUsing " + target.Name + " · " + target.Model + " · Effort: " + target.Effort
 	}
@@ -260,14 +264,14 @@ func (m Model) readyForActivation(request PickerRequest, created chatScope, sour
 	return source.Valid() && m.scope == created && source != m.scope.sessionID && m.title.value == request.Title && len(m.history.main.items) == 0 && len(m.history.transcript) == 0
 }
 
-func (m *Model) applyHandoff(result PickerResult, source mountedProfile, target ModelProfile) error {
+func (m *Model) applyHandoff(result PickerResult, source mountedProfile, selection ModelSelection) error {
 	if result.Request.BrowseID != 0 {
 		if err := m.editor.installRewindDraft(result.RewindDraft); err != nil {
 			return err
 		}
 	}
 	if result.Request.Operation.CreatesJournal() {
-		m.showReturnPath(result, source, target)
+		m.showReturnPath(result, source, selection)
 	}
 	return nil
 }

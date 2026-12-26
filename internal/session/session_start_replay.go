@@ -194,7 +194,7 @@ type sessionStartLedger struct {
 	activation bool
 }
 
-func (ledger *sessionStartLedger) begin(record Record, active *activeReplayTurn, compactTarget domain.SessionStartTarget, hasCommittedInput bool) error {
+func (ledger *sessionStartLedger) begin(record Record, active *activeReplayTurn, compactTarget domain.SessionStartTarget, startupExcluded bool) error {
 	plan, err := DecodeSessionStartHookPlanned(record)
 	if err != nil || record.BatchSize != 1 {
 		return replayCorrupt("invalid session start plan placement")
@@ -208,7 +208,7 @@ func (ledger *sessionStartLedger) begin(record Record, active *activeReplayTurn,
 		if active == nil || target.TurnID != active.turnID || active.sessionStartChecked || active.position.phase != awaitingInitialInput {
 			return replayCorrupt("invalid session start activation placement")
 		}
-		if target.Source == domain.SessionStartStartup && (ledger.activation || hasCommittedInput) {
+		if target.Source == domain.SessionStartStartup && (ledger.activation || startupExcluded) {
 			return replayCorrupt("session start startup follows session activation")
 		}
 		if _, exists := active.runs.starts[active.activationID]; exists {

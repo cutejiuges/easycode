@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"easycode/internal/domain"
+	"easycode/internal/provider"
 )
 
 const historicalCutLimit = 200
@@ -41,6 +42,37 @@ type branchSelection struct {
 // TransferTip 是当前 writer 上经完整回放验证的最新提交见证，不代表用户授权。
 type TransferTip struct {
 	snapshotTip
+	window        sourceWindow
+	root          domain.ThreadID
+	cwd           string
+	origin        SummaryOrigin
+	operation     domain.CompactionID
+	summarySHA256 string
+}
+
+// ThreadID 返回绑定本次见证的直接来源线程。
+func (t TransferTip) ThreadID() domain.ThreadID {
+	if t.source == nil {
+		return ""
+	}
+	return t.source.identity.ThreadID
+}
+
+// ForkSummaryNeeded 只允许在没有可复用检查点的已验证切点上发起独立生成。
+func (t TransferTip) ForkSummaryNeeded() bool { return t.source != nil && t.origin == "" }
+
+// MatchesWindow 核对原生窗口位置，不代替协议对内容的校验。
+func (t TransferTip) MatchesWindow(source provider.CompactionSource) bool {
+	return t.source != nil && t.window.matches(source)
+}
+
+// Verify 通过同一 writer 重新核对完整已提交范围，不创建目标或复制历史。
+func (t TransferTip) Verify(ctx context.Context) error {
+	if t.source == nil {
+		return errHistoricalCutStale
+	}
+	_, err := t.source.branchPrefix(ctx, io.Discard, t.selection())
+	return err
 }
 
 // Sequence 返回本次审阅的最后一条已提交记录序号。
@@ -58,7 +90,37 @@ func (plan ReplayPlan) TransferTip() (TransferTip, error) {
 	if !plan.hasCommittedInput {
 		return TransferTip{}, errBranchSourceEmpty
 	}
-	return TransferTip{plan.transfer}, nil
+	return plan.transfer, nil
+}
+
+// GeneratedTransferTip 要求原始范围逐字节不变，且后缀只有这一次生成和紧邻的异步结算。
+func (plan ReplayPlan) GeneratedTransferTip(ctx context.Context, old TransferTip, id domain.CompactionID, hash string) (TransferTip, error) {
+	tip, err := plan.TransferTip()
+	if err != nil {
+		return TransferTip{}, err
+	}
+	if !old.ForkSummaryNeeded() || old.source != tip.source || old.sequence >= tip.sequence || old.bytes >= tip.bytes {
+		return TransferTip{}, errHistoricalCutStale
+	}
+	selection := tip.selection()
+	selection.bytes, selection.sequence = old.bytes, old.sequence
+	cut, err := tip.source.branchPrefix(ctx, io.Discard, selection)
+	if err != nil {
+		return TransferTip{}, err
+	}
+	if cut.digest != old.digest {
+		return TransferTip{}, tip.source.MarkBranchSourceUnsafe(fmt.Errorf("fork summary source prefix changed"))
+	}
+	if len(plan.ForkSummaries) == 0 {
+		return TransferTip{}, errHistoricalCutStale
+	}
+	op := plan.ForkSummaries[len(plan.ForkSummaries)-1]
+	if op.StartedSequence != old.sequence+1 || op.settledSequence != tip.sequence ||
+		op.Finished.Outcome != ForkSummaryGenerated || op.Finished.ID != id || op.Finished.SummarySHA256 != hash {
+		return TransferTip{}, errHistoricalCutStale
+	}
+	tip.origin, tip.operation, tip.summarySHA256 = SummaryFromGeneration, id, hash
+	return tip, nil
 }
 
 // HistoricalCut 绑定已验证的回合、首条初始输入及其前面的原始日志边界。

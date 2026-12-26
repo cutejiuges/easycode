@@ -2,7 +2,6 @@ package provider
 
 import (
 	"fmt"
-	"math"
 	"slices"
 
 	"easycode/internal/domain"
@@ -267,7 +266,7 @@ func (p NativeInputPreparation[E]) sessionStartContinuationEntries(next SessionS
 
 func matchesSessionStartCheckpoint[E nativeClone[E]](window NativeWindow[E], target domain.SessionStartTarget) bool {
 	checkpoint := window.Checkpoint
-	return checkpoint != nil && window.Offset == len(window.Entries) && checkpoint.ID() == target.CompactionID &&
-		checkpoint.Scope() == target.Scope && window.Revision <= math.MaxUint64-window.Count &&
-		target.CheckpointRevision == window.Revision+window.Count && checkpoint.Source().Digest() == target.CheckpointDigest
+	revision, err := window.ContextRevision()
+	return err == nil && checkpoint != nil && window.Offset == len(window.Entries) && checkpoint.ID() == target.CompactionID &&
+		checkpoint.Scope() == target.Scope && target.CheckpointRevision == revision && checkpoint.Source().Digest() == target.CheckpointDigest
 }

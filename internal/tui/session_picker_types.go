@@ -47,6 +47,8 @@ const (
 	PickerFresh
 	PickerSelectModel
 	PickerReviewTransfer
+	PickerReviewSummary
+	PickerGenerateSummary
 )
 
 // CreatesJournal 表示本次请求会发布新的正式日志。
@@ -57,7 +59,16 @@ func (op PickerOperation) CreatesJournal() bool {
 // PreparesJournal 包含创建本身和创建前独占的选择、回溯、授权步骤。
 // 是否需要占用会话交接许可由宿主单独决定。
 func (op PickerOperation) PreparesJournal() bool {
-	return op.CreatesJournal() || op == PickerRewind || op == PickerSelectModel || op == PickerReviewTransfer
+	return op.CreatesJournal() || op == PickerRewind || op.ModelStep()
+}
+
+// ModelStep 包含模型选择器的准备步骤，创建仍走已有的交接路径。
+func (op PickerOperation) ModelStep() bool {
+	switch op {
+	case PickerSelectModel, PickerReviewTransfer, PickerReviewSummary, PickerGenerateSummary:
+		return true
+	}
+	return false
 }
 
 // RewindSelection 标识所选的完整回合及其首条已提交输入。
@@ -103,7 +114,7 @@ type ModelProfile struct {
 type ModelSelection struct {
 	Target                     ModelProfile
 	Origin, SourceOrigin, Wire string
-	MayTransfer                bool
+	MayTransfer, MaySummarize  bool
 	SourceSeq                  uint64
 	TargetThread               domain.ThreadID
 }
@@ -131,6 +142,7 @@ const (
 	PickerPrepared
 	PickerActivated
 	PickerCancelled
+	PickerProgress
 )
 
 // CreationPublication 区分新根和分支创建的持久化结果。
@@ -142,9 +154,24 @@ const (
 	CreationPublicationUncertain
 )
 
+// SummaryReview 只在源交接的本次准备中展示。零值正文表示仍须独立确认计费。
+type SummaryReview struct {
+	Text                  domain.ContextSummary
+	Generated, Supplement bool
+}
+
+// SummaryProgress 不包含模型响应或目标凭据。
+type SummaryProgress struct {
+	ID         domain.CompactionID
+	Generating bool
+}
+
 // PickerResult 是宿主已完成操作的投影，不携带存储句柄。
 type PickerResult struct {
 	Selection           ModelSelection
+	Summary             SummaryReview
+	Progress            SummaryProgress
+	SummaryObserved     bool
 	ActivatedConfig     *PickerConfig
 	Request             PickerRequest
 	Stage               PickerStage

@@ -40,23 +40,15 @@ func descriptorByKind(kind EventKind) (Descriptor, bool) {
 	case EventPromptSubmitHookPlanned, EventPromptSubmitHookDecided, EventPromptSubmitHookClosed,
 		EventTurnStopHookPlanned, EventTurnStopHookDecided, EventToolPostHookPlanned, EventToolPostHookCompleted, EventToolHookGatePlanned, EventHookExecutionStarted, EventHookExecutionFinished, EventToolHookGateDecided:
 		return Descriptor{Kind: kind, Cardinality: CardinalityMany, Placement: PlacementActiveTurn}, true
-	case EventCompactionStarted:
+	case EventCompactionStarted, EventForkSummaryStarted:
 		return Descriptor{Kind: kind, Cardinality: CardinalityMany, Placement: PlacementCompactionStart}, true
 	case EventPreCompactHookStarted, EventPreCompactHookFinished, EventPreCompactHookDecided,
 		EventPostCompactHookStarted, EventPostCompactHookFinished, EventPostCompactHookClosed:
 		return Descriptor{Kind: kind, Cardinality: CardinalityMany, Placement: PlacementCompactionHook}, true
-	case EventCompactionCompleted, EventCompactionFailed:
+	case EventCompactionCompleted, EventCompactionFailed, EventForkSummaryFinished:
 		return Descriptor{Kind: kind, Cardinality: CardinalityMany, Placement: PlacementCompactionTerminal}, true
-	case EventSessionMeta:
-		return Descriptor{
-			Kind:        EventSessionMeta,
-			Cardinality: CardinalityExactlyOne, Placement: PlacementInitialMetadata,
-		}, true
-	case EventThreadMeta:
-		return Descriptor{
-			Kind:        EventThreadMeta,
-			Cardinality: CardinalityExactlyOne, Placement: PlacementInitialMetadata,
-		}, true
+	case EventSessionMeta, EventThreadMeta, EventThreadSummaryForked:
+		return Descriptor{Kind: kind, Cardinality: CardinalityExactlyOne, Placement: PlacementInitialMetadata}, true
 	case EventThreadForked:
 		return Descriptor{Kind: kind, Cardinality: CardinalityExactlyOne, Placement: PlacementIdleThread}, true
 	case EventSessionTitleUpdated:

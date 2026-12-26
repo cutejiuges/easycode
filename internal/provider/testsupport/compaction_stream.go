@@ -16,9 +16,59 @@ import (
 // CompactionConversation 保留实际 HTTP 流、原生摘要和操作 owner 的接线。
 type CompactionConversation interface {
 	provider.Conversation
+	provider.ForkSummaryGenerator
 	PreflightCompaction(provider.CompactionInput) (provider.CompactionPreview, provider.ContextWindowProjection, error)
 	RunCompaction(context.Context, domain.CompactionID, provider.CompactionPreview) (*provider.PreparedCompaction, error)
 	TestOperationBusy() bool
+}
+
+type forkSummaryReader interface {
+	provider.CompactionUsageValidator
+	SelectForkSummary(provider.CheckpointEnvelope) (domain.ContextSummary, error)
+}
+
+// CheckForkSummary 核对一次独立生成的归属；有有效安装证据时用同一组原生帧核对复用选文。
+func CheckForkSummary(t *testing.T, create CompactionFactory, reader forkSummaryReader, frames []string, want string, observed, reuse bool) {
+	t.Helper()
+	var requests atomic.Int32
+	payload := "data: " + strings.Join(frames, "\n\ndata: ") + "\n\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, payload)
+	}))
+	t.Cleanup(server.Close)
+	c, input := create(t, server.URL)
+	preview, _, err := c.PreflightCompaction(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := c.RunForkSummary(t.Context(), "01900000-0000-7000-8000-000000000009", preview)
+	if (err == nil) != (want != "") || result.Summary.Text() != want || result.Observed != observed {
+		t.Fatalf("unexpected fork summary or usage: %v observed=%v", err, result.Observed)
+	}
+	source, sourceErr := c.ForkSummarySource()
+	if sourceErr != nil || source != preview.Source() || requests.Load() != 1 || c.TestOperationBusy() {
+		t.Fatal("fork changed source, retried or retained operation", sourceErr)
+	}
+	if observed && (result.Source != source || reader.ValidateCompactionUsage(result.Provenance, result.Usage) != nil) {
+		t.Fatal("invalid independent usage evidence")
+	}
+	if !reuse {
+		return
+	}
+	prepared, err := c.RunCompaction(t.Context(), "01900000-0000-7000-8000-000000000010", preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, err := prepared.Checkpoint()
+	if err != nil || prepared.Discard() != nil {
+		t.Fatal("ordinary checkpoint failed", err)
+	}
+	reused, err := reader.SelectForkSummary(checkpoint)
+	if (err == nil) != (want != "") || reused != result.Summary || requests.Load() != 2 {
+		t.Fatal("checkpoint selection differs from generation", err)
+	}
 }
 
 // CompactionFactory 每个场景建立独立 Provider，资源释放由测试 cleanup 持有。

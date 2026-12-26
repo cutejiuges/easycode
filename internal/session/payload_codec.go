@@ -336,7 +336,14 @@ func decodeKnownPayload[T recordPayload](record Record, kind EventKind) (T, erro
 }
 
 func validateSessionMetaPayload(payload SessionMetaPayload) error {
-	if !payload.RootThreadID.Valid() || payload.CreatedAt.IsZero() || payload.CreatedAt.Location() != time.UTC ||
+	if payload.CreatedAt.IsZero() || payload.CreatedAt.Location() != time.UTC {
+		return fmt.Errorf("session creation timestamp is invalid")
+	}
+	return validateSessionBinding(payload)
+}
+
+func validateSessionBinding(payload SessionMetaPayload) error {
+	if !payload.RootThreadID.Valid() ||
 		!payload.Provider.Valid() || !payload.ServiceID.Valid() || strings.TrimSpace(payload.ProviderWire) == "" || strings.TrimSpace(payload.Model) == "" {
 		return fmt.Errorf("session metadata payload is invalid")
 	}
@@ -434,6 +441,15 @@ func decodeKnownRecord(record Record) error {
 		_, err := DecodeToolHookGateDecided(record)
 		return err
 
+	case EventThreadSummaryForked:
+		_, err := DecodeThreadSummaryForkedPayload(record)
+		return err
+	case EventForkSummaryStarted:
+		_, err := DecodeForkSummaryStartedPayload(record)
+		return err
+	case EventForkSummaryFinished:
+		_, err := DecodeForkSummaryFinishedPayload(record)
+		return err
 	case EventCompactionStarted:
 		_, err := DecodeCompactionStartedPayload(record)
 		return err

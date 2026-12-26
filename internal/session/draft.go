@@ -294,7 +294,7 @@ func validateDraftPlacement(draft RecordDraft) error {
 		if draft.parentThreadID != "" {
 			return fmt.Errorf("session start draft placement is invalid")
 		}
-	case EventCompactionStarted, EventPreCompactHookStarted, EventPreCompactHookFinished, EventPreCompactHookDecided, EventCompactionCompleted, EventCompactionFailed,
+	case EventForkSummaryStarted, EventForkSummaryFinished, EventCompactionStarted, EventPreCompactHookStarted, EventPreCompactHookFinished, EventPreCompactHookDecided, EventCompactionCompleted, EventCompactionFailed,
 		EventPostCompactHookStarted, EventPostCompactHookFinished, EventPostCompactHookClosed:
 		if draft.turnID != "" || draft.parentThreadID != "" {
 			return fmt.Errorf("compaction draft placement is invalid")
@@ -307,7 +307,7 @@ func validateDraftPlacement(draft RecordDraft) error {
 		if draft.turnID != "" {
 			return fmt.Errorf("thread metadata draft placement is invalid")
 		}
-	case EventThreadForked:
+	case EventThreadForked, EventThreadSummaryForked:
 		if draft.turnID != "" || !draft.parentThreadID.Valid() {
 			return fmt.Errorf("thread fork draft placement is invalid")
 		}
@@ -327,6 +327,10 @@ func validateDraftPayload(draft RecordDraft) error {
 	record := Record{
 		TurnID:    draft.turnID,
 		EventKind: draft.descriptor.Kind, Payload: draft.PayloadBytes(),
+	}
+	if record.EventKind == EventThreadSummaryForked {
+		_, err := decodeSummaryOrigin(record)
+		return err
 	}
 	if record.EventKind == EventThreadForked {
 		_, err := decodeThreadForkedPayload(record.Payload)

@@ -262,3 +262,75 @@ func (f *branchShortReadFile) ReadAt([]byte, int64) (int, error) {
 	f.onRead()
 	return 0, io.EOF
 }
+
+func TestSummaryPublicationVerifiesContentOnTheLeasedFile(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want Publication
+	}{{"before rename", NotPublished}, {"after rename", PublicationUncertain}} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := tc.want
+			ctx := t.Context()
+			var path string
+			replace := func(string) {
+				original := readSessionFixtureFile(t, path)
+				record := decodeFixtureRecord(t, bytes.TrimSpace(original))
+				record.Payload = bytes.Replace(record.Payload, []byte("answer-2"), []byte("answer-3"), 1)
+				record.Payload = bytes.Replace(record.Payload, []byte(domain.ContentFingerprint([]byte("answer-2"))), []byte(domain.ContentFingerprint([]byte("answer-3"))), 1)
+				modified := append(forgeCompactionRecord(t, record), '\n')
+				if len(original) != len(modified) || bytes.Equal(original, modified) {
+					t.Fatal("replacement was not an equal-size edit")
+				}
+				requireNoError(t, os.WriteFile(path, modified, 0600))
+			}
+			var hooks securePathHooks
+			if want == NotPublished {
+				hooks.beforeJournalPublish = replace
+			} else {
+				hooks.afterJournalRename = replace
+			}
+			repo := openBranchTestRepository(t, hooks)
+			fork, config := summaryBranchFixture(t)
+			lease := installBranchJournal(t, repo, fork.RootThreadID, readCurrentFixture(t, "compaction_completed_openai.jsonl"))
+			source := startBranchTestWriter(t, lease, loadFixtureJournal(t, ctx, lease))
+			loaded, err := source.ReadTransferSnapshot(ctx)
+			requireNoError(t, err)
+			fork.Tip, err = replayBoth(t, loaded).TransferTip()
+			requireNoError(t, err)
+			fork.Origin = SummaryFromCheckpoint
+			fork.NativeSummary = bytes.Replace(fork.NativeSummary, []byte("Scope preserved."), []byte("answer-2"), 1)
+			fork.SummarySHA256 = domain.ContentFingerprint([]byte("answer-2"))
+			stage, _, err := repo.PrepareSummaryFork(ctx, source, testBranchID, config, fork)
+			requireNoError(t, err)
+			defer stage.Close()
+			finalPath, err := repo.JournalPath(testBranchID)
+			requireNoError(t, err)
+			path = finalPath
+			if want == NotPublished {
+				path = filepath.Join(filepath.Dir(path), stage.stagingName)
+			}
+			requireNoError(t, stage.Sync(ctx))
+			if outcome, err := stage.Publish(); err == nil || outcome != want || source.Poisoned() {
+				t.Fatalf("changed summary publication = %v, %v", outcome, err)
+			}
+			if _, err := stage.TakeLease(); err == nil {
+				t.Fatal("changed summary was activated")
+			}
+			requireNoError(t, stage.Close())
+			if want == NotPublished {
+				if _, err := os.Stat(finalPath); !errors.Is(err, fs.ErrNotExist) {
+					t.Fatal("unpublished target left a canonical entry", err)
+				}
+				return
+			}
+			// 已全部重算的自洽文件可在重新打开后独立通过本地检查，不能由此前授权直接接管。
+			saved, err := repo.Open(ctx, testBranchID)
+			requireNoError(t, err)
+			defer saved.Close()
+			reopened := replayBoth(t, loadFixtureJournal(t, ctx, saved))
+			if reopened.ImportedSummary.SummarySHA256 != domain.ContentFingerprint([]byte("answer-3")) {
+				t.Fatal("uncertain journal was rewritten or deleted")
+			}
+		})
+	}
+}

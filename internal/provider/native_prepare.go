@@ -135,15 +135,12 @@ func (p NativeInputPreparation[E]) publish(entries []E) {
 }
 
 func (p NativeInputPreparation[E]) preview(window NativeWindow[E]) (InputPreview, error) {
-	if window.Revision > math.MaxUint64-window.Count {
-		return InputPreview{}, fmt.Errorf("context revision overflow")
-	}
-	entries := window.RequestEntries()
-	footprint, err := p.Footprint(entries, window.Revision+window.Count)
+	view, err := ProjectNativeWindow(window, p.Project)
 	if err != nil {
 		return InputPreview{}, err
 	}
-	view, err := ProjectNativeWindow(window, p.Project)
+	entries := window.RequestEntries()
+	footprint, err := p.Footprint(entries, view.Revision())
 	if err != nil {
 		return InputPreview{}, err
 	}

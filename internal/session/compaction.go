@@ -126,22 +126,26 @@ func (payload CompactionFailedPayload) Validate() error {
 	if (payload.Code.IsHookFailure() || payload.Code == protocol.CompactionFailureInterrupted) && payload.UsageState != "unavailable" {
 		return fmt.Errorf("compaction failure cannot have observed usage")
 	}
-	switch payload.UsageState {
+	return validateSummaryUsage(payload.UsageState, payload.Usage, payload.Provenance)
+}
+
+func validateSummaryUsage(state string, usage *SampleUsagePayload, provenance *NativeCommitPayload) error {
+	switch state {
 	case "unavailable":
-		if payload.Usage != nil || payload.Provenance != nil {
+		if usage != nil || provenance != nil {
 			return fmt.Errorf("unavailable compaction usage contains facts")
 		}
 	case "observed":
-		if payload.Usage == nil || payload.Provenance == nil {
+		if usage == nil || provenance == nil {
 			return fmt.Errorf("observed compaction usage is incomplete")
 		}
-		if _, err := payload.Usage.Domain(); err != nil {
+		if _, err := usage.Domain(); err != nil {
 			return err
 		}
-		if err := validateNativeCommitPayload(*payload.Provenance); err != nil {
+		if err := validateNativeCommitPayload(*provenance); err != nil {
 			return err
 		}
-		if len(payload.Provenance.Payload) > domain.MaxCompactionUsageProvenanceBytes {
+		if len(provenance.Payload) > domain.MaxCompactionUsageProvenanceBytes {
 			return fmt.Errorf("compaction usage provenance exceeds size limit")
 		}
 	default:
@@ -204,6 +208,8 @@ func (operation ReplayedCompaction) TaskProgressAtStart() (domain.TaskProgressSt
 // compactionReplay 独占压缩语法，不扩大普通 turn 状态机。
 type compactionReplay struct {
 	active             *ReplayedCompaction
+	generatingFork     bool
+	settlingFork       bool
 	preCompact         preCompactReplay
 	postCompact        *postCompactReplay
 	seen               map[domain.CompactionID]struct{}
@@ -234,9 +240,17 @@ func (state *compactionReplay) accept(plan *replayAccumulator, batch []Record, t
 		return nil
 	}
 	switch record.EventKind {
-	case EventCompactionStarted:
+	case EventCompactionStarted, EventForkSummaryStarted:
 		state.sessionStartTarget = domain.SessionStartTarget{}
-		payload, err := DecodeCompactionStartedPayload(record)
+		decode := DecodeCompactionStartedPayload
+		fork := record.EventKind == EventForkSummaryStarted
+		if fork {
+			if !plan.hasCommittedInput || plan.checkpointCovered || len(plan.runs.pending) != 0 {
+				return replayCorrupt("fork summary requires a settled source without a current checkpoint")
+			}
+			decode = DecodeForkSummaryStartedPayload
+		}
+		payload, err := decode(record)
 		if err != nil {
 			return err
 		}
@@ -257,10 +271,10 @@ func (state *compactionReplay) accept(plan *replayAccumulator, batch []Record, t
 			}
 			turn.autoCompactedSample = true
 		}
-		source := payload.Source
-		if source.Family() != plan.SessionMetadata.Provider || source.Wire() != plan.SessionMetadata.ProviderWire || source.Model() != plan.SessionMetadata.Model || source.CommittedRevision() != plan.nativeRevision || source.ContextRevision() != plan.nativeRevision+state.completed || source.Previous().ID() != state.previous || source.Previous().IsRoot() != (state.previous == "") {
+		if !state.window(plan).matches(payload.Source) {
 			return replayCorrupt("compaction source metadata does not match journal")
 		}
+		state.generatingFork = fork
 		state.seen[payload.ID] = struct{}{}
 		state.active = &ReplayedCompaction{StartedSequence: record.Sequence, Started: payload, taskProgress: plan.taskProgress}
 		state.preCompact = preCompactReplay{}
@@ -270,12 +284,14 @@ func (state *compactionReplay) accept(plan *replayAccumulator, batch []Record, t
 			return replayCorrupt("pre-compact hook has no active plan")
 		}
 		return state.preCompact.accept(state.active.Started, record)
+	case EventForkSummaryFinished:
+		return state.finishForkSummary(plan, record)
 	case EventCompactionCompleted:
 		payload, err := DecodeCompactionCompletedPayload(record)
 		if err != nil {
 			return err
 		}
-		if state.active == nil || payload.Checkpoint.ID() != state.active.Started.ID || payload.Checkpoint.Source() != state.active.Started.Source || payload.Scope != state.active.Started.Scope {
+		if state.generatingFork || state.active == nil || payload.Checkpoint.ID() != state.active.Started.ID || payload.Checkpoint.Source() != state.active.Started.Source || payload.Scope != state.active.Started.Scope {
 			return replayCorrupt("compaction completion does not match start")
 		}
 		if !state.preCompact.allowsSummary(state.active.Started.PreCompact) {
@@ -284,6 +300,7 @@ func (state *compactionReplay) accept(plan *replayAccumulator, batch []Record, t
 		state.active.Completed = &payload
 		state.previous = payload.Checkpoint.ID()
 		state.completed++
+		plan.checkpointCovered = true
 		state.sessionStartTarget = domain.SessionStartTarget{
 			Source: domain.SessionStartCompact, CompactionID: payload.Checkpoint.ID(), Scope: payload.Scope,
 			CheckpointSequence: record.Sequence, CheckpointRevision: payload.Checkpoint.Source().ContextRevision() + 1,
@@ -301,7 +318,7 @@ func (state *compactionReplay) accept(plan *replayAccumulator, batch []Record, t
 		if err != nil {
 			return err
 		}
-		if state.active == nil || payload.ID != state.active.Started.ID || payload.Scope != state.active.Started.Scope {
+		if state.generatingFork || state.active == nil || payload.ID != state.active.Started.ID || payload.Scope != state.active.Started.Scope {
 			return replayCorrupt("compaction failure does not match start")
 		}
 		if payload.Provenance != nil && (payload.Provenance.Provider != state.active.Started.Source.Family() || payload.Provenance.Wire != state.active.Started.Source.Wire()) {
@@ -321,4 +338,34 @@ func (state *compactionReplay) accept(plan *replayAccumulator, batch []Record, t
 	state.active = nil
 	state.preCompact = preCompactReplay{}
 	return nil
+}
+
+// sourceWindow 记录 Session 能核验的原生位置与前驱，内容摘要由协议恢复器复核。
+type sourceWindow struct {
+	family              domain.ProviderFamily
+	wire, model         string
+	committed, revision uint64
+	previous            domain.CompactionID
+	imported            string
+}
+
+func (state *compactionReplay) window(plan *replayAccumulator) sourceWindow {
+	meta := plan.SessionMetadata
+	window := sourceWindow{family: meta.Provider, wire: meta.ProviderWire, model: meta.Model,
+		committed: plan.nativeRevision, revision: plan.nativeRevision + state.completed, previous: state.previous}
+	if plan.ImportedSummary != nil {
+		window.revision++
+		if state.previous == "" {
+			window.imported = plan.ImportedSummary.SummarySHA256
+		}
+	}
+	return window
+}
+
+func (w sourceWindow) matches(source provider.CompactionSource) bool {
+	previous := source.Previous()
+	return source.Family() == w.family && source.Wire() == w.wire && source.Model() == w.model &&
+		source.CommittedRevision() == w.committed && source.ContextRevision() == w.revision &&
+		previous.ID() == w.previous && previous.ImportedSHA256() == w.imported &&
+		previous.IsRoot() == (w.previous == "" && w.imported == "")
 }

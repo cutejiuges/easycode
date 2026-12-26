@@ -8,7 +8,7 @@
 
 ### Requirement: Manual compaction summarizes the complete active window
 
-系统 SHALL 在显式请求时总结整个当前有效窗口；首次窗口包含全部已提交原生历史，后续窗口包含最近成功摘要及其后的原生提交。系统 MUST 保留完整原始历史，MUST NOT 自动裁掉旧内容、保留任意局部片段、分块重试、切换模型或调用服务端专用 compaction API。摘要 MUST 有明确的压缩来源，不得伪造用户输入、普通 assistant 回答或用户授权。没有原生历史或最近成功压缩后没有新增原生提交时 SHALL 以 `nothing_to_compact` 在网络和 Session 写入前拒绝。
+用户显式请求手动压缩时，系统 SHALL 总结整个当前有效窗口。尚未安装本地 checkpoint 的窗口按序包含存在时的目标初始摘要及全部本地已提交原生历史。后续窗口包含最近成功安装的摘要及其后的原生提交。系统 MUST 保留完整原始历史，MUST NOT 自动裁掉旧内容、保留任意局部片段、分块重试、切换模型或调用服务端专用 compaction API。摘要 MUST 有明确的压缩来源，不得伪造用户输入、普通 assistant 回答或用户授权。没有真实对话历史、只有目标初始摘要或最近成功压缩后没有新增真实对话提交时 SHALL 以 `nothing_to_compact` 在网络和 Session 写入前拒绝。
 
 #### Scenario: Compact once and continue
 - **WHEN** 用户对包含已闭合工具调用的历史执行手动压缩并成功提交新摘要
@@ -36,9 +36,17 @@ Task 包装 SHALL 保留完整任务文本、顺序、状态、activeForm 及存
 - **WHEN** 旧窗口曾有任务，最近成功更新是空数组，随后压缩两次
 - **THEN** 两次 checkpoint 的状态均为有真实来源的 clear，原生包装明确没有当前列表，旧摘要任务不能复活
 
+#### Scenario: 初始摘要不能单独再次压缩
+- **WHEN** 刚创建或恢复的摘要分支只有初始摘要，用户执行手动压缩，或首轮输入候选触发自动阈值
+- **THEN** 手动操作返回 `nothing_to_compact`，自动路径按无可压缩历史回到原输入预检。均不发摘要请求、不接纳压缩检查或保存开始记录。未提交输入不进入摘要
+
+#### Scenario: 从目标窗口继续压缩
+- **WHEN** 目标分支已提交真实对话，第一次本地压缩时原始源线程不可用
+- **THEN** 只向目标发送含一次初始摘要、实际目标增量及本次压缩所需上下文的原生摘要请求。任务快照仅依据目标日志。成功安装后下一请求使用新窗口，源日志和已覆盖的初始摘要不会再次注入
+
 ### Requirement: Summary generation is bounded and cannot execute tools
 
-摘要输入 SHALL 只由对应 Provider 的原生有效窗口编译，保留当前模型、稳定工具目录和项目指令；共享语义投影 MUST NOT 反向生成请求。可选保留重点 SHALL 是合法 UTF-8、去除外围空白后不超过 16 KiB 的文本，可为空。启用 PreCompact 时，最终重点 SHALL 先保留用户规范化的手动重点，随后按冻结的检查顺序追加获准的摘要重点。整个组合 SHALL 计入同一上限。这些内容只供本次摘要请求使用，不作为普通用户任务提交。摘要请求 MUST 在 wire 上禁止工具选择并在响应消费端拒绝工具调用，且不得启动工具执行器、审批或子代理。网络操作 SHALL 有 120 秒期限并支持更早的用户取消和有 owner 的清理。摘要请求只能在既有基础预检通过、压缩 started 已持久化、PreCompact 已确定允许且最终请求预检通过后发出。压缩前检查使用独立有界额度，Provider 生成阶段禁止执行 Hook。
+摘要输入 SHALL 只由对应 Provider 的原生有效窗口编译，保留当前模型、稳定工具目录和项目指令；共享语义投影 MUST NOT 反向生成请求。可选保留重点 SHALL 是合法 UTF-8、去除外围空白后不超过 16 KiB 的文本，可为空。启用 PreCompact 时，最终重点 SHALL 先保留用户规范化的手动重点，随后按冻结的检查顺序追加获准的摘要重点。整个组合 SHALL 计入同一上限。这些内容只供本次摘要请求使用，不作为普通用户任务提交。摘要请求 MUST 在 wire 上禁止工具选择并在响应消费端拒绝工具调用，且不得启动工具执行器、审批或子代理。网络操作 SHALL 有 120 秒期限并支持更早的用户取消和有 owner 的清理。手动压缩、自动压缩和独立分支摘要生成均只能在基础预检通过、对应的 `compaction_started` 或 `fork_summary_started` 成功 Sync、PreCompact 已确定允许且最终请求预检通过后发出。独立分支摘要使用手动作用域，无用户保留重点，只向当前源服务请求。压缩前检查使用独立有界额度，Provider 响应归并期间禁止因响应内容启动 Hook。已接纳的异步检查可按 `extension/pre-compact-hooks` 继续运行和结算。
 
 摘要 MUST 为完整成功响应中的非空 UTF-8 文本，正文最多 256 KiB；refusal、截断/incomplete、协议失败、tool call、空白或超限文本 MUST 失败，不能用部分文本或错误正文形成成功 checkpoint。系统 MUST 按 typed 终态处理错误，不得按文本包含某个词判断成功。摘要生成 SHALL 关注最新任务、用户纠正、约束、已完成及验证、关键决策/文件、未解决问题和下一步，不要求披露推理过程。
 
@@ -58,9 +66,9 @@ Task 包装 SHALL 保留完整任务文本、顺序、状态、activeForm 及存
 - **WHEN** 用户配置的 base_url 拒绝禁用工具或摘要输出限制字段
 - **THEN** 报告安全压缩失败，不自动删除保护字段、换 API 或重试
 
-摘要端拒绝已发送请求、响应过长或流失败时 SHALL 结束当前压缩。它不能重复执行检查、裁剪原窗口或重发另一摘要。OpenAI 已有的生成请求发送前 WS 握手回退 SHALL 使用同一通过决定及同一冻结的完整摘要输入，保留原传输分类。
+摘要端拒绝已发送请求、响应过长或流失败时 SHALL 结束当前压缩或分支摘要操作。它不能重复执行检查、裁剪原窗口或重发另一摘要。OpenAI 已有的生成请求发送前 WS 握手回退 SHALL 使用同一通过决定及同一冻结的完整摘要输入，保留原传输分类。
 
-任务保真 SHALL 由已验证 typed 状态和确定性宿主包装实现，不能要求模型摘要回显全部列表后再把其文字当成事实。摘要请求仍只由对应 Provider 原生有效窗口编译，冻结的任务状态仅供候选 checkpoint 构造和核验，不从共享语义投影反向生成原生调用。真实 generation、其推理/usage 和宿主任务段 MUST 保持可区分；ProjectCheckpoint 的单向摘要继续返回真实模型摘要，不把宿主 task JSON 伪成模型生成文本。
+任务保真 SHALL 由已验证 typed 状态和确定性宿主包装实现，不能要求模型摘要回显全部列表后再把其文字当成事实。摘要请求仍只由对应 Provider 原生有效窗口编译，冻结的任务状态仅供候选 checkpoint 构造和核验，不从共享语义投影反向生成原生调用。切窗压缩的真实 generation、其推理/usage 和宿主任务段 MUST 保持可区分；ProjectCheckpoint 的单向摘要继续返回真实模型摘要，不把宿主 task JSON 伪成模型生成文本。
 
 #### Scenario: Separate generated summary from the exact task wrapper
 - **WHEN** Provider 成功生成合法摘要，宿主随后将冻结任务快照包装进候选原生摘要
@@ -74,11 +82,15 @@ Task 包装 SHALL 保留完整任务文本、顺序、状态、activeForm 及存
 - **WHEN** 用户提供手动保留重点，已受信任的 PreCompact 声明显式授权发送合法摘要重点
 - **THEN** 两家 Provider 的摘要请求都保留用户规范化重点在前，随后附加已授权的 Hook 重点，普通请求、普通用户输入、稳定前缀、清单及权限状态不因附加文本直接变化
 
+#### Scenario: 分支摘要遵循相同的生成限制
+- **WHEN** 源端分支摘要通过同步门禁，但任一 Provider 返回工具调用、截断或仅有推理的响应
+- **THEN** 生成不能交付审阅，不执行工具，不创建目标，不重发，不以旧摘要替代。源窗口与任务保持原状
+
 ### Requirement: Compaction validates input and replacement budgets
 
 摘要请求 SHALL 执行独立输入估算和编码上限预检，并将实际摘要输出上限纳入预算。窗口已配置时，摘要输入估算加摘要输出预留及安全余量 MUST 不大于窗口；估算 unknown 时 MUST 返回 `compaction_budget_unknown`，明确超限返回 `compaction_budget_exceeded`。普通采样的 unknown 非阻断行为不变。基础预检 SHALL 对原始重点及当前摘要预算执行既有全部无副作用检查，即使存在匹配的 PreCompact 声明。存在追加重点时，PreCompact 完成后 SHALL 重新验证实际完整请求的估算与编码。原始重点保持原样时，基础预检已经覆盖最终请求。最终预检 MUST 使用同一来源、冻结的推理设置和任务状态，不得截断、静默丢弃已获准的重点或回退为未追加的请求。
 
-候选摘要 SHALL 按同一当前规划算法重新估算；只有估算完整、总量严格小于原有效窗口，且配置窗口时满足普通有效输入上限，才能安装。无缩减 SHALL 返回 `compaction_no_reduction`。无窗口配置时不得推断容量，仍要求可编码、估算可比较且确有缩减。所有算术 MUST 检查溢出或饱和，现有 native/record/batch bytes 上限不得放宽。
+用于在当前线程安装 checkpoint 的候选摘要 SHALL 按同一当前规划算法重新估算；只有估算完整、总量严格小于原有效窗口，且配置窗口时满足普通有效输入上限，才能安装。无缩减 SHALL 返回 `compaction_no_reduction`。无窗口配置时不得推断容量，仍要求可编码、估算可比较且确有缩减。所有算术 MUST 检查溢出或饱和，现有 native/record/batch bytes 上限不得放宽。
 
 #### Scenario: Reject a request before any durable start
 - **WHEN** 已配置窗口且基础摘要请求加预留明确超限
@@ -96,7 +108,7 @@ Task 包装 SHALL 保留完整任务文本、顺序、状态、activeForm 及存
 - **WHEN** 无窗口配置且摘要请求可编码、候选估算完整并有缩减
 - **THEN** 允许成功压缩，但查询不显示容量百分比或保证未超出服务端窗口
 
-候选检查 MUST 包含完整原生摘要包装及 Task 段的真实编码和 footprint，不能只检查模型 generation 或计数确认。任务最多二十项及既有文字/规范快照上限仍适用；完整 wrapper、checkpoint、record/batch 的现有边界不得放宽。合成候选过大、unknown、没有缩减或超窗口时，压缩失败并保留旧窗口；不裁剪任务、不丢 activeForm/说明、不把部分清单声明为成功，也不自动重试另一摘要。
+切窗候选检查 MUST 包含完整原生摘要包装及 Task 段的真实编码和 footprint，不能只检查模型 generation 或计数确认。任务最多二十项及既有文字/规范快照上限仍适用；完整 wrapper、checkpoint、record/batch 的现有边界不得放宽。合成候选过大、unknown、没有缩减或超窗口时，压缩失败并保留旧窗口；不裁剪任务、不丢 activeForm/说明、不把部分清单声明为成功，也不自动重试另一摘要。
 
 #### Scenario: Reject an oversized combined summary and task snapshot
 - **WHEN** generation 与任务快照各自合法，但完整包装使候选 checkpoint/record 编码超限或无法缩减原窗口
@@ -106,15 +118,21 @@ Task 包装 SHALL 保留完整任务文本、顺序、状态、activeForm 及存
 - **WHEN** 语义摘要仍只含模型生成文本，而原生包装另含完整任务快照
 - **THEN** 候选普通预算及缩减比较使用覆盖完整原生 footprint 的计划，任务段计量一次且不能漏算
 
-摘要候选规划 SHALL 在同一 committed_history 元数据中使用该候选冻结任务状态的内容 stamp；依照 context/planning，none 省略 task_content_digest，clear/snapshot 使用 SHA-256(CanonicalJSON({state, update})) 的 64 位小写十六进制摘要，排除所有来源身份与 facade profile。它不改变 generation、不增加 source/网络正文或 token；成功压缩前后的估算仍由语义/完整原生 footprint 的覆盖值决定。相同 revision/token/summary 下不同任务不能因估算相同而共享历史内容 fingerprint。
+切窗候选规划 SHALL 在同一 committed_history 元数据中使用该候选冻结任务状态的内容 stamp；依照 context/planning，none 省略 task_content_digest，clear/snapshot 使用 SHA-256(CanonicalJSON({state, update})) 的 64 位小写十六进制摘要，排除所有来源身份与 facade profile。它不改变 generation、不增加 source/网络正文或 token；成功压缩前后的估算仍由语义/完整原生 footprint 的覆盖值决定。相同 revision/token/summary 下不同任务不能因估算相同而共享历史内容 fingerprint。
 
 #### Scenario: Plan equal-footprint candidates with different tasks
 - **WHEN** 两个压缩候选的真实模型摘要、context revision 和完整原生估算相同，规范任务内容不同
 - **THEN** 候选历史 fingerprint 不同，估算各只覆盖实际完整原生包装一次，任务来源身份不进入 stamp
 
+独立分支摘要生成 SHALL 沿用源端完整摘要请求的输入、输出、编码和 PreCompact 重点预算。因源窗口不会被替换，不能使用源端切窗的严格缩减判据或合成源任务包装来拒绝生成。目标按 `context/fork-summary` 独立核对完整初始窗口，不能通过删减已审阅文本、自动请求另一份摘要或调整推理设置满足预算。
+
+#### Scenario: 短对话也能独立生成
+- **WHEN** 源对话很短，生成的交接文本不比该对话短，但源请求与目标初始窗口各自符合预算
+- **THEN** 可进入独立审阅，不报告切窗无缩减。对同一源会话执行真正的手动或自动压缩时仍须严格缩减才能安装
+
 ### Requirement: Window installation follows durable success
 
-每次压缩 SHALL 具有独立 CompactionID，开始前绑定当前来源窗口；准备和候选验证不得修改已提交窗口。只有对应完成记录成功 Sync 后才能 finalize 新窗口并发布 completed。writer 接收提交前取消 MUST 不安装候选；接收后 MUST 等待确定结果，成功 Sync 与取消竞争时只报告 completed，无法确认 durability 时 MUST poison 并停止后续副作用。旧原生记录、tool ledger、permission grants、artifact 授权 MUST 不因压缩而删除、恢复或扩大。
+每次切窗压缩 SHALL 具有独立 CompactionID，开始前绑定当前来源窗口；准备和候选验证不得修改已提交窗口。只有对应完成记录成功 Sync 后才能 finalize 新窗口并发布 completed。writer 接收提交前取消 MUST 不安装候选；接收后 MUST 等待确定结果，成功 Sync 与取消竞争时只报告 completed，无法确认 durability 时 MUST poison 并停止后续副作用。旧原生记录、tool ledger、permission grants、artifact 授权 MUST 不因压缩而删除、恢复或扩大。
 
 #### Scenario: Cancel before completion admission
 - **WHEN** 候选已生成但 writer 尚未接收完成提交时取消
@@ -154,6 +172,12 @@ checkpoint 中的更新 SHALL 是不携带 facade profile 的规范 domain.TaskU
 - **WHEN** checkpoint 清单与文字合法且 checksum 已重算，但 result_sequence 指向 ready/detail/native seq、另一合法结果或 started 后才成功的未来结果
 - **THEN** 在安装或恢复前整体拒绝，不能用相同计数、相同内容 digest 或自洽原生包装替代真实结果来源
 
+分支摘要的 `fork_summary_finished` SHALL 只确认本次源端生成的结果和计量。即使是 `generated`，也不安装源窗口、不改变其压缩前驱或自动失败计数，不触发 PostCompact 或 SessionStart(compact)。目标收到初始摘要时只建立独立起点，不能将其解释为本地成功压缩。
+
+#### Scenario: 交接未改变源压缩前驱
+- **WHEN** 源已安装一次压缩且追加了真实对话，用户生成分支摘要后取消创建，再次手动压缩
+- **THEN** 后一次压缩仍绑定最近已安装的 checkpoint 与原生后缀，先前交接摘要及其用量不进入窗口
+
 ### Requirement: Context queries observe a coherent committed snapshot
 
 上下文查询 SHALL 返回当前已提交有效窗口的有界数值快照，包含来源估算、方法、质量、context revision、窗口配置、输出预留、安全余量和预算状态；活动操作时 SHALL 标记该快照不含流式 staging 和排队输入。查询 MUST 不访问文件或网络、不触发压缩、不推进 revision、不改变 fingerprint、不写 Session，且不得包含 prompt、原生 JSON、opaque 内容或 secret。缺失窗口与 unknown SHALL 显式显示，不用零或确定百分比替代。
@@ -168,11 +192,11 @@ checkpoint 中的更新 SHALL 是不携带 facade profile 的规范 domain.TaskU
 
 ### Requirement: Summary requests preserve frozen reasoning with independent output budgets
 
-手动及自动摘要 SHALL 保留本次操作捕获的 Anthropic thinking/display/effort 或 OpenAI reasoning.effort/summary，与普通采样使用相同的显式/省略语义，不因用途变为 summary 删除字段、夹取 budget 或降低 effort。自动摘要继承活动 turn 捕获的策略；独立手动摘要在纯预检接纳时捕获当前选定策略。任一活动操作期间后续接受的 effort 更新 MUST NOT 改变该摘要的预检、实际请求或收据。
+手动压缩、自动压缩及独立分支摘要生成 SHALL 保留本次操作捕获的 Anthropic thinking/display/effort 或 OpenAI reasoning.effort/summary，与普通采样使用相同的显式/省略语义，不因用途变为 summary 删除字段、夹取 budget 或降低 effort。自动摘要继承活动 turn 捕获的策略；手动压缩和独立分支摘要在纯预检接纳时捕获当前源端选定策略。任一活动操作期间后续接受的 effort 更新 MUST NOT 改变该摘要的预检、实际请求或收据。
 
 摘要保持当前模型、原生有效窗口、项目/Skill、稳定工具目录和缓存策略；tool choice 必须禁用，输出上限只取 compaction_output_tokens，不使用普通 max_output_tokens。策略一致只维护本地请求语义，不保证服务端缓存命中或摘要必然产生正文。
 
-通过 PreCompact 后的最终摘要预检、估算、实际发送和 receipt MUST 来自同一摘要计划，其输入证据包含实际发送的摘要指导后缀，属性包含工具禁用和真实摘要上限。不得从普通请求再次生成 evidence，也不得使用检查前计划描述不同正文。准备/预检/失败不安装普通 baseline，completed Sync 后才切换有效窗口；摘要 generation 的推理与 raw usage 按当前 provenance 保存，但不发布普通推理正文或外部推理事件。成功摘要不得在活动 turn 内应用后续 effort，既有 manual budget 冲突、自动来源抑制及三次熔断规则保持。
+通过 PreCompact 后的最终摘要预检、估算、实际发送和 receipt MUST 来自同一摘要计划，其输入证据包含实际发送的摘要指导后缀，属性包含工具禁用和真实摘要上限。不得从普通请求再次生成 evidence，也不得使用检查前计划描述不同正文。准备、预检或失败不安装普通 baseline。切窗压缩仅在 completed Sync 后切换有效窗口，成功时按当前 provenance 保存 generation 的推理与 raw usage。分支摘要只保留 `provider/usage-accounting` 要求的计量证据和适用的正文摘要值，不在源端保存生成正文或其推理。两种路径都不发布普通推理正文或外部推理事件。成功摘要不得在活动 turn 内应用后续 effort，既有 manual budget 冲突、自动来源抑制及三次熔断规则保持。
 
 独立摘要的 starting/running/finishing 以实际 started/terminal/cleanup 观察推进，terminal 后清理完成前仍持有原捕获策略。摘要失败不撤销已接受的未来选择，不安装普通成功 baseline；既有摘要连接隔离、关闭和 full 重建规则仍生效，不能承诺保留摘要前 socket。系统 MUST NOT 参照其他产品的摘要优化自动禁用 thinking、降低 effort 或扩大额度。context 查询的 ordinary committed 估算不得标为真实摘要输入或 usage。
 
@@ -203,6 +227,10 @@ checkpoint 中的更新 SHALL 是不携带 facade profile 的规范 domain.TaskU
 #### Scenario: Hold a manual policy through final cleanup
 - **WHEN** high 手动摘要 terminal 已发布，而清理被确定性暂停，后续选择已是 low
 - **THEN** 查询仍显示 high/manual_compaction/finishing，原 CompactionID 保留；清理完成后才显示 idle 或启动下一操作
+
+#### Scenario: 目标模型不参与源端生成
+- **WHEN** 源与目标的推理策略和输出预算不同，源服务生成了一份分支摘要
+- **THEN** 预检、实际请求和收据都使用本次捕获的源设置和独立摘要限额。没有提前向目标发送请求，源的普通请求设置、已安装摘要和原生历史保持不变
 
 ### Requirement: Manual thinking conflicts reject compaction before admission
 

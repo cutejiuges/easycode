@@ -1,6 +1,6 @@
 # ADR-0003：使用 Session 线程树组织会话
 
-> 当前对照（2026-11-24）：支持根线程和同 Provider、同模型的交互分支。分支复制已确认的 JSONL 前缀，使用 `thread_forked` 绑定父、切点及独立 ThreadID。跨 Provider compacted fork 与 Subagent 仍是后续设计。 [当前能力清单](../../roadmap/capability-status.md)
+> 当前对照（2026-12-26）。支持根线程、原生分支与[跨协议摘要分支](../overall-architecture.md#跨协议摘要分支)。原生分支复制已确认的 JSONL 前缀，以 `thread_forked` 绑定切点。本文“先 compact”要求先取得可转移的纯文本摘要，可复用完整覆盖的已安装摘要，也可经许可在源端独立生成，无须在源线程安装 checkpoint。目标与父线程同属一个 Session，以 `thread_summary_forked` 单独起始，独立编号和恢复。Subagent 仍属规划。 [F09 设计](../../../openspec/changes/archive/2026-12-26-add-cross-provider-summary-fork/design.md) · [当前能力清单](../../roadmap/capability-status.md)
 
 - 状态：accepted
 - 日期：2026-09-18
