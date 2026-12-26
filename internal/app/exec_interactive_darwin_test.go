@@ -41,26 +41,17 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 				requestIndex, _ := recorder.record(t, request)
 				sample := requestIndex + 1
 				writer.Header().Set("Content-Type", "text/event-stream")
-				if family == domain.ProviderOpenAI {
-					switch sample {
-					case 1:
-						writeMarkdownReadSample(writer, family)
-					case 2:
-						writeOpenAIPatchSample(writer, 1)
-					case 3:
-						writeExecCommandSample(writer, family, command, 1000)
-					default:
+				switch sample {
+				case 1:
+					writeMarkdownReadSample(writer, family)
+				case 2:
+					writeStreamingPatchFixture(writer, family, "", func(int) bool { return true })
+				case 3:
+					writeExecCommandSample(writer, family, command, 1000)
+				default:
+					if family == domain.ProviderOpenAI {
 						writeOpenAIAppTurn(writer, sample)
-					}
-				} else {
-					switch sample {
-					case 1:
-						writeMarkdownReadSample(writer, family)
-					case 2:
-						writeAnthropicPatchSample(writer, 1)
-					case 3:
-						writeExecCommandSample(writer, family, command, 1000)
-					default:
+					} else {
 						writeAnthropicAppTurn(writer, sample)
 					}
 				}

@@ -10,11 +10,7 @@ import (
 func serveHookToolSample(w io.Writer, family domain.ProviderFamily, capability domain.HookCapability) {
 	switch capability {
 	case domain.HookPatch:
-		if family == domain.ProviderOpenAI {
-			writeOpenAIPatchSample(w, 1)
-		} else {
-			writeAnthropicPatchSample(w, 1)
-		}
+		writeStreamingPatchFixture(w, family, "", func(int) bool { return true })
 	case domain.HookWrite:
 		serveWriteScenarioSample(w, family, 1, []writeScenarioCall{{"Write", `{"file_path":"written","content":"new"}`}})
 	case domain.HookExec:

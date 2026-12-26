@@ -357,22 +357,6 @@ func writeAnthropicToolLoopSample(writer io.Writer, sample int) {
 	writeAnthropicAppTurn(writer, sample)
 }
 
-func writeOpenAIPatchSample(writer io.Writer, sample int) {
-	if sample != 1 {
-		writeOpenAIAppTurn(writer, sample)
-		return
-	}
-	writeStreamingPatchFixture(writer, domain.ProviderOpenAI, "", func(int) bool { return true })
-}
-
-func writeAnthropicPatchSample(writer io.Writer, sample int) {
-	if sample != 1 {
-		writeAnthropicAppTurn(writer, sample)
-		return
-	}
-	writeStreamingPatchFixture(writer, domain.ProviderAnthropic, "", func(int) bool { return true })
-}
-
 func writeStreamingPatchFixture(w io.Writer, family domain.ProviderFamily, scenario string, proceed func(int) bool) {
 	frame := func(format string, args ...any) { fmt.Fprintf(w, "data: "+format+"\n\n", args...) }
 	if family == domain.ProviderOpenAI {
