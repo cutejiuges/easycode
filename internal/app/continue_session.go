@@ -46,7 +46,7 @@ func selectContinueThread(
 	}
 	entry, found, err := instance.LatestCompatible(ctx, catalog.Selector{
 		CreationCWD: normalizedCWD, ProviderFamily: applicationConfig.Provider.Family,
-		ProviderWire: wire, Model: applicationConfig.Provider.Model,
+		ProviderWire: wire, Model: applicationConfig.Provider.Model, ServiceID: applicationConfig.Provider.ServiceID(),
 	})
 	if err != nil {
 		return "", fault.New(fault.CodeSessionCatalog, "session catalog query failed")

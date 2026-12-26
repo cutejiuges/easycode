@@ -17,7 +17,8 @@ var errHistoricalCutStale = errors.New("historical session branch selection is s
 // IsHistoricalCutStale 报告选择与当前源实例或已提交范围不再对应。
 func IsHistoricalCutStale(err error) bool { return errors.Is(err, errHistoricalCutStale) }
 
-type historicalTip struct {
+// snapshotTip 只保留 writer 与本次已确认边界，不保留回放正文。
+type snapshotTip struct {
 	source   *JournalWriter
 	sequence uint64
 	bytes    int64
@@ -25,19 +26,48 @@ type historicalTip struct {
 }
 
 type historicalSnapshot struct {
-	tip        historicalTip
+	tip        snapshotTip
 	turnStarts map[uint64]int64
+}
+
+// branchSelection 约束允许复制的范围。历史切点可能只保留已验证前缀的一部分。
+type branchSelection struct {
+	sourceConfig *RootJournalConfig
+	tip          snapshotTip
+	sequence     uint64
+	bytes        int64
+}
+
+// TransferTip 是当前 writer 上经完整回放验证的最新提交见证，不代表用户授权。
+type TransferTip struct {
+	snapshotTip
+}
+
+// Sequence 返回本次审阅的最后一条已提交记录序号。
+func (t TransferTip) Sequence() uint64 { return t.sequence }
+
+func (t TransferTip) selection() branchSelection {
+	return branchSelection{tip: t.snapshotTip, sequence: t.sequence, bytes: t.bytes}
+}
+
+// TransferTip 只允许审阅已收口且含有已提交输入的当前线程。
+func (plan ReplayPlan) TransferTip() (TransferTip, error) {
+	if plan.transfer.source == nil || plan.HasRecoveryWork() {
+		return TransferTip{}, errHistoricalCutStale
+	}
+	if !plan.hasCommittedInput {
+		return TransferTip{}, errBranchSourceEmpty
+	}
+	return TransferTip{plan.transfer}, nil
 }
 
 // HistoricalCut 绑定已验证的回合、首条初始输入及其前面的原始日志边界。
 type HistoricalCut struct {
-	tip           historicalTip
+	branchSelection
 	turn          domain.TurnID
 	input         domain.InputID
 	inputSequence uint64
 	number        uint64
-	sequence      uint64
-	bytes         int64
 	multiple      bool
 }
 
@@ -57,8 +87,9 @@ func (cut HistoricalCut) Number() uint64 { return cut.number }
 func (cut HistoricalCut) HasMultipleInputs() bool { return cut.multiple }
 
 type historicalReadRequest struct {
-	ctx      context.Context
-	response chan historicalReadResponse
+	ctx        context.Context
+	turnStarts map[uint64]int64
+	response   chan historicalReadResponse
 }
 
 type historicalReadResponse struct {
@@ -68,10 +99,19 @@ type historicalReadResponse struct {
 
 // ReadHistorySnapshot 从源 writer 持有的句柄读取已同步记录，不修复源日志。
 func (writer *JournalWriter) ReadHistorySnapshot(ctx context.Context) (LoadResult, error) {
+	return writer.requestSnapshot(ctx, make(map[uint64]int64))
+}
+
+// ReadTransferSnapshot 读取当前已确认边界，审阅最新提交无需为历史回合构造位置索引。
+func (writer *JournalWriter) ReadTransferSnapshot(ctx context.Context) (LoadResult, error) {
+	return writer.requestSnapshot(ctx, nil)
+}
+
+func (writer *JournalWriter) requestSnapshot(ctx context.Context, turnStarts map[uint64]int64) (LoadResult, error) {
 	if err := contextError(ctx); err != nil {
 		return LoadResult{}, err
 	}
-	request := &historicalReadRequest{ctx: ctx, response: make(chan historicalReadResponse, 1)}
+	request := &historicalReadRequest{ctx: ctx, turnStarts: turnStarts, response: make(chan historicalReadResponse, 1)}
 	if err := writer.enqueue(ctx, writerRequest{history: request}); err != nil {
 		return LoadResult{}, err
 	}
@@ -79,7 +119,7 @@ func (writer *JournalWriter) ReadHistorySnapshot(ctx context.Context) (LoadResul
 	return response.loaded, response.err
 }
 
-func (writer *JournalWriter) readHistorySnapshot(ctx context.Context, nextSequence uint64) (LoadResult, error) {
+func (writer *JournalWriter) readHistorySnapshot(ctx context.Context, nextSequence uint64, turnStarts map[uint64]int64) (LoadResult, error) {
 	if err := contextError(ctx); err != nil {
 		return LoadResult{}, err
 	}
@@ -93,7 +133,6 @@ func (writer *JournalWriter) readHistorySnapshot(ctx context.Context, nextSequen
 	if err := writer.checkBranchSourceSize(file); err != nil {
 		return LoadResult{}, err
 	}
-	turnStarts := make(map[uint64]int64)
 	loaded, err := loadJournalRange(ctx, io.NewSectionReader(file, 0, writer.committedBytes), writer.committedBytes, writer.identity.ThreadID, turnStarts)
 	if cancelErr := contextError(ctx); cancelErr != nil {
 		return LoadResult{}, cancelErr
@@ -108,7 +147,7 @@ func (writer *JournalWriter) readHistorySnapshot(ctx context.Context, nextSequen
 		return LoadResult{}, writer.MarkBranchSourceUnsafe(fmt.Errorf("historical session snapshot does not match committed source"))
 	}
 	loaded.historical = &historicalSnapshot{
-		tip:        historicalTip{source: writer, sequence: nextSequence - 1, bytes: writer.committedBytes, digest: loaded.completeDigest},
+		tip:        snapshotTip{source: writer, sequence: nextSequence - 1, bytes: writer.committedBytes, digest: loaded.completeDigest},
 		turnStarts: turnStarts,
 	}
 	return loaded, nil
@@ -134,7 +173,8 @@ func (history *historicalCutCollector) begin(record Record, hasCommittedInput, o
 	if hasCommittedInput {
 		history.blocked = openRuns
 		history.active = HistoricalCut{
-			tip: history.snapshot.tip, turn: record.TurnID, number: history.number, sequence: record.Sequence - 1, bytes: offset,
+			branchSelection: branchSelection{tip: history.snapshot.tip, sequence: record.Sequence - 1, bytes: offset},
+			turn:            record.TurnID, number: history.number,
 		}
 	}
 }

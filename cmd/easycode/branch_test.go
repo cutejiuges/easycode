@@ -59,9 +59,9 @@ func TestRunReportsPublishedBranchWhenTerminalOutputFails(t *testing.T) {
 	code := run(ctx, []string{"--config", configPath, "--continue"}, reader, failingBranchDisplay{}, &stderr, false)
 	_ = reader.Close()
 	<-inputDone
-	_, notice, found := strings.Cut(stderr.String(), "Session branch saved. Resume with easycode --resume ")
+	_, notice, found := strings.Cut(stderr.String(), "Session branch saved. Use the original configuration to resume thread ")
 	target, parseErr := domain.ParseThreadID(strings.TrimSpace(notice))
-	if code != 1 || !strings.Contains(stderr.String(), "write session picker output failed") || !found || parseErr != nil || samples.Load() != 1 {
+	if code != 1 || !strings.Contains(stderr.String(), "write session picker output failed") || !found || strings.Contains(stderr.String(), configPath) || strings.Contains(stderr.String(), "easycode --resume") || parseErr != nil || samples.Load() != 1 {
 		t.Fatalf("CLI lost durable branch result after terminal failure: exit=%d, stderr=%q, samples=%d", code, stderr.String(), samples.Load())
 	}
 

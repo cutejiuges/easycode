@@ -235,8 +235,9 @@ func assertCorrectionRecovery(t *testing.T, cfg config.Config, workspace string,
 	if !ok || !pending.State().PendingFeedback() || !promptPending {
 		t.Fatal("Stop and correction did not coexist")
 	}
-	factory := fixtureProvider(t)
-	assertRecoveryWriteStops(t, service, testSessionProvider(factory, "responses"), cfg.Provider.Model, thread, session.EventPromptSubmitHookClosed, errors.New("fixture prompt sync failure"))
+	binding := testSessionProvider(fixtureProvider(t), "responses")
+	binding.serviceID = cfg.Provider.ServiceID()
+	assertRecoveryWriteStops(t, service, binding, cfg.Provider.Model, thread, session.EventPromptSubmitHookClosed, errors.New("fixture prompt sync failure"))
 	assertRecoveryFileBytes(t, path, prefix)
 	expected, _ := stop.Decision.Feedback()
 	for range 2 {

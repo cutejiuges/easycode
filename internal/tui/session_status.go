@@ -39,13 +39,15 @@ const (
 
 // sessionStatusPanel 保留打开时的视图与一份只读快照。编辑框留在原位，由焦点隔离输入。
 type sessionStatusPanel struct {
-	phase    statusPhase
-	title    string
-	anchor   transcriptAnchor
-	snapshot *protocol.StatusSnapshotPayload
-	page     int
-	scroll   [statusPageCount]int
-	rows     [statusPageCount][]string
+	phase     statusPhase
+	profile   mountedProfile
+	modelOnly bool
+	title     string
+	anchor    transcriptAnchor
+	snapshot  *protocol.StatusSnapshotPayload
+	page      int
+	scroll    [statusPageCount]int
+	rows      [statusPageCount][]string
 }
 
 func (model Model) openStatusPanel(head string) (tea.Model, tea.Cmd) {
@@ -58,10 +60,10 @@ func (model Model) openStatusPanel(head string) (tea.Model, tea.Cmd) {
 		model.errorSummary = "invalid_command: session status is unavailable"
 		return model, nil
 	}
-	if original, _ := domain.SplitInputHead(model.editor.composer.text); original == head {
+	if original, _ := domain.SplitInputHead(model.editor.composer.text); original == head || head == "/"+modelCommandName {
 		model.editor.composer.clear()
 	}
-	model.statusPanel = sessionStatusPanel{phase: statusWaiting, title: string(model.title.value), anchor: model.history.reading.anchor}
+	model.statusPanel = sessionStatusPanel{phase: statusWaiting, profile: model.profile, modelOnly: head == "/"+modelCommandName, title: string(model.title.value), anchor: model.history.reading.anchor}
 	if head == "/"+usageCommandName {
 		model.statusPanel.page = usagePage
 	}
@@ -138,7 +140,9 @@ func (panel *sessionStatusPanel) navigate(key tea.KeyMsg, step int) {
 	limit := max(0, len(panel.rows[page])-step)
 	switch key.Type {
 	case tea.KeyTab, tea.KeyShiftTab, tea.KeyLeft, tea.KeyRight:
-		panel.page = (page + 1) % statusPageCount
+		if !panel.modelOnly {
+			panel.page = (page + 1) % statusPageCount
+		}
 	case tea.KeyUp:
 		offset--
 	case tea.KeyDown:

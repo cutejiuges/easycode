@@ -42,7 +42,7 @@ func mustOpenChatResources(t *testing.T, ctx context.Context, cfg config.Config,
 
 func mustOpenChatResourcesWithHooks(t *testing.T, ctx context.Context, cfg config.Config, paths dataPaths, thread string, continueSession bool, workspace string, hooks chatResourceHooks) *chatResources {
 	t.Helper()
-	resources, err := openChatResourcesWithHooks(ctx, ctx, headless.ModeInteractive, cfg, paths, thread, continueSession, workspace, hooks)
+	resources, err := openChatResourcesWithHooks(ctx, ctx, headless.ModeInteractive, &cfg, paths, thread, continueSession, workspace, hooks)
 	requireNoError(t, err)
 	return resources
 }

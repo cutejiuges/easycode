@@ -13,7 +13,7 @@ import (
 	"easycode/internal/provider"
 )
 
-const probeUsage = "Usage: easycode provider probe [--config PATH]\n"
+const probeUsage = "Usage: easycode provider probe [--config PATH] [--profile NAME]\n"
 const probeHelp = probeUsage + `
 Send one minimal text request to the configured model. This online check may incur charges.
 Output is capped at %d tokens for both OpenAI Responses and Anthropic Messages.
@@ -21,7 +21,7 @@ A lower explicit max_output_tokens takes precedence. The network limit is 60 sec
 Tools, reasoning and prompt caching are untested. No chat session is created.
 
 Omit --config to use ` + config.DefaultPathDisplay + `.
-Non-empty EASYCODE_* settings override file values.
+` + profileHelp + `
 Exit codes: 0 completed, 1 check or output failed, 2 invalid arguments.
 `
 
@@ -33,16 +33,16 @@ func runProvider(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	if len(args) == 0 || args[0] != "probe" {
 		return writeCLIText(ctx, stderr, probeUsage, 2)
 	}
-	path, ok := diagnosticPath(args[1:])
+	selection, ok := diagnosticSelection(args[1:])
 	if !ok {
 		return writeCLIText(ctx, stderr, probeUsage, 2)
 	}
-	report, err := app.RunProviderProbe(ctx, path, func(ctx context.Context, notice app.ProbeNotice) bool {
+	report, err := app.RunProviderProbe(ctx, selection, func(ctx context.Context, notice app.ProbeNotice) bool {
 		return writeCLIText(ctx, stderr, formatProbeNotice(notice), 0) == 0
 	})
 	if err != nil {
 		failure := fault.Project(err)
-		return writeCLIText(ctx, stderr, fmt.Sprintf("error: %s: %s\nRun easycode doctor with the same configuration.\n", failure.Code, failure.Message), 1)
+		return writeCLIText(ctx, stderr, fmt.Sprintf("error: %s: %s\nRun easycode doctor with the same file and profile selection.\n", failure.Code, failure.Message), 1)
 	}
 	if !report.Announced {
 		return 1
@@ -66,6 +66,9 @@ func formatProbeNotice(n app.ProbeNotice) string {
 		source = "the environment (default config missing)"
 	}
 	fmt.Fprintf(&b, "Checking %s using %s.\n", probeTarget(n.Family), source)
+	if n.Selection != config.ProfileSingle {
+		fmt.Fprintf(&b, "Profile selected by %s. API key source: %s. Single-target overrides do not apply.\n", n.Selection, n.APIKey)
+	}
 	for _, field := range []struct {
 		name   string
 		source config.FieldSource
@@ -162,6 +165,12 @@ func probeDiagnosis(report app.ProbeReport) (message, hint string) {
 	case provider.ProbeOK:
 		return "Basic text generation completed", ""
 	case provider.ProbeAuth:
+		if report.Selection != config.ProfileSingle {
+			if report.APIKey == config.SourceReference {
+				return "Authentication rejected", "Check the dedicated environment reference in the selected profile."
+			}
+			return "Authentication rejected", "Check the inline API key in the selected profile."
+		}
 		return "Authentication rejected", "Check the API key source and any environment override."
 	case provider.ProbeDenied:
 		if r.Stage == provider.ProbeUpgrade {

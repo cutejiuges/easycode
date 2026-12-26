@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"time"
 
 	"easycode/internal/domain"
 	"easycode/internal/fault"
@@ -106,7 +105,7 @@ func (service *sessionService) create(
 func rootConfig(binding sessionProvider, model, cwd string) session.RootJournalConfig {
 	return session.RootJournalConfig{
 		Provider: binding.factory.Family(), ProviderWire: binding.wire, Model: model,
-		CreationCWD: cwd, CreatedAt: time.Now().UTC(),
+		ServiceID: binding.serviceID, CreationCWD: cwd,
 	}
 }
 
@@ -306,7 +305,7 @@ func (service *sessionService) restore(
 	if service.expectedResumeCWD != "" && metadata.CreationCWD != service.expectedResumeCWD {
 		return assembledSession{}, session.ReplayPlan{}, fault.Wrap(fault.CodeSessionIncompatible, "session working directory is incompatible", errResumeDirectory)
 	}
-	if metadata.Provider != binding.factory.Family() || metadata.ProviderWire != binding.wire || metadata.Model != model {
+	if !rootConfig(binding, model, service.expectedResumeCWD).MatchesProvider(metadata, plan.ServiceID) {
 		return assembledSession{}, session.ReplayPlan{}, fault.New(fault.CodeSessionIncompatible, "session provider configuration is incompatible")
 	}
 	if err := ctx.Err(); err != nil {

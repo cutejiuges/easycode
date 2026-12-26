@@ -4,38 +4,91 @@
 
 ## 连接模型服务
 
-默认配置文件为 `~/.config/easycode/config.json`。复制[示例](../config.example.json)后，把 `model` 改成服务可用的模型名。可在权限为 `0600` 的本机文件中填写 `api_key`，也可以通过 `EASYCODE_API_KEY` 提供。非空的 `EASYCODE_PROVIDER`、`EASYCODE_BASE_URL`、`EASYCODE_API_KEY` 和 `EASYCODE_MODEL` 会逐项覆盖文件中的值。
+默认配置文件为 `~/.config/easycode/config.json`。只用一个目标时，复制[示例](../config.example.json)后，把 `model` 改成服务可用的模型名。可在权限为 `0600` 的本机文件中填写 `api_key`，也可以通过 `EASYCODE_API_KEY` 提供。非空的 `EASYCODE_PROVIDER`、`EASYCODE_BASE_URL`、`EASYCODE_API_KEY` 和 `EASYCODE_MODEL` 会逐项覆盖单目标文件中的值。没有默认文件时也可直接用这四项启动。
 
 `provider` 可选 `openai`（OpenAI Responses）或 `anthropic`（Anthropic Messages）。`base_url` 填写最终 API 路径前缀，例如 `https://api.openai.com/v1`。地址不得含用户信息、查询或片段，即使末尾只有 `?` 或 `#` 也会被拒绝。路径中的 `%3F` 和 `%23` 仍按路径数据处理。HTTP SSE 请求不会自动跟随重定向，使用网关时请直接填写跳转后的服务前缀。仅提供 Chat Completions 的服务暂不支持。其他配置文件可用 `--config PATH` 指定。[配置参考](../openspec/specs/config/json-file/spec.md)
 
+### 配置多个目标
+
+如果常用多个服务，可以把下面的 JSON 单独保存为 `~/.config/easycode/profiles.json`。也可以用它替换默认文件的全部内容。不要保留顶层的单目标字段。示例中的域名和模型名用于演示，请用实际支持相应协议和设置的服务替换。
+
+```json
+{
+  "default_profile": "daily",
+  "profiles": {
+    "daily": {
+      "provider": "openai",
+      "base_url": "https://gateway.example/team-a/v1",
+      "model": "Coding-Pro",
+      "api_key_env": "EASYCODE_KEY_DAILY",
+      "openai_reasoning_effort": "high",
+      "openai_prompt_cache_key": "thread",
+      "context_window_tokens": 128000,
+      "max_output_tokens": 8192,
+      "reserved_output_tokens": 8192
+    },
+    "review": {
+      "provider": "openai",
+      "base_url": "https://gateway.example/team-b/v1",
+      "model": "Coding-Pro",
+      "api_key_env": "EASYCODE_KEY_REVIEW",
+      "openai_reasoning_effort": "low"
+    },
+    "messages": {
+      "provider": "anthropic",
+      "base_url": "https://other.example/v1",
+      "model": "Review-Pro",
+      "api_key_env": "EASYCODE_KEY_MESSAGES",
+      "anthropic_prompt_cache": "ephemeral_5m"
+    }
+  }
+}
+```
+
+只使用自己信任的配置文件。即使文件只存环境变量名，其中的地址也决定了密钥发送到哪里。所有命名配置文件都须限制为仅本人可访问。通过自己的密钥管理方式把 `EASYCODE_KEY_DAILY` 提供给当前终端后，可先检查并启动 `daily`。准备使用其他项时，也要在启动程序前提供相应变量。
+
+```bash
+config="$HOME/.config/easycode/profiles.json"
+chmod 600 "$config"
+easycode doctor --config "$config" --profile daily
+easycode --config "$config" --profile daily
+```
+
+- `--config` 只指定文件。启动、`resume`、`doctor` 和 `provider probe` 都按 `--profile NAME`、非空白的 `EASYCODE_PROFILE`、文件内 `default_profile` 的顺序取第一项选择。选错就报错。只有一个命名项也要明确选择，可以把它设成默认项。切回单目标或纯环境启动时，先清除 `EASYCODE_PROFILE`。
+- `profiles` 可包含 1–64 项。名称以英文字母开头，只用英文字母、数字、下划线和短横线，最多 64 个字符。大小写有别，不自动去掉前后空格。小写 `current` 留给查询命令。声明的默认项必须存在。
+- 每项都要有 `provider`、`base_url`、`model`，并在 `api_key` 与 `api_key_env` 中二选一。引用名须以 `EASYCODE_KEY_` 开头，后接 1–64 个大写英文字母、数字或下划线。只在准备选中项时读取其引用值。缺失或去掉首尾空白后为空就报错。命名项不使用单目标的四个环境变量，也不继承其他项的设置。
+- 示例中的 `daily` 同时启用了推理和上下文窗口，因此显式设置输出上限，预留量至少覆盖该上限。`review` 没有设置窗口。启动时一次读取整个文件，未选项的字段类型或独立预算约束有错也会阻止启动。已准备的地址、凭据和策略保持不变。修改文件或终端环境后，请重新启动。
+
 ## 离线检查配置
 
-运行 `easycode doctor` 检查默认配置，或用 `easycode doctor --config ./config.json` 指定一个文件。只接受一个非空路径，以短横线开头的文件名请写作 `./-name` 或使用等号形式。单独运行 `easycode doctor --help` 查看用法。
+运行 `easycode doctor` 检查默认配置，或用 `easycode doctor --config ./config.json` 指定一个文件。命名配置可加 `--profile NAME`。两项各接受一次，支持空格或等号形式。以短横线开头的文件名请写作 `./-name` 或使用等号形式。单独运行 `easycode doctor --help` 查看用法。
 
 下面是只有环境变量、未设置窗口时的部分输出。报告只显示字段来源、验证状态、策略和预算，不显示路径、实际模型名、URL 或密钥。
 
 ```text
 Configuration    default file missing
+Selection        selected (single target)
 Provider         openai / responses (environment)
 Base URL         configured (environment)
 API key          present (environment)
 Model            configured (environment)
 ```
 
-`environment override` 表示非空环境变量覆盖了已有文件值。失败时 stdout 保留已确认的部分，`not checked` 表示尚未检查，stderr 给出首个错误和修复建议。退出码 0 表示本地配置通过，1 表示检查或输出失败，2 表示用法错误。平台部分只列构建支持，可选功能缺失不会使有效配置失败。检查不验证鉴权、连通性、模型可用性或实际执行权限，不启动聊天、Hook 或工具，不写入文件。
+`environment override` 表示非空环境变量覆盖了已有单目标文件值。命名项只显示选择来源和密钥来源类别，例如 `command line` 和 `dedicated environment reference`，不回显配置名或变量名。失败时 stdout 保留已确认的部分，`not checked` 表示尚未检查，stderr 给出首个错误和修复建议。退出码 0 表示本地配置通过，1 表示检查或输出失败，2 表示用法错误。平台部分只列构建支持，可选功能缺失不会使有效配置失败。检查不验证鉴权、连通性、模型可用性或实际执行权限，不启动聊天、Hook 或工具，不写入文件。
 
 ## 在线验证基础文本生成
 
 `doctor` 通过后，如果还想确认服务能否生成文本，可以主动运行 `easycode provider probe`。**探测会联网，向配置的模型至多发起一次最小生成请求，可能产生费用。** 命令无需交互确认，不读 stdin。仅查看说明可运行 `easycode provider --help` 或 `easycode provider probe --help`。
 
-默认读取 `~/.config/easycode/config.json`。若离线检查用了其他文件，探测时要再次指定同一路径。只接受一个非空的 `--config PATH` 或 `--config=PATH`。例如在确认目标和费用后执行下面第二条命令。
+默认读取 `~/.config/easycode/config.json`。若离线检查用了其他文件或命名项，探测时请再次指定相同路径和选择。`--config` 和 `--profile` 各接受一次，支持空格或等号形式。使用上面的命名示例时，请先确认实际目标和费用，再执行下面的探测命令。
 
 ```bash
-easycode doctor --config ./config.json
-easycode provider probe --config ./config.json
+config="$HOME/.config/easycode/profiles.json"
+easycode doctor --config "$config" --profile daily
+easycode provider probe --config "$config" --profile daily
 ```
 
-第一次连接前，stderr 会说明所选协议、配置来源和实际输出限额。四个非空环境变量仍逐项生效。`supplied by environment` 表示补充文件缺失值，`overridden by environment` 表示替换已有值。请在执行前确认这些设置，尤其是服务地址和密钥的来源。
+第一次连接前，stderr 会说明所选协议、配置来源和实际输出限额。探测沿用生成这条提示时确定的目标。单目标的四个非空环境变量仍逐项生效。`supplied by environment` 表示补充文件缺失值，`overridden by environment` 表示替换已有值。命名配置只使用选中项。遇到 HTTP 401 或 WebSocket 升级鉴权失败，请按提示检查该项的内联密钥或专用引用值。
 
 | 协议 | 生成路径 | 探测输出上限 |
 | --- | --- | --- |
@@ -69,7 +122,9 @@ Not tested      Tools, reasoning, prompt caching
 
 `resume` 打开选择器，`--resume ID` 指定线程，`--continue` 继续当前目录最近的兼容会话。两者不能同时使用。任一次 `--resume` 传入空串或纯空白，启动时都会返回 2，不会新建或续接其他会话。`sessions list` 离线列出会话。子命令必须放在首位。交互启动不接受额外的位置参数，传入会返回 2。根命令与选择器省略 `--config` 时采用默认文件，重复提供非空路径时以最后一个为准，任一次为空或纯空白都会返回 2。
 
-配置加载先检查整个文件的结构，再检查独立约束和权限，再合并环境变量，依次检查 `provider`、`base_url`、`api_key`、`model` 及依赖 Provider 的策略。`doctor` 和正常启动执行相同检查。将 `anthropic_thinking.budget_tokens` 写成字符串会报 `structure failed`，为 `enabled` 设置过低的整数预算会报 `constraints failed`，并提示检查该预算。
+`--profile NAME` 也可写作 `--profile=NAME`，每次启动最多指定一次。重复、空白或非法名称属于用法错误，退出码为 2。名称合法但选定文件中找不到对应项属于配置错误，退出码为 1。子命令接收自己的选项，例如 `easycode resume --profile review`。`sessions list` 无需配置，不接受 `--profile`。
+
+配置加载先检查整个文件的结构，再检查独立约束和权限，随后选择命名项或合并单目标环境变量。依次检查 `provider`、`base_url`、`api_key`、`model` 及依赖 Provider 的策略。协议和地址通过后才查询选中的专用密钥变量。`doctor` 和正常启动执行相同检查。将 `anthropic_thinking.budget_tokens` 写成字符串会报 `structure failed`，为 `enabled` 设置过低的整数预算会报 `constraints failed`，并提示检查该预算。
 
 ```bash
 easycode
@@ -82,7 +137,9 @@ easycode resume
 
 运行 `easycode resume`，或在空闲的聊天里输入 `/resume`。直接输入关键词即可查找当前目录创建的所有已索引会话，包括分支。按 Ctrl+A 切换到全部目录，按 Ctrl+R 重新扫描。选择器按最近更新时间排序，重名时可用 Tab 查看完整线程 ID 与目录。上下键逐条选择，PageUp 和 PageDown 按屏翻动，Ctrl+V 打开只读预览。按 Esc 先关闭预览或详情，再清空搜索，最后退出。清空搜索后，原线程仍在结果中就会保持选中。
 
-按 Enter 恢复所选线程。两个选择器都要求 Provider、wire 和模型相同。启动时若选中其他目录的会话，确认页默认返回列表。按 Tab 选择继续，再按 Enter 确认，恢复后使用当前工作目录和指令。聊天内会排除当前线程，只能切换到同目录会话。知道完整线程 ID 时可直接用 `/resume <thread-id>` 或 `easycode --resume <thread-id>`。
+按 Enter 恢复所选线程。两个选择器、完整 ID 直达及 `--continue` 都要求 Provider、wire、模型和服务匹配。其他服务的会话仍可只读预览。启动时若选中其他目录的会话，确认页默认返回列表。按 Tab 选择继续，再按 Enter 确认，恢复后使用当前工作目录和指令。聊天内会排除当前线程，只能切换到同目录会话。知道完整线程 ID 时可直接用 `/resume <thread-id>` 或 `easycode --resume <thread-id>`。
+
+**服务按有效 API 前缀匹配。** 路径中的差异也算在内，例如上面的 `daily` 和 `review` 指向不同服务。配置改名、同址轮换密钥或仅改变末尾的普通斜杠不影响匹配。同一前缀背后的不同账号或租户无法识别，继续对话前请自行确认凭据的归属。旧开发版中缺少服务标识的日志无法恢复，原文件保留，不自动迁移。
 
 离线查找无需配置模型。下例从全部目录查找 payment，把第一条命令输出中 `Next cursor` 下一行的值作为第二条命令的 TOKEN。
 
@@ -98,6 +155,8 @@ easycode sessions list --all --search payment --limit 10 --cursor TOKEN
 ## 单次调用与管道
 
 提示词与命令重名时可直接使用 `easycode --print resume`，以选项开头时使用 `easycode --print -- --help`。用 `--print` 只取最终文本，用 `--json` 逐行读取事件。无位置参数或显式传 `-` 时从 stdin 读取。已有提示词时，管道输入会追加到提示词末尾。合并后须为有效 UTF-8，最多 4 MiB。
+
+`--print`、`--json` 和 `--json --input-format stream-json` 都在启动时选择配置。例如默认文件中有 `review` 时，可运行 `easycode --profile review --print "检查这个项目的测试入口"`。非交互模式不执行 `/model` 命令，不能授权转移历史。
 
 在 macOS 和 Linux 上，单次命令等待管道读写或套接字输出时，可用 SIGINT 或 SIGTERM 中断。正常慢读会继续等待。若必需的管道读写方向错误，或 macOS 上必需的数据端副本或唤醒读端的描述符达到 1024，命令会在启动会话前报错。取消可能只交付部分内容，请同时检查退出码和 JSONL 终态。输出或清理失败时退出码为 `1`，已提交的回合仍可恢复。请分开接收 stdout 和 stderr，合并到同一管道、套接字端点或普通文件时，已选中 `--json` 或 `--print` 的命令会抑制诊断，包括后续的参数解析错误。
 
@@ -148,11 +207,42 @@ easycode sessions list --all --search payment --limit 10 --cursor TOKEN
 
 目前需要 macOS、Command Line Tools 自带的 Git 和可用的系统沙箱。在普通仓库或关联工作树中，从子目录启动只显示该目录范围。只使用获准的仓库规则，忽略系统和用户全局配置，不运行过滤程序、不联网补取对象。管理目录、关联或权限无法核实时会拒绝读取。浏览不会向模型发送差异、写入会话、更新索引或授予工具写入资格。
 
+## 在聊天中选择模型
+
+输入 `/model current` 或 `/status` 核对当前配置、选择来源和推理设置。正在执行的操作与下一次操作可能使用不同的 effort。单目标启动也可以查询。需要调用名为 `model` 的技能时，请用 `$model`。
+
+空闲时，用 `/model` 浏览启动时载入的[命名配置](#配置多个目标)。用 ↑/↓ 选择，PgUp/PgDn 翻页，Enter 查看。列表标注当前项和文件默认项，展示的是本地声明，尚未检查其他项的地址或密钥。输入 `/model review` 可直接查看 `review` 的确认页。浏览和退出不会请求模型、停止后台工作或改写配置。
+
+确认前请核对当前项和目标项的名称、服务来源及短标识。同一主机的不同 API 前缀也有各自的标识，界面不显示完整路径。目标页列出本次准备好的模型、启动 effort、窗口和传输方式。默认选中 `Cancel`。内容超过一屏时用 ↓ 或 PgDn 读完，再按 Tab 选操作、Enter 确认。按 Esc 退出。窗口太小时先放大，重新核对并选择。
+
+- **只换模型或服务** 选择 `Start new session`。沿用当前工作区和项目指令，创建空白会话，不复制旧对话。以 Default 模式和目标的初始 effort 启动，临时授权、任务清单、用量和草稿不带入。可以从 Responses 切到 Messages，也可以反向切换。
+- **需要保留对话** 仅当当前会话在本目录创建、有已提交输入，且目标与当前项协议和模型完全相同、服务不同时，才可单独申请[携带历史](#授权跨服务分支)。不支持跨协议或跨模型携带历史。
+
+选择新建或进入携史审阅时，程序可能停止原会话中的后台工作并保存结果。此后即使取消，也不会重启已停止的工作。切换成功后，`/new`、`/clear`、`/branch`、`/rewind`、`/resume` 都使用已激活的目标。`/effort reset` 恢复该目标的初始值。重启仍按启动优先级选择，文件默认项不变。
+
+### 授权跨服务分支
+
+例如从 `daily` 打开 `/model review`，选择 `Review history transfer`。程序在本地核对最新已提交历史，并显示原线程、提交序号、目标服务和新分支 ID。授权页默认选中 `Cancel`。完整阅读说明后，按 Tab 选中 `Authorize and create branch`，再按 Enter 才会授权本次创建。返回改选或中途退出后需重新审阅。
+
+**请先确认目标可以接收这些内容。** 分支在本地保存完整的已提交前缀。创建过程不向模型发送请求。此后对话或手动、自动压缩可能向目标发送当前有效窗口，包括用户和助手消息、文件内容、工具结果、已交付的 Hook 反馈、任务进度、摘要、签名及不透明推理数据。首次请求可能就是自动压缩。服务也可能拒绝这些历史，程序不会自动换回原服务重试。
+
+原线程继续绑定原服务。新分支可以恢复，也可能被 `--continue` 选中。后续普通分支仍绑定目标服务，不继承源工具权限。要再把新增对话带回原服务或转给第三个服务，须重新授权。
+
+### 返回原会话
+
+按 Ctrl+G 查看返回指引。不同配置之间请回到原目录，用原配置重新启动。若曾显式指定文件，请把提示中的 `--config <PATH>` 换成原文件路径。比如从上面的 `daily` 切到 `review` 后，回到原线程可使用下列命令。先把 `THREAD_ID` 换成原线程完整 ID。
+
+```bash
+easycode --config "$HOME/.config/easycode/profiles.json" --profile daily --resume THREAD_ID
+```
+
+若用的是默认文件，省略 `--config` 及路径即可。已经保存但取消进入的新会话或分支仍然存在，恢复它时用**目标**配置和新线程 ID。若提示保存状态不确定，先保留显示的目标线程 ID，使用 `easycode sessions list --all` 核对。
+
 ## 在当前工作区开始新会话
 
 空闲时输入 `/clear` 或 `/new`，可以直接开始另一项任务。也可以输入 `/clear 排查 @parser 缓存`，把命令后的文字作为标题。标题中的 `@` 按普通文字处理。与命令同名的技能用 `$clear`、`$new` 调用。
 
-新会话使用当前目录、工作区文件、模型和启动配置，从 Default 模式开始。聊天记录、任务、用量、临时推理设置和授权各自独立。新建本身不会向模型发送消息。原会话仍可用 `/resume <原线程 ID>` 打开。按 Ctrl+G 查看完整返回命令，按 Esc 收起。若原会话来自其他目录，详情会提示回到原目录，用兼容配置运行 `easycode --resume <原线程 ID>`。
+新会话使用当前目录、工作区文件和已激活的模型配置，从 Default 模式开始。聊天记录、任务、用量、临时推理设置和授权各自独立。新建本身不会向模型发送消息。同目录的原会话仍可用 `/resume <原线程 ID>` 打开。按 Ctrl+G 查看完整返回命令，按 Esc 收起。若原会话来自其他目录，请按[返回指引](#返回原会话)用原配置恢复。
 
 准备期间可按 Esc 或 Ctrl+C 取消切换。**新会话连同标题一起保存，即使还没发消息。** 如果取消时已经保存，界面会给出新线程 ID。它仍可在会话列表中找到，也可能成为 `--continue` 选中的最近会话。界面开始关闭原会话后，切换已被接受。若提示保存状态不确定，请保留显示的线程 ID，以便核对。[新会话规格](../openspec/specs/session/fresh-session/spec.md)
 

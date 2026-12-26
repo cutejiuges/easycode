@@ -21,6 +21,13 @@ const (
 	testGrandchildID domain.ThreadID = "00000000-0021-7000-8000-000000000021"
 )
 
+func branchFixtureBinding() RootJournalConfig {
+	return RootJournalConfig{
+		Provider: domain.ProviderOpenAI, ProviderWire: domain.OpenAIResponsesWire, Model: "fixture-model",
+		ServiceID: testServiceID, CreationCWD: "/workspace/easycode",
+	}
+}
+
 func TestBranchLineageKeepsCanonicalRecordsAndRepairsOnlyCurrentTail(t *testing.T) {
 	ctx := context.Background()
 	content := readCurrentFixture(t, "branch_lineage.jsonl")
@@ -55,16 +62,28 @@ func TestBranchLineageKeepsCanonicalRecordsAndRepairsOnlyCurrentTail(t *testing.
 	if err != nil || !loaded.NeedsRepair() {
 		t.Fatalf("load current tail = %#v, %v", loaded.Repair, err)
 	}
-	plan, err := NewReplayPlanner().Plan(t.Context(), loaded)
-	if err != nil || plan.Branch == nil || plan.Branch.ParentThreadID != testBranchID || plan.Branch.SourceSequence != 12 ||
+	plan := replayBoth(t, loaded)
+	if plan.SessionMetadata.ServiceID != testServiceID || plan.ServiceID != domain.ServiceID(domain.ContentFingerprint([]byte("https://other.invalid"))) ||
+		plan.Branch == nil || plan.Branch.ParentThreadID != testBranchID || plan.Branch.SourceSequence != 12 ||
 		plan.Identity.SessionID != testSessionID || plan.Identity.ThreadID != testGrandchildID ||
 		plan.SessionMetadata.RootThreadID != testThreadID || plan.Title != "Second branch" || len(plan.NativeCommits) != 2 {
-		t.Fatalf("lineage plan identity = %#v, branch = %#v, title = %q, error = %v", plan.Identity, plan.Branch, plan.Title, err)
+		t.Fatalf("lineage plan identity = %#v, branch = %#v, title = %q", plan.Identity, plan.Branch, plan.Title)
 	}
 	wrong := loaded
 	wrong.Records = cloneRecords(loaded.Records)
 	wrong.Records[11].ThreadID = testThreadID
 	requireReplayRejection(t, wrong, "outside its thread segment")
+	wrong.Records[11] = loaded.Records[11]
+	field := []byte(`"service_id":"` + string(testServiceID) + `",`)
+	wrong.Records[0].Payload = bytes.Replace(loaded.Records[0].Payload, field, nil, 1)
+	requireReplayRejection(t, wrong, "session metadata payload is invalid")
+	wrong.Records[0].Payload = bytes.Replace(loaded.Records[0].Payload, []byte(testServiceID), bytes.ToUpper([]byte(testServiceID)), 1)
+	requireReplayRejection(t, wrong, "session metadata payload is invalid")
+	wrong.Records[0] = loaded.Records[0]
+	for _, value := range []string{"", "unknown", "authorized_transfer"} {
+		wrong.Records[12].Payload = bytes.Replace(loaded.Records[12].Payload, []byte("same_service"), []byte(value), 1)
+		requireReplayRejection(t, wrong, "thread fork")
+	}
 	if err := repo.ConfirmJournalDurability(ctx, lease); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +92,22 @@ func TestBranchLineageKeepsCanonicalRecordsAndRepairsOnlyCurrentTail(t *testing.
 		t.Fatalf("repair = %#v, %v", report, err)
 	}
 	writer := startBranchTestWriter(t, lease, loaded)
+	snapshot, err := writer.ReadTransferSnapshot(ctx)
+	requireNoError(t, err)
+	tip, err := replayBoth(t, snapshot).TransferTip()
+	requireNoError(t, err)
+	returnID, err := domain.GenerateThreadID()
+	requireNoError(t, err)
+	stage, back, err := repo.PrepareTransfer(ctx, writer, returnID, tip, testServiceID)
+	requireNoError(t, err)
+	if returned := replayBoth(t, back); returned.ServiceID != testServiceID || returned.Branch.SourceSequence != tip.Sequence() {
+		t.Fatal("return transfer lost the reviewed branch tip")
+	}
+	requireNoError(t, stage.Close())
 	appendBranchTitle(t, writer, "After repair", 14, testGrandchildID)
+	if _, _, err := repo.PrepareTransfer(ctx, writer, returnID, tip, testServiceID); !IsHistoricalCutStale(err) || writer.Poisoned() {
+		t.Fatalf("changed tip must invalidate review without poisoning the source: %v", err)
+	}
 	if err := writer.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +155,16 @@ func TestBranchLoaderRejectsUnprovedLineageWithoutRepair(t *testing.T) {
 			}
 		})
 	}
+	// 两个标记的 checksum 和原始前缀摘要均正确，首个标记却按同服务声明更换了目标。
+	badChain := append(bytes.Clone(root), bytes.Join(markers[4:], []byte{'\n'})...)
+	badChain = append(badChain, []byte("\n{")...)
+	repo := openBranchTestRepository(t, securePathHooks{})
+	lease := installBranchJournal(t, repo, testGrandchildID, badChain)
+	loaded := loadFixtureJournal(t, ctx, lease)
+	requireReplayRejection(t, loaded, "service transition")
+	if !bytes.Equal(readBranchTestJournal(t, repo, testGrandchildID), badChain) {
+		t.Fatal("rejected service chain must preserve the damaged journal")
+	}
 }
 
 func TestBranchReplayRetainsAncestorArtifactError(t *testing.T) {
@@ -145,7 +189,7 @@ func TestPublicationUsesOneLeaseAndDoesNotDependOnParentProcess(t *testing.T) {
 	repo := openBranchTestRepository(t, securePathHooks{})
 	root := readCurrentFixture(t, "root.jsonl")
 	source := openBranchTestSource(t, repo, root)
-	stage, loaded, err := repo.PrepareBranch(ctx, source, testBranchID, "")
+	stage, loaded, err := repo.PrepareBranch(ctx, source, testBranchID, "", branchFixtureBinding())
 	requireNoError(t, err)
 	t.Cleanup(func() { _ = stage.Close() })
 	locations, err := repo.EnumerateJournals(ctx)
@@ -207,22 +251,55 @@ func TestBranchCopySeparatesTargetFailureAndUnsafeSource(t *testing.T) {
 	repo := openBranchTestRepository(t, securePathHooks{})
 	content := readCurrentFixture(t, "root.jsonl")
 	source := openBranchTestSource(t, repo, content)
-	if _, err := source.branchPrefix(ctx, shortBranchDestination{}, HistoricalCut{}); !errors.Is(err, io.ErrShortWrite) || source.Poisoned() {
+	if _, err := source.branchPrefix(ctx, shortBranchDestination{}, branchSelection{}); !errors.Is(err, io.ErrShortWrite) || source.Poisoned() {
 		t.Fatalf("short target write must preserve source: poison=%t, error=%v", source.Poisoned(), err)
 	}
 	cancelled, cancel := context.WithCancel(ctx)
-	if _, err := source.branchPrefix(cancelled, cancelBranchDestination{cancel}, HistoricalCut{}); !errors.Is(err, context.Canceled) || source.Poisoned() {
+	if _, err := source.branchPrefix(cancelled, cancelBranchDestination{cancel}, branchSelection{}); !errors.Is(err, context.Canceled) || source.Poisoned() {
 		t.Fatalf("cancelled copy must preserve source: poison=%t, error=%v", source.Poisoned(), err)
 	}
 	filename, _ := repo.JournalPath(testThreadID)
 	if err := os.Truncate(filename, int64(len(content)-1)); err != nil {
 		t.Fatal(err)
 	}
-	if stage, _, err := repo.PrepareBranch(ctx, source, testBranchID, ""); !IsBranchSourceUnsafe(err) || !source.Poisoned() || stage != nil {
+	if stage, _, err := repo.PrepareBranch(ctx, source, testBranchID, "", branchFixtureBinding()); !IsBranchSourceUnsafe(err) || !source.Poisoned() || stage != nil {
 		t.Fatalf("invalid physical cut did not stop source: poison=%t, error=%v", source.Poisoned(), err)
 	}
 	if actual := readBranchTestJournal(t, repo, testThreadID); !bytes.Equal(actual, content[:len(content)-1]) {
 		t.Fatal("branch attempt modified damaged source bytes")
+	}
+}
+
+func TestTransferRechecksReviewedBytesEvenWhenChecksumsMatch(t *testing.T) {
+	ctx := t.Context()
+	repo := openBranchTestRepository(t, securePathHooks{})
+	raw := readCurrentFixture(t, "root.jsonl")
+	source := openBranchTestSource(t, repo, bytes.Replace(raw, []byte("}\n"), []byte("} \n"), 1))
+	loaded, err := source.ReadTransferSnapshot(ctx)
+	requireNoError(t, err)
+	tip, err := replayBoth(t, loaded).TransferTip()
+	requireNoError(t, err)
+	// 暂存首读失败而再次读取成功时，不能以副本哈希一致反推源已损坏。
+	staged, err := os.CreateTemp(t.TempDir(), "prefix")
+	requireNoError(t, err)
+	defer staged.Close()
+	cut, err := source.branchPrefix(ctx, staged, tip.selection())
+	requireNoError(t, err)
+	if err := checkCopyValidationFailure(ctx, source, staged, cut, io.ErrUnexpectedEOF); !errors.Is(err, io.ErrUnexpectedEOF) || IsBranchSourceUnsafe(err) || source.Poisoned() {
+		t.Fatal("staging read failure disabled the verified source", err)
+	}
+	cut.matchedTip = false
+	failure := &os.PathError{Op: "read", Path: staged.Name(), Err: io.ErrUnexpectedEOF}
+	if err := checkCopyValidationFailure(ctx, source, staged, cut, corrupt(failure)); !errors.Is(err, failure) || IsBranchSourceUnsafe(err) || source.Poisoned() {
+		t.Fatal("ordinary branch staging read failure disabled the source", err)
+	}
+	filename, err := repo.JournalPath(testThreadID)
+	requireNoError(t, err)
+	// 空白位置改变，字节数、记录校验值与序号均不变。
+	requireNoError(t, os.WriteFile(filename, append([]byte(" "), raw...), 0600))
+	destination := domain.ServiceID(domain.ContentFingerprint([]byte("https://other.invalid")))
+	if stage, _, err := repo.PrepareTransfer(ctx, source, testBranchID, tip, destination); !IsBranchSourceUnsafe(err) || !source.Poisoned() || stage != nil {
+		t.Fatal("changed source bytes did not invalidate the transfer", err)
 	}
 }
 
@@ -234,7 +311,7 @@ func TestBranchReplayKeepsCorruptionBeforeLateCancellation(t *testing.T) {
 		source := openBranchTestSource(t, repo, bytes.Join(lines[:2], nil))
 		_, err := source.AppendBatch(t.Context(), []RecordDraft{tail})
 		requireNoError(t, err)
-		_, _, err = repo.PrepareBranch(ctx, source, testBranchID, "")
+		_, _, err = repo.PrepareBranch(ctx, source, testBranchID, "", branchFixtureBinding())
 		if source.Poisoned() != IsBranchSourceUnsafe(err) {
 			t.Fatal("source health disagrees with the failed copy", err)
 		}

@@ -337,7 +337,7 @@ func decodeKnownPayload[T recordPayload](record Record, kind EventKind) (T, erro
 
 func validateSessionMetaPayload(payload SessionMetaPayload) error {
 	if !payload.RootThreadID.Valid() || payload.CreatedAt.IsZero() || payload.CreatedAt.Location() != time.UTC ||
-		!payload.Provider.Valid() || strings.TrimSpace(payload.ProviderWire) == "" || strings.TrimSpace(payload.Model) == "" {
+		!payload.Provider.Valid() || !payload.ServiceID.Valid() || strings.TrimSpace(payload.ProviderWire) == "" || strings.TrimSpace(payload.Model) == "" {
 		return fmt.Errorf("session metadata payload is invalid")
 	}
 	if !filepath.IsAbs(payload.CreationCWD) || filepath.Clean(payload.CreationCWD) != payload.CreationCWD {

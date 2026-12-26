@@ -1,5 +1,6 @@
 # 当前能力与实现边界
 
+> F08 已接入命名模型配置。恢复会核对每条线程的有效服务，跨服务携带历史须在当前会话中单独授权。见[配置与存储](#配置存储与平台)和[使用指南](../usage.md#在聊天中选择模型)。
 > 2026-12-26 复核[输入区常驻状态、上下文压力与面板隔离](../../openspec/changes/archive/2026-12-26-add-context-status-line/verification.md)。
 > 2026-12-18 复核第二阶段会话装配和回合控制。2026-12-16 核对的能力包括交互式 Plan Mode 与方案审阅、本地 Plugin 技能包、启动推理控制、会话内 effort 选择及本轮回归修复、结构化用户提问、PreToolUse 参数改写、15 种本地命令 Hook、命令/Skill 首词补全、交互帮助与快捷键速查、工作区文件引用、任务清单、会话命名、聊天内会话恢复、同 Provider 最新及历史回合分支、双 Provider 被动推理阅读与当前线程状态和用量。
 > 本文记录当前代码可执行的能力；[产品 Roadmap](product-roadmap.md)保留阶段目标与剩余工作。已接受的 ADR 和归档 change 记录各自当时的决策，不能单独作为现有功能清单。
@@ -9,18 +10,20 @@
 | 能力 | 当前实现 | 边界与证据 |
 | --- | --- | --- |
 | 双 Provider | Anthropic Messages、OpenAI Responses；HTTP/SSE，OpenAI 可显式启用 WebSocket | 不隐式支持 Chat Completions，不实现登录/OAuth/订阅鉴权；`cmd/easycode/main.go`、`internal/provider/{anthropic,openai,transport}` |
-| CLI | `--help` 列出公开入口，默认 TUI 拒绝多余参数，显式空配置路径或空恢复目标报用法错误。支持 `--version`、`--config`、`--plugin-dir PATH`、`--resume ID`、`--continue`、`--print`、`--json`、`--json --input-format stream-json` | `--resume` 与 `--continue` 互斥；没有独立的命令行分支创建入口或模型切换命令；`cmd/easycode/*_test.go` |
-| 离线诊断 | `doctor [--config PATH]` 检查配置来源、首个失败、推理及窗口预算、编译支持 | 不联网、不试运行工具、不写入会话。只展示安全字段，分开提示字段结构错误和预算约束，未完成检查单独标记。本地管道可取消。见 `cmd/easycode/doctor.go` 与 `internal/config/inspection.go` |
-| 主动探测 | [`provider probe [--config PATH]`](../usage.md#在线验证基础文本生成) 显式联网，提示来源、有效输出限额和可能计费，报告实际传输、回退、生成与清理结果 | Responses 和 Messages 的上限均为 64 个输出 token，较低显式限额优先。至多尝试一次生成，不创建会话，不推断工具、推理或缓存兼容性。见 `cmd/easycode/provider_probe.go` 和 `internal/provider/probe.go` |
-| 会话发现与切换 | `sessions list [--all] [--search TEXT] [--limit N] [--cursor TOKEN]`、`resume [--all] [--config PATH]`、聊天内 `/resume [thread-id]` | 全范围先检索元数据再分页。离线列表无需模型配置，续页复核匹配结果。选择器需要配置和终端，按线程 ID 保持位置，预览独立读日志。聊天内要求空闲且目录与配置兼容。见[用法](../usage.md#查找更早的会话)、[双协议验收](../../openspec/changes/archive/2026-12-26-search-and-page-session-metadata/verification.md#真实服务端到端验证)、`internal/app/chat_resume_e2e_test.go` 与 `scripts/session-picker-smoke.py` |
-| 新建会话 | 空闲时用 `/clear [标题]` 或 `/new [标题]` 新建独立根会话，Ctrl+G 查看返回命令。同名技能用 `$clear` 或 `$new` | 复用启动配置和当前工作区，重新建立历史、用量和权限。保存后取消切换仍可恢复，空会话参与 `--continue` 排序。源实例的 `SessionEnd` 匹配 `clear`。 [新会话规格](../../openspec/specs/session/fresh-session/spec.md) |
-| 会话分支 | 空闲时用 `/branch [标题]` 或 `/fork [标题]` 从最新已提交历史创建并进入分支，在 `/resume`、会话列表和 `--continue` 使用独立 ThreadID | 同一工作区、Provider、wire 和模型。保留有效原生窗口、任务清单与历史工具预览。原文访问、写入证据和临时批准按当前线程重新建立。 [分支规格](../../openspec/specs/session/branch/spec.md) |
+| CLI | `--help` 列出公开入口，默认 TUI 拒绝多余参数，显式空配置路径或空恢复目标报用法错误。支持 `--version`、`--config PATH`、`--profile NAME`、`--plugin-dir PATH`、`--resume ID`、`--continue`、`--print`、`--json`、`--json --input-format stream-json` | `--resume` 与 `--continue` 互斥；非交互模式只在启动时选定目标，不能创建分支；`cmd/easycode/*_test.go` |
+| 模型选择 | `/model current` 和 `/status` 显示当前配置和来源。空闲时用 `/model` 浏览，或用 `/model 名称` 直达目标页，确认后新建独立根会话 | 只查看不结算后台工作。选择新建或进入携史审阅可能取消后台工作并保存结果。未接管前仍使用原配置，不写回文件。见 `internal/app/picker_models.go` 与 `internal/app/fresh_session_test.go` |
+| 离线诊断 | `doctor [--config PATH] [--profile NAME]` 检查配置来源、首个失败、推理及窗口预算、编译支持 | 不联网、不试运行工具、不写入会话。只展示安全字段，分开提示字段结构错误和预算约束，未完成检查单独标记。本地管道可取消。见 `cmd/easycode/doctor.go` 与 `internal/config/inspection.go` |
+| 主动探测 | [`provider probe [--config PATH] [--profile NAME]`](../usage.md#在线验证基础文本生成) 显式联网，提示来源、有效输出限额和可能计费，报告实际传输、回退、生成与清理结果 | Responses 和 Messages 的上限均为 64 个输出 token，较低显式限额优先。至多尝试一次生成，不创建会话，不推断工具、推理或缓存兼容性。见 `cmd/easycode/provider_probe.go` 和 `internal/provider/probe.go` |
+| 会话发现与切换 | `sessions list [--all] [--search TEXT] [--limit N] [--cursor TOKEN]`、`resume [--all] [--config PATH] [--profile NAME]`、聊天内 `/resume [thread-id]` | 全范围先检索元数据再分页。离线列表无需模型配置，拒绝 `--profile`，续页复核匹配结果。选择器需要配置和终端，允许只读预览其他服务的会话，按线程 ID 保持位置，预览独立读日志。聊天内要求空闲且目录与配置兼容。见[用法](../usage.md#查找更早的会话)、[双协议验收](../../openspec/changes/archive/2026-12-26-search-and-page-session-metadata/verification.md#真实服务端到端验证)、`internal/app/chat_resume_e2e_test.go` 与 `scripts/session-picker-smoke.py` |
+| 新建会话 | 空闲时用 `/clear [标题]` 或 `/new [标题]` 新建独立根会话，Ctrl+G 查看返回命令。同名技能用 `$clear` 或 `$new` | 复用当前已激活配置和工作区，重新建立历史、用量和权限。保存后取消切换仍可恢复，空会话参与 `--continue` 排序。源实例的 `SessionEnd` 匹配 `clear`。 [新会话规格](../../openspec/specs/session/fresh-session/spec.md) |
+| 会话分支 | 空闲时用 `/branch [标题]` 或 `/fork [标题]` 从最新已提交历史创建并进入分支，在 `/resume`、会话列表和 `--continue` 使用独立 ThreadID | 同一工作区、Provider、wire、模型和服务。保留有效原生窗口、任务清单与历史工具预览。原文访问、写入证据和临时批准按当前线程重新建立。 [分支规格](../../openspec/specs/session/branch/spec.md) |
+| 跨服务历史授权 | 当前目录、协议和模型相同且服务不同时，可从 `/model` 进入独立审阅。核对来源、目标与提交范围后单独授权一次创建，分支绑定目标服务 | 只复制当前线程最新已提交前缀。发布后即使取消进入也保留。创建不发请求，后续对话或压缩可能向目标发送有效原生窗口，包括文件、工具结果和不透明推理数据。见 `internal/app/session_branch_e2e_test.go` |
 | 历史回合分支 | 空闲时用 `/rewind` 浏览最近最多 200 个合格回合，确认后从该轮开始前创建并进入分支，首条初始输入回填为临时草稿。原样发送需单独确认 | 只选当前线程段已收口且有初始输入的回合，切点前须有已提交输入。分支使用当前文件。首词未改时保留正文或显式 Skill 意图，提交时按当前来源准备。 [分支规格](../../openspec/specs/session/branch/spec.md) · [终端回归](../../internal/tui/rewind_test.go) |
 | 会话命名 | 空闲时用 `/rename <名称>` 保存或用裸命令打开预填编辑框。标题 Sync 后确认，按最新有效事实恢复 | 单行 256 UTF-8 bytes，允许重名。改名计入最近活动，可影响 `--continue`。标题仅供宿主展示和发现，测试见 `internal/app/session_title_test.go` 与 `scripts/session-titles-smoke.py` |
 | 会话状态与用量 | [常驻行](../usage.md#查看会话状态和用量)显示模式、Provider、模型、当前与下次 effort，以及已提交估算占有效输入上限的比例。`/status` 查看线程身份和完整设置，`/usage` 查看本线程已保存用量 | 仅交互聊天，两个命令均无参数。同名 Skill 用 `$status` 或 `$usage`。[常驻行](../../openspec/specs/tui/session-status/spec.md)随已发布状态更新，任务区因高度不足隐藏时可补位显示进度，面板共用打开时的快照，关闭后重开刷新。见[面板](../../internal/tui/session_status.go)与[查询和观察回归](../../internal/runtime/status_test.go) |
 | 回合审阅 | `/changes` 持续展示本轮 Patch、Write 与 Shell，空闲时定位最近本地回合。可翻页及查看原调用详情。按来源刷新检查，区分改写、执行结果和后置检查失败，退出后恢复可见正文补读 | 仅统计确认成功的文件操作，审批独占输入，恢复不重放工具。无 Git 差异、历史 diff 或回滚。见[使用指南](../usage.md#审阅本轮修改和命令)、[单轮查询](../../internal/app/turn_changes.go)与[刷新回归](../../internal/tui/turn_review_test.go) |
 | 工作区 Git 审阅 | `/diff` 区分未暂存、已暂存、未跟踪与冲突。运行中可浏览，按 `r` 手动刷新，支持子目录与可验证的关联工作树 | 限 macOS 交互聊天与受限的本机 Git。范围以启动工作区为准，超限或受限内容显式标注。只读，不上传差异。见[使用指南](../usage.md#查看工作区-git-差异)、[状态与详情](../../internal/tool/builtin/git_review.go)和[交互回归](../../internal/tui/workspace_diff_test.go) |
-| 本地 slash commands | `/help`、`/changes`、`/diff`、`/status`、`/usage`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level\|auto\|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/clear [标题]`、`/new [标题]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan`、`/plan off`、`/plan review`，以及可调用 Skill 的 `/<name>` / `$name` | 支持 `/` / `$` 首词补全及冻结来源筛选。非交互输入不执行 TUI 命令，stream-json 使用独立 typed 控制消息。`/model`、`/mcp`、`/cost` 尚未实现 |
+| 本地 slash commands | `/help`、`/changes`、`/diff`、`/model [current\|名称]`、`/status`、`/usage`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level\|auto\|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/clear [标题]`、`/new [标题]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan`、`/plan off`、`/plan review`，以及可调用 Skill 的 `/<name>` / `$name` | 支持 `/` / `$` 首词补全及冻结来源筛选。非交互输入不执行 TUI 命令，stream-json 使用独立 typed 控制消息。`$model` 可调用同名技能。`/mcp`、`/cost` 尚未实现 |
 | 交互帮助与快捷键速查 | 无参 `/help` 只读查看快捷键、当前命令与可手动调用的技能。可编辑空稿且空间足够时单按 `?` 打开速查，继续输入即收起。Esc 只关闭帮助或速查 | 交互模式下用 `$help` 调用同名技能。浏览不发起请求、不写输入历史或 Session。 [目录与导航回归](../../internal/tui/help_view_test.go) · [双 Provider 对照](../../internal/app/completion_e2e_test.go) |
 | 交互式 Plan Mode | 空闲时用 `/plan`、`/plan off` 或 `Shift+Tab` 切换。双 Provider 冻结七项只读规划工具，完整终结方案可用 `/plan review` 审阅并携原文进入同一会话的 Default 实施回合 | 方案确认与工具审批独立，恢复从 `Default` 开始，历史方案可读。见 [运行时规格](../../openspec/specs/runtime/plan-mode/spec.md) 与 `scripts/plan-mode-smoke.py` |
 | 命令/Skill 补全 | 确定性筛选、上下键选择、Tab 填入、内置 Enter 执行及 Skill Enter 只填入；Esc 关闭、paste 抑制、窄屏停用 | 命令/Skill 仅首词名称；正文文件引用使用独立来源，不含普通参数值补全；`internal/tui/completion*_test.go`、`internal/app/completion_e2e_test.go`；候选不进入 Session 或缓存前缀 |
@@ -88,7 +91,7 @@ UserPromptSubmit 在输入进入自动压缩预算、SessionStart 或原生交�
 | 领域 | 当前实现 | 仍未实现 |
 | --- | --- | --- |
 | 原生历史 | 两家共用会话准入、原生窗口、普通采样、独立摘要与有序回放，各自负责 request、reducer 和 native codec。保留 thinking/signature/redacted thinking、encrypted reasoning、message phase 与未知 opaque 扩展，单向投影供读取 | 跨 Provider/wire 转换、跨 Provider compacted fork、Subagent 子线程执行 |
-| Session | append-only JSONL、批次/seq/checksum、typed 当前 decoder、跨进程 lease、验证后 repair、原生恢复与本地中断补偿；私有原子快照为可重建根线程和分支索引，投影最后已验证会话标题 | tag、项目/worktree 聚合、全文搜索、实时索引、迁移器/历史 reader；内部 Session/native/checkpoint 无格式版本标记 |
+| Session | append-only JSONL、批次/seq/checksum、typed 当前 decoder、跨进程 lease、验证后 repair、原生恢复与本地中断补偿；私有原子快照为可重建根线程和分支索引，投影最后已验证会话标题及线程有效服务 | tag、项目/worktree 聚合、全文搜索、实时索引、迁移器/历史 reader；内部 Session/native/checkpoint 无格式版本标记 |
 | 上下文 | `provider_profile -> tool_catalog -> [project_instructions] -> [skill_catalog] -> committed_history -> current_input`，确定性 CachePlan、来源 fingerprint、本地 `byte_heuristic_v1`、显式窗口预算 | 远端精确 token count、自动文件 rehydrate、动态 git/env/world-state 注入 |
 | 项目指令 | 从启动 cwd 显式冻结层级 AGENTS.md/CLAUDE.md，相对来源、预算截断、临时注入双 Provider 请求，不写原生历史 | 全局用户指令、includes、`.claude/rules`、热加载 |
 | 缓存 | Anthropic disabled/5m/1h 显式断点；OpenAI omit/thread key；可选 WebSocket durable 前缀增量与受限回退；`/cache`/`cache.query` | 费用/价格、长期累计遥测、动态 plugin/MCP 目录策略；不能保证服务端命中 |
@@ -107,7 +110,14 @@ SessionStart 在新根线程首轮使用 `startup`，在成功创建并进入分
 
 ## 配置、存储与平台
 
-主配置为 `~/.config/easycode/config.json` 或显式 `--config PATH`，Provider 四字段可由非空 `EASYCODE_PROVIDER`、`EASYCODE_BASE_URL`、`EASYCODE_API_KEY`、`EASYCODE_MODEL` 覆盖。窗口、压缩和缓存选项只通过 JSON 配置；没有项目级主配置合并、TOML 主配置或额外凭据登录。Skills、Hooks 与显式 Plugin 目录使用各自来源规则；原生插件可以贡献受限技能和单份 Hook 声明，按来源独立审查。
+默认从 `~/.config/easycode/config.json` 读取主配置，`--config PATH` 可指定其他文件。一个 JSON 文件只能采用以下一种配置形式。
+
+- 单目标配置按字段接受非空的 `EASYCODE_PROVIDER`、`EASYCODE_BASE_URL`、`EASYCODE_API_KEY` 和 `EASYCODE_MODEL` 覆盖。没有默认文件时也可直接用这四项启动。
+- 命名配置含 1–64 项 `profiles`。按 `--profile`、非空白 `EASYCODE_PROFILE`、`default_profile` 顺序精确选择整项。只有一项也不猜测，选错不回退，不使用上述四项覆盖。每项独立提供 `api_key` 或 `api_key_env`，后者只允许 `EASYCODE_KEY_` 开头的专用引用。校验全文件声明和预算并检查私有权限后，才选择目标。选中项的协议及地址通过检查后才读取其引用值。准备好的目标保持冻结。见 `internal/config/config_test.go` 和 `internal/app/provider_probe_test.go`。
+
+窗口、压缩和缓存选项只通过 JSON 配置。没有项目级主配置合并、TOML 主配置或额外凭据登录。Skills、Hooks 与显式 Plugin 目录使用各自来源规则。原生插件可以贡献受限技能和单份 Hook 声明，按来源独立审查。
+
+可写恢复要求 Provider、wire、模型和有效 API 前缀相同。`--continue` 还要求创建目录匹配。服务标识 `service_id` 取自 API 前缀，配置名、配置文件路径和密钥不参与匹配。允许同服务改名或轮换密钥，无法识别仅凭密钥区分的账号或租户。旧开发日志缺少必需服务标识时拒绝恢复，不改写文件。见 `internal/app/headless_e2e_test.go` 和 `internal/session/branch_test.go`。
 
 默认数据根为 `~/.easycode`：journal 为 `sessions/YYYY/MM/DD/<thread-id>.jsonl`，Catalog 为 `catalog.json`，私有输出位于 `sessions/artifacts`。其权限、实际 descriptor 身份和 sandbox 读写根关系均在装配/执行边界检查；不向模型暴露存储路径。没有启用默认 diagnostic 日志文件、plugin 安装目录或文件 watcher。
 
@@ -120,7 +130,7 @@ SessionStart 在新根线程首轮使用 `startup`，在成功创建并进入分
 
 ## 后续能力与审阅入口
 
-P6 已提供本地 Skills、15 种命令 Hook、显式插件目录和手动 Hook 重载。MCP、插件脚本执行、marketplace、安装和自动热加载仍是后续目标。P7 Subagent 和 P8 telemetry 的批准占位尚未接入 Runtime/app。`doctor` 已提供离线检查，`provider probe` 已支持显式在线检查。模型/Provider 动态切换、后台任务和通用迁移尚未交付。
+P6 已提供本地 Skills、15 种命令 Hook、显式插件目录和手动 Hook 重载。MCP、插件脚本执行、marketplace、安装和自动热加载仍是后续目标。P7 Subagent 和 P8 telemetry 的批准占位尚未接入 Runtime/app。`doctor` 已提供离线检查，`provider probe` 已支持显式在线检查。同线程原地换模、跨 Provider 压缩分支、后台任务和通用迁移尚未交付。
 
 - [快速开始](../../README.md) · [使用与配置](../usage.md) · [本地命令 Hooks](../hooks.md)
 - 长期目标及剩余验收：[产品 Roadmap](product-roadmap.md)。

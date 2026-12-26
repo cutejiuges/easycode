@@ -27,7 +27,6 @@ func TestPromptSubmitRecoveryClosesJournalBeforeLoadingHooks(t *testing.T) {
 	fixture := readAppTestFile(t, "../session/testdata/current/prompt_submit_initial_session_start.jsonl")
 	lines := bytes.SplitN(fixture, []byte{'\n'}, 6)
 	prefix := append(bytes.Join(lines[:5], []byte{'\n'}), '\n')
-	root, journalPath, thread := installPreviewFixture(t, prefix)
 	workspace := privateAppTempDir(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("offline prompt recovery contacted the provider")
@@ -38,6 +37,8 @@ func TestPromptSubmitRecoveryClosesJournalBeforeLoadingHooks(t *testing.T) {
 		Family: domain.ProviderOpenAI, Model: "fixture-model", BaseURL: server.URL, APIKey: secret.New("mock-hook-recovery-key"),
 	}}
 
+	prefix = liveServiceHistory(t, prefix, cfg.Provider.ServiceID())
+	root, journalPath, thread := installPreviewFixture(t, prefix)
 	var previous []byte
 	for range 2 {
 		ctx := context.Background()
@@ -80,7 +81,7 @@ func TestPromptSubmitRecoveryClosesJournalBeforeLoadingHooks(t *testing.T) {
 		previous = current
 	}
 	t.Run("old async run survives prompt compensation", func(t *testing.T) {
-		raw := readAppTestFile(t, "../session/testdata/current/async_context.jsonl")
+		raw := liveServiceHistory(t, readAppTestFile(t, "../session/testdata/current/async_context.jsonl"), cfg.Provider.ServiceID())
 		root, path, thread := installPreviewFixture(t, raw)
 		source, _ := loadToolLoopPlan(t, root, thread)
 		// 保留第 13 行的准入，略去结束和手动压缩。同一实例开始新回合并中断提示检查。
@@ -102,7 +103,9 @@ func TestPromptSubmitRecoveryClosesJournalBeforeLoadingHooks(t *testing.T) {
 		service := mustOpenSessionService(t, root)
 		defer service.close()
 		// 模拟已写入普通中断终态、尚未向 Runtime 交接异步草稿时退出。
-		first, err := service.resume(t.Context(), testSessionProvider(&fakeProviderFactory{Provider: fixtureProvider(t)}, "responses"), cfg.Provider.Model, thread)
+		binding := testSessionProvider(&fakeProviderFactory{Provider: fixtureProvider(t)}, "responses")
+		binding.serviceID = cfg.Provider.ServiceID()
+		first, err := service.resume(t.Context(), binding, cfg.Provider.Model, thread)
 		if err != nil || first.writer.Close(t.Context()) != nil || len(first.hookRecovery) != 1 {
 			t.Fatal("missing deferred async closure", err)
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 
+	"easycode/internal/config"
 	"easycode/internal/fault"
 	chatRuntime "easycode/internal/runtime"
 	"easycode/internal/session"
@@ -19,8 +20,9 @@ type pickerExecution struct {
 	draft       tui.RewindDraft
 }
 
-type pickerExecutor func(context.Context, context.Context, tui.PickerRequest, string) pickerExecution
-type pickerCreationExecutor func(context.Context, context.Context, tui.PickerRequest, *chatResources, *rewindCandidate, func(session.Identity) bool) pickerExecution
+type pickerExecutor func(context.Context, context.Context, tui.PickerRequest, resumeTarget) pickerExecution
+type creationAdmission func(session.Identity, *config.Config) bool
+type pickerCreationExecutor func(context.Context, context.Context, tui.PickerRequest, *chatResources, creationSelection, creationAdmission) pickerExecution
 type pickerRewindExecutor func(context.Context, tui.PickerRequest, *chatResources) (tui.PickerResult, map[tui.RewindSelection]rewindCandidate)
 
 // pickerOwner 串行处理终端请求，只有 worker 持有和关闭活动实例与待接管候选。
@@ -37,6 +39,7 @@ type pickerOwner struct {
 	offered      *pickerCandidate
 	accepted     bool
 	rewindReady  bool
+	modelReady   bool
 	stopping     bool
 	wake         chan struct{}
 	results      chan tui.PickerResult
@@ -47,6 +50,9 @@ type pickerOwner struct {
 	create       pickerCreationExecutor
 	rewind       pickerRewindExecutor
 	initial      *chatResources
+	startup      *config.Config
+	profiles     config.Profiles
+	pickerConfig tui.PickerConfig
 	finalErr     error
 	lastCreation creationReport
 }
@@ -70,11 +76,13 @@ type pickerCandidate struct {
 	execution    pickerExecution
 	cancel       context.CancelFunc
 	permit       *chatRuntime.ResumePermit
+	selection    *modelPreparation
 }
 
-func newPickerOwner(operations *pickerOperations) *pickerOwner {
+func newPickerOwner(operations *pickerOperations, startup *config.Config) *pickerOwner {
 	o := &pickerOwner{wake: make(chan struct{}, 1), results: make(chan tui.PickerResult, 1), done: make(chan struct{})}
 	if operations != nil {
+		o.startup = startup
 		o.load, o.cwd, o.execute = operations.loadCatalog, operations.cwd, operations.execute
 	}
 	return o
@@ -87,21 +95,17 @@ func (o *pickerOwner) signal() {
 	}
 }
 
-func (o *pickerOwner) creationActiveLocked() bool {
-	return o.latest.Operation.CreatesJournal() || o.latest.Operation == tui.PickerRewind
-}
-
 // finishRequestLocked 在交付最终回执前撤销取消资格，只保留请求号拒绝重放。
 func (o *pickerOwner) finishRequestLocked(id uint64) {
 	if o.latest.ID == id {
 		o.latest = tui.PickerRequest{ID: id}
 		o.activeCancel, o.activeDone = nil, nil
-		o.rewindReady = false
+		o.rewindReady, o.modelReady = false, false
 	}
 }
 
 func (o *pickerOwner) Submit(r tui.PickerRequest) bool {
-	if r.ID == 0 || r.Operation < tui.PickerList || r.Operation > tui.PickerFresh ||
+	if r.ID == 0 || r.Operation < tui.PickerList || r.Operation > tui.PickerReviewTransfer || !validModelRequest(r) ||
 		!validPickerSelection(r) || (r.Source != "" && !r.Source.Valid()) ||
 		(!r.Operation.CreatesJournal() && r.Title != "") {
 		return false
@@ -133,14 +137,19 @@ func (o *pickerOwner) Submit(r tui.PickerRequest) bool {
 			o.mu.Unlock()
 			return false
 		}
-	} else if o.creationActiveLocked() {
+	} else if r.ModelSelectionID != 0 {
+		if !o.modelStepLocked(r) {
+			o.mu.Unlock()
+			return false
+		}
+	} else if o.latest.Operation.PreparesJournal() {
 		o.mu.Unlock()
 		return false
 	}
 	o.latest = r
 	o.generation++
 	o.pending = &r
-	o.rewindReady = false
+	o.rewindReady, o.modelReady = false, false
 	cancel := o.activeCancel
 	o.mu.Unlock()
 	if cancel != nil {
@@ -196,7 +205,7 @@ func (o *pickerOwner) Accept(id uint64) bool {
 		o.mu.Unlock()
 		return false
 	}
-	if !chatLive(candidate.execution.resources) || (candidate.permit != nil && !candidate.permit.AcceptHandoff()) {
+	if !candidate.matchesSelection() || !chatLive(candidate.execution.resources) || (candidate.permit != nil && !candidate.permit.AcceptHandoff()) {
 		o.mu.Unlock()
 		return false
 	}
@@ -253,6 +262,7 @@ type pickerRun struct {
 	recovery  *recoveryAttempt
 	discovery pickerDiscovery
 	rewind    map[tui.RewindSelection]rewindCandidate
+	model     *modelPreparation
 }
 
 func (o *pickerOwner) run(ctx context.Context) {
@@ -263,6 +273,9 @@ func (o *pickerOwner) run(ctx context.Context) {
 		state.current.runtime.ActivateHooks()
 	}
 	o.initial = nil
+	if state.current != nil {
+		o.startup = nil
+	}
 	defer func() {
 		o.Stop()
 		o.mu.Lock()
@@ -278,7 +291,7 @@ func (o *pickerOwner) run(ctx context.Context) {
 		o.pending = nil
 		o.mu.Unlock()
 		// 交接外由活动界面投影控制流关闭，例如显示标题写入失败。
-		handoff := state.permit != nil || request != nil || cancelled != nil
+		handoff := state.permit != nil || state.model != nil || request != nil || cancelled != nil
 		switch {
 		case stopping || ctx.Err() != nil:
 			return
@@ -314,7 +327,7 @@ func (o *pickerOwner) run(ctx context.Context) {
 }
 
 func (s *pickerRun) sourceHandoffDone() <-chan struct{} {
-	if s.permit == nil {
+	if s.permit == nil && s.model == nil {
 		return nil
 	}
 	return chatDone(s.current)
@@ -350,13 +363,43 @@ func (s *pickerRun) discardCandidate() error {
 
 func pickerHandoffIntent(op tui.PickerOperation) chatRuntime.HandoffIntent {
 	switch op {
-	case tui.PickerBranch, tui.PickerRewind:
+	case tui.PickerBranch, tui.PickerRewind, tui.PickerReviewTransfer:
 		return chatRuntime.HandoffBranch
 	case tui.PickerFresh:
 		return chatRuntime.HandoffFresh
 	default:
 		return chatRuntime.HandoffResume
 	}
+}
+
+// prepareHandoff 在进入审阅或直接创建时申请许可。延续审阅的请求只能使用原许可，
+// 不能在许可失效后重新申请并沿用旧决定。纯模型浏览不进入此路径。
+func (s *pickerRun) prepareHandoff(ctx context.Context, request tui.PickerRequest) error {
+	intent := pickerHandoffIntent(request.Operation)
+	var reserve bool
+	switch request.Operation {
+	case tui.PickerOpen, tui.PickerRewind, tui.PickerReviewTransfer, tui.PickerFresh:
+		reserve = true
+	case tui.PickerBranch:
+		reserve = request.ModelSelectionID == 0 && request.BrowseID == 0
+	}
+	if reserve {
+		permit, err := s.current.session.ReserveHandoff(ctx, intent)
+		if err != nil {
+			return err
+		}
+		s.permit = permit
+	}
+	if s.permit.Matches(s.current.session, intent) {
+		return nil
+	}
+	if request.ModelSelectionID != 0 {
+		return fault.New(fault.CodeInvalidInput, "model selection expired. Select again.")
+	}
+	if request.BrowseID != 0 {
+		return fault.New(fault.CodeInvalidInput, "historical branch selection expired. Reopen rewind.")
+	}
+	return fault.New(fault.CodeSessionBusy, "session handoff is no longer active")
 }
 
 func (s *pickerRun) serve(ctx context.Context, generation uint64, request tui.PickerRequest) bool {
@@ -373,28 +416,23 @@ func (s *pickerRun) serve(ctx context.Context, generation uint64, request tui.Pi
 	}()
 	if request.Source.Valid() {
 		if s.current == nil || request.Source != s.current.identity.ThreadID {
-			if request.Operation.CreatesJournal() || request.Operation == tui.PickerRewind {
+			if request.Operation.PreparesJournal() {
 				return s.returnToSource(ctx, tui.PickerResult{Request: request, Error: "Current session changed before session preparation"})
 			}
 			return true
 		}
-		intent := pickerHandoffIntent(request.Operation)
-		if request.Operation == tui.PickerOpen || request.Operation == tui.PickerRewind ||
-			(request.Operation.CreatesJournal() && request.BrowseID == 0) {
-			permit, err := s.current.session.ReserveHandoff(operation, intent)
-			if err != nil {
-				if operation.Err() != nil {
-					return true
-				}
-				return s.returnToSource(ctx, tui.PickerResult{Request: request, Error: pickerFailure(err)})
-			}
-			s.permit = permit
+		if request.Operation == tui.PickerSelectModel {
+			return s.presentModel(ctx, operation, generation, request)
 		}
-		if !s.permit.Matches(s.current.session, intent) || operation.Err() != nil {
-			if operation.Err() == nil && request.BrowseID != 0 {
-				return s.returnToSource(ctx, tui.PickerResult{Request: request, Error: "Historical branch selection expired; reopen rewind"})
-			}
+		if request.ModelSelectionID != 0 && !s.validModelStep(request) {
+			return s.returnToSource(ctx, tui.PickerResult{Request: request, Error: "Model selection expired or unavailable. Select again."})
+		}
+		err := s.prepareHandoff(operation, request)
+		if operation.Err() != nil {
 			return true
+		}
+		if err != nil {
+			return s.returnToSource(ctx, tui.PickerResult{Request: request, Error: pickerFailure(err)})
 		}
 		if request.ThreadID == request.Source {
 			return s.returnToSource(ctx, tui.PickerResult{Request: request, Error: "This session is already active"})
@@ -403,6 +441,9 @@ func (s *pickerRun) serve(ctx context.Context, generation uint64, request tui.Pi
 		return true
 	}
 
+	if request.Operation == tui.PickerReviewTransfer {
+		return s.presentModel(ctx, operation, generation, request)
+	}
 	if request.Operation == tui.PickerRewind {
 		return s.browseRewind(ctx, operation, generation, request)
 	}
@@ -430,7 +471,7 @@ func (s *pickerRun) serve(ctx context.Context, generation uint64, request tui.Pi
 	if request.Operation.CreatesJournal() {
 		execution = s.executeCreation(operation, lifetime, generation, request)
 	} else {
-		execution = o.execute(operation, lifetime, request, selectedCWD)
+		execution = o.execute(operation, lifetime, request, resumeTarget{s.activeTarget(), selectedCWD})
 	}
 	s.recovery = execution.recovery
 	if execution.resources == nil {
@@ -440,7 +481,7 @@ func (s *pickerRun) serve(ctx context.Context, generation uint64, request tui.Pi
 	}
 	if execution.resources != nil && execution.result.Error == "" && !execution.result.Fatal {
 		execution.result.Stage = tui.PickerPrepared
-		candidate := &pickerCandidate{execution: execution, cancel: cancel, permit: s.permit}
+		candidate := &pickerCandidate{execution: execution, cancel: cancel, permit: s.permit, selection: s.model}
 		if s.current != nil && s.current.operations != nil {
 			candidate.retireSource = s.current.operations.stop
 		}
@@ -514,23 +555,29 @@ func (s *pickerRun) executeCreation(
 	o := s.owner
 	source := s.current
 	permit := s.permit
-	var selection *rewindCandidate
+	selection := creationSelection{target: source.target}
+	if s.model != nil {
+		selection.target = s.model.target
+		selection.transfer = s.model.transfer
+	}
 	if request.BrowseID != 0 {
 		chosen, ok := s.rewind[request.RewindSelection]
 		if !ok {
 			return pickerExecution{result: tui.PickerResult{Request: request, Error: "Historical branch selection expired; reopen rewind"}}
 		}
-		selection = &chosen
+		selection.rewind = &chosen
 		s.rewind = nil
 	}
 	intent := pickerHandoffIntent(request.Operation)
 	var admitted session.Identity
-	execution := o.create(ctx, lifetime, request, source, selection, func(target session.Identity) bool {
+	execution := o.create(ctx, lifetime, request, source, selection, func(target session.Identity, prepared *config.Config) bool {
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		sameSession := target.SessionID == source.identity.SessionID
 		if !o.currentOperation(generation) || o.latest != request ||
-			!permit.Matches(source.session, intent) || admitted.ThreadID != "" ||
+			prepared != selection.target || !permit.Matches(source.session, intent) || admitted.ThreadID != "" ||
+			(selection.transfer != nil && target.ThreadID != selection.transfer.thread) ||
+			(s.model != nil && (s.model.source != source || s.model.target != selection.target || s.model.id != request.ModelSelectionID)) ||
 			!target.ThreadID.Valid() || !target.SessionID.Valid() || target.ThreadID == request.Source ||
 			sameSession != (intent == chatRuntime.HandoffBranch) {
 			return false
@@ -552,7 +599,7 @@ func (s *pickerRun) executeCreation(
 	}
 	target := execution.resources
 	if result.Request != request || (execution.publication != session.NotPublished && !admitted.ThreadID.Valid()) ||
-		(target != nil && (execution.publication != session.Published || target.identity != admitted ||
+		(target != nil && (execution.publication != session.Published || target.identity != admitted || !target.matchesTarget(selection.target) ||
 			intent == chatRuntime.HandoffFresh && (target.title != request.Title || target.resumed || len(target.history.Turns) != 0))) {
 		*result = tui.PickerResult{Request: request, Error: "Created session did not match its request", Fatal: result.Fatal}
 	}
@@ -565,6 +612,10 @@ func pickerCancellation(request tui.PickerRequest) tui.PickerResult {
 	switch request.Operation {
 	case tui.PickerFresh:
 		message = "New session cancelled"
+	case tui.PickerSelectModel:
+		message = "Model selection cancelled"
+	case tui.PickerReviewTransfer:
+		message = "History transfer cancelled"
 	case tui.PickerBranch:
 		message = "Session branch cancelled"
 	case tui.PickerRewind:
@@ -598,6 +649,7 @@ func (s *pickerRun) returnToSource(ctx context.Context, result tui.PickerResult)
 		s.permit = nil
 	}
 	s.rewind = nil
+	s.model = nil
 	if s.current != nil {
 		s.discovery = pickerDiscovery{}
 	}
@@ -654,6 +706,8 @@ func (s *pickerRun) activate(ctx context.Context) bool {
 		return false
 	}
 	s.current = candidate.execution.resources
+	s.model = nil
+	o.startup = nil
 	if s.current != nil && s.current.runtime != nil {
 		s.current.runtime.ActivateHooks()
 	}
@@ -664,6 +718,10 @@ func (s *pickerRun) activate(ctx context.Context) bool {
 	result := candidate.execution.result
 	o.finishRequestLocked(result.Request.ID)
 	o.mu.Unlock()
+	if s.current != nil && s.current.target != nil {
+		view := profilePickerConfig(s.current.target, o.pickerConfig)
+		result.ActivatedConfig = &view
+	}
 	result.Stage = tui.PickerActivated
 	result.RewindDraft = candidate.execution.draft
 	s.publish(ctx, result)

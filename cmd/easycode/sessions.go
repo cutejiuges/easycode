@@ -24,7 +24,7 @@ List local session metadata without model configuration or network access.
 
 Each call scans all stored journals under exclusive leases and may rebuild the index.
 It never repairs journals. If matching sessions change, restart without --cursor.
-Resume with: easycode --resume <thread-id>
+Resume with a matching provider, wire, model and service: easycode --resume <thread-id>
 `
 
 func runSessions(ctx context.Context, args []string, output, errorOutput io.Writer) int {

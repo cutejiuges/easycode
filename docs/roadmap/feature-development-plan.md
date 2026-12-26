@@ -1,6 +1,6 @@
 # EasyCode 近期功能开发计划
 
-**2026-12-26 第二迭代 F02、F04、F05a 与第三迭代 F06 已归档 · 规划基线 `main@2d16fd25`**。集中治理已结束。第一迭代让用户能独立检查首次配置、核对本轮操作。第二迭代已交付显式服务探测和会话元数据检索，输入区已支持持续查看长会话上下文压力。第三迭代的 F06 工作区 Git 审阅已独立验收归档。当前默认面向 macOS 日常开发和自定义模型服务。按单人维护估算，三个迭代共约 4–6 周，每轮结束按验收结果重新排序。
+**2026-12-26 第二迭代 F02、F04、F05a 与第三迭代 F06、F08 已归档 · 规划基线 `main@2d16fd25`**。集中治理已结束。第一迭代让用户能独立检查首次配置、核对本轮操作。第二迭代已交付显式服务探测和会话元数据检索，输入区已支持持续查看长会话上下文压力。第三迭代已交付 F06 工作区 Git 审阅与 F08 命名模型配置。当前默认面向 macOS 日常开发和自定义模型服务。按单人维护估算，三个迭代共约 4–6 周，每轮结束按验收结果重新排序。
 
 [产品路线图](product-roadmap.md)定义 P0–P8 的长期目标和退出条件，[能力清单](capability-status.md)记录已交付行为。[治理计划](architecture-governance.md#后续治理顺序)继续使用 G 编号。下文 F 编号只标识功能，表内顺序表示建议排期。第一迭代的三项功能已通过联合验收并分别归档。第二迭代的 F02、F04 与 F05a 已验收归档，其余未标注交付的功能仍为候选。
 
@@ -10,10 +10,10 @@
 
 | 领域 | 已有基础 | 对下一阶段的影响 |
 |---|---|---|
-| P0–P1 工程与双 Provider | 严格 JSON 配置、逐字段环境覆盖，Responses 与 Messages 原生请求、流式响应和恢复 | 空 HOME 下能区分命令错误和配置缺失。离线检查和显式联网探测分别验证配置与最小生成 |
+| P0–P1 工程与双 Provider | 严格 JSON 配置、单目标环境覆盖与命名整项选择，Responses 与 Messages 原生请求、流式响应和恢复 | 空 HOME 下能区分命令错误和配置缺失。离线检查和显式联网探测分别验证配置与最小生成 |
 | P2 会话 | JSONL、独占租约、可重建 Catalog、命名、预览、恢复和同 Provider 分支 | 选择器与离线列表已支持全范围元数据检索，完整 ID 可直达。首次打开、刷新和离线续页仍需全存储协调 |
 | P3 编程工具 | 十项工具、完整候选审批、有序结果、受控输出和 Darwin 前台命令 | `/changes` 按调用展示本轮结果。`/diff` 按 Git 来源展示工作区差异。生成中的候选预览留给 F07 |
-| P4–P5 上下文与 TUI | 原生历史、压缩、缓存诊断、交互帮助、计划审阅、任务进度、状态面板与常驻行 | 常驻行复用模式行与任务投影，显示上下文压力、模型和设置。跨服务续接要单独定义数据披露和恢复边界 |
+| P4–P5 上下文与 TUI | 原生历史、压缩、缓存诊断、交互帮助、计划审阅、任务进度、状态面板与常驻行 | 常驻行复用模式行与任务投影，显示上下文压力、模型和设置。同协议同模型跨服务须独立授权，跨协议仍需压缩分支设计 |
 | P6–P8 扩展、子代理与发布 | 本地 Skill、Plugin、15 种命令 Hook 及工程质量门 | MCP、Subagent 尚无真实执行。Linux 命令和 Hook 仍拒绝执行，Windows 还有存储与配置限制。平台发布前需要原生验证 |
 
 ## 第一迭代 · 从首次启动到本轮审阅
@@ -56,10 +56,12 @@ F02 已通过[本机双协议联合验收和 DeepSeek 端到端验证](../../ope
 | 顺序 | 功能 | 优先级 / 成本 | 范围与验收 |
 |---|---|---|---|
 | 8 | [F06 工作区 Git 差异审阅](../usage.md#查看工作区-git-差异) | 已实现 | Darwin 交互命令 `/diff` 分别展示未暂存、已暂存、未跟踪和冲突项。按需预览，刷新整个列表后按来源与原始路径恢复选择。只读，不提供暂存、提交、回滚或历史重建。 |
-| 9 | F08 命名模型配置 | 高 / 中高 | 支持启动及新会话选择，诊断与探测复用相同配置选择。明确文件、环境和密钥引用的优先级。同名模型可能指向不同服务，向新服务发送历史前须明确授权。保留已有恢复校验 |
+| 9 | [F08 命名模型配置](../usage.md#在聊天中选择模型) | 已实现 | 启动、诊断与探测按命令行、环境、文件默认的顺序整项选择。`/model` 默认新建独立根，同目录同协议同模型换址须另行授权携史。恢复按线程服务复核，同址不区分账号。 |
 | 10 | F05b 项目指令来源查看 | 中高 / 小至中 | 在 `/context` 中经宿主只读查询显示实际冻结的相对来源、顺序和截断。文件后续变化不改变展示，不将来源或正文写入 RuntimeEvent、Session 或诊断日志 |
 
 **F06 验收**　[提案](../../openspec/changes/archive/2026-12-26-add-workspace-git-diff/proposal.md)、[设计](../../openspec/changes/archive/2026-12-26-add-workspace-git-diff/design.md)、[任务](../../openspec/changes/archive/2026-12-26-add-workspace-git-diff/tasks.md)和[验收记录](../../openspec/changes/archive/2026-12-26-add-workspace-git-diff/verification.md)已归档。主规格见[工作区读取](../../openspec/specs/workspace/git-diff/spec.md)、[审阅面板](../../openspec/specs/tui/workspace-git-diff/spec.md)和[输入补全](../../openspec/specs/tui/input-completion/spec.md)。
+
+**F08 验收**　[提案](../../openspec/changes/archive/2026-12-26-add-named-model-profiles/proposal.md)、[设计](../../openspec/changes/archive/2026-12-26-add-named-model-profiles/design.md)、[任务](../../openspec/changes/archive/2026-12-26-add-named-model-profiles/tasks.md)、[验收记录](../../openspec/changes/archive/2026-12-26-add-named-model-profiles/verification.md)已归档。主规格见[配置选择](../../openspec/specs/config/json-file/spec.md)、[模型选择](../../openspec/specs/tui/model-selection/spec.md)、[分支授权](../../openspec/specs/session/branch/spec.md)和[恢复校验](../../openspec/specs/session/resume/spec.md)。
 
 | 审阅对象 | 事实来源 | 能回答的问题 |
 |---|---|---|

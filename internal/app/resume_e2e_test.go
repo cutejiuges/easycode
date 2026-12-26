@@ -124,8 +124,21 @@ func assertAnthropicThirdRequest(t *testing.T, body []byte) {
 
 func TestCancelledSampleRetainsCommittedInputAfterResume(t *testing.T) {
 	t.Parallel()
+	requestBody := make(chan []byte, 1)
 	requestStarted := make(chan struct{})
 	cancelServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		select {
+		case <-requestStarted:
+			if request.Header.Get("Authorization") != "Bearer refreshed-key" {
+				t.Error("resumed request did not use the rotated credential")
+			}
+			body, _ := io.ReadAll(request.Body)
+			requestBody <- body
+			writer.Header().Set("Content-Type", "text/event-stream")
+			writeOpenAIAppTurn(writer, 1)
+			return
+		default:
+		}
 		writer.Header().Set("Content-Type", "text/event-stream")
 		if flusher, ok := writer.(http.Flusher); ok {
 			flusher.Flush()
@@ -164,15 +177,6 @@ func TestCancelledSampleRetainsCommittedInputAfterResume(t *testing.T) {
 	threadID := created.identity.ThreadID
 	closeAppTestResources(t, created)
 
-	requestBody := make(chan []byte, 1)
-	resumeServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		body, _ := io.ReadAll(request.Body)
-		requestBody <- body
-		writer.Header().Set("Content-Type", "text/event-stream")
-		writeOpenAIAppTurn(writer, 1)
-	}))
-	defer resumeServer.Close()
-	applicationConfig.Provider.BaseURL = resumeServer.URL
 	applicationConfig.Provider.APIKey = secret.New("refreshed-key")
 	resumed := mustOpenChatResources(t, context.Background(), applicationConfig, dataRoot, string(threadID), t.TempDir())
 	if len(resumed.history.Turns) != 1 || len(resumed.history.Turns[0].Messages) != 1 || resumed.history.Turns[0].Messages[0].Text != "cancelled prompt" {

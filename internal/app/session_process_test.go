@@ -79,7 +79,7 @@ func TestSessionServiceResumeAcrossProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	helper := startAppSessionHelper(t, owner.repository.RootPath(), created.identity.ThreadID)
+	helper := startAppSessionHelper(t, owner.repository.RootPath(), created.identity.ThreadID, fixtureServiceID())
 	before := readAppTestFile(t, path)
 	competitor, err := openSessionService(owner.repository.RootPath())
 	if err != nil {
@@ -146,8 +146,10 @@ func TestAppSessionHelperProcess(t *testing.T) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	binding := testSessionProvider(&fakeProviderFactory{Provider: fixtureProvider(t)}, "responses")
+	binding.serviceID = domain.ServiceID(os.Getenv("EASYCODE_TEST_APP_SERVICE_ID"))
 	resumed, err := service.resume(
-		context.Background(), testSessionProvider(&fakeProviderFactory{Provider: fixtureProvider(t)}, "responses"), "gpt-test", threadID,
+		context.Background(), binding, "gpt-test", threadID,
 	)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -170,11 +172,12 @@ type appSessionHelper struct {
 	control io.WriteCloser
 }
 
-func startAppSessionHelper(t *testing.T, dataRoot string, threadID domain.ThreadID) *appSessionHelper {
+func startAppSessionHelper(t *testing.T, dataRoot string, threadID domain.ThreadID, serviceID domain.ServiceID) *appSessionHelper {
 	t.Helper()
 	command := exec.Command(os.Args[0], "-test.run=^TestAppSessionHelperProcess$")
 	command.Env = append(os.Environ(),
 		appSessionHelperEnv+"=1",
+		"EASYCODE_TEST_APP_SERVICE_ID="+string(serviceID),
 		"EASYCODE_TEST_APP_SESSION_ROOT="+dataRoot,
 		"EASYCODE_TEST_APP_SESSION_THREAD="+string(threadID),
 	)

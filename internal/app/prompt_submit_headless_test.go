@@ -127,7 +127,7 @@ func TestPromptSubmitHookStreamPreservesStrictAndMixedAutoIdentity(t *testing.T)
 	}
 	defer repository.Close()
 	identity := session.Identity{SessionID: runtimeSessionIDForApp, ThreadID: runtimeThreadIDForApp}
-	writer, _, err := session.CreateRootJournal(ctx, repository, identity, session.RootJournalConfig{
+	writer, _, err := session.CreateRootJournal(ctx, repository, identity, session.RootJournalConfig{ServiceID: fixtureServiceID(),
 		Provider: domain.ProviderOpenAI, ProviderWire: domain.ProviderOpenAI.Wire(), Model: "gpt-test", CreationCWD: workspace,
 	})
 	if err != nil {

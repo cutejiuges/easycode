@@ -22,12 +22,6 @@ func TestPostCompactRecoverySyncFailureKeepsCommittedCheckpoint(t *testing.T) {
 	original := readAppTestFile(t, "../session/testdata/current/auto_compaction_completed_openai.jsonl")
 	suffix := readAppTestFile(t, "../session/testdata/current/post_compact_openai_auto_started_suffix.jsonl")
 	prefix := append(bytes.Clone(prefixLines(original, 10)), suffix...)
-	root, path, thread := installPreviewFixture(t, prefix)
-	if preview, cleanupFailed, err := previewSession(ctx, root, thread, defaultPreviewDependencies()); err != nil || cleanupFailed || len(preview.Messages) == 0 {
-		t.Fatal("read-only preview could not load the installed checkpoint", err)
-	}
-	assertRecoveryFileBytes(t, path, prefix)
-
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
@@ -36,6 +30,13 @@ func TestPostCompactRecoverySyncFailureKeepsCommittedCheckpoint(t *testing.T) {
 	defer server.Close()
 	const model = "claude-test"
 	cfg := config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, Model: model, BaseURL: server.URL, APIKey: secret.New("fixture-key")}}
+	prefix = liveServiceHistory(t, prefix, cfg.Provider.ServiceID())
+	root, path, thread := installPreviewFixture(t, prefix)
+	if preview, cleanupFailed, err := previewSession(ctx, root, thread, defaultPreviewDependencies()); err != nil || cleanupFailed || len(preview.Messages) == 0 {
+		t.Fatal("read-only preview could not load the installed checkpoint", err)
+	}
+	assertRecoveryFileBytes(t, path, prefix)
+
 	settings, err := cfg.ResolveProvider()
 	requireNoError(t, err)
 	binding, err := bindProvider(cfg.Provider.Family)
@@ -43,7 +44,7 @@ func TestPostCompactRecoverySyncFailureKeepsCommittedCheckpoint(t *testing.T) {
 	instance, err := binding.open(cfg.Provider, settings)
 	requireNoError(t, err)
 	defer instance.Close()
-	provider := binding.bindSession(instance, settings)
+	provider := binding.bindSession(instance, settings, cfg.Provider.ServiceID())
 
 	service := mustOpenSessionService(t, root)
 	defer service.close()

@@ -78,7 +78,7 @@ func runInChatPickerTerminal(t *testing.T, directory string) {
 	}))
 	defer server.Close()
 	configuration := writeAppConfig(t, directory, domain.ProviderOpenAI, server.URL)
-	cfg, err := config.Load(configuration)
+	cfg, err := config.Load(config.Selection{Path: configuration})
 	if err != nil {
 		t.Fatal(err)
 	}

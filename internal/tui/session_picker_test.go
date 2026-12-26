@@ -36,7 +36,7 @@ func pickerTestModel(t *testing.T) (StartupModel, *pickerTestHost) {
 	m = pickerUpdate(m, pickerStart{})
 	m = pickerUpdate(m, PickerResult{Request: m.request})
 	m = pickerUpdate(m, PickerResult{Request: m.request, ScopeCount: 2, Total: 2, Entries: []SessionEntry{
-		{ThreadID: "01900000-0000-7000-8000-000000000001", Family: domain.ProviderOpenAI, Wire: "responses", Model: "gpt", CWD: "/here", UpdatedAt: time.Unix(0, 0)},
+		{ServiceMatched: true, ThreadID: "01900000-0000-7000-8000-000000000001", Family: domain.ProviderOpenAI, Wire: "responses", Model: "gpt", CWD: "/here", UpdatedAt: time.Unix(0, 0)},
 		{ThreadID: "01900000-0000-7000-8000-000000000002", Family: domain.ProviderAnthropic, Wire: "messages", Model: "Claude", CWD: "/else"},
 	}})
 	return m, h
@@ -71,7 +71,7 @@ func TestPickerResumingDoesNotSubmitBufferedInputToChat(t *testing.T) {
 func pickerRows(n int) []SessionEntry {
 	rows := make([]SessionEntry, n)
 	for i := range rows {
-		rows[i] = SessionEntry{ThreadID: domain.ThreadID(fmt.Sprintf("01900000-0000-7000-8000-%012x", i+1)), Family: domain.ProviderOpenAI, Wire: "responses", Model: "gpt", CWD: "/here"}
+		rows[i] = SessionEntry{ServiceMatched: true, ThreadID: domain.ThreadID(fmt.Sprintf("01900000-0000-7000-8000-%012x", i+1)), Family: domain.ProviderOpenAI, Wire: "responses", Model: "gpt", CWD: "/here"}
 	}
 	return rows
 }
@@ -134,11 +134,17 @@ func TestPickerTitlesSearchIndependentlyAndPreserveSelectionByID(t *testing.T) {
 }
 
 func TestPickerPreviewPreservesListingSnapshot(t *testing.T) {
-	m, _ := pickerTestModel(t)
+	m, host := pickerTestModel(t)
 	entry, _ := m.picker.selection()
+	entry.ServiceMatched, entry.CWD = false, "/elsewhere"
 	entry.Title = domain.SessionTitle("列表 👩‍💻 " + strings.Repeat("a", 80) + "末端")
 	m = pickerKey(m, tea.KeyCtrlA)
 	m = pickerUpdate(m, PickerResult{Request: m.request, Total: 1, ScopeCount: 1, Entries: []SessionEntry{entry}})
+	requests := len(host.requests)
+	m = pickerKey(m, tea.KeyEnter)
+	if len(host.requests) != requests || m.picker.confirm || !strings.Contains(m.View(), "service differs") {
+		t.Fatal("a service mismatch allowed a cross-directory confirmation", m.View())
+	}
 	m = pickerUpdate(m, tea.WindowSizeMsg{Width: 15, Height: 9})
 	view := m.View()
 	if !strings.Contains(view, "> 列表 👩‍💻") || !strings.Contains(view, "…") || strings.Contains(view, "末端") {

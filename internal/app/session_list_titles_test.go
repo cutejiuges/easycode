@@ -34,7 +34,7 @@ func TestSessionListShowsNamedAndUnnamedSessionsOffline(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		writer, _, err := session.CreateRootJournal(ctx, repository, identity, session.RootJournalConfig{
+		writer, _, err := session.CreateRootJournal(ctx, repository, identity, session.RootJournalConfig{ServiceID: fixtureServiceID(),
 			Provider: domain.ProviderOpenAI, ProviderWire: "responses", Model: model,
 			CreationCWD: dir,
 		})
@@ -55,7 +55,9 @@ func TestSessionListShowsNamedAndUnnamedSessionsOffline(t *testing.T) {
 	}
 	output := stdout.String()
 	if strings.Count(output, "  Title: "+string(title)+"\n") != 2 || strings.Count(output, "Title: ") != 2 ||
-		strings.Contains(output, "\x1b") || !strings.Contains(output, "easycode --resume <thread-id>") {
+		strings.Contains(output, "\x1b") || strings.Contains(output, string(fixtureServiceID())) ||
+		!strings.Contains(output, "easycode --resume <thread-id>") || !strings.Contains(output, "--profile NAME --resume") ||
+		!strings.Contains(output, "--config <PATH>") {
 		t.Fatalf("unexpected list output: %s", output)
 	}
 	for _, thread := range threads {
@@ -95,7 +97,7 @@ func TestSessionListShowsNamedAndUnnamedSessionsOffline(t *testing.T) {
 	if !strings.Contains(last, "2-2 of 2") || !strings.Contains(last, string(threads[0])) || strings.Contains(last, "Next cursor") || !strings.Contains(stderr.String(), "1 busy") {
 		t.Fatal(last, &stderr)
 	}
-	applicationConfig := config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, Model: model}}
+	applicationConfig := config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, Model: model, BaseURL: "https://example.invalid"}}
 	before, err := selectContinueThread(ctx, paths, repository, applicationConfig, "responses", dir)
 	if err != nil || before != threads[2] {
 		t.Fatalf("--continue before rename chose %q, %v", before, err)

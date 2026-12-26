@@ -14,7 +14,6 @@ import (
 
 // chatPlan 仅在本次装配期间传递已解析的配置与只读快照，不持有活动资源。
 type chatPlan struct {
-	target           config.Provider
 	settings         config.ProviderSettings
 	binding          providerBinding
 	profile          contextplan.ProviderProfile
@@ -48,7 +47,7 @@ func loadChatPlan(cfg config.Config, cwd string, hooks chatResourceHooks) (chatP
 	if err != nil {
 		return chatPlan{}, err
 	}
-	return chatPlan{target: cfg.Provider, settings: settings, binding: binding, profile: profile, instructions: instructions,
+	return chatPlan{settings: settings, binding: binding, profile: profile, instructions: instructions,
 		interactive: hooks.interactiveApprovals, budget: cfg.ContextBudget, compactionTokens: cfg.CompactionOutputTokens()}, nil
 }
 

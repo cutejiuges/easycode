@@ -186,7 +186,7 @@ func TestPreCompactOpenAIHandshakeFallbackKeepsOneGateDecision(t *testing.T) {
 		}
 		t.Logf("restore total=%v", time.Since(start))
 		cfg = cacheFixtureConfigMode(t, cfg, true, "websocket_auto")
-		res, err = openChatResourcesWithHooks(ctx, lifetime, headless.ModeInteractive, cfg, dataPaths{sessionRoot: root}, string(seed.identity.ThreadID), false, workspace, compactionFixtureHooks(t, runner, "manual"))
+		res, err = openChatResourcesWithHooks(ctx, lifetime, headless.ModeInteractive, &cfg, dataPaths{sessionRoot: root}, string(seed.identity.ThreadID), false, workspace, compactionFixtureHooks(t, runner, "manual"))
 		if err != nil {
 			t.Fatalf("restore failed: %T", err)
 		}

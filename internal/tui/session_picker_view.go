@@ -73,6 +73,12 @@ func (m StartupModel) View() string {
 		// 聊天内部按行拼接。Bubble Tea 将末尾换行算作空行，满屏时会挤掉首行光标。
 		return strings.TrimSuffix(m.chat.View(), "\n")
 	case shellOpening:
+		if m.request.Operation == PickerSelectModel {
+			return pickerWrapped("Preparing model…\nEsc: cancel", m.width, m.height, 0)
+		}
+		if m.request.Operation == PickerReviewTransfer {
+			return pickerWrapped("Checking committed history…\nEsc: cancel", m.width, m.height, 0)
+		}
 		if m.request.Operation == PickerRewind {
 			return pickerWrapped("Loading rewind points…\nEsc: cancel", m.width, m.height, 0)
 		}
@@ -86,6 +92,9 @@ func (m StartupModel) View() string {
 		}
 		return pickerWrapped("Resuming session…\nEsc: cancel", m.width, m.height, 0)
 	case shellCancelling:
+		if m.models.page != modelClosed {
+			return pickerWrapped("Cancelling model selection — waiting for cleanup", m.width, m.height, 0)
+		}
 		if m.request.Operation == PickerFresh {
 			return pickerWrapped("Cancelling new session — waiting for cleanup", m.width, m.height, 0)
 		}
@@ -99,6 +108,9 @@ func (m StartupModel) View() string {
 	case shellRetiring:
 		return pickerWrapped("Switching sessions — closing previous session", m.width, m.height, 0)
 	default:
+		if m.models.page != modelClosed {
+			return m.modelView()
+		}
 		if m.rewind.browseID != 0 {
 			return m.rewind.view(m.width, m.height)
 		}
@@ -203,11 +215,11 @@ func (m pickerModel) detailsText(entry SessionEntry) string {
 		text += "\nBranch of: " + string(parent)
 	}
 	if m.source.Valid() && entry.CWD != m.config.CWD {
-		text += "\nOpen the creation directory with a compatible configuration and run:\neasycode --resume " + string(entry.ThreadID)
+		text += "\nUse a compatible configuration in the original directory.\n" + m.config.mounted().profileRecovery(entry.ThreadID, false)
 	} else {
 		text += "\nResume in: " + pickerSafe(m.config.CWD, 512)
 	}
-	if m.source.Valid() && !m.compatible(entry) {
+	if !m.compatible(entry) {
 		text += "\n" + m.compatibilityDifference(entry)
 	}
 	return text + "\nEsc back · ↑↓ scroll"
@@ -223,6 +235,9 @@ func (m pickerModel) compatibilityDifference(e SessionEntry) string {
 	}
 	if e.Model != m.config.Model {
 		fields = append(fields, "model "+pickerSafe(e.Model, 256)+" != "+pickerSafe(m.config.Model, 256))
+	}
+	if !e.ServiceMatched {
+		fields = append(fields, "service differs")
 	}
 	return "Incompatible: " + strings.Join(fields, "; ")
 }
@@ -375,6 +390,9 @@ func (m pickerModel) layout() pickerLayout {
 		status := "compatible"
 		if !m.compatible(entry) {
 			status = "incompatible"
+			if !entry.ServiceMatched {
+				status = "service differs"
+			}
 		}
 		meta := wrapPicker("ID: "+string(entry.ThreadID), m.width)
 		meta = append(meta, pickerSafe(string(entry.Family)+" / "+entry.Wire, 256)+" · "+pickerSafe(entry.Model, 256)+" · "+status, pickerSafe(entry.CWD, 512))

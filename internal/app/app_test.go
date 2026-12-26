@@ -478,7 +478,7 @@ func openChatResourcesWithSelection(
 	creationCWD string,
 ) (*chatResources, error) {
 	return openChatResourcesWithHooks(
-		ctx, ctx, headless.ModeInteractive, applicationConfig, paths, resumeThreadID, continueSession, creationCWD, chatResourceHooks{},
+		ctx, ctx, headless.ModeInteractive, &applicationConfig, paths, resumeThreadID, continueSession, creationCWD, chatResourceHooks{},
 	)
 }
 

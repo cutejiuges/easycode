@@ -22,6 +22,26 @@ import (
 	"easycode/internal/session/catalog"
 )
 
+// liveServiceHistory 为动态端口真实创建根记录，复用固定的原生历史后缀。固定输入保持只读。
+func liveServiceHistory(t *testing.T, raw []byte, service domain.ServiceID) []byte {
+	t.Helper()
+	first, err := session.DecodeRecord(bytes.SplitN(raw, []byte{'\n'}, 2)[0])
+	requireNoError(t, err)
+	meta, err := session.DecodeSessionMetaPayload(first)
+	requireNoError(t, err)
+	repo, err := session.OpenOrCreateRepository(filepath.Join(privateAppTempDir(t), "sessions"))
+	requireNoError(t, err)
+	defer repo.Close()
+	writer, _, err := session.CreateRootJournal(t.Context(), repo, session.Identity{SessionID: first.SessionID, ThreadID: first.ThreadID}, session.RootJournalConfig{
+		Provider: meta.Provider, ProviderWire: meta.ProviderWire, Model: meta.Model, CreationCWD: meta.CreationCWD, ServiceID: service, CreatedAt: meta.CreatedAt,
+	})
+	requireNoError(t, err)
+	requireNoError(t, writer.Close(t.Context()))
+	path, err := repo.JournalPath(first.ThreadID)
+	requireNoError(t, err)
+	return append(readAppTestFile(t, path), raw[len(prefixLines(raw, 2)):]...)
+}
+
 func TestSessionTitlePreservesNativeRequestsAndCache(t *testing.T) {
 	for _, key := range []string{"EASYCODE_PROVIDER", "EASYCODE_BASE_URL", "EASYCODE_API_KEY", "EASYCODE_MODEL"} {
 		t.Setenv(key, "")
@@ -44,7 +64,7 @@ func TestSessionTitlePreservesNativeRequestsAndCache(t *testing.T) {
 				model = "claude-test"
 			}
 			cfg := cacheFixtureConfig(t, config.Config{Provider: config.Provider{Family: family, Model: model, BaseURL: server.URL, APIKey: secret.New("fixture-key")}}, true)
-			data := readTitleFixture(t, "task_"+string(family)+"_checkpoints.jsonl")
+			data := liveServiceHistory(t, readTitleFixture(t, "task_"+string(family)+"_checkpoints.jsonl"), cfg.Provider.ServiceID())
 			workspace := privateAppTempDir(t)
 			var baseline protocol.CacheSnapshotPayload
 			for _, branch := range []string{"unnamed", "live", "restored"} {
@@ -143,8 +163,6 @@ func TestSessionTitleRestoreRejectsBeforeRepair(t *testing.T) {
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			ctx := context.Background()
-			content := append(bytes.Clone(fixture.base), fixture.tail...)
-			root, path, thread := installPreviewFixture(t, content)
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
@@ -152,6 +170,12 @@ func TestSessionTitleRestoreRejectsBeforeRepair(t *testing.T) {
 			}))
 			defer server.Close()
 			cfg := config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, BaseURL: server.URL, APIKey: secret.New("fixture-key"), Model: "fixture-model"}}
+			seed := fixture.base
+			if fixture.good {
+				seed = liveServiceHistory(t, seed, cfg.Provider.ServiceID())
+			}
+			content := append(bytes.Clone(seed), fixture.tail...)
+			root, path, thread := installPreviewFixture(t, content)
 			preview, cleanup, err := previewSession(ctx, root, thread, defaultPreviewDependencies())
 			if cleanup || (err == nil) != fixture.good || preview.Incomplete != fixture.good {
 				t.Fatalf("unexpected preview status: cleanup=%t, incomplete=%t, error=%v", cleanup, preview.Incomplete, err)
@@ -179,7 +203,7 @@ func TestSessionTitleRestoreRejectsBeforeRepair(t *testing.T) {
 				if err := resources.close(ctx); err != nil {
 					t.Fatal(err)
 				}
-				want = fixture.base
+				want = seed
 			}
 			if actual, err := os.ReadFile(path); err != nil || !bytes.Equal(actual, want) || calls.Load() != 0 {
 				t.Fatal("resume changed unexpected bytes or used the provider", err)

@@ -30,6 +30,16 @@ import (
 
 const cliHeadlessHelperEnv = "EASYCODE_TEST_CLI_HEADLESS_HELPER"
 
+// TestMain 隔离用户的启动选择，子用例通过 t.Setenv 显式提供配置。
+func TestMain(m *testing.M) {
+	for _, key := range []string{"EASYCODE_PROVIDER", "EASYCODE_BASE_URL", "EASYCODE_API_KEY", "EASYCODE_MODEL", "EASYCODE_PROFILE"} {
+		if os.Unsetenv(key) != nil {
+			os.Exit(2)
+		}
+	}
+	os.Exit(m.Run())
+}
+
 func TestOfflineHelpAndCommandRouting(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -44,7 +54,7 @@ func TestOfflineHelpAndCommandRouting(t *testing.T) {
 			t.Fatal("missing session list options", &out)
 		}
 		if arg == "--help" || arg == "resume -h" {
-			if out.Len() != 0 || !strings.Contains(diag.String(), "restricted Hook") || (arg == "--help" && (!strings.Contains(diag.String(), "sessions list") || !strings.Contains(diag.String(), "provider probe"))) {
+			if out.Len() != 0 || !strings.Contains(diag.String(), "EASYCODE_PROFILE") || !strings.Contains(diag.String(), "restricted Hook") || (arg == "--help" && (!strings.Contains(diag.String(), "sessions list") || !strings.Contains(diag.String(), "provider probe"))) {
 				t.Fatal(&diag)
 			}
 		}
@@ -65,6 +75,11 @@ func TestCLIUsageBeforeStartup(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	for _, args := range [][]string{
 		{"sesions", "private"},
+		{"--json", "--profile", "current", "-"},
+		{"--print", "--profile=", "-"},
+		{"--profile", "private", "--profile=private"},
+		{"resume", "--profile", "private", "--profile=private"},
+		{"sessions", "list", "--profile", "private"},
 		{"sessions", "list", "--search", "--all"},
 		{"sessions", "list", "--search=private", "--search", "duplicate"},
 		{"sessions", "list", "--cursor"},
@@ -110,6 +125,11 @@ func TestCLIUsageBeforeStartup(t *testing.T) {
 	} else if code != 1 || in.Len() != 1 || out.Len() != 0 || diag.Len() == 0 {
 		t.Fatal("unsupported storage", code, &out, &diag)
 	}
+	out.Reset()
+	diag.Reset()
+	if run(t.Context(), []string{"--json", "--profile=private", "hello"}, strings.NewReader(""), &out, &diag, false) != 1 || diag.Len() != 0 || strings.Count(out.String(), "\n") != 1 || !strings.Contains(out.String(), "invalid_configuration") || strings.Contains(out.String(), "private") {
+		t.Fatal("unsafe profile failure", &out, &diag)
+	}
 	selected := writeCLIConfig(t, "https://private.invalid/?redact")
 	args := []string{"--config", "missing", "--config", selected}
 	for _, picker := range []bool{false, true} {
@@ -122,6 +142,16 @@ func TestCLIUsageBeforeStartup(t *testing.T) {
 		}
 		if code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "EASYCODE_BASE_URL") || strings.Contains(diag.String(), "private") {
 			t.Fatal(code, &out, &diag)
+		}
+	}
+	out.Reset()
+	diag.Reset()
+	if runResume(t.Context(), []string{"--profile", "private", "--config", selected}, in, &out, &diag, true, true) != 1 || !strings.Contains(diag.String(), "profile selection") || strings.Contains(diag.String(), "private") {
+		t.Fatal("picker did not validate profile before starting")
+	}
+	for _, arg := range []string{"--version", "--help"} {
+		if run(t.Context(), []string{"--profile=current", arg}, in, io.Discard, io.Discard, false) != 0 {
+			t.Fatal("lost help/version precedence", arg)
 		}
 	}
 	for _, args := range [][]string{{"sessions", "list", "--limit", "201"}, {"sessions", "list", "--cursor=private"}, {"--json", "a", "b"}} {
@@ -158,7 +188,7 @@ func TestDoctorOfflineReport(t *testing.T) {
 			}
 		}
 	}
-	for _, arg := range []string{"--json", "--config=", "--config private --config other", "--config --print", "private", "--help --config private"} {
+	for _, arg := range []string{"--json", "--profile current", "--profile=private --help", "--config=", "--config private --config other", "--config --print", "private", "--help --config private"} {
 		check(strings.Fields(arg), 2, "Usage")
 	}
 	check([]string{"--help"}, 0, "offline")
@@ -175,6 +205,22 @@ func TestDoctorOfflineReport(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	write(`{"profiles":{"private":{"provider":"openai","base_url":"` + server.URL + `","api_key_env":"EASYCODE_KEY_PRIVATE","model":"private"}}}`)
+	t.Setenv("EASYCODE_KEY_PRIVATE", "")
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	var denied, problem bytes.Buffer
+	if runDoctor(t.Context(), []string{"--config", path}, &denied, &problem) != 1 || !strings.Contains(denied.String(), "permissions failed") || strings.Contains(problem.String(), "EASYCODE_API_KEY") {
+		t.Fatal("unsafe permission advice")
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check([]string{"--config", path, "--profile=private"}, 1, "selected (command line)", "failed (dedicated environment reference)", "Model            not checked")
+	t.Setenv("EASYCODE_KEY_PRIVATE", "private")
+	check([]string{"--profile", "private", "--config=" + path}, 0, "present (dedicated environment reference)", "Single-target overrides do not apply")
+	check([]string{"--profile", "other", "--config=" + path}, 1, "failed (command line)", "Provider         not checked")
 	write(`{"private":true}`)
 	check([]string{"--config=" + path}, 1, "structure failed", "Provider         not checked")
 	write(`{"anthropic_thinking":{"type":"enabled","budget_tokens":"private"}}`)
@@ -486,7 +532,7 @@ func TestProbeRoutingAndDelivery(t *testing.T) {
 			t.Fatal("probe help requires startup")
 		}
 	}
-	for _, args := range [][]string{{}, {"private"}, {"probe", "--config", "--help"}, {"probe", "--config= "}, {"probe", "--config=private", "--config", "private"}, {"probe", "--json"}, {"probe", "--help", "private"}} {
+	for _, args := range [][]string{{}, {"private"}, {"probe", "--profile=private", "--profile", "private"}, {"probe", "--profile=current"}, {"probe", "--config", "--help"}, {"probe", "--config= "}, {"probe", "--config=private", "--config", "private"}, {"probe", "--json"}, {"probe", "--help", "private"}} {
 		out.Reset()
 		diag.Reset()
 		if run(t.Context(), append([]string{"provider"}, args...), in, &out, &diag, false) != 2 || out.Len() != 0 || diag.String() != probeUsage {
@@ -496,7 +542,7 @@ func TestProbeRoutingAndDelivery(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		if r.Method == http.MethodGet {
+		if r.Method == http.MethodGet && r.URL.Path != "/named/responses" {
 			w.WriteHeader(400)
 			return
 		}
@@ -537,6 +583,21 @@ func TestProbeRoutingAndDelivery(t *testing.T) {
 	diag.Reset()
 	if run(t.Context(), args, in, &out, &diag, false) != 1 || out.Len() != 0 || calls.Load() != 3 || !strings.Contains(diag.String(), "invalid_configuration") || !strings.Contains(diag.String(), "doctor") || strings.Contains(diag.String(), "charges") {
 		t.Fatal("invalid configuration admitted")
+	}
+	t.Setenv("EASYCODE_KEY_PRIVATE", "private")
+	named := `{"profiles":{"private":{"provider":"openai","base_url":"` + server.URL + `/named","model":"private",`
+	for i, tc := range []struct{ fields, hint string }{
+		{`"api_key_env":"EASYCODE_KEY_PRIVATE","openai_transport":"websocket_auto"`, "dedicated environment reference"},
+		{`"api_key":"private"`, "inline API key"},
+	} {
+		if err := os.WriteFile(path, []byte(named+tc.fields+"}}}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		diag.Reset()
+		if run(t.Context(), append(args, "--profile=private"), in, &out, &diag, false) != 1 || calls.Load() != int32(i+4) || !strings.Contains(out.String(), "401") || !strings.Contains(diag.String(), tc.hint) || strings.Contains(diag.String(), "private") || strings.Contains(diag.String(), "EASYCODE_") {
+			t.Fatal("profile probe diagnosis", calls.Load(), &out, &diag)
+		}
 	}
 	for _, result := range []provider.ProbeOutcome{provider.ProbeOK, provider.ProbeDenied} {
 		out.Reset()

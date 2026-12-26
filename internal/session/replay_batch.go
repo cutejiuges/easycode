@@ -187,6 +187,10 @@ func (c *replayCursor) acceptFork(record Record) error {
 	if err != nil || c.active != nil || !plan.hasCommittedInput || record.ParentThreadID != plan.Identity.ThreadID {
 		return replayCorrupt("thread fork is outside a closed conversation boundary")
 	}
+	if (payload.ServiceTransition == SameService) != (payload.ServiceID == plan.ServiceID) {
+		return replayCorrupt("thread fork service transition does not match its parent")
+	}
+	plan.ServiceID = payload.ServiceID
 	plan.LatestLocalTurn = ""
 	plan.Identity.ThreadID = record.ThreadID
 	plan.ThreadMetadata = ThreadMetaPayload{ParentThreadID: record.ParentThreadID}

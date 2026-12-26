@@ -41,7 +41,7 @@ func TestInChatResumeOwnerKeepsSourceUntilCandidateIsAccepted(t *testing.T) {
 	}
 	const resumeHook = `{"hooks":{"SessionStart":[{"matcher":"resume","hooks":[{"id":"resume-context","type":"command","command":"printf '{}'"}]}]}}`
 	writeAppTestFile(t, filepath.Join(hookDir, "hooks.json"), []byte(resumeHook), 0600)
-	target := newPickerFixtureThread(t, ctx, paths, cwd)
+	target := newPickerFixtureThread(t, ctx, paths, cwd, cfg)
 	environment := &chatEnvironment{}
 	source := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, cwd, chatResourceHooks{interactiveApprovals: true, environment: environment})
 	defer environment.close()
@@ -53,11 +53,11 @@ func TestInChatResumeOwnerKeepsSourceUntilCandidateIsAccepted(t *testing.T) {
 	if !control.Live() {
 		t.Fatal("assembly replaced the session that owns the control loop")
 	}
-	owner := newPickerOwner(newPickerOperations(cfg, paths, cwd, nil, environment))
+	owner := newPickerOwner(newPickerOperations(paths, cwd, nil, environment), &cfg)
 	execute := owner.execute
 	prepared := make(chan context.Context, 1)
 	adopted := make(chan *chatResources, 1)
-	owner.execute = func(opCtx, life context.Context, request tui.PickerRequest, selectedCWD string) pickerExecution {
+	owner.execute = func(opCtx, life context.Context, request tui.PickerRequest, selectedCWD resumeTarget) pickerExecution {
 		execution := execute(opCtx, life, request, selectedCWD)
 		if request.ID == 2 {
 			prepared <- opCtx
@@ -83,7 +83,7 @@ func TestInChatResumeOwnerKeepsSourceUntilCandidateIsAccepted(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := readPickerJournal(t, targetPath)
-	other := startAppSessionHelper(t, paths.sessionRoot, target)
+	other := startAppSessionHelper(t, paths.sessionRoot, target, cfg.Provider.ServiceID())
 	submitPickerRequest(t, owner, request)
 	failed := awaitPickerStage(t, ctx, owner, tui.PickerCancelled)
 	other.stop(t)
@@ -228,7 +228,7 @@ func TestInChatResumeFreezesSourcesAndRejectsReplacementRoots(t *testing.T) {
 	paths, cwd, cfg := pickerFixture(t)
 	instructions := filepath.Join(cwd, "AGENTS.md")
 	writeAppTestFile(t, instructions, []byte("original instructions"), 0600)
-	target := newPickerFixtureThread(t, ctx, paths, cwd)
+	target := newPickerFixtureThread(t, ctx, paths, cwd, cfg)
 	environment := &chatEnvironment{}
 	loads := 0
 	source := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, cwd, chatResourceHooks{
@@ -243,8 +243,8 @@ func TestInChatResumeFreezesSourcesAndRejectsReplacementRoots(t *testing.T) {
 	oldInstructions, oldExtensions := environment.instructions, environment.extensions
 	writeAppTestFile(t, instructions, []byte("changed on disk"), 0600)
 	request := tui.PickerRequest{ID: 1, Operation: tui.PickerOpen, Source: source.identity.ThreadID, ThreadID: target}
-	operations := newPickerOperations(cfg, paths, cwd, nil, environment)
-	candidate := operations.execute(ctx, ctx, request, "")
+	operations := newPickerOperations(paths, cwd, nil, environment)
+	candidate := operations.execute(ctx, ctx, request, resumeTarget{cfg: &cfg})
 	if candidate.result.Error != "" || candidate.resources == nil {
 		t.Fatalf("target did not recover with frozen sources: %q", candidate.result.Error)
 	}
@@ -261,7 +261,7 @@ func TestInChatResumeFreezesSourcesAndRejectsReplacementRoots(t *testing.T) {
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		candidate = operations.execute(ctx, ctx, request, "")
+		candidate = operations.execute(ctx, ctx, request, resumeTarget{cfg: &cfg})
 		entries, listErr := os.ReadDir(dir)
 		if candidate.resources != nil || candidate.result.Error == "" || listErr != nil || len(entries) != 0 {
 			t.Fatalf("recovery used the substituted root: %q, %v, %v", candidate.result.Error, entries, listErr)
@@ -289,7 +289,7 @@ func checkHandoffOutputFailure(t *testing.T, fresh bool) {
 	paths, cwd, cfg := pickerFixture(t)
 	var target domain.ThreadID
 	if !fresh {
-		target = newPickerFixtureThread(t, ctx, paths, cwd)
+		target = newPickerFixtureThread(t, ctx, paths, cwd, cfg)
 	}
 	environment := &chatEnvironment{}
 	source := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, cwd, chatResourceHooks{interactiveApprovals: true, environment: environment})
@@ -304,8 +304,8 @@ func checkHandoffOutputFailure(t *testing.T, fresh bool) {
 	var unblock sync.Once
 	release := func() { unblock.Do(func() { close(blocked.release) }) }
 	defer release()
-	operations := newPickerOperations(cfg, paths, cwd, nil, environment)
-	owner := newPickerOwner(operations)
+	operations := newPickerOperations(paths, cwd, nil, environment)
+	owner := newPickerOwner(operations, &cfg)
 	owner.initial = source
 	owner.create = operations.create
 	shell := tui.NewChatShell(owner, tui.PickerConfig{Family: domain.ProviderOpenAI, Wire: "responses", Model: "gpt-test", CWD: cwd}, chat)
@@ -353,7 +353,7 @@ func checkHandoffOutputFailure(t *testing.T, fresh bool) {
 	case outcome := <-done:
 		if fresh {
 			if outcome.Class != ExitRuntimeFailure || outcome.Failure.Code == fault.CodeOutput ||
-				outcome.CreationNotice.Message() != "New session saved. Resume with easycode --resume "+string(target) {
+				outcome.CreationNotice.Message() != "New session saved. Use the original configuration to resume thread "+string(target) {
 				t.Fatalf("lost cleanup priority or fresh publication: %#v", outcome)
 			}
 		} else if outcome.Class != ExitRuntimeFailure || outcome.Failure.Code != fault.CodeOutput {
@@ -412,14 +412,21 @@ func pickerFixture(t *testing.T) (dataPaths, string, config.Config) {
 		config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, BaseURL: "https://example.invalid", APIKey: secret.New("picker-fixture"), Model: "gpt-test"}}
 }
 
-func newPickerFixtureThread(t *testing.T, ctx context.Context, paths dataPaths, cwd string) domain.ThreadID {
+func newPickerFixtureThread(t *testing.T, ctx context.Context, paths dataPaths, cwd string, cfg config.Config) domain.ThreadID {
 	t.Helper()
 	service, err := openSessionService(paths.sessionRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer service.close()
-	target, err := service.create(ctx, testSessionProvider(&fakeProviderFactory{Provider: fixtureProvider(t)}, "responses"), "gpt-test", cwd)
+	binding, err := bindProvider(cfg.Provider.Family)
+	requireNoError(t, err)
+	settings, err := cfg.ResolveProvider()
+	requireNoError(t, err)
+	instance, err := binding.open(cfg.Provider, settings)
+	requireNoError(t, err)
+	defer instance.Close()
+	target, err := service.create(ctx, binding.bindSession(instance, settings, cfg.Provider.ServiceID()), cfg.Provider.Model, cwd)
 	if err != nil {
 		t.Fatal(err)
 	}

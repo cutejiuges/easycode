@@ -74,7 +74,7 @@ func TestPlanModeHeadlessKeepsExplicitSkills(t *testing.T) {
 		if scenario.streaming {
 			mode = headless.ModeStreamJSON
 		}
-		resources, err := openChatResourcesWithHooks(ctx, ctx, mode, cfg, dataPaths{sessionRoot: filepath.Join(t.TempDir(), "sessions")}, "", false, scenario.workspace, chatResourceHooks{})
+		resources, err := openChatResourcesWithHooks(ctx, ctx, mode, &cfg, dataPaths{sessionRoot: filepath.Join(t.TempDir(), "sessions")}, "", false, scenario.workspace, chatResourceHooks{})
 		requireNoError(t, err)
 		if !scenario.streaming {
 			requireNoError(t, resources.session.Start(ctx))

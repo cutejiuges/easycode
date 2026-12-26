@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"crypto/sha256"
-	"easycode/internal/config"
 	"errors"
 	"sort"
 	"strings"
@@ -24,47 +23,63 @@ type rewindCandidate struct {
 
 var errRewindPromptUnavailable = errors.New("historical prompt is unavailable; reopen rewind")
 
-func newRewindPickerExecutor(binding providerBinding, model, cwd string) pickerRewindExecutor {
+// branchSnapshot 在源交接许可内共用原生恢复校验，读取方式决定是否需要回溯索引。
+func (source *chatResources) branchSnapshot(ctx context.Context, cwd string,
+	read func(*session.JournalWriter, context.Context) (session.LoadResult, error),
+) (session.ReplayPlan, domain.SemanticHistoryView, error) {
+	var empty session.ReplayPlan
+	var history domain.SemanticHistoryView
+	if source.creationCWD != cwd {
+		return empty, history, fault.Wrap(fault.CodeSessionIncompatible, "session working directory is incompatible", errResumeDirectory)
+	}
+	writer, ok := source.writer.(*session.JournalWriter)
+	if !ok {
+		return empty, history, fault.New(fault.CodeSessionWrite, "source session journal is unavailable")
+	}
+	if err := source.roots.layout.Check(ctx); err != nil {
+		return empty, history, fault.Wrap(fault.CodeInvalidConfiguration, "session workspace or storage is unavailable", err)
+	}
+	loaded, err := read(writer, ctx)
+	if err != nil {
+		if session.IsBranchSourceUnsafe(err) {
+			return empty, history, fault.Wrap(fault.CodeSessionCorruption, "source session committed history is unavailable", err)
+		}
+		return empty, history, fault.Wrap(fault.CodeInvalidInput, "session history is unavailable", err)
+	}
+	service := *source.service
+	service.expectedResumeCWD = cwd
+	restored, replay, err := service.restore(ctx, source.binding, source.target.Provider.Model, source.identity.ThreadID, loaded)
+	if err != nil {
+		// 已排除合法的跨目录启动。这里复验的是活动源本身，绑定失配表明已确认的实录发生了变化。
+		switch fault.Project(err).Code {
+		case fault.CodeSessionCorruption, fault.CodeSessionIncompatible:
+			err = fault.Wrap(fault.CodeSessionCorruption, "source session committed history is invalid", writer.MarkBranchSourceUnsafe(err))
+		}
+		return empty, history, err
+	}
+	if loaded.Identity != source.identity {
+		err := writer.MarkBranchSourceUnsafe(errors.New("session branch requires a closed source journal"))
+		return empty, history, fault.Wrap(fault.CodeSessionCorruption, "source session committed history is invalid", err)
+	}
+	if replay.HasRecoveryWork() {
+		return empty, history, fault.New(fault.CodeSessionBusy, "session has unsettled work")
+	}
+	return replay, restored.history, nil
+}
+
+func newRewindPickerExecutor(cwd string) pickerRewindExecutor {
 	return func(ctx context.Context, request tui.PickerRequest, source *chatResources) (tui.PickerResult, map[tui.RewindSelection]rewindCandidate) {
 		result := tui.PickerResult{Request: request}
-		writer, ok := source.writer.(*session.JournalWriter)
-		if !ok {
-			result.Error = "Source session journal is unavailable"
-			return result, nil
-		}
-		fail := func(err error) (tui.PickerResult, map[tui.RewindSelection]rewindCandidate) {
+		replay, history, err := source.branchSnapshot(ctx, cwd, (*session.JournalWriter).ReadHistorySnapshot)
+		if err != nil {
 			result.Error = pickerFailure(err)
 			result.Fatal = session.IsBranchSourceUnsafe(err)
 			return result, nil
 		}
-		if err := source.roots.layout.Check(ctx); err != nil {
-			return fail(fault.Wrap(fault.CodeInvalidConfiguration, "session workspace or storage is unavailable", err))
-		}
-		loaded, err := writer.ReadHistorySnapshot(ctx)
+		entries, candidates, more, err := rewindEntries(ctx, replay, history)
 		if err != nil {
-			if session.IsBranchSourceUnsafe(err) {
-				return fail(fault.Wrap(fault.CodeSessionCorruption, "source session committed history is unavailable", err))
-			}
-			return fail(fault.Wrap(fault.CodeInvalidInput, "session rewind history is unavailable", err))
-		}
-
-		service := *source.service
-		service.expectedResumeCWD = cwd
-		restored, replay, err := service.restore(ctx, binding.bindSession(source.provider, config.ProviderSettings{}), model, request.Source, loaded)
-		if err != nil {
-			if fault.Project(err).Code == fault.CodeSessionCorruption {
-				err = fault.Wrap(fault.CodeSessionCorruption, "source session committed history is invalid", writer.MarkBranchSourceUnsafe(err))
-			}
-			return fail(err)
-		}
-		if loaded.Identity != source.identity || replay.HasRecoveryWork() {
-			err := writer.MarkBranchSourceUnsafe(errors.New("session rewind requires a closed source journal"))
-			return fail(fault.Wrap(fault.CodeSessionCorruption, "source session committed history is invalid", err))
-		}
-
-		entries, candidates, more, err := rewindEntries(ctx, replay, restored.history)
-		if err != nil {
-			return fail(fault.Wrap(fault.CodeInvalidInput, "session rewind prompts are unavailable", err))
+			result.Error = pickerFailure(fault.Wrap(fault.CodeInvalidInput, "session rewind prompts are unavailable", err))
+			return result, nil
 		}
 		result.RewindEntries, result.HasMore = entries, more
 		if replay.HasBlockedHookCuts() {

@@ -8,7 +8,7 @@
 
 ### Requirement: Completion offers only available explicit actions
 
-TUI SHALL 为 `/` 提供已实现的 `/help`、`/changes`、`/diff`、`/cache`、`/context`、`/compact`、`/effort`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename`、`/resume`、`/plan`、`/branch`、`/fork`、`/rewind`、`/clear`、`/new`、`/status`、`/usage` 和可显式调用 Skill，为 `$` 仅提供可显式调用 Skill。`/help`、`/changes`、`/diff`、`/status` 和 `/usage` 只在交互聊天保留。`/resume`、`/plan`、`/branch`、`/fork`、`/rewind`、`/clear` 和 `/new` 按当前交互宿主启用的能力保留。Skill SHALL 来自本会话冻结的展示目录，仅包含状态 available、user-invocable=true 的获胜条目；disable-model-invocation=true 不得排除合法手动调用。invalid、unsupported、shadowed、unavailable 和 model-only 条目 MUST NOT 成为可接受候选。
+TUI SHALL 为 `/` 提供已实现的 `/help`、`/changes`、`/diff`、`/model`、`/cache`、`/context`、`/compact`、`/effort`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename`、`/resume`、`/plan`、`/branch`、`/fork`、`/rewind`、`/clear`、`/new`、`/status`、`/usage` 和可显式调用 Skill，为 `$` 仅提供可显式调用 Skill。`/help`、`/changes`、`/diff`、`/model`、`/status` 和 `/usage` 只在交互聊天保留。`/model` 在单目标和命名配置下均可发现，临时忙碌不移除命令。`/resume`、`/plan`、`/branch`、`/fork`、`/rewind`、`/clear` 和 `/new` 按当前交互宿主启用的能力保留。Skill SHALL 来自本会话冻结的展示目录，仅包含状态 available、user-invocable=true 的获胜条目；disable-model-invocation=true 不得排除合法手动调用。invalid、unsupported、shadowed、unavailable 和 model-only 条目 MUST NOT 成为可接受候选。
 
 内置命令 SHALL 优先占用同名 slash；同名 Skill SHALL 仍可在 `$` 列表发现。候选 SHALL 包含名称、简短说明，以及 Skill 的参数提示和不含绝对路径的来源；参数提示只供展示，不写入调用参数。不提供未实现命令。
 
@@ -84,6 +84,10 @@ TUI SHALL 为 `/` 提供已实现的 `/help`、`/changes`、`/diff`、`/cache`�
 - **WHEN** 普通交互聊天有可手动调用的 diff 和 qa:diff，用户查看命令补全、帮助及 `/skills`
 - **THEN** Commands 和 slash 候选以 `/diff` 表示工作区审阅，并与 `/changes` 区分。技能展示与填入分别使用 `$diff` 和 `/qa:diff`，内置命令不占 Skill 容量。目录展示不探测 Git，临时忙碌不移除命令
 
+#### Scenario: Discover model selection and its colliding skills
+- **WHEN** 交互宿主使用单目标配置，冻结目录中有可手动调用的 model 与 qa:model
+- **THEN** 命令补全和帮助的 Commands 展示 `/model`。技能补全、帮助的 Skills 和 `/skills` 分别使用 `$model` 与 `/qa:model`，选择技能只填入对应拼写，不减少技能容量
+
 ### Requirement: Completion applies to the editable first token only
 
 命令与 Skill 的 /、$ 补全 SHALL 只在首个非空白 token 以 `/` 或 `$` 开始且光标位于 sigil 之后、名称结尾之内时激活，包括名称末尾。前导空白允许保留；裸名编辑区仅允许最多 64 个 ASCII 字母、数字或连字符；插件限定名编辑区允许恰好一个冒号、两段各最多 64 个同类字符，总长最多 129 bytes。裸 sigil 允许空查询，编辑前缀可暂时以 qa: 这样的冒号结尾，但不能有第二个冒号或空 namespace。光标前名称片段 SHALL 作为查询，接受时 SHALL 替换整个名称 token，保持原 sigil。光标已进入参数、其他正文 token、代码围栏，或名称含额外路径分隔符等不合法字符时 SHALL 不激活。
@@ -114,7 +118,7 @@ TUI SHALL 为 `/` 提供已实现的 `/help`、`/changes`、`/diff`、`/cache`�
 
 命令与 Skill 的名称匹配 SHALL 使用 ASCII 大小写无关查询，按完全匹配、前缀匹配、名称子序列、说明子串依次排序；只保留命中项。同一等级 SHALL 按内置命令优先、规范名称 ASCII 升序、来源身份升序稳定排序。空查询 SHALL 依相同类别及名称/来源次序提供全部候选。不使用时间、随机值、文件枚举顺序、历史调用次数或远端结果排序。
 
-↑/↓ SHALL 在当前匹配列表循环选择；当编辑后的完整首词新近精确命中小写 `/changes`、`/diff`、`/status`、`/usage`、`/clear` 或 `/new`，对应内置命令已启用且光标在名称末尾，SHALL 将高亮移至该内置项。其他查询变化中仍命中的选择 SHALL 按稳定候选身份保留，否则选首项。目录或编辑目标改变时 SHALL 重新验证选择。无匹配项 SHALL 关闭候选，不吞掉普通 Enter、上下键或 Esc。
+↑/↓ SHALL 在当前匹配列表循环选择；当编辑后的完整首词新近精确命中小写 `/changes`、`/diff`、`/model`、`/status`、`/usage`、`/clear` 或 `/new`，对应内置命令已启用且光标在名称末尾，SHALL 将高亮移至该内置项。其他查询变化中仍命中的选择 SHALL 按稳定候选身份保留，否则选首项。目录或编辑目标改变时 SHALL 重新验证选择。无匹配项 SHALL 关闭候选，不吞掉普通 Enter、上下键或 Esc。
 
 #### Scenario: Prefer a precise command name
 - **WHEN** 查询与一个名称完全匹配，同时与其他名称前缀或说明命中
@@ -146,6 +150,10 @@ TUI SHALL 为 `/` 提供已实现的 `/help`、`/changes`、`/diff`、`/cache`�
 - **WHEN** 用户高亮仍匹配的 `/diff-tool` 后将首词补足为小写 `/diff`，光标停在词尾
 - **THEN** 选中内置项。随后主动改选 `/diff-tool` 再按 Enter 只填入技能，不启动审阅或加载技能
 
+#### Scenario: Keep an intentional selection after typing model
+- **WHEN** 输入完整 `/model` 时另有匹配的 `/model-check` 技能
+- **THEN** 先高亮内置项。用户再主动选中该技能并按 Enter 时，只填入技能，不打开模型选择或提交输入
+
 ### Requirement: Accepting and executing have explicit separate behavior
 
 可见候选激活时，手动 Tab SHALL 只完成当前选项并关闭候选；不加载 Skill、不执行命令、不提交输入。普通 Enter SHALL 对内置命令先完成名称再交由现有完整输入提交规则处理，包括保留参数后的校验和现有错误。普通 Enter 对 Skill SHALL 只完成调用并关闭候选，沿用 `/skills` 的选择体验；后续独立 Enter 才走正常 Skill 准备与 admission。接受后的末尾空格 SHALL 使候选保持关闭直到用户重新编辑名称。
@@ -174,7 +182,7 @@ Alt+Enter、Ctrl+J 和反斜杠换行 SHALL 优先执行原有换行语义，不
 
 ### Requirement: Completion respects modal focus paste and cancellation
 
-审批、问卷、Hook 信任及浏览、Skills 列表、Plugins 列表及详情、上下文/缓存面板、工作区差异列表及详情（含加载和刷新）、任务完整清单面板、会话标题编辑及保存等待、transcript 浏览、提交/取回等待、取消清理期间 SHALL 保留各自的独占输入焦点；补全不可见且不得处理它们的按键。普通聊天中候选可见时 Esc SHALL 仅关闭候选，保持草稿、光标、历史、输入队列与活动 turn 不变；相同名称未编辑时，流式事件或 resize MUST NOT 立即重开候选。关闭后独立 Esc SHALL 沿用现有取回/停止语义。普通 Ctrl+C SHALL 沿用活动 turn 的停止及空闲退出规则，不被补全吞掉。
+审批、问卷、Hook 信任及浏览、Skills 列表、Plugins 列表及详情、上下文/缓存面板、模型选择及其确认与交接、工作区差异列表及详情（含加载和刷新）、任务完整清单面板、会话标题编辑及保存等待、transcript 浏览、提交/取回等待、取消清理期间 SHALL 保留各自的独占输入焦点；补全不可见且不得处理它们的按键。普通聊天中候选可见时 Esc SHALL 仅关闭候选，保持草稿、光标、历史、输入队列与活动 turn 不变；相同名称未编辑时，流式事件或 resize MUST NOT 立即重开候选。关闭后独立 Esc SHALL 沿用现有取回/停止语义。普通 Ctrl+C SHALL 沿用活动 turn 的停止及空闲退出规则，不被补全吞掉。
 
 显式标识为 paste 的事件 SHALL 先作为整体文本插入，内含 Tab、Enter、Esc、Ctrl+C 均不得接受候选、提交或取消。因该粘贴形成的当前目标 SHALL 暂不自动弹出候选，直到后续独立名称编辑或显式 Tab 请求；后续独立 Enter SHALL 直接执行现有提交规则，不将已粘贴文字改为相似候选。
 
@@ -261,7 +269,7 @@ Alt+Enter、Ctrl+J 和反斜杠换行 SHALL 优先执行原有换行语义，不
 
 文件 @ 补全 SHALL 在正文任意位置按当前光标的路径编辑区确定目标，共用显式文件引用语法；不得把命令/Skill 的首词限制扩大到文件，也不得改变 /、$ 的原有激活范围。目标 MUST 在字符和字素合法边界内，允许未闭合引号作为编辑中状态；email、转义、@@、行内/围栏代码不得激活。光标进入 #L 范围、引用之后或其他正文 MUST 不激活路径补全；已有范围与 token 外正文保留，不 fuzzy 修正范围。
 
-精确内置命令的参数 SHALL 按原命令语义保持文字，文件目标识别前沿用共同内置命令的保留名判断。交互宿主已启用的专属命令（`/help`、`/changes`、`/diff`、`/status`、`/usage`、`/resume`、`/branch`、`/fork`、`/rewind`、`/clear`、`/new`、`/plan`）的参数同样不得开启文件搜索或规则读取，补全与提交使用同一个精确识别规则。保留原首词的历史草稿按 `tui/rewind` 感知正文或显式 Skill 意图，仍遵循文件语法中的跨宿主保留名限制。既有内置命令、256 项 Skill 容量、同名 Skill 的 $ 入口 MUST 保持。通过 `$name` 或插件限定名调用的合法 Skill 仍可在交互正文参数中明确附带文件。
+精确内置命令的参数 SHALL 按原命令语义保持文字，文件目标识别前沿用共同内置命令的保留名判断。交互宿主已启用的专属命令（`/help`、`/changes`、`/diff`、`/model`、`/status`、`/usage`、`/resume`、`/branch`、`/fork`、`/rewind`、`/clear`、`/new`、`/plan`）的参数同样不得开启文件搜索或规则读取，补全与提交使用同一个精确识别规则。保留原首词的历史草稿按 `tui/rewind` 感知正文或显式 Skill 意图，仍遵循文件语法中的跨宿主保留名限制。既有内置命令、256 项 Skill 容量、同名 Skill 的 $ 入口 MUST 保持。通过 `$name` 或插件限定名调用的合法 Skill 仍可在交互正文参数中明确附带文件。
 
 #### Scenario: Complete a file in the middle of a multiline draft
 - **WHEN** 用户在多行正文中间的 @src/ma 光标处选择 src/main.go，后面已有行范围及文字
@@ -296,6 +304,10 @@ Alt+Enter、Ctrl+J 和反斜杠换行 SHALL 优先执行原有换行语义，不
 
 - **WHEN** 分别编辑 `/diff @src/file` 和可调用的 `$diff @src/file`、`/qa:diff @src/file`
 - **THEN** 前者不发现文件、不读规则，提交时在本地拒绝。后两者沿用现有引用和附件准备规则
+
+#### Scenario: Keep profile arguments out of file discovery
+- **WHEN** 用户分别编辑 `/model @src` 和可调用的 `$model @src`
+- **THEN** 前者不启动文件发现或读取，提交时在本地拒绝。后者仍按技能和文件引用规则处理
 
 ### Requirement: File candidates are bounded asynchronous metadata with generation validation
 
@@ -636,3 +648,27 @@ Tab SHALL 只补全首词并保持原空白和参数。仅显式普通提交才 
 
 - **WHEN** 一次性 headless 和 stream-json 收到 `/diff` 正文或合法的同名显式 Skill
 - **THEN** 分别沿用普通文本和显式技能路径，不运行工作区审阅或新增控制事件
+
+### Requirement: Model selection respects local submission and protected first words
+
+普通 Enter SHALL 按当前可见且可接受的候选分派，选中内置项时保留完整后缀并只提交一次。没有可接受候选时仅识别精确小写首词 `/model`。Tab 只补全首词，不补全配置名。粘贴、显式换行及反斜杠续行遵守既有编辑规则。无参、保留词 `current` 与单个配置名按 `tui/model-selection` 在本地处理。非法参数和未知名称不得回退为技能或正文。命令及其错误不得进入输入回顾、队列、附件准备、模型或输入 Hook。
+
+忙碌拒绝、参数错误、取消或可恢复失败 SHALL 保留普通提交前的正文、字素光标和回顾位置。通过候选提交时以接受前为准。返回时按当前尺寸排版，不自动重开旧候选。`/model` 确认被更高优先级的焦点抢占时，取消旧选择并按 `tui/model-selection` 保留有效回执。相同按键不得同时应用于确认页和源交互。
+
+普通召回、历史分支回填与取回输入中原为正文或显式 Skill 的 `/model` 首词 MUST 保留原意图，优先于命令和补全。仅编辑参数不解除保护，相邻同文折叠保留最近意图。仍需原样发送确认的草稿沿用 `tui/rewind`。原显式 Skill 按当前来源重新准备，不可用时拒绝且保留草稿。实际改变首词后恢复普通分派。一次性 headless 与 stream-json 仍按正文和显式技能规则处理。
+
+#### Scenario: Cancel a completed selection without losing the draft
+- **WHEN** 用户在 `/mo lab` 的名称处选择 model 并按普通 Enter，调整窗口后取消
+- **THEN** 只进入一次目标确认。原稿恢复为 `/mo lab` 且光标位置不变。若最初按 Tab，则只补全为 `/model lab`
+
+#### Scenario: Ignore an old match
+- **WHEN** 用户关闭 `/mo` 的候选或缩小窗口至候选不可见，随后按普通 Enter
+- **THEN** 不因先前高亮打开模型选择。粘贴的完整命令也须另行手动提交
+
+#### Scenario: Respect an earlier use of the same word
+- **WHEN** 召回原正文 `/model current`，或取回原显式技能 `/model lab` 并只改参数
+- **THEN** 前者仍按正文处理。后者只准备原技能，技能缺失时保留原稿。两者都不查询或切换配置
+
+#### Scenario: Leave noninteractive routing intact
+- **WHEN** 一次性 headless 或 stream-json 收到 `/model lab`
+- **THEN** 仍按已有显式技能或普通输入规则处理，不打开选择器、不创建额外会话

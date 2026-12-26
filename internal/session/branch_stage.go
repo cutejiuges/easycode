@@ -52,9 +52,13 @@ type JournalStage struct {
 	closeErr    error
 }
 
-// PrepareBranch 用源 writer 持有的句柄复制已确认前缀，并在私有暂存中建立完整的目标记录。
-func (repository *Repository) PrepareBranch(ctx context.Context, source *JournalWriter, target domain.ThreadID, title domain.SessionTitle) (*JournalStage, LoadResult, error) {
-	return repository.prepareBranch(ctx, source, target, title, HistoricalCut{})
+// PrepareBranch 按活动源的绑定和创建目录核验已确认前缀，并在私有暂存中建立完整的目标记录。
+func (repository *Repository) PrepareBranch(ctx context.Context, source *JournalWriter, target domain.ThreadID, title domain.SessionTitle, active RootJournalConfig) (*JournalStage, LoadResult, error) {
+	if !active.Provider.Valid() || active.ProviderWire != active.Provider.Wire() || active.Model == "" ||
+		!active.ServiceID.Valid() || active.CreationCWD == "" {
+		return nil, LoadResult{}, fmt.Errorf("invalid source session binding")
+	}
+	return repository.prepareBranch(ctx, source, target, title, branchSelection{sourceConfig: &active}, "")
 }
 
 // PrepareHistoricalBranch 依据已验证的历史切点准备分支，并核对整个源提交范围。
@@ -62,10 +66,21 @@ func (repository *Repository) PrepareHistoricalBranch(ctx context.Context, sourc
 	if source == nil || cut.tip.source != source {
 		return nil, LoadResult{}, errHistoricalCutStale
 	}
-	return repository.prepareBranch(ctx, source, target, title, cut)
+	return repository.prepareBranch(ctx, source, target, title, cut.branchSelection, "")
 }
 
-func (repository *Repository) prepareBranch(ctx context.Context, source *JournalWriter, target domain.ThreadID, title domain.SessionTitle, historical HistoricalCut) (_ *JournalStage, _ LoadResult, resultErr error) {
+// PrepareTransfer 在宿主消费本次授权后，核验最新提交见证并暂存独立的跨服务分支。
+func (repository *Repository) PrepareTransfer(ctx context.Context, source *JournalWriter, target domain.ThreadID, tip TransferTip, service domain.ServiceID) (*JournalStage, LoadResult, error) {
+	if source == nil || tip.source != source {
+		return nil, LoadResult{}, errHistoricalCutStale
+	}
+	if !service.Valid() {
+		return nil, LoadResult{}, fmt.Errorf("invalid target service")
+	}
+	return repository.prepareBranch(ctx, source, target, "", tip.selection(), service)
+}
+
+func (repository *Repository) prepareBranch(ctx context.Context, source *JournalWriter, target domain.ThreadID, title domain.SessionTitle, selection branchSelection, destination domain.ServiceID) (_ *JournalStage, _ LoadResult, resultErr error) {
 	if err := contextError(ctx); err != nil {
 		return nil, LoadResult{}, err
 	}
@@ -76,7 +91,7 @@ func (repository *Repository) prepareBranch(ctx context.Context, source *Journal
 		return nil, LoadResult{}, fmt.Errorf("session branch title is invalid")
 	}
 	return repository.stageJournal(ctx, target, func(stage *JournalStage) error {
-		return stage.writeBranch(ctx, source, title, historical)
+		return stage.writeBranch(ctx, source, title, selection, destination)
 	})
 }
 
@@ -136,13 +151,13 @@ func openJournalStage(root *secureRoot, relative string, thread domain.ThreadID)
 	return &JournalStage{root: root, directory: directory, lease: lease, relative: relative, name: path.Base(relative), stagingName: name}, nil
 }
 
-func (stage *JournalStage) writeBranch(ctx context.Context, source *JournalWriter, title domain.SessionTitle, historical HistoricalCut) error {
+func (stage *JournalStage) writeBranch(ctx context.Context, source *JournalWriter, title domain.SessionTitle, selection branchSelection, destination domain.ServiceID) error {
 	file, target, err := stage.lease.beginIO()
 	if err != nil {
 		return err
 	}
 	defer stage.lease.endIO()
-	cut, err := source.branchPrefix(ctx, file, historical)
+	cut, err := source.branchPrefix(ctx, file, selection)
 	if err != nil {
 		return err
 	}
@@ -170,13 +185,27 @@ func (stage *JournalStage) writeBranch(ctx context.Context, source *JournalWrite
 		}
 		return source.MarkBranchSourceUnsafe(err)
 	}
+	// 普通分支没有审阅见证，必须在写入目标标记前核对活动源的绑定。历史切点与携史已核验整份源摘要。
+	if active := selection.sourceConfig; active != nil && (active.CreationCWD != metadata.SessionMetadata.CreationCWD ||
+		!active.MatchesProvider(metadata.SessionMetadata, metadata.ServiceID)) {
+		return source.MarkBranchSourceUnsafe(fmt.Errorf("session branch source binding changed"))
+	}
 	if !metadata.hasCommittedInput {
 		return errBranchSourceEmpty
 	}
 	if title == "" {
 		title = defaultBranchTitle(metadata.Title)
 	}
-	payload := ThreadForkedPayload{SourceSequence: cut.lastSequence, SourceSHA256: cut.digest, Title: title}
+	payload := ThreadForkedPayload{
+		SourceSequence: cut.lastSequence, SourceSHA256: cut.digest, Title: title,
+		ServiceID: metadata.ServiceID, ServiceTransition: SameService,
+	}
+	if destination != "" {
+		if destination == metadata.ServiceID {
+			return fmt.Errorf("transfer requires a different service")
+		}
+		payload.ServiceID, payload.ServiceTransition = destination, AuthorizedTransfer
+	}
 	draft, err := NewThreadForkedDraft(cut.identity.ThreadID, payload)
 	if err != nil {
 		return err
@@ -205,6 +234,11 @@ func writeStagedBatch(ctx context.Context, file *os.File, id Identity, seq uint6
 func checkCopyValidationFailure(ctx context.Context, source *JournalWriter, file *os.File, cut branchCut, cause error) error {
 	if err := contextError(ctx); err != nil {
 		return err
+	}
+	// 已匹配审阅见证或明确为暂存文件的 I/O 失败时，即使重读成功也不能归因于源。
+	var pathErr *os.PathError
+	if cut.matchedTip || errors.As(cause, &pathErr) {
+		return cause
 	}
 	// 只有暂存读取出的完整字节与源复制值一致时，语法错误才归属于源。
 	info, err := file.Stat()

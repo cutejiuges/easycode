@@ -77,7 +77,7 @@ func TestPluginSkillLifecycleBothProviders(t *testing.T) {
 				}))
 				defer server.Close()
 				cfg := config.Config{Provider: config.Provider{Family: family, Model: "fixture-model", BaseURL: server.URL, APIKey: secret.New("plugin-fixture-key")}}
-				resources, err := openChatResourcesWithHooks(context.Background(), context.Background(), headless.ModeStreamJSON, cfg, dataPaths{sessionRoot: dataRoot}, "", false, workspace, chatResourceHooks{pluginDirs: []string{root}})
+				resources, err := openChatResourcesWithHooks(context.Background(), context.Background(), headless.ModeStreamJSON, &cfg, dataPaths{sessionRoot: dataRoot}, "", false, workspace, chatResourceHooks{pluginDirs: []string{root}})
 				requireNoError(t, err)
 				t.Cleanup(func() { _ = resources.close(context.Background()) })
 				if len(resources.plugins) != 1 || resources.plugins[0].Available != 1 || resources.plugins[0].Status != domain.PluginAvailable {

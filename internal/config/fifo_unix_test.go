@@ -18,8 +18,8 @@ import (
 func TestConfigFIFOWithoutWriter(t *testing.T) {
 	const peer = "EASYCODE_TEST_FIFO_PATH"
 	if path := os.Getenv(peer); path != "" {
-		_, err := Load(path)
-		report, diagnostic := Inspect(path)
+		_, err := Load(Selection{Path: path})
+		report, diagnostic := Inspect(Selection{Path: path})
 		if err == nil || !strings.Contains(err.Error(), "regular file") || diagnostic == nil || err.Error() != diagnostic.Error() || report.Stage != CheckFile {
 			t.Fatal(err, diagnostic, report)
 		}

@@ -8,7 +8,7 @@
 
 ### Requirement: Only an explicit probe can start an online check
 
-CLI SHALL 只在原始首两个参数依次为 `provider`、`probe` 时解析在线检查。接受无选项、单个 `--config PATH` 或 `--config=PATH`，路径非空且非纯空白，分离值不得以 `-` 开头。组和子命令各自接受单独的 `-h` 或 `--help`，向 stdout 说明用法、默认路径及环境覆盖、可能计费、两种协议的输出上限与更低显式限额优先、验证范围及退出码并退出 0。帮助和用法错误 MUST 在读取配置、stdin 或访问任何服务和会话之前完成。探测无须 TTY，不接收自定义提示词、目标覆盖或聊天选项。
+CLI SHALL 只在原始首两个参数依次为 `provider`、`probe` 时解析在线检查。接受各至多一次的 `--config PATH` 与 `--profile NAME`，可分离或用 `=` 连接，顺序不限。路径非空且非纯空白，名称须符合 `config/json-file`，分离值不得以 `-` 开头。组和子命令各自接受单独的 `-h` 或 `--help`，向 stdout 说明用法、默认路径、命名选择优先级及单目标环境覆盖、可能计费、两种协议的输出上限与更低显式限额优先、验证范围及退出码并退出 0。帮助和用法错误 MUST 在读取配置、stdin 或访问任何服务和会话之前完成。探测无须 TTY，只允许选择已有配置，不接收自定义提示词、单独的服务或模型覆盖、凭据参数或聊天选项。
 
 #### Scenario: Discover the command without credentials
 
@@ -25,9 +25,14 @@ CLI SHALL 只在原始首两个参数依次为 `provider`、`probe` 时解析在
 - **WHEN** 用户执行 `easycode --print "provider probe"` 或 `easycode --config file provider probe`
 - **THEN** 前者仍作为单次聊天输入处理，后者按根命令用法拒绝，两者均不触发探测
 
+#### Scenario: Require an unambiguous selection
+
+- **WHEN** 在 `provider probe` 后传入重复的 `--profile`、非法名称或同时传入帮助和选择选项
+- **THEN** 正常交付时退出 2，仅显示固定用法，零配置读取与网络动作
+
 ### Requirement: Warn before any billable action
 
-命令 SHALL 先按 `config/json-file` 加载一次配置并校验完整启动策略。失败时只给出首个安全英文配置错误与检查建议，退出 1。有效配置下，首次网络动作前 SHALL 向 stderr 完整交付固定英文提示，说明已选协议、配置选择（默认文件、显式文件或默认文件缺失）、最多一次最小生成、实际输出上限及可能计费。若环境提供或覆盖了服务、地址、凭据或模型，须按此顺序用固定字段名区分两类来源，不显示取值。命令本身即为显式触发，不再等待交互确认。提示失败或此时已取消 MUST 阻止包括升级握手在内的所有网络动作。
+命令 SHALL 先按 `config/json-file` 加载一次配置并校验完整启动策略。失败时只给出首个安全英文配置错误并建议以相同文件和目标选择运行离线检查，退出 1。有效配置下，首次网络动作前 SHALL 向 stderr 完整交付固定英文提示，说明已选协议、配置选择（默认文件、显式文件或默认文件缺失）、最多一次最小生成、实际输出上限及可能计费。单目标若由环境提供或覆盖服务、地址、凭据或模型，须按此顺序用固定字段名区分两类来源。命名项 SHALL 标明选择来源、文件凭据或专用环境引用、单目标覆盖不适用。提示和实际请求须使用同一次冻结的选择。所有输出 MUST NOT 披露配置名、引用变量名、模型名、地址、密钥、摘要或其他原值。命令本身即为显式触发，不再等待交互确认。提示失败或此时已取消 MUST 阻止包括升级握手在内的所有网络动作。
 
 #### Scenario: Stop on configuration failure
 
@@ -49,11 +54,28 @@ CLI SHALL 只在原始首两个参数依次为 `provider`、`probe` 时解析在
 - **WHEN** 合法配置下通过非终端运行，stdin 始终没有数据
 - **THEN** 在服务收到第一次连接前 stderr 已收到提示，命令无需读 stdin 即可完成，无输入等待、动画或终端控制序列
 
+#### Scenario: Freeze a named selection through notice delivery
+
+- **WHEN** 选中项和文件默认项模型同名、服务前缀不同，选中项引用专用密钥，提示交付时文件和环境发生变化
+- **THEN** 连接前先显示选择来源、凭据来源和实际限额，仅使用已确认的前缀、模型、鉴权、传输及限额执行最小探测，未选服务收不到请求
+
+#### Scenario: Fail before announcing an unresolved target
+
+- **WHEN** 配置名未命中或所选项缺少引用的凭据，即使另有可用默认项和全局密钥
+- **THEN** 退出 1，stdout 为空，stderr 报告与离线检查一致的首个配置错误，不交付计费提示、不握手、不重试
+
 ### Requirement: Report only observed facts and an actionable next step
 
 提示交付后且输出仍可用时，命令 SHALL 在探测和清理结束后向 stdout 输出一份有界英文文本报告，说明配置的 Provider 与 wire、传输策略、升级结果、生成尝试、可确认的响应阶段、回退原因、生成结论和清理异常。直连 HTTP 时可省略不适用的升级行。握手或 HTTP 头不能单独证明服务已开始原生生成。只有取得证据才报告状态码，握手状态和生成请求状态 SHALL 分开。成功只确认本次最小文本生成，明示未验证工具、推理及缓存。安全回退成功须有警告，正常交付且清理成功时仍退出 0。探测失败或清理失败时 SHALL 返回 1，并在可交付时向 stderr 给出一个与证据匹配的修复方向。生成和清理同时失败时，优先指导排查生成失败，报告中保留清理失败。
 
 报告、提示和错误 MUST 只包含固定文案、已验证的有限枚举及安全数字。不得输出实际 URL、主机、路径、模型原文、配置或环境原值、密钥及其衍生信息、请求或响应内容、Header 原文、关闭原因原文、底层错误、控制序列或服务返回的任意字符串。库直接写出的日志也受同一约束。不承诺密钥普遍有效、模型身份真实、服务端计费结果或其他聊天能力。
+
+若握手或 HTTP 生成返回 401，命令 SHALL 依据本次计费提示使用的冻结凭据来源给出建议。命名项分别提示检查所选项的内联凭据或专用环境引用，不建议设置单目标覆盖。只传递受限来源类别，不重新解析环境和文件，不披露名称，不尝试其他凭据、配置或服务。
+
+#### Scenario: Diagnose the credential that actually went on the wire
+
+- **WHEN** 命名目标使用专用引用且 WS 升级返回 401，或使用内联凭据且直连 HTTP 返回 401，同时存在全局密钥
+- **THEN** 按实际阶段和该次使用的来源提示，均退出 1。前者零生成，后者不补发。报告不引用全局覆盖，不包含引用名或密钥
 
 #### Scenario: Show the actual transport after fallback
 

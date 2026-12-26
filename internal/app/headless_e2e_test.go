@@ -44,6 +44,12 @@ func TestHeadlessProvidersPreserveResumeRequestAndOutputBoundaries(t *testing.T)
 			logicalTurns := []int{1, 2, 3, 1, 2, 3}
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				requestIndex, _ := recorder.record(t, request)
+				if requestIndex >= 4 {
+					if fixture.family == domain.ProviderOpenAI && request.Header.Get("Authorization") != "Bearer rotated-key" ||
+						fixture.family == domain.ProviderAnthropic && request.Header.Get("x-api-key") != "rotated-key" {
+						t.Error("resume did not use the selected credential")
+					}
+				}
 				writer.Header().Set("Content-Type", "text/event-stream")
 				fixture.serveTurn(writer, logicalTurns[requestIndex])
 			}))
@@ -83,9 +89,28 @@ func TestHeadlessProvidersPreserveResumeRequestAndOutputBoundaries(t *testing.T)
 				t.Fatalf("first thread.started = %#v", started)
 			}
 
+			original := string(readAppTestFile(t, configPath))
+			rotated := strings.Replace(original, `"api_key":"file-secret"`, `"api_key_env":"EASYCODE_KEY_ROTATED"`, 1)
+			other := strings.Replace(original, server.URL, server.URL+"/other-service", 1)
+			t.Setenv("EASYCODE_KEY_ROTATED", "rotated-key")
+			writeAppTestFile(t, configPath, []byte(`{"default_profile":"renamed","profiles":{"renamed":`+rotated+`,"other":`+other+`}}`), 0600)
+			for _, mode := range []headless.Mode{headless.ModeText, headless.ModeJSON, headless.ModeStreamJSON} {
+				var output appWriteCloser
+				options := Options{Mode: mode, Profile: "other", ConfigPath: configPath, ResumeThreadID: string(started.ThreadID), SessionDataRoot: dataRoot, SessionCatalogPath: catalogPath, Output: &output}
+				if mode == headless.ModeStreamJSON {
+					options.Input = io.NopCloser(strings.NewReader(""))
+				} else {
+					options.Prompt = "do not replay"
+				}
+				got := Run(t.Context(), options)
+				if got.Failure.Code != fault.CodeSessionIncompatible || output.Len() != 0 || len(recorder.snapshot()) != 4 {
+					t.Fatal("mismatched profile reached a provider or session", mode, got)
+				}
+			}
+
 			var resumedOutput bytes.Buffer
 			resumed := Run(context.Background(), Options{
-				Mode: headless.ModeJSON, Prompt: "second", ConfigPath: configPath,
+				Mode: headless.ModeJSON, Prompt: "second", ConfigPath: configPath, Profile: "renamed",
 				ResumeThreadID: string(started.ThreadID), SessionDataRoot: dataRoot,
 				SessionCatalogPath: catalogPath, Output: &resumedOutput,
 			})
@@ -163,7 +188,7 @@ func TestHeadlessProvidersPreserveResumeRequestAndOutputBoundaries(t *testing.T)
 				if record.Sequence != uint64(index+1) || strings.Contains(string(record.EventKind), ".") {
 					t.Fatalf("record[%d] = %#v", index, record)
 				}
-				if strings.Contains(string(record.Payload), "file-secret") || strings.Contains(string(record.Payload), server.URL) {
+				if strings.Contains(string(record.Payload), "file-secret") || strings.Contains(string(record.Payload), server.URL) || strings.Contains(string(record.Payload), "rotated-key") || strings.Contains(string(record.Payload), "renamed") {
 					t.Fatal("journal contains connection secret")
 				}
 			}
@@ -181,7 +206,7 @@ func TestHeadlessProvidersPreserveResumeRequestAndOutputBoundaries(t *testing.T)
 				}
 			}
 			assertCatalogFilesExclude(t, catalogPath, []string{
-				"file-secret", server.URL, "first", "second", "third",
+				"file-secret", "rotated-key", "renamed", server.URL, "first", "second", "third",
 				"answer-1", "answer-2", "answer-3", "Authorization",
 			})
 			fresh := mustOpenChatResources(t, context.Background(), providerConfig, dataRoot, "", t.TempDir())

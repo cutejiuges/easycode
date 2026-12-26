@@ -17,8 +17,15 @@ type RootJournalConfig struct {
 	Provider     domain.ProviderFamily
 	ProviderWire string
 	Model        string
+	ServiceID    domain.ServiceID
 	CreationCWD  string
 	CreatedAt    time.Time
+}
+
+// MatchesProvider 按根的协议与模型、当前线程的有效服务核对绑定。跨服务分支不能沿用根服务。
+func (config RootJournalConfig) MatchesProvider(root SessionMetaPayload, service domain.ServiceID) bool {
+	return config.Provider == root.Provider && config.ProviderWire == root.ProviderWire &&
+		config.Model == root.Model && config.ServiceID == service
 }
 
 // GenerateRootIdentity 生成彼此独立的 UUIDv7 Session 与 root Thread 标识。
@@ -94,7 +101,7 @@ func rootJournalDrafts(identity Identity, config RootJournalConfig) ([]RecordDra
 	sessionDraft, err := NewSessionMetaDraft(SessionMetaPayload{
 		RootThreadID: identity.ThreadID, CreatedAt: createdAt,
 		Provider: config.Provider, ProviderWire: config.ProviderWire,
-		Model: config.Model, CreationCWD: creationCWD,
+		Model: config.Model, ServiceID: config.ServiceID, CreationCWD: creationCWD,
 	})
 	if err != nil {
 		return nil, err

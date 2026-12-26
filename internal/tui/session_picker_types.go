@@ -8,6 +8,7 @@ import (
 
 // SessionEntry 是选择器允许展示和搜索的元数据。
 type SessionEntry struct {
+	ServiceMatched   bool
 	ThreadID         domain.ThreadID
 	ParentThreadID   domain.ThreadID
 	UpdatedAt        time.Time
@@ -44,11 +45,19 @@ const (
 	PickerBranch
 	PickerRewind
 	PickerFresh
+	PickerSelectModel
+	PickerReviewTransfer
 )
 
 // CreatesJournal 表示本次请求会发布新的正式日志。
 func (op PickerOperation) CreatesJournal() bool {
 	return op == PickerBranch || op == PickerFresh
+}
+
+// PreparesJournal 包含创建本身和创建前独占的选择、回溯、授权步骤。
+// 是否需要占用会话交接许可由宿主单独决定。
+func (op PickerOperation) PreparesJournal() bool {
+	return op.CreatesJournal() || op == PickerRewind || op == PickerSelectModel || op == PickerReviewTransfer
 }
 
 // RewindSelection 标识所选的完整回合及其首条已提交输入。
@@ -83,17 +92,35 @@ type SessionSelection struct {
 	Position            int
 }
 
+// ModelProfile 仅供界面辨认声明，字段由宿主按各自展示规则投影。
+type ModelProfile struct {
+	Name, Provider, Model     string
+	Effort, Window, Transport string
+	Default                   bool
+}
+
+// ModelSelection 只展示受限来源，提交时由宿主按准备请求身份核对真实目标。
+type ModelSelection struct {
+	Target                     ModelProfile
+	Origin, SourceOrigin, Wire string
+	MayTransfer                bool
+	SourceSeq                  uint64
+	TargetThread               domain.ThreadID
+}
+
 // PickerRequest 将请求身份、范围和目标绑定在一起。
 type PickerRequest struct {
-	ID              uint64
-	Operation       PickerOperation
-	All             bool
-	List            SessionSelection
-	Source          domain.ThreadID
-	ThreadID        domain.ThreadID
-	Title           domain.SessionTitle
-	BrowseID        uint64
-	RewindSelection RewindSelection
+	Profile          string
+	ModelSelectionID uint64
+	ID               uint64
+	Operation        PickerOperation
+	All              bool
+	List             SessionSelection
+	Source           domain.ThreadID
+	ThreadID         domain.ThreadID
+	Title            domain.SessionTitle
+	BrowseID         uint64
+	RewindSelection  RewindSelection
 }
 
 // PickerStage 区分查询结果、待接管候选和宿主完成后的交付。
@@ -117,6 +144,8 @@ const (
 
 // PickerResult 是宿主已完成操作的投影，不携带存储句柄。
 type PickerResult struct {
+	Selection           ModelSelection
+	ActivatedConfig     *PickerConfig
 	Request             PickerRequest
 	Stage               PickerStage
 	Entries             []SessionEntry

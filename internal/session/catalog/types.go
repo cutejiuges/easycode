@@ -31,6 +31,7 @@ type Entry struct {
 	ProviderFamily domain.ProviderFamily `json:"provider_family"`
 	ProviderWire   string                `json:"provider_wire"`
 	Model          string                `json:"model"`
+	ServiceID      domain.ServiceID      `json:"service_id"`
 	Title          domain.SessionTitle   `json:"title"`
 }
 
@@ -56,6 +57,7 @@ type Selector struct {
 	ProviderFamily domain.ProviderFamily
 	ProviderWire   string
 	Model          string
+	ServiceID      domain.ServiceID
 }
 
 // ReconciliationReport 汇总一次完整前台协调的分类结果。
@@ -94,7 +96,7 @@ func validateEntry(entry Entry) error {
 	if !filepath.IsAbs(entry.CreationCWD) || filepath.Clean(entry.CreationCWD) != entry.CreationCWD {
 		return fmt.Errorf("catalog entry creation cwd is invalid")
 	}
-	if !entry.ProviderFamily.Valid() || strings.TrimSpace(entry.ProviderWire) == "" || strings.TrimSpace(entry.Model) == "" {
+	if !entry.ProviderFamily.Valid() || !entry.ServiceID.Valid() || strings.TrimSpace(entry.ProviderWire) == "" || strings.TrimSpace(entry.Model) == "" {
 		return fmt.Errorf("catalog entry provider metadata is invalid")
 	}
 	if entry.Title != "" && entry.Title.Validate() != nil {
@@ -107,7 +109,7 @@ func validateSelector(selector Selector) error {
 	if !filepath.IsAbs(selector.CreationCWD) || filepath.Clean(selector.CreationCWD) != selector.CreationCWD {
 		return fmt.Errorf("catalog selector creation cwd is invalid")
 	}
-	if !selector.ProviderFamily.Valid() || strings.TrimSpace(selector.ProviderWire) == "" || strings.TrimSpace(selector.Model) == "" {
+	if !selector.ProviderFamily.Valid() || !selector.ServiceID.Valid() || strings.TrimSpace(selector.ProviderWire) == "" || strings.TrimSpace(selector.Model) == "" {
 		return fmt.Errorf("catalog selector provider metadata is invalid")
 	}
 	return nil

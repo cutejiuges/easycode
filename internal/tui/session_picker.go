@@ -11,12 +11,15 @@ import (
 	"github.com/rivo/uniseg"
 )
 
-// PickerConfig 是启动时冻结的兼容性和目录信息。
+// PickerConfig 是当前激活目标的兼容性与启动时冻结的目录投影。
 type PickerConfig struct {
-	Family           domain.ProviderFamily
-	Wire, Model, CWD string
-	All              bool
-	Location         *time.Location
+	Profiles               []ModelProfile
+	Profile, ProfileSource string
+	ExplicitConfig         bool
+	Family                 domain.ProviderFamily
+	Wire, Model, CWD       string
+	All                    bool
+	Location               *time.Location
 }
 
 // pickerModel 只持有选择器投影和键盘意图，终端外层发起宿主操作。
@@ -217,5 +220,5 @@ func (m *pickerModel) addQuery(key tea.KeyMsg) {
 }
 
 func (m pickerModel) compatible(e SessionEntry) bool {
-	return e.Family == m.config.Family && e.Wire == m.config.Wire && e.Model == m.config.Model
+	return e.ServiceMatched && e.Family == m.config.Family && e.Wire == m.config.Wire && e.Model == m.config.Model
 }

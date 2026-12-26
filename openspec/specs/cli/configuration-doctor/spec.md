@@ -8,7 +8,7 @@
 
 ### Requirement: Doctor is an explicitly local command
 
-系统 SHALL 在根帮助列出 `easycode doctor [--config PATH]`。只有原始首参数精确为 `doctor` 时才启动本地解析。命令 SHALL 接受零个或一个非空配置路径选项，或单独的 `-h`、`--help`。帮助输出到 stdout 并返回 0，不读配置。未知选项、聊天选项、空值、缺值、重复选项、混用帮助和配置或多余位置参数 SHALL 只给出安全英文用法，退出 2，在解析失败时不读取配置。
+系统 SHALL 在根帮助列出 `easycode doctor [--config PATH] [--profile NAME]`。只有原始首参数精确为 `doctor` 时才启动本地解析。命令 SHALL 接受各至多一次的 `--config PATH` 与 `--profile NAME`，可分离或用 `=` 连接，顺序不限，分离值不得以 `-` 开头。路径非空且非纯空白，名称须符合 `config/json-file`。也可单独使用 `-h` 或 `--help`。帮助向 stdout 说明命名选择优先级和单目标环境覆盖，返回 0，不读配置。未知选项、聊天选项、空值、缺值、重复选项、非法名称、混用帮助和选择选项或多余位置参数 SHALL 只给出安全英文用法，退出 2，在解析失败时不读取配置。
 
 #### Scenario: Discover an offline check
 
@@ -25,11 +25,16 @@
 - **WHEN** 用户执行 `easycode --print doctor` 或 `easycode --json doctor`
 - **THEN** 保留单次 prompt 和 stdin 语义，不生成诊断报告
 
+#### Scenario: Keep profile syntax distinct from lookup
+
+- **WHEN** 用户分别执行 `doctor --profile=current` 和 `doctor --profile work --config file`，后者的有效文件中没有 `work`
+- **THEN** 前者只报告用法并退出 2，后者报告配置选择失败并退出 1，两个通道都不回显名称或路径
+
 ### Requirement: Report only what the offline check established
 
-有效配置报告末尾 SHALL 静态提示可另行执行 `easycode provider probe [--config PATH]`，注明需沿用同一配置选择、会联网且可能计费。不代入实际路径，不自动执行，不将建议列为已检查项。
+有效配置报告末尾 SHALL 静态提示可另行执行 `easycode provider probe [--config PATH] [--profile NAME]`，注明需沿用相同文件和目标选择、会联网且可能计费。不代入实际路径或名称，不自动执行，不将建议列为已检查项。
 
-命令 SHALL 向 stdout 输出有界英文文本，依次说明离线范围、文件选择、四项基础字段来源及状态、已核实的 Provider 与协议、传输及缓存策略、推理及输出设置、上下文预算、自动压缩可用性与平台能力。未核实部分 MUST 明示 `not checked`。配置有效时返回 0。配置失败时保留已核实结果，stderr 给出首个安全 `invalid_configuration` 原因和修复建议并返回 1。输出写入失败或短写 SHALL 返回 1，不重发报告。
+命令 SHALL 向 stdout 输出有界英文文本，依次说明离线范围、文件选择、目标选择来源、四项基础字段来源及状态、已核实的 Provider 与协议、传输及缓存策略、推理及输出设置、上下文预算、自动压缩可用性与平台能力。命名项须标明单目标逐字段覆盖不适用，区分文件凭据与专用环境引用，不显示配置名、引用变量名、URL、模型原文、密钥及其摘要。修复建议须适用当前配置形式。命名文件权限不合格时只提示收紧文件权限，不建议通过全局密钥绕过。协议或地址失败时引用值尚未读取，状态必须为 `not checked`。未核实部分 MUST 明示 `not checked`。配置有效时返回 0。配置失败时保留已核实结果，stderr 给出首个安全 `invalid_configuration` 原因和修复建议并返回 1。输出写入失败或短写 SHALL 返回 1，不重发报告。
 
 #### Scenario: Explain effective policy without claiming connectivity
 
@@ -76,9 +81,24 @@
 - **WHEN** 所选配置无效
 - **THEN** 只提示修正首个错误，不引导用户用当前无效配置发送请求
 
+#### Scenario: Keep file and credential stages independent
+
+- **WHEN** 仅含密钥引用的命名文件权限为 `0644`，收紧权限后发现所选项地址非法
+- **THEN** 两次检查分别提示文件权限和地址问题，均不读取引用、不建议设置全局密钥。首次不推断有效选择，第二次不宣称密钥缺失或已验证
+
+#### Scenario: Explain the selected profile without disclosing it
+
+- **WHEN** 环境选择的命名项通过专用变量取得密钥，四个单目标环境变量也已设置
+- **THEN** 报告环境选择、文件中的服务与模型来源、专用引用凭据存在及单目标覆盖不适用。建议沿用相同选择，零网络请求
+
+#### Scenario: Report missing referenced credentials without recommending a global override
+
+- **WHEN** 指定项引用的变量缺失，全局密钥已设置
+- **THEN** 显示凭据检查失败，提示检查配置中的引用，后续检查标为 `not checked`，不建议改用全局密钥或立即探测
+
 ### Requirement: Diagnostic scope is bounded by the selected configuration
 
-离线诊断 SHALL 只读取选择配置所需的路径、HOME 与已支持的配置环境和目标文件。命令 MUST NOT 通过 stdin 取值、请求网络、发现项目或扩展、调用 Hook、启动进程、试运行沙箱、创建或修复文件、访问 Session 或 Catalog。命令 SHALL 分别披露安全配置打开、完整本地会话存储、工作区文件操作、前台命令沙箱和 Hook 进程的构建支持情况。缺少可选执行能力只产生说明，不改变合法配置的成功结论。
+离线诊断 SHALL 只读取选择配置所需的路径、HOME、目标文件和适用的配置环境。命名选择只允许按需读取选择变量及选中项声明的专用密钥变量，不枚举环境或检查其他目标的凭据。命令 MUST NOT 通过 stdin 取值、请求网络、发现项目或扩展、调用 Hook、启动进程、试运行沙箱、创建或修复文件、访问 Session 或 Catalog。命令 SHALL 分别披露安全配置打开、完整本地会话存储、工作区文件操作、前台命令沙箱和 Hook 进程的构建支持情况。缺少可选执行能力只产生说明，不改变合法配置的成功结论。
 
 #### Scenario: Distinguish compiled support from tested availability
 

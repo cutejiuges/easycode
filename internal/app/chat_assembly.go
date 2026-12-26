@@ -33,6 +33,8 @@ type chatResourceHooks struct {
 }
 
 type chatResources struct {
+	target            *config.Config
+	binding           sessionProvider
 	operations        *chatOperations
 	creationCWD       string
 	title             domain.SessionTitle
@@ -65,14 +67,14 @@ type chatResources struct {
 func openChatResourcesWithHooks(
 	ctx, lifetime context.Context,
 	mode headless.Mode,
-	applicationConfig config.Config,
+	applicationConfig *config.Config,
 	paths dataPaths,
 	resumeThreadID string,
 	continueSession bool,
 	creationCWD string,
 	hooks chatResourceHooks,
 ) (_ *chatResources, resultErr error) {
-	plan, err := loadChatPlan(applicationConfig, creationCWD, hooks)
+	plan, err := loadChatPlan(*applicationConfig, creationCWD, hooks)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +98,7 @@ func openChatResourcesWithHooks(
 	service.recovery = hooks.recovery
 	service.expectedResumeCWD = hooks.expectedResumeCWD
 	if continueSession {
-		id, err := selectContinueThread(ctx, paths, roots.repository, applicationConfig, plan.binding.wire, creationCWD)
+		id, err := selectContinueThread(ctx, paths, roots.repository, *applicationConfig, plan.binding.wire, creationCWD)
 		if err != nil {
 			return nil, err
 		}
@@ -109,13 +111,15 @@ func openChatResourcesWithHooks(
 			hooks.afterContinueSelection(id)
 		}
 	}
-	providerInstance, err := plan.binding.open(plan.target, plan.settings)
+	target := applicationConfig.Provider
+	providerInstance, err := plan.binding.open(target, plan.settings)
 	if err != nil {
 		return nil, err
 	}
 	cleanup.add(providerInstance.Close)
-	assembled, err := service.openTarget(ctx, plan.binding.bindSession(providerInstance, plan.settings),
-		plan.target.Model, creationCWD, resumeThreadID, hooks.creation, roots.layout)
+	binding := plan.binding.bindSession(providerInstance, plan.settings, target.ServiceID())
+	assembled, err := service.openTarget(ctx, binding,
+		target.Model, creationCWD, resumeThreadID, hooks.creation, roots.layout)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +159,7 @@ func openChatResourcesWithHooks(
 	if err != nil {
 		return nil, err
 	}
-	resources := &chatResources{inference: plan.settings.Inference, title: assembled.title,
+	resources := &chatResources{target: applicationConfig, binding: binding, inference: plan.settings.Inference, title: assembled.title,
 		fileSource: fileSource,
 		plugins:    extensions.views,
 		roots:      roots, artifactStore: reader.store, transcriptQueries: queries, latestLocalTurn: assembled.latestLocalTurn,
