@@ -139,6 +139,68 @@ func TestStreamSSEHTTPErrorDoesNotLeakSecret(t *testing.T) {
 	}
 }
 
+func TestProbeRejectsBeforeDecoding(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		switch r.URL.Path {
+		case "/proxy":
+			w.Header().Set("Content-Encoding", "gzip")
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		case "/redirect":
+			w.Header().Set("Location", "/private")
+			w.WriteHeader(307)
+			return
+		case "/html":
+			w.Header().Set("Content-Type", "text/html")
+		case "/conflict":
+			w.Header()["Content-Type"] = []string{"text/event-stream", "application/json"}
+		case "/missing":
+			w.Header()["Content-Type"] = nil
+		}
+		_, _ = io.WriteString(w, "data: ok\n\n")
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	c := newTestClient(t, server.URL)
+	request := SSERequest{Body: mustCanonical(t, struct{}{}, 1024)}
+	for path, status := range map[string]int{"proxy": 407, "html": 200, "conflict": 200, "redirect": 307, "missing": 200} {
+		var probe HTTPProbe
+		request.Path = path
+		stream, err := c.StreamSSE(ctx, request, StreamOptions{Probe: &probe})
+		if !probe.Attempted() || probe.Status() != status || ctx.Err() != nil {
+			t.Fatalf("%s: missing response evidence", path)
+		}
+		if path == "missing" {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if message := awaitSSEMessage(t, ctx, stream); message.Event == nil || message.Event.Data != "ok" {
+				t.Fatal("missing media type rejected")
+			}
+			for range stream {
+			}
+		} else if stream != nil || err == nil || (status == 200) != errors.Is(err, errProbeResponse) {
+			t.Fatalf("%s: unexpected handoff", path)
+		}
+	}
+	request.Path = "html"
+	stream, err := c.StreamSSE(ctx, request, StreamOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message := awaitSSEMessage(t, ctx, stream); message.Event == nil || message.Event.Data != "ok" || calls.Load() != 6 {
+		t.Fatal("ordinary request changed or probe repeated")
+	}
+	for range stream {
+	}
+}
+
 func TestParseSSERepresentativeChunkBoundaries(t *testing.T) {
 	input := ": heartbeat\r\nid: first\r\nevent: delta\r\ndata: 你好，world\r\ndata: next\r\n\r\ndata: done\n\n"
 	want := []SSEEvent{{ID: "first", Name: "delta", Data: "你好，world\nnext"}, {Data: "done"}}

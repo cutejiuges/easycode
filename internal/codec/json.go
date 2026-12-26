@@ -124,12 +124,19 @@ func (value CanonicalJSON) Validate(maxBytes int) error {
 
 // MarshalStable 生成缓存和 wire 测试可复现的 JSON 字节。
 func MarshalStable(value any) ([]byte, error) {
-	return fixedConfig().Marshal(value)
+	return fixedConfig().Froze().Marshal(value)
 }
 
 // Unmarshal 使用统一 Sonic 配置解码强类型数据。
 func Unmarshal(data []byte, target any) error {
-	return fixedConfig().Unmarshal(data, target)
+	return fixedConfig().Froze().Unmarshal(data, target)
+}
+
+// UnmarshalExactFields 允许外部协议携带未知扩展，但只有精确匹配的字段能给目标赋值。
+func UnmarshalExactFields[T any](data []byte, target *T) error {
+	config := fixedConfig()
+	config.CaseSensitive = true
+	return config.Froze().Unmarshal(data, target)
 }
 
 // UnmarshalStrict 解码强类型对象并拒绝未知字段。
@@ -147,11 +154,10 @@ func unmarshalValidated(value jsonValue, target any, required bool) error {
 	if err := validator.validate(value, reflect.TypeOf(target)); err != nil {
 		return err
 	}
-	if err := (sonic.Config{
-		EscapeHTML: true, SortMapKeys: true, CompactMarshaler: true,
-		CopyString: true, ValidateString: true, DisallowUnknownFields: true,
-		CaseSensitive: true,
-	}).Froze().Unmarshal(value.raw, target); err != nil {
+	config := fixedConfig()
+	config.CaseSensitive = true
+	config.DisallowUnknownFields = true
+	if err := config.Froze().Unmarshal(value.raw, target); err != nil {
 		return err
 	}
 	return validator.missing
@@ -159,7 +165,7 @@ func unmarshalValidated(value jsonValue, target any, required bool) error {
 
 // Valid 判断输入是否为合法 JSON。
 func Valid(data []byte) bool {
-	return fixedConfig().Valid(data)
+	return fixedConfig().Froze().Valid(data)
 }
 
 type canonicalSizeError struct{ maxBytes int }
@@ -203,6 +209,6 @@ func validateJSONBytes(data []byte, maxBytes int) error {
 }
 
 // fixedConfig 每次从固定值构造配置，不读取可被第三方替换的包级变量。
-func fixedConfig() sonic.API {
-	return sonic.Config{EscapeHTML: true, SortMapKeys: true, CompactMarshaler: true, CopyString: true, ValidateString: true}.Froze()
+func fixedConfig() sonic.Config {
+	return sonic.Config{EscapeHTML: true, SortMapKeys: true, CompactMarshaler: true, CopyString: true, ValidateString: true}
 }

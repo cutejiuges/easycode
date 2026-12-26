@@ -24,7 +24,7 @@ func TestWebSocketDurableIncrementalAndReset(t *testing.T) {
 	requests := make(chan []byte, 8)
 	var connects atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/responses" || r.Header.Get("Authorization") != "Bearer ws-test" || r.Header.Get("Sec-WebSocket-Extensions") != "" {
+		if r.URL.EscapedPath() != "/tenant%2Fteam/v1/responses" || r.Header.Get("Authorization") != "Bearer ws-test" || r.Header.Get("Sec-WebSocket-Extensions") != "" {
 			t.Error("unexpected websocket handshake")
 		}
 		conn, err := websocket.Accept(w, r, nil)
@@ -50,11 +50,21 @@ func TestWebSocketDurableIncrementalAndReset(t *testing.T) {
 	defer server.Close()
 	policy := testCachePolicy(t, domain.OpenAICacheThread, domain.OpenAIWebSocketAuto)
 	settings := reasoningRestoreSettings(t)
-	instance, err := New(Config{Inference: settings, BaseURL: server.URL + "/v1/", APIKey: secret.New("ws-test"), Model: "gpt-test", CachePolicy: policy})
+	instance, err := New(Config{Inference: settings, BaseURL: server.URL + "/tenant%2Fteam/v1/", APIKey: secret.New("ws-test"), Model: "gpt-test", CachePolicy: policy})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer instance.Close()
+	if result := instance.Probe(t.Context()); result.Outcome != provider.ProbeOK || result.Transport != domain.TransportWebSocket || result.Upgrade != provider.ProbeOK {
+		t.Fatalf("WS probe: %+v", result)
+	}
+	if string(<-requests) != `{"type":"response.create","model":"gpt-test","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Reply with OK."}]}],"max_output_tokens":64,"store":false}` {
+		t.Fatal("unexpected WebSocket probe body")
+	}
+	// 单独计数，正式会话仍须从全量请求开始并命中既有 golden。
+	if connects.Swap(0) != 1 {
+		t.Fatal("expected one independent probe connection")
+	}
 	conversation := testConversation(t, instance)
 	firstInput := testOpenAITurnInput(t, conversation, "first")
 	firstFull, _ := conversation.TestRequest(firstInput)

@@ -8,8 +8,9 @@
 | 能力 | 当前实现 | 边界与证据 |
 | --- | --- | --- |
 | 双 Provider | Anthropic Messages、OpenAI Responses；HTTP/SSE，OpenAI 可显式启用 WebSocket | 不隐式支持 Chat Completions，不实现登录/OAuth/订阅鉴权；`cmd/easycode/main.go`、`internal/provider/{anthropic,openai,transport}` |
-| CLI | `--help` 列出公开入口，默认 TUI 拒绝多余参数，显式空配置路径或空恢复目标报用法错误。支持 `--version`、`--config`、`--plugin-dir PATH`、`--resume ID`、`--continue`、`--print`、`--json`、`--json --input-format stream-json` | `--resume` 与 `--continue` 互斥；没有独立的命令行分支创建入口、`provider probe` 或模型切换命令；`cmd/easycode/*_test.go` |
+| CLI | `--help` 列出公开入口，默认 TUI 拒绝多余参数，显式空配置路径或空恢复目标报用法错误。支持 `--version`、`--config`、`--plugin-dir PATH`、`--resume ID`、`--continue`、`--print`、`--json`、`--json --input-format stream-json` | `--resume` 与 `--continue` 互斥；没有独立的命令行分支创建入口或模型切换命令；`cmd/easycode/*_test.go` |
 | 离线诊断 | `doctor [--config PATH]` 检查配置来源、首个失败、推理及窗口预算、编译支持 | 不联网、不试运行工具、不写入会话。只展示安全字段，分开提示字段结构错误和预算约束，未完成检查单独标记。本地管道可取消。见 `cmd/easycode/doctor.go` 与 `internal/config/inspection.go` |
+| 主动探测 | [`provider probe [--config PATH]`](../usage.md#在线验证基础文本生成) 显式联网，提示来源、有效输出限额和可能计费，报告实际传输、回退、生成与清理结果 | Responses 和 Messages 的上限均为 64 个输出 token，较低显式限额优先。至多尝试一次生成，不创建会话，不推断工具、推理或缓存兼容性。见 `cmd/easycode/provider_probe.go` 和 `internal/provider/probe.go` |
 | 会话发现与切换 | `sessions list [--all] [--limit N]`、`resume [--all] [--config PATH]` 启动选择器、聊天内 `/resume [thread-id]` | 离线 list 无需模型配置，选择器需要配置及终端。标题纳入最近至多 200 条元数据搜索，预览从日志读取已验证标题。聊天内要求空闲且目录与配置兼容，可用完整 ID 直达。见 `internal/app/picker_handoff_test.go` 与 `scripts/session-picker-smoke.py` |
 | 新建会话 | 空闲时用 `/clear [标题]` 或 `/new [标题]` 新建独立根会话，Ctrl+G 查看返回命令。同名技能用 `$clear` 或 `$new` | 复用启动配置和当前工作区，重新建立历史、用量和权限。保存后取消切换仍可恢复，空会话参与 `--continue` 排序。源实例的 `SessionEnd` 匹配 `clear`。 [新会话规格](../../openspec/specs/session/fresh-session/spec.md) |
 | 会话分支 | 空闲时用 `/branch [标题]` 或 `/fork [标题]` 从最新已提交历史创建并进入分支，在 `/resume`、会话列表和 `--continue` 使用独立 ThreadID | 同一工作区、Provider、wire 和模型。保留有效原生窗口、任务清单与历史工具预览。原文访问、写入证据和临时批准按当前线程重新建立。 [分支规格](../../openspec/specs/session/branch/spec.md) |
@@ -117,7 +118,7 @@ SessionStart 在新根线程首轮使用 `startup`，在成功创建并进入分
 
 ## 后续能力与审阅入口
 
-P6 已提供本地 Skills、15 种命令 Hook、显式插件目录和手动 Hook 重载。MCP、插件脚本执行、marketplace、安装和自动热加载仍是后续目标。P7 Subagent 和 P8 telemetry 的批准占位尚未接入 Runtime/app。`doctor` 已提供离线检查。主动服务探测、模型/Provider 动态切换、后台任务和通用迁移尚未交付。
+P6 已提供本地 Skills、15 种命令 Hook、显式插件目录和手动 Hook 重载。MCP、插件脚本执行、marketplace、安装和自动热加载仍是后续目标。P7 Subagent 和 P8 telemetry 的批准占位尚未接入 Runtime/app。`doctor` 已提供离线检查，`provider probe` 已支持显式在线检查。模型/Provider 动态切换、后台任务和通用迁移尚未交付。
 
 - [快速开始](../../README.md) · [使用与配置](../usage.md) · [本地命令 Hooks](../hooks.md)
 - 长期目标及剩余验收：[产品 Roadmap](product-roadmap.md)。

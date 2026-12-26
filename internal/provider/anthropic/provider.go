@@ -221,17 +221,21 @@ func (conversation *Conversation) sampleStream(turn domain.TurnID, catalog tool.
 }
 
 func (conversation *Conversation) startRequest(ctx context.Context, body codec.CanonicalJSON) (<-chan transport.SSEMessage, error) {
-	return conversation.provider.transport.StreamSSE(ctx, transport.SSERequest{
+	return conversation.provider.streamMessages(ctx, body, nil)
+}
+
+func (instance *Provider) streamMessages(ctx context.Context, body codec.CanonicalJSON, probe *transport.HTTPProbe) (<-chan transport.SSEMessage, error) {
+	return instance.transport.StreamSSE(ctx, transport.SSERequest{
 		Method: http.MethodPost,
 		Path:   "messages",
 		Headers: map[string]string{
-			"x-api-key":         conversation.provider.config.APIKey.Reveal(),
+			"x-api-key":         instance.config.APIKey.Reveal(),
 			"anthropic-version": apiVersion,
 			"Accept":            "text/event-stream",
 			"Content-Type":      "application/json",
 		},
 		Body: body,
-	}, transport.StreamOptions{IdleTimeout: conversation.provider.config.StreamIdleTimeout})
+	}, transport.StreamOptions{IdleTimeout: instance.config.StreamIdleTimeout, Probe: probe})
 }
 
 // PrepareToolOutputs 在纯内存中编码与最后一组tool_use配对的结果。

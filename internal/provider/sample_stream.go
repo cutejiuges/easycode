@@ -214,33 +214,41 @@ func (stream SampleStream) collect(ctx context.Context, output sampleOutput, mes
 
 func (stream SampleStream) acceptTerminal(ctx context.Context, missingTerminal string) (StreamEventKind, error) {
 	if stream.ValidateTail {
-		for {
-			message, ok := receiveSampleMessage(ctx, stream.Messages)
+		message := receiveTerminalTail(ctx, stream.Messages)
+		if ctx.Err() != nil {
+			return StreamEventCancelled, sampleCancellation()
+		}
+		if message.Err != nil {
+			return sampleTransportTerminal(ctx, missingTerminal, message.Err)
+		}
+		if message.Event != nil {
+			_, err := stream.Reduce(*message.Event)
 			if ctx.Err() != nil {
 				return StreamEventCancelled, sampleCancellation()
 			}
-			if !ok || errors.Is(message.Err, io.EOF) {
-				break
+			if err != nil {
+				return StreamEventFailed, err
 			}
-			if message.Err != nil {
-				return sampleTransportTerminal(ctx, missingTerminal, message.Err)
-			}
-			if message.Event != nil {
-				_, err := stream.Reduce(*message.Event)
-				if ctx.Err() != nil {
-					return StreamEventCancelled, sampleCancellation()
-				}
-				if err != nil {
-					return StreamEventFailed, err
-				}
-				return StreamEventFailed, fault.New(fault.CodeStreamProtocol, "provider emitted an event after terminal")
-			}
+			return StreamEventFailed, fault.New(fault.CodeStreamProtocol, "provider emitted an event after terminal")
 		}
 	}
 	if ctx.Err() != nil {
 		return StreamEventCancelled, sampleCancellation()
 	}
 	return StreamEventCompleted, nil
+}
+
+// 只用于已封帧的流。第一个额外事件或读取异常即决定结果，不等待远端 EOF。
+func receiveTerminalTail(ctx context.Context, messages <-chan transport.SSEMessage) transport.SSEMessage {
+	for {
+		message, ok := receiveSampleMessage(ctx, messages)
+		if !ok || errors.Is(message.Err, io.EOF) {
+			return transport.SSEMessage{}
+		}
+		if message.Err != nil || message.Event != nil {
+			return message
+		}
+	}
 }
 
 func receiveSampleMessage(ctx context.Context, messages <-chan transport.SSEMessage) (transport.SSEMessage, bool) {
@@ -252,10 +260,16 @@ func receiveSampleMessage(ctx context.Context, messages <-chan transport.SSEMess
 	}
 }
 
-func stopAndDrain(cancel context.CancelFunc, stream <-chan transport.SSEMessage) {
+// 取消与接收同时就绪时，排空方仍可取得底层已发生的失败。
+func stopAndDrain(cancel context.CancelFunc, stream <-chan transport.SSEMessage) error {
 	cancel()
-	for range stream {
+	var failure error
+	for message := range stream {
+		if message.Err != nil {
+			failure = message.Err
+		}
 	}
+	return failure
 }
 
 func publishSampleReduction(publish func(StreamEvent) error, providerLabel string, result SampleReduction) error {

@@ -109,7 +109,7 @@ func (reducer *streamReducer) reduce(event transport.SSEEvent) (reducerResult, e
 		return reducerResult{}, protocolError("Anthropic event is invalid JSON")
 	}
 	var envelope messagesEventEnvelope
-	if err := codec.Unmarshal(data, &envelope); err != nil {
+	if err := codec.UnmarshalExactFields(data, &envelope); err != nil {
 		return reducerResult{}, fault.Wrap(fault.CodeStreamProtocol, "Anthropic event is invalid JSON", err)
 	}
 	if envelope.Type == "" {
@@ -146,7 +146,7 @@ func (reducer *streamReducer) reduceMessageStart(raw json.RawMessage) (reducerRe
 		return reducerResult{}, protocolError("Anthropic message metadata is required")
 	}
 	var message messageStartWire
-	if err := codec.Unmarshal(raw, &message); err != nil {
+	if err := codec.UnmarshalExactFields(raw, &message); err != nil {
 		return reducerResult{}, fault.Wrap(fault.CodeStreamProtocol, "Anthropic message metadata is invalid", err)
 	}
 	if message.ID == "" || message.Model == "" {
@@ -180,7 +180,7 @@ func (reducer *streamReducer) reduceBlockStart(index *int, raw json.RawMessage) 
 		return reducerResult{}, protocolError(err.Error())
 	}
 	var wire contentBlockWire
-	if err := codec.Unmarshal(raw, &wire); err != nil {
+	if err := codec.UnmarshalExactFields(raw, &wire); err != nil {
 		return reducerResult{}, fault.Wrap(fault.CodeStreamProtocol, "Anthropic content block is invalid", err)
 	}
 	item := NativeItem{Type: wire.Type}
@@ -244,7 +244,7 @@ func (reducer *streamReducer) reduceBlockDelta(index *int, raw json.RawMessage) 
 		return reducerResult{}, protocolError("Anthropic content block delta is required")
 	}
 	var delta contentDeltaWire
-	if err := codec.Unmarshal(raw, &delta); err != nil {
+	if err := codec.UnmarshalExactFields(raw, &delta); err != nil {
 		return reducerResult{}, fault.Wrap(fault.CodeStreamProtocol, "Anthropic content block delta is invalid", err)
 	}
 	switch delta.Type {
@@ -353,7 +353,7 @@ func (reducer *streamReducer) reduceMessageDelta(deltaRaw json.RawMessage, usage
 	}
 	if len(deltaRaw) > 0 && string(deltaRaw) != "null" {
 		var delta messageDeltaWire
-		if err := codec.Unmarshal(deltaRaw, &delta); err != nil {
+		if err := codec.UnmarshalExactFields(deltaRaw, &delta); err != nil {
 			return reducerResult{}, fault.Wrap(fault.CodeStreamProtocol, "Anthropic message delta is invalid", err)
 		}
 		if delta.StopReason != nil {
@@ -362,7 +362,7 @@ func (reducer *streamReducer) reduceMessageDelta(deltaRaw json.RawMessage, usage
 	}
 	if len(usageRaw) > 0 && string(usageRaw) != "null" {
 		var usage usageEventWire
-		if err := codec.Unmarshal(usageRaw, &usage); err != nil {
+		if err := codec.UnmarshalExactFields(usageRaw, &usage); err != nil {
 			return reducerResult{}, fault.Wrap(fault.CodeStreamProtocol, "Anthropic message usage is invalid", err)
 		}
 		thinking, err := decodeThinkingUsage(usage.OutputDetails)
