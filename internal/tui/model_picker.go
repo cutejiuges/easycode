@@ -255,5 +255,14 @@ func (p mountedProfile) profileRecovery(id domain.ThreadID, exact bool) string {
 
 // modelBlocked 在聊天失去键盘焦点期间也观察源实例。先清理候选，再让源处理回执。
 func (m StartupModel) modelBlocked() bool {
-	return m.models.page != modelClosed && (m.chat.focus() != focusComposer || m.chat.handoffBusy())
+	if m.models.page == modelClosed {
+		return false
+	}
+	// 来源会话可以在后台接收已接纳的只读快照，只有需要用户处理的交互才能抢占选择器。
+	switch m.chat.focus() {
+	case focusComposer, focusContext, focusCache:
+		return m.chat.handoffBusy()
+	default:
+		return true
+	}
 }
