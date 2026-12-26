@@ -27,10 +27,13 @@ type responsesEventEnvelope struct {
 }
 
 type responseReference struct {
-	ID string `json:"id"`
+	Usage      json.RawMessage `json:"usage"`
+	Incomplete json.RawMessage `json:"incomplete_details"`
+	ID         string          `json:"id"`
 }
 
 type responseCompletedWire struct {
+	Error      json.RawMessage     `json:"error"`
 	ID         string              `json:"id"`
 	Status     json.RawMessage     `json:"status"`
 	Incomplete json.RawMessage     `json:"incomplete_details"`
@@ -54,10 +57,12 @@ type outputTokensDetailsWire struct {
 }
 
 type reducerResult struct {
-	semantic  *protocol.Event
-	reasoning provider.ReasoningDrafts
-	native    *NativeItem
-	completed bool
+	incomplete bool
+	reference  *responseReference
+	semantic   *protocol.Event
+	reasoning  provider.ReasoningDrafts
+	native     *NativeItem
+	completed  bool
 }
 
 type responsesStreamReducer struct {
@@ -76,7 +81,8 @@ type responsesStreamReducer struct {
 	pendingMessages     int
 	pendingFunctions    int
 	pendingCustoms      int
-	planReviewCompleted bool
+	completionConfirmed bool
+	completionError     bool
 	ready               []tool.ReadyCall
 	catalog             tool.CatalogSnapshot
 	usage               rawUsage
@@ -110,7 +116,7 @@ func (reducer *responsesStreamReducer) reduce(event transport.SSEEvent) (reducer
 		return reducerResult{}, fault.New(fault.CodeStreamProtocol, "Responses event is invalid JSON")
 	}
 	var envelope responsesEventEnvelope
-	if err := codec.Unmarshal(data, &envelope); err != nil {
+	if err := codec.UnmarshalExactFields(data, &envelope); err != nil {
 		return reducerResult{}, fault.Wrap(fault.CodeStreamProtocol, "Responses event is invalid JSON", err)
 	}
 	if envelope.Type == "" {
@@ -131,7 +137,7 @@ func (reducer *responsesStreamReducer) reduce(event transport.SSEEvent) (reducer
 		}
 		reducer.created = true
 		reducer.responseID = response.ID
-		return reducerResult{}, nil
+		return reducerResult{reference: &response}, nil
 	}
 	if !reducer.created {
 		return reducerResult{}, fault.New(fault.CodeStreamProtocol, "Responses event arrived before response.created")
@@ -170,7 +176,7 @@ func (reducer *responsesStreamReducer) reduce(event transport.SSEEvent) (reducer
 			return reducerResult{}, err
 		}
 		var item NativeItem
-		if err := codec.Unmarshal(envelope.Item, &item); err != nil {
+		if err := codec.UnmarshalExactFields(envelope.Item, &item); err != nil {
 			return reducerResult{}, fault.Wrap(fault.CodeStreamProtocol, "Responses output item is invalid", err)
 		}
 		if err := reducer.observeOutputIdentity(item, envelope.OutputIndex, true); err != nil {
@@ -193,16 +199,15 @@ func (reducer *responsesStreamReducer) reduce(event transport.SSEEvent) (reducer
 			return reducerResult{}, err
 		}
 		return reducerResult{completed: true}, nil
-	case "response.failed":
-		if err := reducer.acceptTerminal(envelope.Response); err != nil {
+	case "response.failed", "response.incomplete":
+		response, err := reducer.acceptTerminal(envelope.Response)
+		if err != nil {
 			return reducerResult{}, err
 		}
-		return reducerResult{}, fault.New(fault.CodeProviderRequest, "provider response failed")
-	case "response.incomplete":
-		if err := reducer.acceptTerminal(envelope.Response); err != nil {
-			return reducerResult{}, err
+		if envelope.Type == "response.incomplete" {
+			return reducerResult{incomplete: true, reference: response}, fault.New(fault.CodeProviderRequest, "provider response is incomplete")
 		}
-		return reducerResult{}, fault.New(fault.CodeProviderRequest, "provider response is incomplete")
+		return reducerResult{reference: response}, fault.New(fault.CodeProviderRequest, "provider response failed")
 	default:
 		return reducerResult{}, nil
 	}
@@ -213,7 +218,7 @@ func (reducer *responsesStreamReducer) acceptCompleted(raw json.RawMessage) erro
 		return fault.New(fault.CodeStreamProtocol, "Responses response metadata is required")
 	}
 	var response responseCompletedWire
-	if err := codec.Unmarshal(raw, &response); err != nil {
+	if err := codec.UnmarshalExactFields(raw, &response); err != nil {
 		return fault.Wrap(fault.CodeStreamProtocol, "Responses response metadata is invalid", err)
 	}
 	if response.ID == "" || response.ID != reducer.responseID {
@@ -238,18 +243,20 @@ func (reducer *responsesStreamReducer) acceptCompleted(raw json.RawMessage) erro
 		return fault.Wrap(fault.CodeStreamProtocol, "Responses usage is invalid", err)
 	}
 	reducer.usage = usage
-	reducer.planReviewCompleted = response.isPlanReviewComplete()
+	reducer.completionConfirmed = response.confirmsCompletion()
+	reducer.completionError = len(response.Error) > 0 && string(response.Error) != "null"
 	reducer.terminal = true
 	return nil
 }
 
-// isPlanReviewComplete 只为审阅使用终态附加证据，普通提交和 Stop 沿用已有归并语义。
-func (response responseCompletedWire) isPlanReviewComplete() bool {
-	if len(response.Incomplete) != 0 && string(response.Incomplete) != "null" {
-		return false
-	}
+// 计划审阅与探测共享完成元数据的判定，普通提交和 Stop 沿用已有归并语义。
+func (response responseCompletedWire) confirmsCompletion() bool {
+	return (len(response.Incomplete) == 0 || string(response.Incomplete) == "null") && completedStatus(response.Status)
+}
+
+func completedStatus(raw json.RawMessage) bool {
 	var status string
-	return len(response.Status) == 0 || codec.Unmarshal(response.Status, &status) == nil && status == "completed"
+	return len(raw) == 0 || codec.Unmarshal(raw, &status) == nil && status == "completed"
 }
 
 func (reducer *responsesStreamReducer) reduceOutputItemAdded(index *int, raw json.RawMessage) (reducerResult, error) {
@@ -260,7 +267,7 @@ func (reducer *responsesStreamReducer) reduceOutputItemAdded(index *int, raw jso
 		return reducerResult{}, err
 	}
 	var item NativeItem
-	if err := codec.Unmarshal(raw, &item); err != nil {
+	if err := codec.UnmarshalExactFields(raw, &item); err != nil {
 		return reducerResult{}, fault.Wrap(fault.CodeStreamProtocol, "Responses output item is invalid", err)
 	}
 	if err := reducer.observeOutputIdentity(item, index, false); err != nil {
@@ -275,16 +282,16 @@ func (reducer *responsesStreamReducer) reduceOutputItemAdded(index *int, raw jso
 	return reducer.addToolCall(index, item)
 }
 
-func (reducer *responsesStreamReducer) acceptTerminal(raw json.RawMessage) error {
+func (reducer *responsesStreamReducer) acceptTerminal(raw json.RawMessage) (*responseReference, error) {
 	response, err := decodeResponseReference(raw)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if response.ID != reducer.responseID {
-		return fault.New(fault.CodeStreamProtocol, "Responses terminal response ID does not match response.created")
+		return nil, fault.New(fault.CodeStreamProtocol, "Responses terminal response ID does not match response.created")
 	}
 	reducer.terminal = true
-	return nil
+	return &response, nil
 }
 
 func (reducer *responsesStreamReducer) responseIdentity() string {
@@ -356,7 +363,7 @@ func decodeResponseReference(raw json.RawMessage) (responseReference, error) {
 		return responseReference{}, fault.New(fault.CodeStreamProtocol, "Responses response metadata is required")
 	}
 	var response responseReference
-	if err := codec.Unmarshal(raw, &response); err != nil {
+	if err := codec.UnmarshalExactFields(raw, &response); err != nil {
 		return responseReference{}, fault.Wrap(fault.CodeStreamProtocol, "Responses response metadata is invalid", err)
 	}
 	if response.ID == "" {

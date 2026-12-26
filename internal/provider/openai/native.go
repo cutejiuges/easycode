@@ -122,7 +122,7 @@ func (item NativeItem) MarshalJSON() ([]byte, error) {
 // UnmarshalJSON 解码已知字段并保留完整原始 item。
 func (item *NativeItem) UnmarshalJSON(data []byte) error {
 	var wire nativeItemWire
-	if err := codec.Unmarshal(data, &wire); err != nil {
+	if err := codec.UnmarshalExactFields(data, &wire); err != nil {
 		return fmt.Errorf("decode OpenAI response item: %w", err)
 	}
 	if wire.Type == "" {

@@ -17,10 +17,16 @@ type providerResource interface {
 	Close() error
 }
 
+// onlineProvider 只在装配点组合在线操作，不扩大会话工厂及只读历史接口。
+type onlineProvider interface {
+	providerResource
+	Probe(context.Context) provider.ProbeResult
+}
+
 // providerBinding 以同一协议身份选择在线工厂和无凭据的只读策略。
 type providerBinding struct {
 	wire    string
-	open    func(config.Provider, config.ProviderSettings) (providerResource, error)
+	open    func(config.Provider, config.ProviderSettings) (onlineProvider, error)
 	history provider.StoredHistoryReader
 }
 
@@ -36,7 +42,7 @@ func bindProvider(family domain.ProviderFamily) (providerBinding, error) {
 	}
 }
 
-func openAnthropic(target config.Provider, settings config.ProviderSettings) (providerResource, error) {
+func openAnthropic(target config.Provider, settings config.ProviderSettings) (onlineProvider, error) {
 	return anthropic.New(anthropic.Config{
 		BaseURL:     target.BaseURL,
 		APIKey:      target.APIKey,
@@ -46,7 +52,7 @@ func openAnthropic(target config.Provider, settings config.ProviderSettings) (pr
 	})
 }
 
-func openOpenAI(target config.Provider, settings config.ProviderSettings) (providerResource, error) {
+func openOpenAI(target config.Provider, settings config.ProviderSettings) (onlineProvider, error) {
 	instance, err := openai.New(openai.Config{
 		BaseURL:     target.BaseURL,
 		APIKey:      target.APIKey,

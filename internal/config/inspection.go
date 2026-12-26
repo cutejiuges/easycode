@@ -1,8 +1,6 @@
 package config
 
 import (
-	"os"
-
 	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
 )
@@ -48,7 +46,7 @@ type Inspection struct {
 
 // Inspect 与普通启动共用一次加载，遇错保留已完成的脱敏结论。
 func Inspect(path string) (Inspection, error) {
-	_, report, err := loadConfig(path, platformConfigFileOpener{}, os.Getenv)
+	_, report, err := LoadProvider(path)
 	return report, err
 }
 

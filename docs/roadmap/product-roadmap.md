@@ -227,7 +227,7 @@ make verify
 - `anthropic.Provider` 和 `openai.Provider`，通过 Provider Factory 创建满足小型 `provider.Conversation` 接口的会话实例。
 - 两套 typed native item 和 stream reducer。
 - request/response golden fixture 集。
-- F01b `easycode doctor` 已实现离线配置检查。真实请求与服务探测单列为 F02 `easycode provider probe`，尚未实现。
+- F01b `easycode doctor` 已实现离线配置检查。第二迭代 F02 [`easycode provider probe`](../usage.md#在线验证基础文本生成) 已支持显式联网检查，先提示费用与输出上限，再向模型至多发起一次最小文本生成请求。两种协议均已通过本机模拟服务和 DeepSeek 端到端验收，不自动探测或推断其他能力。
 
 ### 5.5 验收标准
 

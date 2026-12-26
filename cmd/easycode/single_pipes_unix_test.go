@@ -348,13 +348,7 @@ func checkSocketWake(t *testing.T, out, peer *os.File, diagnosticLast bool) {
 	if flags, err := unix.FcntlInt(uintptr(pipe.fd), unix.F_GETFL, 0); err != nil || flags&unix.O_NONBLOCK == 0 {
 		t.Fatal("socket write would block", err)
 	}
-	block := make([]byte, 4096)
-	for err == nil || err == unix.EINTR {
-		_, err = unix.Write(pipe.fd, block)
-	}
-	if err != unix.EAGAIN {
-		t.Fatal("expected socket backpressure", err)
-	}
+	block := fillNonblockingOutput(t, pipe.fd)
 	// 隔离快速取消检查，验证写端依赖唤醒端就绪。不能据此区分阻塞等待和零超时轮询。
 	// 超时关闭对端仅用于解阻。
 	pipes.cancelled = nil
@@ -440,5 +434,65 @@ func TestSinglePipeCancellationAndOwnership(t *testing.T) {
 	r.Close()
 	if run(ctx, []string{"--help"}, nil, io.Discard, w, false) != 1 {
 		t.Fatal("broken help pipe reported success")
+	}
+}
+
+func fillNonblockingOutput(t *testing.T, fd int) []byte {
+	t.Helper()
+	block := make([]byte, 4096)
+	var err error
+	for err == nil || err == unix.EINTR {
+		_, err = unix.Write(fd, block)
+	}
+	if err != unix.EAGAIN {
+		t.Fatal("expected backpressure", err)
+	}
+	return block
+}
+
+func TestProbeBlockedOutput(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(407) }))
+	defer server.Close()
+	path := writeCLIConfig(t, server.URL)
+	for _, notice := range []bool{true, false} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		_, output := cliPipe(t)
+		fd := int(output.Fd())
+		if err := unix.SetNonblock(fd, true); err != nil {
+			t.Fatal(err)
+		}
+		fillNonblockingOutput(t, fd)
+		if err := unix.SetNonblock(fd, false); err != nil {
+			t.Fatal(err)
+		}
+		cmd := headlessProcess(ctx, t.TempDir(), "pipe-probe", path)
+		cmd.Dir = t.TempDir()
+		cmd.Stdin, _ = cliPipe(t)
+		var other bytes.Buffer
+		sig, want := syscall.SIGINT, int32(0)
+		if notice {
+			cmd.Stderr, cmd.Stdout = output, &other
+		} else {
+			cmd.Stdout, cmd.Stderr = output, &other
+			sig, want = syscall.SIGTERM, 1
+		}
+		ready, release := startPipeProcess(t, cmd)
+		waitPipeBackpressure(t, ctx, int32(fd), unix.POLLOUT)
+		if err := cmd.Process.Signal(sig); err != nil {
+			t.Fatal(err)
+		}
+		var status [1]byte
+		if _, err := io.ReadFull(ready, status[:]); err != nil || status[0] != 1 {
+			t.Fatal("probe did not stop", err)
+		}
+		if flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0); err != nil || flags&unix.O_NONBLOCK != 0 {
+			t.Fatal("pipe flags not restored")
+		}
+		release.Close()
+		if err := cmd.Wait(); err == nil || cmd.ProcessState.ExitCode() != 1 || calls.Load() != want || strings.Contains(other.String(), "proxy credentials") || notice != (other.Len() == 0) {
+			t.Fatal("unexpected delivery or replay")
+		}
 	}
 }

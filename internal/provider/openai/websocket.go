@@ -54,7 +54,7 @@ func responseFrameType(data []byte) (string, error) {
 	var event struct {
 		Type string `json:"type"`
 	}
-	err := codec.Unmarshal(data, &event)
+	err := codec.UnmarshalExactFields(data, &event)
 	return event.Type, err
 }
 
@@ -97,7 +97,7 @@ func (conversation *Conversation) startRequest(ctx context.Context, plan samplin
 		}
 		if conn == nil {
 			var err error
-			conn, err = conversation.provider.websocket.Open(ctx, http.Header{"Authorization": []string{"Bearer " + conversation.provider.config.APIKey.Reveal()}})
+			conn, err = conversation.provider.openWebSocket(ctx)
 			if err != nil {
 				fallback := transport.WebSocketFallback(err)
 				if fallback == domain.FallbackNone {
@@ -152,16 +152,30 @@ func (conversation *Conversation) startRequest(ctx context.Context, plan samplin
 	if conversation.httpFallback.Load() {
 		selection.fallback = conversation.fallback
 	}
-	options := transport.StreamOptions{IdleTimeout: conversation.provider.config.StreamIdleTimeout}
-	if purpose == domain.RequestSample {
+	stream, err := conversation.provider.streamResponses(ctx, request, purpose == domain.RequestSample, nil)
+	return stream, selection, cleanup, err
+}
+
+func (instance *Provider) authorization() string { return "Bearer " + instance.config.APIKey.Reveal() }
+
+func (instance *Provider) openWebSocket(ctx context.Context) (*transport.WSConnection, error) {
+	return instance.websocket.Open(ctx, http.Header{"Authorization": []string{instance.authorization()}})
+}
+
+func (instance *Provider) streamResponses(ctx context.Context, request codec.CanonicalJSON, seal bool, probe *transport.HTTPProbe) (<-chan transport.SSEMessage, error) {
+	options := transport.StreamOptions{IdleTimeout: instance.config.StreamIdleTimeout, Probe: probe}
+	if seal {
 		options.SealAfter = func(event transport.SSEEvent) bool {
 			// 只标记读取截止位置。终态合法性仍由有序 reducer 核验。
 			kind, err := responseFrameType([]byte(event.Data))
 			return err == nil && kind == "response.completed"
 		}
 	}
-	stream, err := conversation.provider.transport.StreamSSE(ctx, transport.SSERequest{Method: http.MethodPost, Path: "responses", Headers: map[string]string{"Authorization": "Bearer " + conversation.provider.config.APIKey.Reveal(), "Accept": "text/event-stream", "Content-Type": "application/json"}, Body: request}, options)
-	return stream, selection, cleanup, err
+	return instance.transport.StreamSSE(ctx, transport.SSERequest{
+		Method: http.MethodPost, Path: "responses",
+		Headers: map[string]string{"Authorization": instance.authorization(), "Accept": "text/event-stream", "Content-Type": "application/json"},
+		Body:    request,
+	}, options)
 }
 
 // ResetContinuation 由 turn owner 在失败或外层取消后清除瞬态连接资格。

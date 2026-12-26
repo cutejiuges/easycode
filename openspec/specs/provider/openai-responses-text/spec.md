@@ -8,6 +8,8 @@
 
 ### Requirement: Compile a text-only Responses request
 
+本要求关于原生历史、工具、推理、缓存和模式的编译规则 SHALL 适用于会话操作。独立主动探测的固定输入与最小字段由 `provider/connectivity-probe` 单独约束，MUST NOT 用于会话、续写或摘要。
+
 系统 SHALL向解析后的`responses` endpoint发送OpenAI Responses请求。请求 MUST包含model、可选临时项目指令context item、完整native input、`stream=true`、`store=false`以及当前操作冻结的已声明 Tool Catalog 编译出的稳定 tools 数组。所有真实用户输入 SHALL 已独立提交到 native history，编译仅按原生顺序回放，不额外追加当前正文、合成 user 或空消息。
 
 项目指令context item SHALL位于native history和真实当前输入之前，保持独立且不进入native history。当前冻结目录中已声明的 Read、Glob、Grep、Write、ReadArtifact 与 `exec_command` facade SHALL 编译为 strict function tools。已声明的 `apply_patch` SHALL 编译为唯一 custom freeform tool。名称、description、wire kind 和定义均来自该不可变 catalog snapshot。完整逻辑请求 MUST NOT 使用 previous_response_id；只有满足 provider/openai-websocket 契约的连接内 wire 派生可携带该字段及增量 input。HTTP/SSE 保持 stream=true，WebSocket create 省略 transport 专属 stream 字段，两者均保持 store=false。启用 thread 缓存策略时 SHALL 添加稳定 prompt_cache_key，omit 时完全省略。请求不得声明后台进程、write_stdin、其他未实现 custom/parallel tools，并继续请求保留 encrypted reasoning。普通请求 SHALL 按 provider/reasoning-control 编译显式 reasoning.effort、reasoning.summary 及输出上限；HTTP 与 WebSocket 派生 MUST 保留相同逻辑设置，省略新字段时维持原请求 bytes。Authorization secret、项目指令正文、workspace绝对路径、candidate fingerprint、实际环境和动态调用/approval identity MUST NOT进入错误、日志或普通fixture。
@@ -70,6 +72,11 @@ Plan Mode 的普通采样 SHALL 使用原样的本机固定规划指令作为 Re
 - **WHEN** Plan Mode 发出独立摘要请求，随后恢复普通采样
 - **THEN** 摘要请求使用既有完整目录与摘要提示，省略 `instructions` 并禁止工具选择，摘要格式与窗口替换保持既有语义
 - **THEN** 下一普通请求按摘要后的 full create 规则发送，并恢复 Plan 规划指令与七项工具定义
+
+#### Scenario: Separate diagnostic input from a real user turn
+
+- **WHEN** 相同配置先显式探测，再以启用 thread key 和推理摘要的会话正式发送输入
+- **THEN** 探测没有工具、历史、缓存 key、推理设置或续写身份。HTTP 与 WebSocket 共用探测输出限额，均遵守较低的显式普通上限。正式请求仍保有本次会话的完整声明、加密推理请求和配置策略，输入中没有探测内容，未沿用探测连接
 
 ### Requirement: Reduce supported Responses stream events
 

@@ -24,6 +24,45 @@ Model            configured (environment)
 
 `environment override` 表示非空环境变量覆盖了已有文件值。失败时 stdout 保留已确认的部分，`not checked` 表示尚未检查，stderr 给出首个错误和修复建议。退出码 0 表示本地配置通过，1 表示检查或输出失败，2 表示用法错误。平台部分只列构建支持，可选功能缺失不会使有效配置失败。检查不验证鉴权、连通性、模型可用性或实际执行权限，不启动聊天、Hook 或工具，不写入文件。
 
+## 在线验证基础文本生成
+
+`doctor` 通过后，如果还想确认服务能否生成文本，可以主动运行 `easycode provider probe`。**探测会联网，向配置的模型至多发起一次最小生成请求，可能产生费用。** 命令无需交互确认，不读 stdin。仅查看说明可运行 `easycode provider --help` 或 `easycode provider probe --help`。
+
+默认读取 `~/.config/easycode/config.json`。若离线检查用了其他文件，探测时要再次指定同一路径。只接受一个非空的 `--config PATH` 或 `--config=PATH`。例如在确认目标和费用后执行下面第二条命令。
+
+```bash
+easycode doctor --config ./config.json
+easycode provider probe --config ./config.json
+```
+
+第一次连接前，stderr 会说明所选协议、配置来源和实际输出限额。四个非空环境变量仍逐项生效。`supplied by environment` 表示补充文件缺失值，`overridden by environment` 表示替换已有值。请在执行前确认这些设置，尤其是服务地址和密钥的来源。
+
+| 协议 | 生成路径 | 探测输出上限 |
+| --- | --- | --- |
+| OpenAI Responses | 默认 HTTP/SSE，显式设置 `openai_transport=websocket_auto` 时先尝试 WebSocket | 64 tokens |
+| Anthropic Messages | HTTP/SSE | 64 tokens |
+
+两种协议使用相同的 64 token 上限。若配置的 `max_output_tokens` 更低，则使用较低值。固定输入为 `Reply with OK.`，不附加项目指令、历史、工具、推理设置或缓存策略，不运行 Hook，不创建会话。网络操作共用 60 秒期限。只有升级返回 404、405、426 或确认连接不可用，并且尚未写入生成请求时，才可能回退一次 HTTP/SSE。开始发送后不重试、不跟随跳转。断流或取消时，服务仍可能收到请求并计费。
+
+如果看到 `Generation hit the output limit`，请查看报告中的实际限额。低于 64 时检查 `max_output_tokens`。达到 64 时，提高配置值不会增加探测额度。服务端默认推理可能在生成正文前用完额度，即使连接正常也会返回未完成。命令不会自动改写推理设置或补发请求。
+
+清理结束后，stdout 显示一份报告。例如升级被拒，但 HTTP 生成成功时会看到以下内容。
+
+```text
+Provider        OpenAI / Responses
+Configured      websocket_auto
+WebSocket       Upgrade rejected (HTTP 405)
+Transport       HTTP/SSE
+Warning         HTTP/SSE fallback after upgrade rejection
+HTTP response   200
+Result          Basic text generation completed
+Not tested      Tools, reasoning, prompt caching
+```
+
+成功要求合法终态和非空的最终助手文本，回复无需逐字等于 `OK`。结果仅说明本次基础文本生成，不能证明模型身份、工具、推理、缓存或下次请求可用。报告不显示实际地址、模型名、密钥、路径或回复。失败时按 stderr 的建议排查。若升级阶段被拒且未发起生成，先核对 WebSocket 支持与权限。HTTP 生成请求返回 407 应检查代理认证，404 需同时核对 API 前缀和模型，429 需核对限流与额度。收到原生开始事件后断流时，优先排查网关转发与超时。
+
+成功返回 0，含带警告的安全回退。配置、生成、清理或输出失败返回 1，清理失败会单独列出。错误用法返回 2。提示未能交付时不会联网。
+
 ## 启动与恢复
 
 在要处理的项目目录中运行 `easycode`。首次使用可先查看 `easycode --help`。根帮助与 `easycode resume --help` 写到 stderr，`easycode sessions list --help` 写到 stdout。帮助与 `--version` 都不需要模型配置。
@@ -62,7 +101,7 @@ easycode sessions list --all --search payment --limit 10 --cursor TOKEN
 
 在 macOS 和 Linux 上，单次命令等待管道读写或套接字输出时，可用 SIGINT 或 SIGTERM 中断。正常慢读会继续等待。若必需的管道读写方向错误，或 macOS 上必需的数据端副本或唤醒读端的描述符达到 1024，命令会在启动会话前报错。取消可能只交付部分内容，请同时检查退出码和 JSONL 终态。输出或清理失败时退出码为 `1`，已提交的回合仍可恢复。请分开接收 stdout 和 stderr，合并到同一管道、套接字端点或普通文件时，已选中 `--json` 或 `--print` 的命令会抑制诊断，包括后续的参数解析错误。
 
-一次性命令的参数或提示词用法错误通常返回 2，按隔离规则抑制诊断时也返回 2。独立 stderr 无法准备或写入时返回 1，不改用 stdout。成功请求无需诊断时不受影响。在 macOS 和 Linux 上，帮助、用法和 `doctor` 的本地输出遇到断管、套接字断开，或写入受阻时收到 SIGINT、SIGTERM，都会在无法交付时返回 1。
+一次性命令的参数或提示词用法错误通常返回 2，按隔离规则抑制诊断时也返回 2。独立 stderr 无法准备或写入时返回 1，不改用 stdout。成功请求无需诊断时不受影响。在 macOS 和 Linux 上，帮助、用法、`doctor` 和 `provider probe` 的本地输出遇到断管、套接字断开，或写入受阻时收到 SIGINT、SIGTERM，都会在无法交付时返回 1。
 
 ## 交互与帮助
 

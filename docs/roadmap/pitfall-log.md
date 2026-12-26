@@ -2,6 +2,24 @@
 
 > 本文按事件发生时记录事实，不作为当前功能清单。版本数字、工具数量、平台验收和当时未实现项需结合后续条目与[当前能力清单](capability-status.md)阅读；当前内部格式没有 canary/schema_version 等版本门禁。
 
+## 探测限额可能先被默认推理耗尽
+
+2026-12-26，DeepSeek Messages 的最小请求收到 HTTP 200，流中只有推理块，随后以 `max_tokens` 和 `message_stop` 结束。原 16 token 上限已耗尽，连接正常仍无法证明最终文本生成。两种协议现共用[上限计算](../../internal/provider/probe.go)，最多 64 个输出 token，较低的显式限额继续生效。单独复验时 Messages 取得了文本并正常结束，模型每次推理开销可能不同。达到上限时[诊断](../../cmd/easycode/provider_probe.go)区分配置限额与探测自身的上限，不加额重发。
+
+同次 Responses 验证中，升级 GET 返回 405，随后一个 HTTP/2 POST 成功。计数时将升级 GET、WebSocket create 和 POST 分开，并记录底层实际写入。升级阶段未发送模型与生成参数，若升级被拒且无法回退，建议应指向升级支持、路径或权限。
+
+## 独立探测的重发、解压与关闭
+
+2026-12-25，在 Go 1.24.13 上使用本机 HTTP/2 服务，收到完整 POST 后返回 `REFUSED_STREAM`。仅关闭 Resty 重试时，服务端仍收到两份正文。给探测的请求副本清空 `GetBody` 后，只收到一份。原字节、长度、HTTP/2 协商和普通采样保持不变。见 [HTTP 委托](../../internal/provider/transport/probe_http.go)。
+
+Resty 即使关闭自动解析，仍会处理压缩头或输出未知编码警告。探测在解压前判定拒绝状态和流类型，单次请求丢弃外部日志，原始关闭失败与外层关闭失败在注销时合并。gzip 可能在同一次读取中同时交付终态和校验错误。若先交给缓冲区，封帧后可能误报成功。探测丢弃该次已确认损坏的字节，不为等待校验额外读取。见[关闭和解压回归](../../internal/provider/transport/close_test.go)与[进程输出检查](../../cmd/easycode/main_test.go)。
+
+升级失败也可能留下 HTTP 连接。用 `httptrace` 跟踪两个独立客户端，旧实现中后者复用了前者被拒的握手连接。[WSClient](../../internal/provider/transport/websocket.go) 现在使用私有握手传输，不保留失败响应的空闲连接。另一次定向 race 检查发现，连接先通知完成再从登记表删除时，关闭返回后仍可能发生注销。改为先记录结果并注销，再通知连接等待者。客户端停止接纳后在锁外等待全部已登记操作完成。[回归](../../internal/provider/transport/websocket_test.go)覆盖升级拒绝、阻塞写入和最终退役。
+
+复查时，合法的 101 在握手期限之后才返回，旧实现仍会移交给写入方。取消受阻写入时，依赖也可能在 `CloseNow` 前先关闭底层连接并丢掉错误。现在交接前复查期限，写入失败保留在首条消息中，取消排空也能取得阶段。握手与 HTTP 流共用原始关闭结果的观测。握手遇到格式错误的 Location 时，在标准库解析前移除跳转地址，保留 3xx 状态。
+
+另有两种容易被正常请求掩盖的误判。[路径拼接](../../internal/provider/transport/client.go)若先解码，租户前缀里的 `%2F` 会变成分隔符。[Sonic 解码](../../internal/codec/json.go)若忽略大小写，未知扩展 `Status` 和 `Stop_Reason` 会覆盖两家的原生失败信息。现在按转义路径拼接，按确切名称识别原生字段，仍允许其他扩展。见 [Responses](../../internal/provider/openai/integration_test.go) 和 [Messages](../../internal/provider/anthropic/integration_test.go) 的探测回归。
+
 ## 会话选择器的提示遮挡与首次打开耗时
 
 2026-12-25，F04 复核。在 32×7 的选择器中拒绝超长输入后，进入跨目录确认并按 Tab，原来的输入错误会覆盖继续选项，按 Enter 却仍能提交。[确认界面](../../internal/tui/session_picker_view.go)现在独占提示区域并固定选项，列表错误只在返回列表时显示。[交互回归](../../internal/tui/session_picker_test.go)还覆盖滚动到底后立即上移、尺寸变化撤销继续和连续翻屏期间提示行数稳定。

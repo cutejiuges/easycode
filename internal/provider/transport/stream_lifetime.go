@@ -19,6 +19,7 @@ type streamLifetime struct {
 	client    *Client
 	cancel    context.CancelFunc
 	openUntil time.Time
+	probe     *HTTPProbe
 }
 
 func (client *Client) track(ctx context.Context) (context.Context, *streamLifetime, error) {
@@ -93,7 +94,7 @@ func (life *streamLifetime) open(ctx context.Context, cancelRequest context.Canc
 	_, err := decide(false, nil)
 	if err == nil {
 		response, err = request.Execute(method, endpoint)
-		_, err = decide(true, openingError(response, err))
+		_, err = decide(true, life.openingError(response, err))
 	}
 	if !timer.Stop() {
 		<-callbackDone
@@ -111,7 +112,7 @@ type requestError struct{ cause error }
 func (e *requestError) Error() string { return "open streaming request failed" }
 func (e *requestError) Unwrap() error { return e.cause }
 
-func openingError(response *resty.Response, err error) error {
+func (life *streamLifetime) openingError(response *resty.Response, err error) error {
 	switch {
 	case err != nil:
 		return &requestError{cause: err}
@@ -119,6 +120,8 @@ func openingError(response *resty.Response, err error) error {
 		return errors.New("open streaming request: response body is unavailable")
 	case response.StatusCode() < http.StatusOK || response.StatusCode() >= http.StatusMultipleChoices:
 		return fmt.Errorf("streaming request failed with HTTP status %d", response.StatusCode())
+	case life.probe != nil && life.probe.rejected:
+		return errProbeResponse
 	default:
 		return nil
 	}
@@ -129,7 +132,7 @@ func (life *streamLifetime) unregister(closeErr error) {
 	client := life.client
 	client.mu.Lock()
 	delete(client.active, life)
-	if client.closed && closeErr != nil {
+	if (client.closed && closeErr != nil) || (life.probe != nil && (closeErr != nil || life.probe.closeFailed)) {
 		client.bodyCloseFailed = true
 	}
 	client.mu.Unlock()
