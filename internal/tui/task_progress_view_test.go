@@ -218,3 +218,57 @@ func TestShortcutsShareSpaceWithQueueAndTasks(t *testing.T) {
 		t.Fatalf("claimed input advertised editing or retrieval: %s", view)
 	}
 }
+
+func TestStatusShowsTaskReportOnlyWhenInlineRowsDisappear(t *testing.T) {
+	m := taskTestModel(t)
+	m.workMode.enabled, m.statusLine.enabled = true, true
+	compact := tea.WindowSizeMsg{Width: 120, Height: 5}
+	m = updateModel(t, m, compact)
+	if !strings.Contains(m.View(), "Tasks: loading") {
+		t.Fatal(m.View())
+	}
+	m = taskTestObserve(t, m, taskTestState(t, 90, 3, 1, false))
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyCtrlT})
+	for _, height := range []int{24, 5, 24} {
+		m = updateModel(t, m, tea.WindowSizeMsg{Width: compact.Width, Height: height})
+		got := m.View()
+		taskViewBounds(t, got, compact.Width, height)
+		if strings.Count(got, "0/3 done · model report") != 1 || m.tasks.expanded || m.tasks.query != nil {
+			t.Fatal("duplicated summary or lost manual fold", got)
+		}
+	}
+	m = updateModel(t, m, compact)
+	m.tasks.hydration = taskHydrationFailed
+	if !strings.Contains(m.View(), "model report · unavailable") {
+		t.Fatal(m.View())
+	}
+	narrow := updateModel(t, m, tea.WindowSizeMsg{Width: 28, Height: 10})
+	if view := narrow.View(); !strings.Contains(view, "Tasks: unavailable") || strings.Contains(view, "0/3") {
+		t.Fatal("narrow task list lost the refresh failure", view)
+	}
+	m = taskTestObserve(t, m, taskTestState(t, 91, 0, 0, false))
+	if strings.Contains(m.View(), "Tasks:") {
+		t.Fatal("cleared tasks still visible", m.View())
+	}
+}
+
+func TestChatShellPreservesQueueAndCursorAtHeightLimit(t *testing.T) {
+	m, _ := workModeModel(resumeThreadA)
+	m.statusLine.enabled = true
+	m.queue.inputs = []inputPreview{{text: "first"}}
+	m.editor.composer = composerWithText(t, "1\n2\n3\n4\n5\n6")
+	shell, _ := resumeTestShell(m.WithSessionTitle("Restored"))
+	shell.chat.resumed = true
+	shell = pickerUpdate(shell, tea.WindowSizeMsg{Width: 28, Height: 10})
+	if view := shell.View(); strings.Count(view, "[queued] first") != 1 || !strings.Contains(view, "6|") || len(strings.Split(view, "\n")) > 10 {
+		t.Fatal("the queue head or cursor did not fit the terminal", view)
+	}
+	shell = pickerUpdate(shell, tea.WindowSizeMsg{Width: 1, Height: 1})
+	if view := shell.View(); view != "|" {
+		t.Fatalf("the terminal keeps only the last physical line: %q", view)
+	}
+	shell.chat.turnStop = &operationHandle{}
+	if view := shell.View(); view != " " {
+		t.Fatalf("a frozen composer advertised an editing cursor: %q", view)
+	}
+}

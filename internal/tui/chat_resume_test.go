@@ -80,7 +80,11 @@ func resumeDirect(model StartupModel, thread domain.ThreadID) StartupModel {
 }
 
 func TestInChatResumePreservesCompletedDraftAndPortOnFailure(t *testing.T) {
-	model, host := resumeTestShell(resumeChatFixture(resumeThreadA, protocol.TranscriptListPage{}))
+	s := &watchingSession{}
+	chat := NewModel(testOperations{context.Background()}, "test", s).WithTaskProgressScope(domain.SessionID(resumeThreadA), resumeThreadA)
+	chat = updateModel(t, chat, testAdmissionMessage(chat, chat.initialStatusWatch()))
+	chat = updateModel(t, chat, statusUpdate(t, chat, testEffortSnapshot("idle"), nil))
+	model, host := resumeTestShell(chat.WithTranscriptQueries(resumeThreadA, &mainTestQueries{}))
 	model = resumeType(model, "/res")
 	model = pickerKey(model, tea.KeyEnter)
 	if len(host.requests) != 1 || model.phase != shellOpening || model.request.Source != resumeThreadA || model.request.Operation != PickerOpen {
@@ -95,14 +99,15 @@ func TestInChatResumePreservesCompletedDraftAndPortOnFailure(t *testing.T) {
 	if model.phase != shellChat || model.chat.editor.composer.text != "/res" || model.chat.editor.composer.cursor != 4 || model.chat.editor.composer.width != 53 || model.chat.editor.completion.rows != 0 {
 		t.Fatal("cancel did not restore the original pre-completion draft")
 	}
-	if !strings.Contains(model.View(), "Resume cancelled") || len(model.chat.session.(*fakeChatSession).submits) != 0 {
+	if !strings.Contains(model.View(), "Resume cancelled") || len(s.submits) != 0 {
 		t.Fatal("local request reached chat or lost the cancellation notice")
 	}
 	model.chat.editor.composer.clear()
 	model = resumeDirect(model, resumeThreadB)
 	request := model.request
 	model = pickerUpdate(model, PickerResult{Request: request, Stage: PickerCancelled, Error: "session_busy: target is active"})
-	if model.chat.editor.composer.text != "/resume "+string(resumeThreadB) || !strings.Contains(model.View(), "target is active") || host.stopped {
+	if model.chat.editor.composer.text != "/resume "+string(resumeThreadB) || !strings.Contains(model.View(), "target is active") || host.stopped ||
+		s.watches != 1 || model.chat.statusLine.current != chat.statusLine.current {
 		t.Fatal("failed formal recovery changed the source or lost the draft")
 	}
 	model = pickerUpdate(model, PickerResult{Request: request, Stage: PickerPrepared})
@@ -360,9 +365,22 @@ func TestInChatResumeHandoffScopesNestedMessagesAndKeepsInputDisabled(t *testing
 	}
 	model = resumeDirect(model, resumeThreadA)
 	a := resumeCandidate(t, resumeThreadA, "new A").WithSessionTitle("Named A")
+	s := &watchingSession{}
+	a.session, a.outputs = s, s.Outputs()
+	a.bindStatusLine()
 	request = model.request
 	model = pickerUpdate(model, PickerResult{Request: request, Stage: PickerPrepared, Chat: &a})
+	if s.watches != 0 {
+		t.Fatal("unmounted candidate registered a watch")
+	}
 	model = pickerUpdate(model, PickerResult{Request: request, Stage: PickerActivated, Chat: &a})
+	model = pickerUpdate(model, scopedChatMessage{generation: oldGeneration, value: statusWatchFailed{a.statusLine.id}})
+	ack := testAdmissionMessage(*model.chat, model.chat.initialStatusWatch())
+	model = pickerUpdate(model, scopedChatMessage{generation: model.generation, value: ack})
+	model = pickerUpdate(model, scopedChatMessage{generation: oldGeneration, value: statusUpdate(t, a, testEffortSnapshot("idle"), nil)})
+	if s.watches != 1 || !model.chat.statusLine.accepted || model.chat.statusLine.current != nil {
+		t.Fatal("old watch settled the new activation")
+	}
 	model = pickerUpdate(model, oldClose)
 	model = pickerUpdate(model, nested)
 	if host.stopped || !strings.Contains(model.View(), "new A") || !strings.Contains(model.View(), "Session: Named A") ||

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +12,52 @@ import (
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
 )
+
+func TestCommittedInputPressureUsesOrdinaryBudget(t *testing.T) {
+	threshold, used := uint64(65600), uint64(66000)
+	metrics := protocol.ContextMetricsPayload{
+		WindowConfigured: true, Window: 100000, ReservedOutput: 8000, SafetyMargin: 2000,
+		Total:               protocol.ContextEstimatePayload{Tokens: &used, State: domain.TokenEstimateEstimated, Method: "test"},
+		AutoCompactionState: "eligible", AutoCompactionThreshold: &threshold, BudgetState: "within_limit",
+	}
+	panel := inspectionView{contextPanel: &protocol.ContextSnapshotPayload{ContextMetricsPayload: metrics, Effort: testEffortSnapshot("idle")}}
+	lines := strings.Join(panel.contextPanelLines(88), "\n")
+	if !strings.Contains(lines, "Input limit 90,000 tokens · 73% used") || !strings.Contains(lines, "Auto compact: eligible at 65600 tokens") {
+		t.Fatal(lines)
+	}
+	window := protocol.NewStatusWindowPayload(metrics)
+	m, _ := workModeModel(resumeThreadA)
+	m.statusLine.enabled = true
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 120, Height: 24})
+	before := m.View()
+	m.statusLine.current = &protocol.StatusUpdatePayload{WorkMode: m.workMode.mode, Model: "demo", Window: &window, Effort: panel.contextPanel.Effort}
+	if got := m.View(); !strings.Contains(before, "Ctx …") || renderedChatRows(before) != renderedChatRows(got) ||
+		!strings.Contains(got, "OpenAI / demo · next omitted") || !strings.Contains(got, "Ctx ~66k/90k · 73% used") {
+		t.Fatal("unexpected status during initial load", before, got)
+	}
+	for tokens, want := range map[uint64]string{0: "0% used", 1: "<1% used", 89100: "99% used", 89999: ">99% used", 90000: "at limit", 90001: "over limit"} {
+		used = tokens
+		if got := m.View(); !strings.Contains(got, " · "+want) {
+			t.Fatalf("%d tokens: got %q, want %q", used, got, want)
+		}
+	}
+	window.Window, used = math.MaxUint64, math.MaxUint64-10001
+	if got := m.View(); !strings.Contains(got, ">99% used") {
+		t.Fatal("large capacity overflowed", got)
+	}
+	window.Window, window.Total.Tokens = 100000, nil
+	if !strings.Contains(m.View(), "Ctx unknown · limit 90k") {
+		t.Fatal(m.View())
+	}
+	window = protocol.StatusWindowPayload{BudgetState: "not_enforced"}
+	if !strings.Contains(m.View(), "Ctx unknown · limit unset") {
+		t.Fatal(m.View())
+	}
+	used, window.Total.Tokens = 32000, &used
+	if !strings.Contains(m.View(), "Ctx ~32k · limit unset") || strings.Contains(m.View(), "%") {
+		t.Fatal(m.View())
+	}
+}
 
 type contextFixtureSession struct {
 	fakeChatSession

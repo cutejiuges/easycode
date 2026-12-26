@@ -20,9 +20,10 @@ const (
 
 // ResumePermit 将一次交接绑定到源控制实例和意图，保持到释放获确认或源关闭。
 type ResumePermit struct {
-	source *ChatSession
-	intent HandoffIntent
-	held   atomic.Bool
+	source   *ChatSession
+	intent   HandoffIntent
+	held     atomic.Bool
+	accepted chan struct{}
 }
 
 // Valid 报告此许可是否仍由健康的源控制实例持有。
@@ -40,20 +41,28 @@ func (p *ResumePermit) AcceptHandoff() bool {
 	if !p.Valid() {
 		return false
 	}
+	var reason string
 	switch p.intent {
 	case HandoffFresh:
-		return p.source.runtime.retireHooks("clear")
+		reason = "clear"
 	case HandoffBranch:
-		return p.source.runtime.retireHooks("branch")
+		reason = "branch"
 	case HandoffResume:
-		return p.source.runtime.retireHooks("resume")
+		reason = "resume"
+	default:
+		return false
 	}
-	return false
+	if !p.source.runtime.retireHooks(reason) {
+		return false
+	}
+	// 接管已不可撤销。源会话仍由原宿主关闭，但不能再为旧挂载建立观察。
+	close(p.accepted)
+	return true
 }
 
 // Release 在交接未被接受时，等待 owner 确认释放此许可。
 func (p *ResumePermit) Release(ctx context.Context) error {
-	if p == nil || p.source == nil {
+	if p == nil || p.source == nil || signalClosed(p.accepted) {
 		return nil
 	}
 	if p.held.Load() {
@@ -89,6 +98,9 @@ func (session *ChatSession) reserveIdle(ctx context.Context, intent HandoffInten
 		return nil, fault.Wrap(fault.CodeUserCancelled, "session handoff admission was cancelled", err)
 	}
 	permit := &ResumePermit{source: session, intent: intent}
+	if intent != hookAdministration {
+		permit.accepted = make(chan struct{})
+	}
 	session.mu.Lock()
 	if !session.runningLocked() || !session.interactive {
 		session.mu.Unlock()
@@ -211,7 +223,8 @@ func (state *agentLoopRunState) clearResumePermit() {
 
 func allowsCommandDuringResume(kind protocol.CommandKind) bool {
 	switch kind {
-	case protocol.CommandQueryCache, protocol.CommandQueryContext, protocol.CommandQueryEffort, protocol.CommandQueryTasks, protocol.CommandQueryStatus, protocol.CommandShutdown:
+	case protocol.CommandQueryCache, protocol.CommandQueryContext, protocol.CommandQueryEffort, protocol.CommandQueryTasks,
+		protocol.CommandQueryStatus, protocol.CommandWatchStatus, protocol.CommandShutdown:
 		return true
 	default:
 		return false

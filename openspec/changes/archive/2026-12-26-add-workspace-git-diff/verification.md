@@ -33,3 +33,4 @@
 - `make branch-check`、`make verify` 通过。验证运行器 80.915 s，含格式、vet、Staticcheck、架构、普通测试及受审计的 race 清单。Go 生产与测试 106,658 / 70,815 行，比例 1.5061:1。测试脚本 4,933 / 4,933 行，净增 0。另对 Git 准入、解析、仓库、清理和详情运行定向 race 测试，最终包用时 9.606 s。
 - `make smoke` 在原生 macOS 通过 61 个既有场景，35.190 s。上面的 Git PTY 走查单独执行。Linux 与 Windows amd64 交叉构建通过，未运行相应原生终端，Git 审阅仅在 Darwin 开放。
 - `openspec validate add-workspace-git-diff --strict` 与 `openspec validate --all --strict` 在主规格同步前通过，后者 88/88。同步后 `openspec validate --specs` 和归档后 `openspec validate --all --strict` 均为 89/89。`git diff --check` 通过。
+- 交付复核时合入含 F05a 的 `main@9a9e8309`，两份路线图保留两项功能。首轮远端 Linux Staticcheck 报告仅 Darwin 使用的属性探测校验在通用文件中未被调用。移至 [Darwin 进程入口](../../../../internal/tool/builtin/git_process_darwin.go)后，以 Linux amd64 为目标的全仓 Staticcheck 及 Linux、Windows amd64 交叉构建通过。

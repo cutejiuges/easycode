@@ -108,6 +108,7 @@ type Model struct {
 	hooks       hookBrowser
 	panelQuery  panelQuery
 	statusPanel sessionStatusPanel
+	statusLine  statusLineView
 	inspection  inspectionView
 	tasks       taskProgressView
 	effort      effortView
@@ -151,7 +152,7 @@ func NewModel(
 
 // Init 返回初始命令。
 func (model Model) Init() tea.Cmd {
-	return tea.Batch(waitForControl(model.outputs), model.initialTranscriptQuery(), model.initialTaskQuery(), model.editor.initialFileWait())
+	return tea.Batch(waitForControl(model.outputs), model.initialTranscriptQuery(), model.initialTaskQuery(), model.initialStatusWatch(), model.editor.initialFileWait())
 }
 
 // chatKey 只在本次分派中存活。纯本地浏览不能触发主线补读或提前结束转录交接。
@@ -165,17 +166,17 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	var next tea.Model
 	var cmd tea.Cmd
 	var key chatKey
+	refresh := true
 	switch value := message.(type) {
 	case tea.KeyMsg:
 		key.msg = value
 		next, cmd = model.handleKey(&key)
+	case statusWatchFailed:
+		model.statusLine.settle(value.id, false)
+		return model, nil
 	case protocol.ControlItem:
-		var refresh bool
 		next, cmd, refresh = model.projectControlItem(value)
 		cmd = tea.Batch(cmd, waitForControl(model.outputs))
-		if !refresh {
-			return next, cmd
-		}
 	case transcriptHydration:
 		if !model.history.receiveHydration(value) {
 			return model, nil
@@ -206,6 +207,10 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		next, cmd = model.update(message)
 	}
 	updated := next.(Model)
+	updated.invalidateStaleStatus()
+	if !refresh {
+		return updated, cmd
+	}
 	if updated.approval != nil || updated.hookTrust != nil || updated.question != nil {
 		updated.history.review.pin()
 	}

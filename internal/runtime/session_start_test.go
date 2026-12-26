@@ -285,6 +285,48 @@ func TestSessionStartRetainsActivationOnInputPreflightAndOmitsOverBudgetContext(
 	}
 }
 
+func TestSessionStartStatusKeepsInstalledWindowThroughCompletion(t *testing.T) {
+	loop := newControlledAgentLoop(t, newCompactionConversation(), &fakeJournal{})
+	state := newAgentLoopRunState(t.Context(), loop)
+	state.refreshContextSnapshot()
+	state.status.id = "watch"
+	id, _ := domain.GenerateCompactionID()
+	scope := domain.ManualCompactionScope()
+	state.compaction = &activeLoopCompaction{profile: state.selectedProfile, id: id, requestID: "compact", started: true,
+		presentation: loopCompactionPresentation{summarizing: true}, worker: loopWorker{cancel: func() {}}}
+	snapshot := state.contextSnapshot
+	publish := func(event protocol.Event, err error) protocol.StatusUpdatePayload {
+		t.Helper()
+		requireNoError(t, err)
+		state.handleCompactionEvent(runtimePublication{event: event, snapshot: snapshot}, true)
+		return pendingStatus(t, state)
+	}
+	target := domain.SessionStartTarget{Source: domain.SessionStartCompact, CompactionID: id, Scope: scope,
+		CheckpointSequence: 8, CheckpointRevision: 2, CheckpointDigest: domain.HookDigest([]byte("summary"))}
+	start := protocol.SessionStartPayload{Target: target, PlanDigest: domain.HookDigest(nil), State: protocol.SessionStartPlanned, Code: domain.HookOK, Count: 1}
+	before, _ := domain.NewEstimatedTokenEstimate("byte_heuristic_v1", 50000)
+	after, _ := domain.NewEstimatedTokenEstimate("byte_heuristic_v1", 18000)
+	snapshot.Total, _ = protocol.NewContextEstimatePayload(after)
+	snapshot.Revision = 2
+	checkpoint := publish(protocol.NewSessionStart(runtimeSessionID, runtimeThreadID, start))
+	if checkpoint.Effort.Active.CompactionID() != id || *checkpoint.Window.Total.Tokens != 18000 {
+		t.Fatal("manual operation did not retain its installed ordinary window")
+	}
+	start.State, start.Sequence, start.Revision = protocol.SessionStartApplied, 12, 3
+	expanded, _ := domain.NewEstimatedTokenEstimate("byte_heuristic_v1", 22000)
+	snapshot.Total, _ = protocol.NewContextEstimatePayload(expanded)
+	snapshot.Revision = 3
+	applied := publish(protocol.NewSessionStart(runtimeSessionID, runtimeThreadID, start))
+	command, _ := protocol.NewCancelCompactionCommand("cancel", id)
+	state.handleCommand(t.Context(), loopCommandRequest{command: command, result: make(chan loopCommandResponse, 1)})
+	cancelled := pendingStatus(t, state)
+	final := publish(protocol.NewCompactionCompleted(runtimeSessionID, runtimeThreadID, id, 2, before, after, testRuntimeUsage(t), scope))
+	if *applied.Window.Total.Tokens != 22000 || !cancelled.Effort.Active.CancelRequested() ||
+		*cancelled.Window.Total.Tokens != 22000 || *final.Window.Total.Tokens != 22000 || final.Effort.Active.Phase() != "finishing" {
+		t.Fatal("cancellation or stale completion metrics rolled back installed hook context")
+	}
+}
+
 func TestSessionStartManualCancellationReturnsAutoAndRetainsStrictNext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

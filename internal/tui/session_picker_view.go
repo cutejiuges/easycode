@@ -70,7 +70,8 @@ func (m StartupModel) View() string {
 	}
 	switch m.phase {
 	case shellChat:
-		return m.chat.View()
+		// 聊天内部按行拼接。Bubble Tea 将末尾换行算作空行，满屏时会挤掉首行光标。
+		return strings.TrimSuffix(m.chat.View(), "\n")
 	case shellOpening:
 		if m.request.Operation == PickerRewind {
 			return pickerWrapped("Loading rewind points…\nEsc: cancel", m.width, m.height, 0)

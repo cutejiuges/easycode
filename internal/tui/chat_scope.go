@@ -41,6 +41,8 @@ func (model Model) WithTaskProgressScope(sessionID domain.SessionID, threadID do
 	}
 	model.inspection.close()
 	model.scope = scope
+	model.effort.selection = nil
+	model.bindStatusLine()
 	model.tasks = taskProgressView{enabled: model.tasks.enabled, generation: model.tasks.generation + 1}
 	return model
 }

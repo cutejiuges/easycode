@@ -148,11 +148,11 @@ func (loop *AgentLoop) submitRequest(ctx context.Context, request loopCommandReq
 		request.cancelled = ctx.Done()
 	case protocol.CommandManageHooks:
 		request.cancelled = ctx.Done()
-	case protocol.CommandQueryStatus, protocol.CommandApprovePlan:
+	case protocol.CommandQueryStatus, protocol.CommandWatchStatus, protocol.CommandApprovePlan:
 		if loop == nil || request.hostStopped == nil || request.hostStopped != loop.interactiveStopped {
 			return protocol.CommandResult{}, fault.New(fault.CodeInvalidInput, "command requires the current interactive host")
 		}
-		if request.command.Kind() == protocol.CommandApprovePlan {
+		if request.command.Kind() != protocol.CommandQueryStatus {
 			request.cancelled = ctx.Done()
 		}
 	}
@@ -286,6 +286,7 @@ type agentLoopRunState struct {
 	choice             domain.EffortChoice
 	selectedProfile    contextplan.ProviderProfile
 	selectionRevision  uint64
+	status             statusObservation
 	compaction         *activeLoopCompaction
 	cacheSnapshot      protocol.CacheSnapshotPayload
 	cacheSnapshotErr   error
@@ -320,9 +321,10 @@ func (state *agentLoopRunState) shouldExit() bool {
 	return state.active == nil && state.compaction == nil && (state.mode == loopModeClosing || (state.mode == loopModeDraining && len(state.queue) == 0))
 }
 
-// hostClosed 同时观察宿主主动停止、父生命周期结束和控制循环取消。
+// hostClosed 同时观察交接接管、宿主主动停止、父生命周期结束和控制循环取消。
 func (state *agentLoopRunState) hostClosed(stopped <-chan struct{}) bool {
-	return signalClosed(stopped) || signalClosed(state.loop.hostLifetimeDone) || signalClosed(state.runContextDone)
+	return signalClosed(stopped) || signalClosed(state.loop.hostLifetimeDone) || signalClosed(state.runContextDone) ||
+		state.resumePermit != nil && signalClosed(state.resumePermit.accepted)
 }
 
 func (state *agentLoopRunState) acceptInteractiveControl(request loopCommandRequest) bool {
@@ -393,6 +395,7 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 	loop.runtime.markSkillsStarted()
 	state := newAgentLoopRunState(ctx, loop)
 	defer state.clearResumePermit()
+	defer state.retireStatus()
 	state.refreshContextSnapshot()
 	loop.state.Store(agentLoopRunning)
 	close(loop.ready)
@@ -420,6 +423,13 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 				continue
 			}
 		}
+		if err := state.prepareStatus(); err != nil {
+			state.runErr = fault.New(fault.CodeStreamProtocol, "runtime emitted an invalid status update")
+			state.mode = loopModeClosing
+			state.discardQueue(protocol.ControlErrorSessionFailed)
+			state.cancelActive()
+			continue
+		}
 		eventChannel, finishedChannel := state.activeChannels()
 		compactionEvents, compactionFinished := state.compactionChannels()
 		var hookDone <-chan hookCompletion
@@ -427,7 +437,15 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 			hookDone = loop.runtime.background.finished
 		}
 
+		var handoffAccepted <-chan struct{}
+		if state.status.id != "" && state.resumePermit != nil {
+			handoffAccepted = state.resumePermit.accepted
+		}
 		select {
+		case <-handoffAccepted:
+			state.retireStatus()
+		case state.status.send <- state.status.pending:
+			state.status.send, state.status.pending = nil, protocol.ControlItem{}
 		case o := <-loop.notices:
 			state.acceptNotice(ctx, o)
 		case <-state.noticeDone:

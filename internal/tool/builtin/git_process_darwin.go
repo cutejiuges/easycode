@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -160,6 +161,31 @@ func validGitOperation(args []string) bool {
 		return len(args) == 2 && (args[1] == "--batch" || args[1] == "--batch-check")
 	}
 	return false
+}
+
+// 子进程仅接受按同一目录链生成的精确规则路径，不能扩张为任意树枚举。
+func validGitAttrProbe(args []string) bool {
+	if len(args) < 6 {
+		return false
+	}
+	head := ""
+	if args[0] == "ls-tree" {
+		head = args[3]
+		if !gitObjectID(head, false) {
+			return false
+		}
+	}
+	last := args[len(args)-1]
+	if len(last) > domain.MaxFilePathBytes+len(".gitattributes") || path.Clean(last) != last || strings.HasPrefix(last, "/") || strings.HasPrefix(last, "../") {
+		return false
+	}
+	for part := range strings.SplitSeq(last, "/") {
+		if strings.EqualFold(part, ".git") {
+			return false
+		}
+	}
+	paths := gitAttrPaths(strings.Count(args[5], "../"), last)
+	return slices.Equal(args, gitAttrProbeArgs(head, paths))
 }
 
 // sandbox 将工作区内的 .git 排除后再逐项授权。Git 需要进入工作树根，

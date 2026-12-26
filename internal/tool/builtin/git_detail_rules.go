@@ -3,7 +3,6 @@ package builtin
 import (
 	"context"
 	"path"
-	"slices"
 	"strings"
 
 	"easycode/internal/domain"
@@ -36,31 +35,6 @@ func gitAttrProbeArgs(head string, paths []string) []string {
 		return append([]string{"ls-files", "--stage", "-z", "--full-name", "--"}, paths...)
 	}
 	return append([]string{"ls-tree", "-z", "--full-name", head, "--"}, paths...)
-}
-
-// 子进程仅接受按同一目录链生成的精确规则路径，不能扩张为任意树枚举。
-func validGitAttrProbe(args []string) bool {
-	if len(args) < 6 {
-		return false
-	}
-	head := ""
-	if args[0] == "ls-tree" {
-		head = args[3]
-		if !gitObjectID(head, false) {
-			return false
-		}
-	}
-	last := args[len(args)-1]
-	if len(last) > domain.MaxFilePathBytes+len(".gitattributes") || path.Clean(last) != last || strings.HasPrefix(last, "/") || strings.HasPrefix(last, "../") {
-		return false
-	}
-	for part := range strings.SplitSeq(last, "/") {
-		if strings.EqualFold(part, ".git") {
-			return false
-		}
-	}
-	paths := gitAttrPaths(strings.Count(args[5], "../"), last)
-	return slices.Equal(args, gitAttrProbeArgs(head, paths))
 }
 
 // gitIndexEntry 按 ls-files --stage -z 的固定字段切分；首个制表符之后均为路径字节。

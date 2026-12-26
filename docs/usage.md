@@ -172,7 +172,17 @@ easycode sessions list --all --search payment --limit 10 --cursor TOKEN
 
 ## 查看会话状态和用量
 
-在## 交互与帮助
+输入框下方会持续显示当前模式。空间足够时，还会显示模型、推理强度（effort）和已提交的上下文估算。比如在一个以 `high` 启动的回合中输入 `/effort low`，当前回合继续用 `high`，下次新回合或独立压缩才用 `low`。
+
+```text
+Default · OpenAI / demo · high · next low                  Ctx ~66k/90k · 73% used
+```
+
+窄屏会把这组设置缩为 `high → low`。空闲时只显示下次设置，如 `next low`。`omitted` 表示请求省略该字段，服务端默认值未知。`none` 是显式档位。`/effort auto` 选择省略，`/effort reset` 恢复启动配置。这些修改只在当前进程生效。`At selection` 和 `At query` 提示记录命令当时的状态，常驻行会继续更新。
+
+`73% used` 表示估算已用比例。窗口为 100,000 tokens、预留输出 8,000、安全余量 2,000 时，有效输入上限为 90,000。已提交内容估算为 66,000 时，就会看到上面的读数。草稿、排队输入和正在生成的内容尚未计入。自动压缩另有触发条件，可用 `/context` 查看实际阈值。
+
+`at limit` 和 `over limit` 分别表示达到或超过有效上限。`limit unset` 表示未配置窗口，`unknown` 表示估算未知，`Ctx unavailable` 表示暂时无法读取。宽度不足时优先保留当前操作和上限警告。任务区放不下时，若还有空间会显示模型报告的任务摘要。
 
 交互模式中，输入 `/status` 查看当前模型、工作模式、活动操作和下一次操作的推理设置。用 `Thread` 一行的完整 ID 可以执行 `/resume <thread-id>`。上下文显示已提交窗口的本地估算和预算，详情见 `/context`。要排查最近请求的缓存变化，用 `/cache`。
 

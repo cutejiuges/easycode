@@ -2,8 +2,11 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"testing"
+	"time"
 
+	"easycode/internal/domain"
 	"easycode/internal/protocol"
 	"easycode/internal/provider"
 	"easycode/internal/session"
@@ -66,6 +69,42 @@ func TestHostDetachDrainsFullOutputBuffer(t *testing.T) {
 	}
 	<-produced
 	<-host.Done()
+	assertSingleTurnFailure(t, journal)
+	if err := host.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStatusWatchDetachWithUnreadFirstUpdate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	conversation, journal := newControlledConversation(), &fakeJournal{}
+	host := NewChatSession(newTestRuntime(t, conversation, journal))
+	requireNoError(t, host.StartInteractive(ctx))
+	t.Cleanup(func() { _ = host.Shutdown(context.Background()) })
+	draft, _ := domain.NewLiteralInputDraft("hello")
+	_, err := host.Append(ctx, draft)
+	requireNoError(t, err)
+	receiveInvocation(t, conversation.calls)
+	_, err = host.WatchStatus(ctx, "watch")
+	requireNoError(t, err)
+	for receivePlanControl(t, ctx, host).RequestID() != "watch" {
+	}
+	// 首份被挡在宿主分发器。用必达消息填满控制流，最后一次选择产生待发刷新。
+	for i := range agentLoopOutputBuffer/2 - 1 {
+		_, err = host.QueryStatus(ctx, protocol.RequestID(fmt.Sprintf("status-%d", i)))
+		requireNoError(t, err)
+	}
+	high, _ := domain.NewExplicitEffortChoice("high")
+	_, err = host.SetEffort(ctx, "high", high)
+	requireNoError(t, err)
+	requireNoError(t, host.loop.CloseInput(ctx))
+	requireNoError(t, host.Shutdown(ctx))
+	assertSingleTurnFailure(t, journal)
+}
+
+func assertSingleTurnFailure(t *testing.T, journal *fakeJournal) {
+	t.Helper()
 	terminals := 0
 	for _, batch := range journal.snapshot() {
 		for _, draft := range batch {
@@ -76,8 +115,5 @@ func TestHostDetachDrainsFullOutputBuffer(t *testing.T) {
 	}
 	if terminals != 1 {
 		t.Fatalf("terminal count=%d", terminals)
-	}
-	if err := host.Shutdown(context.Background()); err != nil {
-		t.Fatal(err)
 	}
 }

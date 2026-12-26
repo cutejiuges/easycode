@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"easycode/internal/domain"
@@ -100,6 +101,34 @@ func TestEffortWritesOutliveReplacedFeedback(t *testing.T) {
 	}
 }
 
+func TestEffortNoticesKeepCaptureAndSelectionAtCommandTime(t *testing.T) {
+	m := NewModel(testOperations{context.Background()}, "test", &effortFixtureSession{})
+	p := testEffortSnapshot("turn")
+	active, _ := protocol.NewTurnEffortActive(taskTestTurn, "finishing", protocol.EffortValuePayload{State: "explicit", Value: "high"}, 0, true)
+	p.Active, p.Pending = &active, true
+	m.activeTurnID = taskTestTurn
+	for _, step := range []struct{ command, source string }{{"auto", "auto"}, {"reset", "startup"}} {
+		m.restoreComposer(composerWithText(t, "/effort "+step.command))
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+		m = effortAck(t, m)
+		p.Source = step.source
+		p.SelectionRevision++
+		m = effortEvent(t, m, m.effort.feedback.requestID, p)
+		if len(m.effort.notice) != 2 || !strings.Contains(m.effort.notice[0], "At selection · next omitted · "+step.source) ||
+			!strings.Contains(m.effort.notice[1], "process only") || !strings.Contains(m.effort.notice[1], "Captured: high") || !strings.Contains(m.effort.notice[1], "pending") {
+			t.Fatal(m.effort.notice)
+		}
+		narrow := updateModel(t, m, tea.WindowSizeMsg{Width: 40, Height: 8})
+		if !strings.Contains(narrow.View(), "next omitted · "+step.source) {
+			t.Fatal("one-line feedback lost the selected value or its source", narrow.View())
+		}
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+		if len(m.effort.notice) > 0 {
+			t.Fatal("editing did not dismiss the command notice")
+		}
+	}
+}
+
 func TestEffortDuplicateAndConflictingRevisionCannotChangeDraft(t *testing.T) {
 	m := NewModel(testOperations{context.Background()}, "test", &effortFixtureSession{})
 	m.editor.composer.replace(0, 0, "/effort status")
@@ -109,7 +138,7 @@ func TestEffortDuplicateAndConflictingRevisionCannotChangeDraft(t *testing.T) {
 	m = effortAck(t, m)
 	p := testEffortSnapshot("idle")
 	m = effortEvent(t, m, id, p)
-	if len(m.editor.composer.history.entries) != 1 || len(m.effort.notice) != 2 {
+	if len(m.editor.composer.history.entries) != 1 || len(m.effort.notice) != 2 || !strings.HasPrefix(m.effort.notice[0], "At query") {
 		t.Fatal("duplicate receipt consumed feedback twice")
 	}
 	m.editor.composer.replace(0, 0, "new draft")
@@ -121,11 +150,13 @@ func TestEffortDuplicateAndConflictingRevisionCannotChangeDraft(t *testing.T) {
 	selected := *m.effort.selection
 	p.Selected = protocol.EffortValuePayload{State: "explicit", Value: "low"}
 	p.Source = "runtime"
-	if m.effort.observe(p, true) || *m.effort.selection != selected {
+	if m.effort.recordSelection(p) || *m.effort.selection != selected {
 		t.Fatal("contradictory same-revision selection replaced authority")
 	}
 	p.SelectionRevision++
-	if m.effort.observe(p, false) || m.effort.selection.selected.Value != "low" || !reflect.DeepEqual(draft, m.editor.composer) {
+	notice := strings.Join(m.effort.notice, "\n")
+	m = effortEvent(t, m, id, p)
+	if strings.Join(m.effort.notice, "\n") != notice || m.effort.selection.selected.Value != "low" || !reflect.DeepEqual(draft, m.editor.composer) {
 		t.Fatal("newer non-local selection restored feedback or lost authority")
 	}
 }

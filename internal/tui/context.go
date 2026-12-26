@@ -166,7 +166,7 @@ func (model Model) projectContextEvent(event protocol.Event) (tea.Model, tea.Cmd
 			model.errorSummary = "stream_protocol_error: invalid context snapshot"
 			return model, nil
 		}
-		if !model.effort.observe(payload.Effort, true) {
+		if !model.effort.recordSelection(payload.Effort) {
 			return model, nil
 		}
 		model.inspection.close()
@@ -273,6 +273,7 @@ func (model inspectionView) contextPanelLines(screenWidth int) []string {
 	lines = append(lines, "", "Total: "+formatContextEstimate(payload.Total)+" tokens · "+payload.Total.Method)
 	if payload.WindowConfigured {
 		lines = append(lines, fmt.Sprintf("Window: %d · output reserve: %d · safety: %d", payload.Window, payload.ReservedOutput, payload.SafetyMargin))
+		lines = append(lines, panelInputLimit(protocol.NewStatusWindowPayload(payload.ContextMetricsPayload)))
 	} else {
 		lines = append(lines, "Context window not configured")
 	}

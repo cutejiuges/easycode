@@ -98,3 +98,49 @@ func TestStatusHidesUnsafeModelBeforeEncoding(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusWatchLimitsTheProjectionAndKeepsQueriesSeparate(t *testing.T) {
+	session, thread, turn := taskScopeForTest()
+	command, err := NewWatchStatusCommand("watch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewAcceptedCommandResult(command, CommandDispositionQueried); err == nil {
+		t.Fatal("watch accepted as single query")
+	}
+	command.expectedTurnID = turn
+	if command.ValidateForAdmission() == nil {
+		t.Fatal("watch accepted a target")
+	}
+	tokens := uint64(0)
+	window := StatusWindowPayload{Total: ContextEstimatePayload{Method: "test", State: domain.TokenEstimateEstimated, Tokens: &tokens}, BudgetState: "not_enforced"}
+	item, err := NewStatusUpdateItem("watch", session, thread, StatusUpdatePayload{Model: "../private", WorkMode: domain.WorkModeDefault, Effort: effortFixture(), Window: &window})
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, ok := item.ContextEvent()
+	if !ok || item.Validate() != nil || item.RequestID() != "watch" {
+		t.Fatal("status update lost its watch")
+	}
+	raw := string(event.Payload)
+	if strings.Contains(raw, "private") || strings.Contains(raw, `"usage"`) || !strings.Contains(raw, "sha256:") {
+		t.Fatal("watch exposed extra information")
+	}
+	for _, bad := range []string{
+		`{"usage":{},` + raw[1:], `{"model":"more",` + raw[1:],
+		strings.Replace(raw, `"window_available":true`, `"window_available":null`, 1),
+		strings.Replace(raw, "not_enforced", "within_limit", 1),
+		strings.Replace(raw, "test", strings.Repeat("a", MaxStatusSnapshotBytes-len(raw)), 1),
+		strings.Repeat(" ", MaxStatusSnapshotBytes) + raw,
+	} {
+		invalid := event
+		invalid.Payload = []byte(bad)
+		if invalid.Validate() == nil {
+			t.Fatal("invalid update accepted")
+		}
+	}
+	event.TurnID = turn
+	if _, err := NewCorrelatedTurnItem("watch", event); err == nil {
+		t.Fatal("watch became a turn event")
+	}
+}

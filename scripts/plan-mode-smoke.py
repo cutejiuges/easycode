@@ -86,7 +86,7 @@ class Terminal:
                 continue
             activity = self.expect(" · idle", " · turn", " · compacting", timeout=remaining)
             self.send(b"\x1b")
-            self.expect("Shift+Tab: switch mode", timeout=remaining)
+            self.expect("Enter: send", timeout=remaining)
             if activity == " · idle":
                 return
 
@@ -259,7 +259,7 @@ def run_case(binary, temporary, family, output):
     owner.start()
     try:
         with capture_terminal(flags, workspace, env, output / f"{family}-live.pty") as terminal:
-            terminal.expect("Default")
+            terminal.expect("Default · Shift+Tab: switch mode")
             terminal.submit("Normal setup")
             terminal.expect("Create file")
             terminal.send(b"\x1b[A\r")
@@ -290,7 +290,7 @@ def run_case(binary, temporary, family, output):
         thread = json.loads(before.splitlines()[0])["thread_id"]
         resumed = flags + ["--resume", thread]
         with capture_terminal(resumed, workspace, env, output / f"{family}-resumed.pty") as terminal:
-            terminal.expect("Default")
+            terminal.expect("Default · Shift+Tab: switch mode")
             assert len(server.requests) == 5 and before == path.read_bytes()
             terminal.paste("Reopened draft")
             terminal.send(b"\x1b[D" * 5)
@@ -327,8 +327,8 @@ def run_case(binary, temporary, family, output):
             terminal.quit()
         after = path.read_bytes()
         with capture_terminal(resumed, workspace, env, output / f"{family}-implemented-resume.pty") as terminal:
-            terminal.expect("Default")
-            assert len(server.requests) == 10 and after == path.read_bytes()
+            terminal.expect("limit unset")
+            assert "Default · Shift+Tab: switch mode".encode() in terminal.buffer and len(server.requests) == 10 and after == path.read_bytes()
             terminal.quit()
         assert (workspace / "implemented.txt").read_text() == "implemented"
         assert not server.errors, server.errors

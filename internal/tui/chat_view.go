@@ -94,9 +94,9 @@ func (model Model) chatView() string {
 			if model.creation.wrapped != "" {
 				status = model.handoffStatus() + status
 			}
-			return model.fitChatView(status, model.composerWorkModeView(model.editor.composer.inputView(model.chatComposerEditable())))
+			return model.fitChatView(status, model.composerStatusView(model.editor.composer.inputView(model.chatComposerEditable()), false))
 		}
-		footer := model.composerWorkModeView(model.editor.composer.view(model.chatComposerEditable()))
+		footer := model.composerStatusView(model.editor.composer.view(model.chatComposerEditable()), false)
 		if prefix := model.handoffStatus() + model.title.line(); prefix != "" {
 			return model.fitChatView(prefix, footer)
 		}

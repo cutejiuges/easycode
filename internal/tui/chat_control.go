@@ -8,6 +8,12 @@ import (
 // projectControlItem 验证唯一输出流中的有序项。过期身份仍要续订，但不触发其他读取。
 func (model Model) projectControlItem(item protocol.ControlItem) (tea.Model, tea.Cmd, bool) {
 	if err := item.Validate(); err != nil {
+		if event, ok := item.ContextEvent(); ok && event.Kind == protocol.EventStatusUpdated {
+			if !model.statusLine.accepted || item.RequestID() != model.statusLine.id || !model.matchesChatScope(event) {
+				return model, nil, false
+			}
+			model.statusLine.current, model.statusLine.failed = nil, true
+		}
 		model.errorSummary = "stream_protocol_error: invalid control item"
 		return model, nil, false
 	}
@@ -58,6 +64,9 @@ func (model Model) projectContextItem(id protocol.RequestID, event protocol.Even
 		}
 		next, cmd := model.projectTaskSnapshot(event)
 		return next, cmd, true
+	case protocol.EventStatusUpdated:
+		model.projectStatusUpdate(id, event)
+		return model, nil, false
 	case protocol.EventStatusSnapshot:
 		if model.statusPanel.phase != statusAccepted || id != model.panelQuery.id {
 			return model, nil, false
@@ -94,7 +103,7 @@ func (model Model) projectContextItem(id protocol.RequestID, event protocol.Even
 		}
 		if old {
 			if payload, err := protocol.DecodeContextSnapshot(event); err == nil {
-				model.effort.observe(payload.Effort, false)
+				model.effort.recordSelection(payload.Effort)
 			}
 			return model, nil, false
 		}
@@ -122,6 +131,8 @@ func (model Model) projectCommandItem(item protocol.ControlItem) (tea.Model, tea
 	changed := false
 	if result, ok := item.CommandResult(); ok {
 		switch result.CommandKind() {
+		case protocol.CommandWatchStatus:
+			model.statusLine.settle(result.RequestID(), result.Status() == protocol.CommandStatusAccepted)
 		case protocol.CommandQueryStatus:
 			changed = model.projectStatusResult(result)
 		case protocol.CommandQueryTasks:
