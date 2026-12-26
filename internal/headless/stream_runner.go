@@ -269,6 +269,8 @@ func (runner *StreamRunner) Run(ctx context.Context) (result Result) {
 	// 角色退出与父取消可能同时就绪，收口时仍须核对宿主信号。
 	if ctx.Err() != nil {
 		state.setFailure(fault.Summary{Code: fault.CodeUserCancelled, Message: "stream control was cancelled", Cancelled: true})
+	} else if state.projector.hasOpenTurn() {
+		state.setFailure(fault.Summary{Code: fault.CodeStreamProtocol, Message: "stream control closed before turn terminal"})
 	}
 	if state.pendingFailure == nil {
 		return Result{Completed: true}

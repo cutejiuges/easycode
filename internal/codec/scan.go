@@ -21,21 +21,24 @@ func scanJSON(data []byte, maxDepth int, rejectNull bool) (jsonValue, error) {
 
 // indexDepth 限制保留的字段索引深度；零表示只校验，负数表示严格 typed 形状所需的全部层级。
 func scanJSONFields(data []byte, maxDepth int, rejectNull bool, indexDepth int) (jsonValue, error) {
+	scanner := jsonScanner{maxDepth: maxDepth, rejectNull: rejectNull, indexDepth: indexDepth}
+	return scanner.scan(data)
+}
+
+func (s jsonScanner) scan(data []byte) (jsonValue, error) {
 	if !utf8.Valid(data) || !losslessJSONUnicode(data) {
 		return jsonValue{}, errors.New("invalid JSON Unicode")
 	}
-	if !validJSONSyntax(data) {
+	// 有值数预算的封闭记录遵守标准库深度上限，畸形输入也不能触发逐 token 分配。
+	if !json.Valid(data) && (s.maxValues > 0 || !validDeepJSONSyntax(data)) {
 		return jsonValue{}, errors.New("invalid JSON syntax or trailing content")
 	}
-	scanner := jsonScanner{data: data, maxDepth: maxDepth, rejectNull: rejectNull, indexDepth: indexDepth}
-	return scanner.value(0)
+	s.data = data
+	return s.value(0)
 }
 
-// validJSONSyntax 避免常规输入逐 token 分配；深度超过标准快速检查上限时保留既有流式语义。
-func validJSONSyntax(data []byte) bool {
-	if json.Valid(data) {
-		return true
-	}
+// validDeepJSONSyntax 为既有流式契约保留超过标准库快速检查深度的输入。
+func validDeepJSONSyntax(data []byte) bool {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	depth := 0
@@ -64,6 +67,8 @@ type jsonScanner struct {
 	maxDepth   int
 	rejectNull bool
 	indexDepth int
+	maxValues  int
+	values     int
 }
 
 func (s *jsonScanner) space() {
@@ -94,6 +99,13 @@ func (s *jsonScanner) stringEnd() {
 }
 
 func (s *jsonScanner) value(depth int) (jsonValue, error) {
+	// 封闭记录在建立子树索引前计数，防止大量极短元素放大分配。
+	if s.maxValues > 0 {
+		s.values++
+		if s.values > s.maxValues {
+			return jsonValue{}, errors.New("JSON exceeds value limit")
+		}
+	}
 	s.space()
 	start := s.position
 	var value jsonValue

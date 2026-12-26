@@ -84,6 +84,8 @@ type streamReducer struct {
 	messageStarted  bool
 	completed       bool
 	blocks          map[int]*blockState
+	edits           map[*blockState]*editDraft
+	patchPublisher  provider.PatchDraftPublisher
 	metadata        messageMetadata
 	catalog         tool.CatalogSnapshot
 	reasoningBudget provider.ReasoningBudget
@@ -232,6 +234,12 @@ func (reducer *streamReducer) reduceBlockStart(index *int, raw json.RawMessage) 
 		}
 	}
 	reducer.blocks[resolved] = state
+	if wire.Type == blockTypeToolUse && reducer.edits != nil && len(reducer.edits) < protocol.MaxPatchDrafts &&
+		reducer.catalog.AdvertisesPatch(domain.ProviderAnthropic, wire.Name, tool.WireStructured) {
+		reducer.edits[state] = newEditDraft(uint32(len(reducer.edits)))
+		result.semantic, err = reducer.observeEdit(state, protocol.PatchDraftGenerating)
+		return result, err
+	}
 	return result, nil
 }
 
@@ -294,7 +302,8 @@ func (reducer *streamReducer) reduceBlockDelta(index *int, raw json.RawMessage) 
 			return reducerResult{}, protocolError("Anthropic tool input delta is invalid")
 		}
 		state.content.WriteString(delta.PartialJSON)
-		return reducerResult{}, nil
+		event, err := reducer.observeEdit(state, protocol.PatchDraftGenerating)
+		return reducerResult{semantic: event}, err
 	default:
 		return reducerResult{}, protocolError("Anthropic content block delta type is unsupported")
 	}
@@ -305,6 +314,7 @@ func (reducer *streamReducer) reduceBlockStop(index *int) (reducerResult, error)
 	if err != nil {
 		return reducerResult{}, err
 	}
+	result := reducerResult{native: &state.item}
 	switch state.item.Type {
 	case blockTypeText:
 		state.item.Text = state.content.String()
@@ -325,11 +335,14 @@ func (reducer *streamReducer) reduceBlockStop(index *int) (reducerResult, error)
 		}
 		state.item.Input = input
 		state.ready = &ready
+		result.semantic, err = reducer.observeEdit(state, protocol.PatchDraftCollected)
+		if err != nil {
+			return reducerResult{}, err
+		}
 	}
 	state.content.Reset()
 	state.stopped = true
 	item := &state.item
-	result := reducerResult{native: item}
 	if item.Type == blockTypeThinking || item.Type == blockTypeRedactedThinking {
 		body, err := reasoningBody(*item)
 		if err != nil {

@@ -13,11 +13,12 @@ import (
 )
 
 func TestReasoningPublisherBackpressureCancellation(t *testing.T) {
-	t.Run("reasoning", func(t *testing.T) { testBlockedSamplePublisher(t, false) })
-	t.Run("text after reasoning", func(t *testing.T) { testBlockedSamplePublisher(t, true) })
+	t.Run("reasoning", func(t *testing.T) { testBlockedSamplePublisher(t, protocol.EventAssistantReasoning) })
+	t.Run("text after reasoning", func(t *testing.T) { testBlockedSamplePublisher(t, protocol.EventAssistantTextDelta) })
+	t.Run("patch", func(t *testing.T) { testBlockedSamplePublisher(t, protocol.EventPatchDraftUpdated) })
 }
 
-func testBlockedSamplePublisher(t *testing.T, switchToText bool) {
+func testBlockedSamplePublisher(t *testing.T, kind protocol.EventKind) {
 	timeout, stopTimeout := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stopTimeout()
 	ctx, cancel := context.WithCancel(timeout)
@@ -53,7 +54,13 @@ func testBlockedSamplePublisher(t *testing.T, switchToText bool) {
 			case sampleProgressCapacity + 2:
 				close(advanced)
 			}
-			if switchToText && frames > sampleProgressCapacity {
+			if kind == protocol.EventPatchDraftUpdated {
+				event, err := protocol.NewPatchDraftUpdated(protocol.PatchDraftUpdatedPayload{
+					DraftIndex: uint32(frames - 1), Stage: protocol.PatchDraftGenerating, Lines: []protocol.PatchDraftLine{},
+				})
+				return SampleReduction{Semantic: &event}, err
+			}
+			if kind == protocol.EventAssistantTextDelta && frames > sampleProgressCapacity {
 				event, err := protocol.NewAssistantTextDelta("after reasoning")
 				return SampleReduction{Semantic: &event}, err
 			}
@@ -84,7 +91,13 @@ func testBlockedSamplePublisher(t *testing.T, switchToText bool) {
 	wait(full, "publication capacity")
 	checkDelta := func(event StreamEvent, index int) {
 		t.Helper()
-		if switchToText && index == sampleProgressCapacity {
+		if kind == protocol.EventPatchDraftUpdated {
+			if p, err := protocol.DecodePatchDraftUpdated(event.Semantic()); err != nil || int(p.DraftIndex) != index {
+				t.Fatalf("lost patch %d before cancellation", index)
+			}
+			return
+		}
+		if kind == protocol.EventAssistantTextDelta && index == sampleProgressCapacity {
 			if p, err := protocol.DecodeAssistantTextDelta(event.Semantic()); err != nil || p.Text != "after reasoning" {
 				t.Fatal("lost text before cancellation")
 			}

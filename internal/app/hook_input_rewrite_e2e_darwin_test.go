@@ -125,8 +125,18 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 					events, err := submitInteractiveFixture(t, control, context.Background(), "read then use rewritten input")
 					requireNoError(t, err)
 					approvals, starts := 0, 0
+					originalDraft := false
 					for e := range events {
 						switch e.Kind {
+						case protocol.EventPatchDraftUpdated:
+							draft, err := protocol.DecodePatchDraftUpdated(e)
+							requireNoError(t, err)
+							if capability != domain.HookPatch || draft.SampleIndex != 1 || approvals != 0 {
+								t.Fatal("draft outside original patch sample")
+							}
+							if draft.Stage == protocol.PatchDraftCollected {
+								originalDraft = draft.Path == "main.go" && len(draft.Lines) == 2 && draft.Lines[1].Text == "new"
+							}
 						case protocol.EventHookTrustRequested:
 							p, err := protocol.DecodeHookTrustRequested(e)
 							requireNoError(t, err)
@@ -136,6 +146,9 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 							p, err := protocol.DecodeToolApprovalRequested(e)
 							if err != nil || p.InputRewrite.Kind() != protocol.PreInputSelected || !strings.Contains(p.Reason, "project:rewrite") {
 								t.Fatal("missing effective source review", err)
+							}
+							if capability == domain.HookPatch && (!originalDraft || p.Presentation == nil || !strings.Contains(p.Presentation.Text(), "+effective\n")) {
+								t.Fatal("original draft and rewritten approval do not match their sources")
 							}
 							if capability == domain.HookExec {
 								command, _, _, _ := input.Exec()

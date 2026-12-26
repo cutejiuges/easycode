@@ -54,6 +54,64 @@ func reasoningUIComplete(t *testing.T, m Model, block uint32, text string) Model
 	return reasoningUIEvent(t, m, event)
 }
 
+func TestPatchDraftSharesReasoningSpaceAndCommit(t *testing.T) {
+	m := startPatchTurn(t, completionModel(t, "keep"))
+	text, _ := protocol.NewAssistantTextDelta("answer")
+	m = updateModel(t, m, RuntimeEventMsg{Event: text})
+	m = reasoningUIStart(t, m, 0)
+	p := protocol.PatchDraftUpdatedPayload{
+		Stage: protocol.PatchDraftGenerating, ReceivedBytes: 900, Path: "x.go", Truncated: true,
+		Lines: []protocol.PatchDraftLine{
+			{Kind: protocol.PatchDraftRemove, Text: "old"},
+			{Kind: protocol.PatchDraftAdd, Text: "👩‍💻\r\u2028\u202e\x1b[2J" + strings.Repeat("界", 150), GapBefore: true},
+		},
+	}
+	m = updateModel(t, m, patchDraftMessage(t, m, p))
+	const fragment = "answer\n  Patch · Draft 1 · Generating · 900 B · x.go\n    - old\n  … + 👩‍💻\\u000d\\u2028\\u202e\\u001b[2J"
+	if v := m.View(); !strings.Contains(v, fragment) || !strings.Contains(v, "…\n    … excerpt") || strings.Contains(v, "Thinking") || strings.Contains(v, "\x1b") {
+		t.Fatal(v)
+	}
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 32, Height: 13})
+	if v := m.View(); !strings.Contains(v, "Draft 1 · Generating · 900 B") || !strings.Contains(v, "keep") || renderedChatRows(v) > 13 {
+		t.Fatal(v)
+	}
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 28, Height: 5})
+	if v := m.View(); strings.Contains(v, "Draft") || !strings.Contains(v, "keep") {
+		t.Fatal(v)
+	}
+	m = updateModel(t, m.WithMarkdownColor(true), tea.WindowSizeMsg{Width: 96, Height: 24})
+	if v := m.View(); !strings.Contains(v, "\x1b[31m") || !strings.Contains(v, "\x1b[32m") {
+		t.Fatal(v)
+	}
+	second := protocol.PatchDraftUpdatedPayload{Stage: p.Stage, DraftIndex: 1, ReceivedBytes: 20, Path: p.Path, Lines: []protocol.PatchDraftLine{}}
+	m = updateModel(t, m, patchDraftMessage(t, m, second))
+	if v := m.View(); !strings.Contains(v, "Draft 2 · Generating · 20 B · x.go") || strings.Contains(v, "old") {
+		t.Fatal(v)
+	}
+	p.Stage = protocol.PatchDraftCollected
+	m = updateModel(t, m, patchDraftMessage(t, m, p))
+	m = reasoningUIComplete(t, m, 0, "")
+	if v := m.View(); !strings.Contains(v, "Draft 1 · Waiting") || !strings.Contains(v, "waiting to save") || !strings.Contains(v, "old") {
+		t.Fatal(v)
+	}
+	second.Stage = protocol.PatchDraftCollected
+	m = updateModel(t, m, patchDraftMessage(t, m, second))
+	m.directory.skillsOpen = true
+	presentation, _ := domain.NewSamplePresentation(3, []domain.ReasoningBinding{{Source: domain.ReasoningOpenAISummary, Availability: domain.ReasoningUnavailable}})
+	commit, _ := protocol.NewSampleTranscriptCommitted(1, 0, presentation)
+	m = reasoningUIEvent(t, m, commit)
+	approval := mustApprovalRequested(t)
+	m = updateModel(t, m, RuntimeEventMsg{Event: approval})
+	if v := m.View(); !strings.Contains(v, "--- a/src/main.go") || strings.Contains(v, "x.go") || m.approval.selected != 2 || m.history.sampleIndex != 1 {
+		t.Fatal(v)
+	}
+	m = updateModel(t, m, approvalDeniedMsg(t, approval.TurnID))
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	if m.focus() != focusComposer || strings.Contains(m.View(), "Draft") {
+		t.Fatal(m.View())
+	}
+}
+
 func TestReasoningReaderCancellationRemainsAboveLateBoundaries(t *testing.T) {
 	m := reasoningModel(t)
 	m = reasoningUIStart(t, m, 0)
@@ -149,7 +207,7 @@ func TestCommittedReasoningReplacesLivePageOnHitAndReply(t *testing.T) {
 			b.install(page, pageRequired)
 		}
 		sample := protocol.SampleCommitPayload{ItemCount: uint32(answers + 1), Bindings: []domain.ReasoningBinding{{Source: domain.ReasoningOpenAISummary, Availability: domain.ReasoningReadable}}}
-		read, err := h.commitReasoning(protocol.TranscriptCommittedPayload{Sequence: 5, Origin: protocol.TranscriptCommitSample, Sample: &sample})
+		read, err := h.commitSample(protocol.TranscriptCommittedPayload{Sequence: 5, Origin: protocol.TranscriptCommitSample, Sample: &sample})
 		if err != nil || cached != (read == nil) {
 			t.Fatal("unexpected reasoning read", err)
 		}

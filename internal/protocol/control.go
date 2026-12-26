@@ -228,13 +228,13 @@ func NewCorrelatedTurnItem(requestID RequestID, event Event) (ControlItem, error
 	if err := item.Validate(); err != nil {
 		return ControlItem{}, err
 	}
-	item.event = copyTurnText(event)
+	item.event = copyTurnPayload(event)
 	return item, nil
 }
 
-// 控制队列和每次读取各自拥有一份正文，调用方可以独立改写载荷。
-func copyTurnText(event Event) Event {
-	if event.Kind == EventAssistantTextDelta {
+// 控制队列和每次读取各自拥有一份正文或草稿，调用方可以独立改写载荷。
+func copyTurnPayload(event Event) Event {
+	if event.Kind == EventAssistantTextDelta || event.Kind == EventPatchDraftUpdated {
 		return event.Clone()
 	}
 	event.textDelta = nil
@@ -273,7 +273,7 @@ func (item ControlItem) TurnEvent() (Event, bool) {
 	if item.kind != ControlItemTurnEvent {
 		return Event{}, false
 	}
-	return copyTurnText(item.event), true
+	return copyTurnPayload(item.event), true
 }
 
 // DiscardError 返回 input discard 摘要及存在标记。

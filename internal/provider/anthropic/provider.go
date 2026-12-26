@@ -175,6 +175,7 @@ func (conversation *Conversation) openSamplingPlan(history provider.SamplingHist
 
 func (conversation *Conversation) sampleStream(turn domain.TurnID, catalog tool.CatalogSnapshot, messages <-chan transport.SSEMessage, request compiledMessagesRequest, evidence provider.RequestEvidence) provider.SampleStream {
 	reducer := newStreamReducer(catalog)
+	reducer.edits = make(map[*blockState]*editDraft)
 	return provider.SampleStream{
 		Messages: messages,
 		Reduce: func(event transport.SSEEvent) (provider.SampleReduction, error) {

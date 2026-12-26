@@ -8,6 +8,8 @@
 
 `provider` 可选 `openai`（OpenAI Responses）或 `anthropic`（Anthropic Messages）。`base_url` 填写最终 API 路径前缀，例如 `https://api.openai.com/v1`。地址不得含用户信息、查询或片段，即使末尾只有 `?` 或 `#` 也会被拒绝。路径中的 `%3F` 和 `%23` 仍按路径数据处理。HTTP SSE 请求不会自动跟随重定向，使用网关时请直接填写跳转后的服务前缀。仅提供 Chat Completions 的服务暂不支持。其他配置文件可用 `--config PATH` 指定。[配置参考](../openspec/specs/config/json-file/spec.md)
 
+连接 OpenAI 兼容服务时，`response.completed` 中的 `response.status` 可以省略，提供时必须为 `"completed"`。`response.error` 和 `response.incomplete_details` 各自只能省略或为 `null`。如果完成事件与这些字段冲突，EasyCode 会报告 `stream_protocol_error`，即使已经显示修改草稿，也不会提交本次响应或发起工具审批。
+
 ### 配置多个目标
 
 如果常用多个服务，可以把下面的 JSON 单独保存为 `~/.config/easycode/profiles.json`。也可以用它替换默认文件的全部内容。不要保留顶层的单目标字段。示例中的域名和模型名用于演示，请用实际支持相应协议和设置的服务替换。
@@ -171,6 +173,22 @@ easycode sessions list --all --search payment --limit 10 --cursor TOKEN
 输入或选中 `/help`，按 Enter 打开只读帮助。该命令不接受参数，打开成功后清空输入框，失败时保留原稿。同名技能用 `$help` 调用。在帮助页用 Tab、Shift+Tab 或左右键切换 General、Commands 和 Skills，用上下键浏览。页内 Enter 不执行命令。
 
 查看帮助或速查时，Esc 只关闭当前界面。Ctrl+C 会停止正在进行的回合或手动压缩。空闲时，Ctrl+C 在完整帮助页只关闭该页，在速查中会退出程序。
+
+## 查看生成中的修改草稿
+
+在交互聊天中，模型用 Anthropic `Edit` 或 OpenAI `apply_patch` 修改已有文件时，输入框上方可能出现这样的预览。
+
+```text
+  Patch · Draft 1 · Generating · 54 B · main.go
+    - old
+    + new
+```
+
+`Draft 1` 标识本次模型响应中的一份草稿。多份草稿交错到达时，只显示最近更新的一份，即使路径相同也各有编号。字节数只计算该调用已收到的参数。`-` 和 `+` 表示模型拟删除和新增的片段。行首的 `…` 表示和上一行之间有间隔，行尾的 `…` 或 `… excerpt` 表示只展示了部分内容。
+
+`Waiting for response to finish` 表示这一项已收齐，仍在等完整响应。草稿阶段不会读取目标文件或请求批准。参数无法可靠展示时，路径和片段会撤下。服务集中发送参数时，可能只看到等待提示，或直接进入后续检查。
+
+你可以继续编辑输入。回看历史、打开面板或窗口空间不足时，预览会缩短或隐藏。停止当前回合会立即撤下草稿。需要审批时，请核对正式界面的目标与完整差异，前置 Hook 可能改写路径和内容。用 `/changes` 确认执行结果，用 `/diff` 查看工作区现状。草稿不会进入历史、恢复界面或非交互输出。
 
 ## 审阅本轮修改和命令
 

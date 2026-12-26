@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	contextplan "easycode/internal/context"
 	"easycode/internal/context/estimate"
@@ -712,8 +713,12 @@ func TestRunTurnToolDurabilityFailuresPreventLaterSideEffects(t *testing.T) {
 		envelope, err := first.Envelope()
 		requireNoError(t, err)
 		discards, generated := 0, 0
+		inv, _ := runtimePatchInvocation(t)
+		patch, err := inv.ReadyCall()
+		requireNoError(t, err)
+		progress, collected := patchDraftEvents(t)
 		second, err := provider.NewPreparedSample(envelope, testRuntimeUsage(t), syntheticRequestReceipt(domain.RequestSample), domain.EmptySamplePresentation(2),
-			func() { t.Error("finalized duplicate") }, func() { discards++ }, testRuntimeReadyCall(t, "new"), ready)
+			func() { t.Error("finalized duplicate") }, func() { discards++ }, patch, ready)
 		requireNoError(t, err)
 		journal := &fakeJournal{failAt: 7}
 		conv := &fakeConversation{}
@@ -727,16 +732,25 @@ func TestRunTurnToolDurabilityFailuresPreventLaterSideEffects(t *testing.T) {
 		requireNoError(t, err)
 		var observed *protocol.CacheObservationPayload
 		conv.stream = func(ctx context.Context, input provider.TurnInput) (<-chan provider.StreamEvent, error) {
-			sample := first
 			if conv.calls.Load() > 1 {
 				observed = r.cache.snapshot.LastSample
-				sample = second
+				return fixedStream(progress, collected, completedProviderEventWithSample(t, second))(ctx, input)
 			}
-			return fixedStream(completedProviderEventWithSample(t, sample))(ctx, input)
+			return fixedStream(completedProviderEventWithSample(t, first))(ctx, input)
 		}
-		_, err = collectTurn(r, context.Background(), nil)
+		events, err := collectTurn(r, context.Background(), nil)
+		drafts := 0
+		for _, e := range events {
+			if e.Kind == protocol.EventPatchDraftUpdated {
+				p, err := protocol.DecodePatchDraftUpdated(e)
+				if err != nil || e.SessionID != runtimeSessionID || e.ThreadID != runtimeThreadID || e.TurnID != events[0].TurnID || p.SampleIndex != 1 || p.DraftIndex != 0 {
+					t.Fatal("incorrect second sample draft binding", err)
+				}
+				drafts++
+			}
+		}
 		if !errors.Is(err, &fault.Error{Code: fault.CodeSessionWrite}) || !r.executionBlocked.Load() || journal.calls != 7 || len(journal.snapshot()) != 6 ||
-			discards != 1 || generated != 1 || conv.calls.Load() != 2 || observed == nil || observed != r.cache.snapshot.LastSample || r.threadUsage.Samples.Count() != 1 {
+			drafts != 2 || discards != 1 || generated != 1 || conv.calls.Load() != 2 || observed == nil || observed != r.cache.snapshot.LastSample || r.threadUsage.Samples.Count() != 1 {
 			t.Fatalf("duplicate rejection: %v, journal=%d, discards=%d, generated=%d", err, journal.calls, discards, generated)
 		}
 	})
@@ -1183,8 +1197,12 @@ func assertEventKinds(t *testing.T, events []protocol.Event, want ...protocol.Ev
 
 func TestChatSessionShutdownWaitsForDurableFailure(t *testing.T) {
 	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	blocked := make(chan struct{})
 	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	var blockOnce sync.Once
 	journal := &fakeJournal{hook: func(drafts []session.RecordDraft) {
 		if drafts[0].EventKind() != session.EventTurnFailed {
@@ -1193,25 +1211,38 @@ func TestChatSessionShutdownWaitsForDurableFailure(t *testing.T) {
 		blockOnce.Do(func() { close(blocked) })
 		<-release
 	}}
+	progress, _ := patchDraftEvents(t)
+	terminal := cancelledProviderEvent(t, context.Canceled)
 	conversation := &fakeConversation{stream: func(ctx context.Context, _ provider.TurnInput) (<-chan provider.StreamEvent, error) {
 		stream := make(chan provider.StreamEvent, 1)
+		stream <- progress
 		go func() {
 			<-ctx.Done()
-			stream <- cancelledProviderEvent(t, context.Canceled)
+			stream <- terminal
 			close(stream)
 		}()
 		return stream, nil
 	}}
 	sessionFacade := NewChatSession(newTestRuntime(t, conversation, journal))
-	requireNoError(t, sessionFacade.Start(context.Background()))
+	requireNoError(t, sessionFacade.Start(ctx))
 	t.Cleanup(func() { _ = sessionFacade.Shutdown(context.Background()) })
-	events, err := sessionFacade.Submit(context.Background(), "hello")
+	events, err := sessionFacade.Submit(ctx, "hello")
 	requireNoError(t, err)
-	if event := <-events; event.Kind != protocol.EventTurnStarted {
-		t.Fatalf("first event = %s", event.Kind)
+	receiveHostInputCommit(t, ctx, events)
+	select {
+	case draft := <-events:
+		if draft.Kind != protocol.EventPatchDraftUpdated || draft.TurnID != runtimeTurnID {
+			t.Fatal("missing draft before interrupt", draft.Kind)
+		}
+		sessionFacade.InterruptTurn(draft.TurnID)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
-	sessionFacade.Interrupt()
-	<-blocked
+	select {
+	case <-blocked:
+	case <-ctx.Done():
+		t.Fatal("interrupt did not reach the failure journal")
+	}
 	waitContext, cancelWait := context.WithCancel(context.Background())
 	cancelWait()
 	if err := sessionFacade.Shutdown(waitContext); !errors.Is(err, context.Canceled) {
@@ -1219,10 +1250,11 @@ func TestChatSessionShutdownWaitsForDurableFailure(t *testing.T) {
 	}
 	shutdownDone := make(chan error, 1)
 	go func() { shutdownDone <- sessionFacade.Shutdown(context.Background()) }()
-	close(release)
+	unblock()
 	requireNoError(t, <-shutdownDone)
 	for range events {
 	}
+	assertSingleTurnFailure(t, journal)
 }
 
 // catalogPatchPreparer 只用于验证目录装配，测试不会通过它访问文件系统。

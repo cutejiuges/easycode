@@ -1,6 +1,7 @@
 package testsupport
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math/rand"
@@ -10,7 +11,9 @@ import (
 	"testing"
 
 	"easycode/internal/domain"
+	"easycode/internal/protocol"
 	"easycode/internal/provider"
+	"easycode/internal/provider/transport"
 	"easycode/internal/tool"
 )
 
@@ -113,4 +116,77 @@ func CheckToolSSE(t *testing.T, family domain.ProviderFamily, capability tool.Ca
 			}
 		})
 	}
+}
+
+// PatchMessages 将分帧样本送入现有采样测试入口。
+func PatchMessages(frames []string) <-chan transport.SSEMessage {
+	messages := make(chan transport.SSEMessage, len(frames))
+	for _, data := range frames {
+		messages <- transport.SSEMessage{Event: &transport.SSEEvent{Data: data}}
+	}
+	close(messages)
+	return messages
+}
+
+// ReadPatchStream 检查固定修改样本在真实采样中先交付拟议片段，再收齐，最后只有一个终态。
+func ReadPatchStream(t *testing.T, stream provider.StreamEvents) provider.StreamEvent {
+	t.Helper()
+	var terminal provider.StreamEvent
+	var state protocol.PatchDraftStreamState
+	var early bool
+	for event := range stream {
+		if event.Validate() != nil || terminal.Kind().Terminal() {
+			t.Fatal("invalid or late stream event")
+		}
+		if event.Kind().Terminal() {
+			terminal = event
+			continue
+		}
+		semantic := event.Semantic()
+		if semantic.Kind != protocol.EventPatchDraftUpdated {
+			continue
+		}
+		p, err := protocol.DecodePatchDraftUpdated(semantic)
+		if err != nil || state.Accept(p) != nil {
+			t.Fatal("invalid patch draft sequence")
+		}
+		if p.Stage == protocol.PatchDraftGenerating && p.Path == "main.go" && len(p.Lines) == 2 && p.Lines[0].Text == "old" && p.Lines[1].Text == "new" {
+			early = true
+		}
+	}
+	if !early || state.Complete() != nil || !terminal.Kind().Terminal() {
+		t.Fatal("missing patch draft, collection or terminal")
+	}
+	return terminal
+}
+
+// CommitPatchStream 对比真实流和已有样本，后续恢复消费流式提交。
+func CommitPatchStream(t *testing.T, stream provider.StreamEvents, expected provider.NativeCommitEnvelope) provider.NativeCommitEnvelope {
+	t.Helper()
+	terminal := ReadPatchStream(t, stream)
+	if terminal.Kind() != provider.StreamEventCompleted {
+		t.Fatal(terminal.Error())
+	}
+	sample := terminal.PreparedSample()
+	commit, err := sample.Envelope()
+	if err != nil || !bytes.Equal(commit.Payload(), expected.Payload()) {
+		t.Fatal("patch observation changed native commit")
+	}
+	if err := sample.Finalize(); err != nil {
+		t.Fatal(err)
+	}
+	return commit
+}
+
+// PatchDraft 读取必须在该原生帧交付的替换快照。
+func PatchDraft(t *testing.T, event *protocol.Event) protocol.PatchDraftUpdatedPayload {
+	t.Helper()
+	if event == nil {
+		t.Fatal("missing patch draft")
+	}
+	p, err := protocol.DecodePatchDraftUpdated(*event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
 }

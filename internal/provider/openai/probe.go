@@ -94,7 +94,7 @@ func newProbeReducer(seal bool) provider.ProbeExchange {
 			}
 		case item.completed:
 			switch {
-			case conflict || !reducer.completionConfirmed || reducer.completionError:
+			case conflict:
 				result.Outcome = provider.ProbeProtocol
 			case !text:
 				result.Outcome = provider.ProbeIncomplete

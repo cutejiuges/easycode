@@ -6,7 +6,10 @@ import (
 	"sync"
 	"testing"
 
+	"easycode/internal/domain"
+	"easycode/internal/fault"
 	"easycode/internal/protocol"
+	"easycode/internal/provider"
 	"easycode/internal/session"
 	"easycode/internal/tool"
 )
@@ -81,6 +84,135 @@ func runtimePatchInvocation(t *testing.T) (tool.Invocation, tool.PatchCandidate)
 	candidate, err := tool.NewPatchCandidate(patch, evidence, final, "--- a/main.go\n+++ b/main.go\n-old\n+new\n", fingerprint, metadata)
 	requireNoError(t, err)
 	return invocation, candidate
+}
+
+func patchDraftEvents(t *testing.T) (provider.StreamEvent, provider.StreamEvent) {
+	t.Helper()
+	p := protocol.PatchDraftUpdatedPayload{Stage: protocol.PatchDraftGenerating, ReceivedBytes: 54, Path: "main.go",
+		Lines: []protocol.PatchDraftLine{{Kind: protocol.PatchDraftRemove, Text: "old"}, {Kind: protocol.PatchDraftAdd, Text: "new"}}}
+	progress, err := protocol.NewPatchDraftUpdated(p)
+	requireNoError(t, err)
+	p.Stage, p.ReceivedBytes = protocol.PatchDraftCollected, 68
+	collected, err := protocol.NewPatchDraftUpdated(p)
+	requireNoError(t, err)
+	return semanticProviderEvent(t, progress), semanticProviderEvent(t, collected)
+}
+
+func TestPatchDraftSkipsWindowAndStatusRefresh(t *testing.T) {
+	plans := 0
+	conv := &fakeConversation{footprint: func() (domain.NativeHistoryFootprint, error) {
+		plans++
+		return (&fakeConversation{}).HistoryFootprint()
+	}}
+	loop := newControlledAgentLoop(t, conv, &fakeJournal{})
+	state := newAgentLoopRunState(t.Context(), loop)
+	state.active = &activeLoopTurn{profile: state.selectedProfile, requestID: "patch", turnID: runtimeTurnID}
+	state.refreshContextSnapshot()
+	state.status.id = "watch"
+	pendingStatus(t, state)
+	state.status.send = nil
+	before := plans
+	progress, collected := patchDraftEvents(t)
+	for _, draft := range []provider.StreamEvent{progress, collected} {
+		e := loop.runtime.decorate(draft.Semantic(), runtimeTurnID)
+		state.handleTurnEvent(loop.runtime.publishContext(state.selectedProfile, e), true)
+		if before == 0 || plans != before || state.status.dirty || state.threadUsage == nil || len(loop.outputs) != 1 {
+			t.Fatal("draft changed the published window or status", plans, before, state.runErr)
+		}
+		requireNoError(t, state.prepareStatus())
+		if item := <-loop.outputs; item.RequestID() != "patch" || state.status.send != nil {
+			t.Fatal("draft lost its request identity or scheduled a status update")
+		}
+	}
+	// 采样已通过取消检查，但控制循环先处理了停止命令，再接到在途草稿。
+	next, err := protocol.NewPatchDraftUpdated(protocol.PatchDraftUpdatedPayload{
+		DraftIndex: 1, Stage: protocol.PatchDraftGenerating, Lines: []protocol.PatchDraftLine{},
+	})
+	requireNoError(t, err)
+	inFlight := loop.runtime.publishContext(state.selectedProfile, loop.runtime.decorate(next, runtimeTurnID))
+	_, state.active.worker.cancel = context.WithCancel(t.Context())
+	state.cancelActiveTurn()
+	state.handleTurnEvent(inFlight, true)
+	if state.runErr != nil || len(loop.outputs) != 0 {
+		t.Fatal("draft was published after cancellation", state.runErr)
+	}
+}
+
+func TestPatchDraftSampleSettlement(t *testing.T) {
+	progress, collected := patchDraftEvents(t)
+	scoped := progress.Semantic()
+	scoped.SessionID, scoped.ThreadID, scoped.TurnID = runtimeSessionID, runtimeThreadID, runtimeTurnID
+	indexed, _, err := protocol.BindPatchDraftSample(progress.Semantic(), 1)
+	requireNoError(t, err)
+	for _, invalid := range []protocol.Event{scoped, indexed} {
+		state := samplePresentationState{index: 1}
+		_, producerErr := provider.NewSemanticStreamEvent(invalid)
+		if _, err := state.bindPatchDraft(invalid, domain.WorkModeDefault); producerErr == nil || err == nil {
+			t.Fatal("provider assigned a runtime draft identity")
+		}
+	}
+	inv, _ := runtimePatchInvocation(t)
+	ready, err := inv.ReadyCall()
+	requireNoError(t, err)
+	for _, test := range []struct {
+		name    string
+		prefix  []provider.StreamEvent
+		visible int
+		want    protocol.SampleDisposition
+	}{
+		{"plan", []provider.StreamEvent{progress, collected}, 0, protocol.SampleNotCommitted},
+		{"missing collection", []provider.StreamEvent{progress}, 1, protocol.SampleNotCommitted},
+		{"invalid after cancel", []provider.StreamEvent{progress, progress, collected}, 1, protocol.SampleNotCommitted},
+		{"accepted before cancel", []provider.StreamEvent{progress, collected}, 1, ""},
+		{"sync", []provider.StreamEvent{progress, collected}, 2, protocol.SampleUncertain},
+		{"projection", []provider.StreamEvent{progress, collected}, 2, protocol.SampleDurable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			j := &fakeJournal{}
+			sample := newPreparedSampleWithReady(t, ready)
+			// 流中的事件已经全部入队，取消只抑制后续展示，不能跳过入站校验。
+			stream := fixedStream(append(test.prefix, completedProviderEventWithSample(t, sample))...)
+			r := newTestRuntime(t, &fakeConversation{stream: stream}, j)
+			switch test.name {
+			case "plan":
+				profile, err := r.profile.WithWorkMode(domain.WorkModePlan)
+				requireNoError(t, err)
+				r.profile = profile
+			case "sync":
+				j.failAt = 3
+			case "projection":
+				r.toolHistory = failedResultObserver{rejectReady: true}
+			}
+			visible, commits := 0, 0
+			events, runErr := collectTurn(r, ctx, func(e protocol.Event) {
+				if e.Kind == protocol.EventPatchDraftUpdated {
+					visible++
+					if test.name == "accepted before cancel" || test.name == "invalid after cancel" {
+						cancel()
+					}
+				}
+				if e.Kind == protocol.EventTranscriptCommitted {
+					if p, _ := protocol.DecodeTranscriptCommitted(e); p.Origin == protocol.TranscriptCommitSample {
+						commits++
+					}
+				}
+			})
+			p, err := protocol.DecodeTurnFailed(events[len(events)-1])
+			if err != nil || runErr == nil || visible != test.visible || !sample.Finalized() && sample.Discard() == nil {
+				t.Fatal("unexpected failure or unresolved prepared sample", err, runErr, visible)
+			}
+			if test.want == "" {
+				if commits != 1 || !sample.Finalized() || !p.Cancelled || p.Resolution != nil {
+					t.Fatal("cancellation changed an accepted sample", p)
+				}
+			} else if commits != 0 || p.Resolution == nil || p.Resolution.Disposition != test.want ||
+				test.want == protocol.SampleNotCommitted && (p.Code != string(fault.CodeStreamProtocol) || sample.Finalized()) {
+				t.Fatal("incorrect sample resolution", p)
+			}
+		})
+	}
 }
 
 func TestPatchApprovalDurabilityPrecedesExecution(t *testing.T) {

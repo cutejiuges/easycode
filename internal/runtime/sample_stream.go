@@ -21,6 +21,20 @@ func (op *operation) planTurnInput() (provider.TurnInput, contextplan.ContextPla
 	return op.planHistory(view, footprint)
 }
 
+func (state *samplePresentationState) bindPatchDraft(event protocol.Event, mode domain.WorkMode) (protocol.Event, error) {
+	if mode == domain.WorkModePlan && !tool.PlanModeAllows(tool.CapabilityPatch) {
+		return protocol.Event{}, errors.New("patch drafts are not allowed in plan mode")
+	}
+	bound, payload, err := protocol.BindPatchDraftSample(event, state.index)
+	if err != nil {
+		return protocol.Event{}, err
+	}
+	if err := state.patchDrafts.Accept(payload); err != nil {
+		return protocol.Event{}, err
+	}
+	return bound, nil
+}
+
 func (batch *sampleBatch) consumeProviderStream(
 	ctx context.Context,
 	cancel context.CancelFunc,
@@ -56,25 +70,39 @@ func (batch *sampleBatch) consumeProviderStream(
 		if event.Kind().Terminal() {
 			terminal = event
 			terminalSeen = true
+			if event.Kind() == provider.StreamEventCompleted {
+				// 先接管成功终态，顺序错误时仍由下方统一丢弃候选。
+				if err := batch.presentation.patchDrafts.Complete(); err != nil {
+					firstErr = fault.Wrap(fault.CodeStreamProtocol, "provider patch draft is incomplete", err)
+					cancel()
+				}
+			}
 			continue
 		}
-		switch event.Kind() {
-		case provider.StreamEventSemantic:
-			semantic := event.Semantic()
-			if semantic.Kind == protocol.EventAssistantReasoning {
-				bound, err := batch.bindReasoning(semantic)
-				if err != nil {
-					firstErr = fault.Wrap(fault.CodeStreamProtocol, "provider reasoning is invalid", err)
-					cancel()
-					continue
-				}
-				payload, _ := protocol.DecodeAssistantReasoning(bound)
-				if ctx.Err() == nil || payload.Stage != protocol.ReasoningDelta {
-					emit(runtime.decorate(bound, turnID))
-				}
-			} else if ctx.Err() == nil {
-				emit(runtime.decorate(semantic, turnID))
+		semantic := event.Semantic()
+		keepOnCancel := false
+		switch semantic.Kind {
+		case protocol.EventAssistantReasoning:
+			bound, err := batch.bindReasoning(semantic)
+			if err != nil {
+				firstErr = fault.Wrap(fault.CodeStreamProtocol, "provider reasoning is invalid", err)
+				cancel()
+				continue
 			}
+			payload, _ := protocol.DecodeAssistantReasoning(bound)
+			keepOnCancel = payload.Stage != protocol.ReasoningDelta
+			semantic = bound
+		case protocol.EventPatchDraftUpdated:
+			bound, err := batch.presentation.bindPatchDraft(semantic, batch.op.profile.WorkMode())
+			if err != nil {
+				firstErr = fault.Wrap(fault.CodeStreamProtocol, "provider patch draft is invalid", err)
+				cancel()
+				continue
+			}
+			semantic = bound
+		}
+		if ctx.Err() == nil || keepOnCancel {
+			emit(runtime.decorate(semantic, turnID))
 		}
 	}
 

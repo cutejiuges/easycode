@@ -40,6 +40,7 @@ func (model Model) WithTaskProgressScope(sessionID domain.SessionID, threadID do
 		model = model.WithTranscriptQueries("", nil)
 	}
 	model.inspection.close()
+	model.history.patch = patchDraft{}
 	model.scope = scope
 	model.effort.selection = nil
 	model.bindStatusLine()

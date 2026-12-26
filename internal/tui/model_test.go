@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -440,6 +441,110 @@ func testCommitAcceptedInput(t *testing.T, model Model) Model {
 	return updateModel(t, model, item)
 }
 
+func startPatchTurn(t *testing.T, m Model) Model {
+	t.Helper()
+	m = m.WithTaskProgressScope(taskTestSession, taskTestThread)
+	ref := protocol.PlanReviewRef{SessionID: taskTestSession, ThreadID: taskTestThread, Sample: domain.AssistantSampleReference{TurnID: mustApprovalRequested(t).TurnID}}
+	return updateModel(t, m, planReviewTurnItem(t, "run", ref, protocol.NewTurnStarted()))
+}
+
+func patchDraftMessage(t *testing.T, m Model, p protocol.PatchDraftUpdatedPayload) RuntimeEventMsg {
+	t.Helper()
+	event, err := protocol.NewPatchDraftUpdated(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event.SessionID, event.ThreadID, event.TurnID = m.scope.sessionID, m.scope.threadID, m.activeTurnID
+	return RuntimeEventMsg{Event: event}
+}
+
+func TestPatchDraftRejectsUnknownOwnershipAndMissingSettlement(t *testing.T) {
+	m := startPatchTurn(t, completionModel(t, ""))
+	p := protocol.PatchDraftUpdatedPayload{Stage: protocol.PatchDraftGenerating, Lines: []protocol.PatchDraftLine{}}
+	msg := patchDraftMessage(t, m, p)
+	badTime, badScope := msg, msg
+	badTime.Event.Timestamp = time.Time{}
+	badScope.Event.CompactionID = domain.CompactionID(resumeThreadB)
+	for _, bad := range []RuntimeEventMsg{badTime, badScope} {
+		next := updateModel(t, m, bad)
+		if !strings.Contains(next.errorSummary, "stream_protocol_error") || next.history.patch.stream.Pending() {
+			t.Fatal(next.View())
+		}
+	}
+	m = updateModel(t, m, msg)
+	failed, _ := protocol.NewTurnFailed("failed", "unavailable", false)
+	for _, terminal := range []protocol.Event{mustRuntimeCompleted(t), failed} {
+		terminal.TurnID = m.activeTurnID
+		next := updateModel(t, m, RuntimeEventMsg{Event: terminal})
+		if next.history.patch.stream.Pending() || !strings.Contains(next.errorSummary, "stream_protocol_error") || strings.Contains(next.View(), "Draft") {
+			t.Fatal(next.View())
+		}
+	}
+	switched := updateModel(t, m.WithTaskProgressScope(taskTestSession, resumeThreadA), msg)
+	switched = updateModel(t, switched, patchDraftMessage(t, switched, p))
+	if switched.history.patch.stream.Pending() || strings.Contains(switched.View(), "Draft") {
+		t.Fatal("draft entered another scope")
+	}
+	closed := updateModel(t, m, eventStreamClosedMsg{})
+	item, _ := protocol.NewCorrelatedTurnItem("run", msg.Event)
+	for _, late := range []tea.Msg{msg, item} {
+		next, cmd := updateModelWithCommand(t, closed, late)
+		if cmd != nil || next.history.patch.stream.Pending() || strings.Contains(next.View(), "Draft") {
+			t.Fatal("late draft revived a closed stream")
+		}
+	}
+}
+
+func TestPatchDraftStopPreservesInputAndPartialAnswer(t *testing.T) {
+	for _, withAnswer := range []bool{false, true} {
+		m := startPatchTurn(t, completionModel(t, "editing"))
+		input, _ := domain.NewUserInput("01900000-0000-7000-8000-000000000001", "accepted")
+		event, _ := protocol.NewUserInputCommitted(input)
+		event.TurnID = m.activeTurnID
+		m = updateModel(t, m, RuntimeEventMsg{Event: event})
+		text, _ := protocol.NewAssistantTextDelta("part")
+		if withAnswer {
+			m = updateModel(t, m, RuntimeEventMsg{Event: text})
+		}
+		p := protocol.PatchDraftUpdatedPayload{Stage: protocol.PatchDraftGenerating, Lines: []protocol.PatchDraftLine{}}
+		m = updateModel(t, m, patchDraftMessage(t, m, p))
+		if withAnswer {
+			m = updateModel(t, m, RuntimeEventMsg{Event: text})
+		}
+		m.queue.inputs = []inputPreview{{id: input.ID(), text: "queued"}}
+		m, retract := browserKey(t, m, tea.KeyEsc)
+		if m.turnStop != nil || retract == nil || !strings.Contains(m.View(), "Draft") {
+			t.Fatal("queue retraction cancelled a draft")
+		}
+		m = updateModel(t, m, testAdmissionMessage(m, retract))
+		m = updateModel(t, m, <-m.outputs)
+		m, _ = browserKey(t, m, tea.KeyCtrlC)
+		p.ReceivedBytes++
+		m = updateModel(t, m, patchDraftMessage(t, m, p))
+		if m.history.patch.preview != nil || !strings.Contains(m.View(), "Cancelling") {
+			t.Fatal(m.View())
+		}
+		m = updateModel(t, m, interruptFailed{m.activeTurnID})
+		if strings.Contains(m.View(), "Draft") {
+			t.Fatal("interrupt failure restored a stale draft")
+		}
+		p.ReceivedBytes++
+		m = updateModel(t, m, patchDraftMessage(t, m, p))
+		if !strings.Contains(m.View(), "Draft") || !strings.Contains(m.errorSummary, "interrupt unavailable") {
+			t.Fatal(m.View())
+		}
+		m, _ = browserKey(t, m, tea.KeyCtrlC)
+		failed, _ := protocol.NewTurnSampleFailed("cancelled", "stopped", true, protocol.NewUncommittedSampleResolution(0))
+		failed.TurnID = m.activeTurnID
+		m = updateModel(t, m, RuntimeEventMsg{Event: failed})
+		v := m.View()
+		if !strings.Contains(v, "accepted") || strings.Contains(v, "Draft") || strings.Contains(v, "unfinished") != withAnswer ||
+			strings.Contains(v, "partpart") != withAnswer || m.editor.composer.text != "queued\nediting" || len(m.session.(*fakeChatSession).submits) != 0 {
+			t.Fatal(v)
+		}
+	}
+}
+
 func TestOrderedTurnScopeAndSingleSubscription(t *testing.T) {
 	session := &watchingSession{}
 	ref := protocol.PlanReviewRef{SessionID: domain.SessionID(resumeThreadA), ThreadID: resumeThreadA, Sample: domain.AssistantSampleReference{TurnID: domain.TurnID(resumeThreadB)}}
@@ -482,9 +587,26 @@ func TestOrderedTurnScopeAndSingleSubscription(t *testing.T) {
 	last, _ := protocol.NewAssistantTextDelta("段")
 	deliver(planReviewTurnItem(t, "run", ref, first))
 	deliver(planReviewTurnItem(t, "old", ref, first))
+	draft := patchDraftMessage(t, m, protocol.PatchDraftUpdatedPayload{Stage: protocol.PatchDraftGenerating, Lines: []protocol.PatchDraftLine{}})
+	deliver(planReviewTurnItem(t, "old", ref, draft.Event))
+	if m.history.patch.stream.Pending() {
+		t.Fatal("stale request installed a patch draft")
+	}
+	deliver(planReviewTurnItem(t, "run", ref, draft.Event))
+	input, _ := protocol.NewInputTranscriptCommitted(1)
+	deliver(planReviewTurnItem(t, "run", ref, input))
+	if !strings.Contains(m.View(), "Draft 1 · Generating · 0 B") {
+		t.Fatal(m.View())
+	}
 	deliver(planReviewTurnItem(t, "run", ref, last))
 	if m.history.assistantItem < 0 || m.history.transcript[m.history.assistantItem].text != "第一段" {
 		t.Fatal("ordered text lost or included stale output")
+	}
+	commit, _ := protocol.NewSampleTranscriptCommitted(2, 0, domain.EmptySamplePresentation(2))
+	deliver(planReviewTurnItem(t, "run", ref, commit))
+	deliver(planReviewTurnItem(t, "run", ref, draft.Event))
+	if m.history.patch.stream.Pending() || m.history.sampleIndex != 1 {
+		t.Fatal("sample commit retained a draft or advanced the cursor incorrectly")
 	}
 	deliver(planReviewTurnItem(t, "run", ref, mustExecApproval(t)))
 	running, _ := protocol.NewTurnEffortActive(ref.Sample.TurnID, "running", p.Selected, 0, false)
@@ -509,9 +631,16 @@ func TestOrderedTurnScopeAndSingleSubscription(t *testing.T) {
 	}
 	deliver(planReviewTurnItem(t, "next", foreign, protocol.NewTurnStarted()))
 	deliver(planReviewTurnItem(t, "run", ref, last))
+	deliver(planReviewTurnItem(t, "run", ref, draft.Event))
 	if m.activeRequest != "next" || m.activeTurnID != foreign.Sample.TurnID || m.history.assistantItem >= 0 {
 		t.Fatal("previous text entered next turn")
 	}
+	deliver(planReviewTurnItem(t, "next", foreign, draft.Event))
+	if !strings.Contains(m.View(), "Draft 1") {
+		t.Fatal("new turn did not restart draft numbering")
+	}
+	second, _ := protocol.NewSampleTranscriptCommitted(3, 0, domain.EmptySamplePresentation(1))
+	deliver(planReviewTurnItem(t, "next", foreign, second))
 	deliver(planReviewTurnItem(t, "next", foreign, mustRuntimeCompleted(t)))
 	if m.statusLine.current != nil {
 		t.Fatal("coalesced turn resurrected an older capture")

@@ -2,6 +2,18 @@
 
 > 本文按事件发生时记录事实，不作为当前功能清单。版本数字、工具数量、平台验收和当时未实现项需结合后续条目与[当前能力清单](capability-status.md)阅读；当前内部格式没有 canary/schema_version 等版本门禁。
 
+## 收到 completed 仍要检查响应自身的状态
+
+本地 Responses 服务发送完整 Patch 后，`response.completed` 同时携带 `status=failed` 和非空 `error`，原先普通会话仍弹出审批。复现时分别只保留一个冲突字段，才能发现只看状态会漏掉的错误。现在[共享归并](../../internal/provider/openai/reducer.go)在接纳用量前拒绝矛盾元数据。[HTTP 回归](../../internal/provider/openai/integration_test.go)还覆盖错误对象紧邻错类型字段的情况，解码器的底层错误可能带出相邻原文。[WebSocket 回归](../../internal/provider/openai/websocket_test.go)核对已发送的请求没有重发，下一次显式输入使用完整历史。
+
+## 收齐一项参数后仍可能断流
+
+本地 Messages 服务发送 Edit 的 `content_block_stop` 后断开，客户端已经看到了完整增删片段，但整次响应没有提交。只有后续真实采样结论能结束等待。此时不能调用工具、提交批准或补发请求。双协议服务在首段和收齐两处等待宿主回执，回归见[工具循环](../../internal/app/tool_loop_e2e_test.go)。macOS 终端在 32×8 时可能没有草稿行，放大后可恢复当前预览。验收需分别检查有序事件和留有显示空间的实际画面。
+
+## 回看与实时输出的正文高度可能双向变化
+
+在 90×20 的终端里，回到实时输出时草稿重新占行，可能跳过上一屏末尾和实时首行之间的内容。反过来，只有标题的草稿会借用 Thinking 行，向上翻页时要同时放回 Thinking 和回看提示，也可能少一行。[翻页](../../internal/tui/transcript_viewport.go)要核对新旧两屏的实际范围。面板关闭后还要按新高度更新在途正文的保护范围。[回归](../../internal/tui/transcript_markdown_test.go)检查上下翻页的交界行及暂时离屏的正文优先级。
+
 ## 跨协议分支的审阅与恢复
 
 - 计费和发布各有一次肯定选择。相同正文和滚动位置下，选中项发生变化也需要新的实际终端写入回执。折行标记不能与选中项相同。极窄窗口下，单个字素也可能超过正文可用列数，必须先按可用列数转义再折行。见[选择器回归](../../internal/tui/chat_resume_test.go)。
@@ -1028,7 +1040,7 @@ App 的工具和 Stop 历史由同一实现提供，掩盖了恢复时把 Stop �
 - 缓存影响：candidate/approval identity、cwd 和时间不进入 Catalog/request fingerprint；只有冻结原生 output 进入下一 Provider 请求。
 - 修复方案：Unix 上用 descriptor-relative 重验、同目录 `O_EXCL` 临时文件、完整写入、文件 Sync、`renameat` 和目录 Sync；rename 后不确定结果 poison Session。
 - 未采用方案及原因：不让 TUI 直接调 executor，不在 headless 隐式批准，不在 resume 重试 Patch，不以 `Lstat` 后 `Open` 的路径检查替代句柄级约束。
-- 回归测试：`internal/tool/builtin/patch_*_test.go`、`internal/runtime/patch_runtime_test.go`、`internal/session/patch_draft_test.go`、`internal/session/replay_test.go`、`internal/tui/model_test.go`、`internal/tui/snapshot_test.go` 和 `internal/app/tool_loop_e2e_test.go`。
+- 回归测试：`internal/tool/builtin/patch_*_test.go`、`internal/runtime/patch_runtime_test.go`、`internal/session/replay_test.go`、`internal/tui/model_test.go`、`internal/tui/snapshot_test.go` 和 `internal/app/tool_loop_e2e_test.go`。
 - 关联 ADR/Issue/PR：[Tool 系统架构设计](../architecture/tool-system.md)；OpenSpec `add-approved-file-patch-flow`。
 - 后续行动：Write、Exec 或多文件变更不得直接复用本能力的授权范围，必须各自定义 candidate、sandbox 与崩溃语义。
 

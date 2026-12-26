@@ -37,18 +37,32 @@ func (model Model) transcriptHeight() int {
 	return model.auxiliaryLayout(model.editor.candidateRows()).transcriptRows
 }
 
-func (model *transcriptState) navigateTranscript(key tea.KeyMsg, height int) {
-	model.main.resetHydration()
-	view := &model.reading
+// 局部操作只调整可见范围，在途补读沿用现有排版和阅读锚点。
+func (h *transcriptState) syncVisibleBodies(before, after int) {
+	if before != after {
+		h.protectVisibleBodies(after)
+	}
+}
 
-	view.scroll, _ = view.visibleRange(len(model.markdown.lines), height)
+func (model *Model) navigateTranscript(key tea.KeyMsg) {
+	model.history.main.resetHydration()
+	view := &model.history.reading
+	total, height := len(model.history.markdown.lines), model.transcriptHeight()
+	start, end := view.visibleRange(total, height)
 	if key.Type == tea.KeyPgUp {
-		view.scroll = max(0, view.scroll-height)
+		// 进入回看时还要给回看状态和重新出现的 Thinking 留出空间。
 		view.detached = true
+		view.scroll = max(0, start-min(height, model.transcriptHeight()))
 	} else {
-		bottom := max(0, len(model.markdown.lines)-height)
-		view.scroll = min(bottom, view.scroll+height)
+		bottom := max(0, total-height)
+		view.scroll = min(bottom, end)
 		view.detached = view.scroll < bottom
+		if !view.detached && end < total && model.history.patch.preview != nil {
+			// 草稿重新出现会缩短实时视区。若两屏不相接，先显示完整的末页。
+			live := *model
+			live.history.reading = transcriptViewport{}
+			view.detached = end < total-live.transcriptHeight()
+		}
 	}
 	view.notice = ""
 	if !view.detached {

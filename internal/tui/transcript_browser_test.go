@@ -498,7 +498,7 @@ func TestTranscriptStopsAtNewestPage(t *testing.T) {
 	m, _ = browserKey(t, m, tea.KeyUp)
 	m, _ = browserKey(t, m, tea.KeyUp)
 	sample := protocol.SampleCommitPayload{ItemCount: 2, Bindings: []domain.ReasoningBinding{{Item: 1, Source: domain.ReasoningOpenAISummary, Availability: domain.ReasoningReadable}}}
-	if _, err := m.history.commitReasoning(protocol.TranscriptCommittedPayload{Sequence: 6, Origin: protocol.TranscriptCommitSample, Sample: &sample}); err != nil {
+	if _, err := m.history.commitSample(protocol.TranscriptCommittedPayload{Sequence: 6, Origin: protocol.TranscriptCommitSample, Sample: &sample}); err != nil {
 		t.Fatal(err)
 	}
 	target := m.history.browser.items[0].TranscriptListItem

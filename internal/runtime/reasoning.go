@@ -11,6 +11,7 @@ import (
 type samplePresentationState struct {
 	index        uint32
 	stream       protocol.ReasoningStreamState
+	patchDrafts  protocol.PatchDraftStreamState
 	resolution   protocol.SampleResolution
 	presentation domain.SamplePresentation
 }

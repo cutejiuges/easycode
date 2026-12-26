@@ -147,6 +147,16 @@ type StreamProjector struct {
 	projectors map[protocol.RequestID]*projector
 }
 
+// 终态投影会移除对应回合。仅有启动前通知时尚无回合需要结算。
+func (p *StreamProjector) hasOpenTurn() bool {
+	for _, current := range p.projectors {
+		if current.started {
+			return true
+		}
+	}
+	return false
+}
+
 // NewStreamProjector 创建不执行 I/O 的有状态流式 projector。
 func NewStreamProjector(sessionID domain.SessionID, threadID domain.ThreadID) (*StreamProjector, error) {
 	if err := validateThreadIdentity(sessionID, threadID); err != nil {

@@ -272,6 +272,8 @@ type transcriptState struct {
 	main           mainTranscript
 	browser        transcriptBrowser
 	review         turnReview
+	sampleIndex    uint32
+	patch          patchDraft
 	reasoning      activeReasoning
 	transcript     []transcriptMessage
 	assistantItem  int

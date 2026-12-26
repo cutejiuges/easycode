@@ -309,7 +309,11 @@ func (model *transcriptState) prepareMarkdownView(screenWidth, viewportHeight in
 		model.reading.lastKey = key
 		model.reading.lastLength = len(last.text)
 	}
-	// 阅读位置可以落在任意消息上，正文保护只适用于主线能直接使用的回答。
+	model.protectVisibleBodies(viewportHeight)
+}
+
+// 阅读位置可以落在任意消息上，正文保护只适用于主线能直接使用的回答。
+func (model *transcriptState) protectVisibleBodies(viewportHeight int) {
 	model.browser.anchorCursor = protocol.TranscriptCursor{}
 	model.browser.visibleCursors = nil
 	visible := model.reading.visibleAnchors(viewportHeight)

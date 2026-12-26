@@ -503,13 +503,13 @@ Anthropic input_tokens 是 uncached 输入；OpenAI total 包含 cached 子集�
 
 当前已消费的进程内事件包括：
 
-- `turn_started`、`assistant_text_delta`、`assistant_reasoning`、`turn_completed`、`turn_failed`、`user_input_committed`。
+- `turn_started`、`assistant_text_delta`、`assistant_reasoning`、`patch_draft_updated`、`turn_completed`、`turn_failed`、`user_input_committed`。
 - `tool_approval_requested/resolved`、`tool_ready/started/progress/terminal`、`transcript_committed`。
 - `user_question_requested/resolved`、`hook_trust_requested/resolved`、`hook_activity`。 后台与观察项的最近状态由宿主读取内存快照，不向 headless 广播。
 - `context_snapshot`、`cache_snapshot`、`compaction_started/completed/failed`。
 - `compaction_summarizing`、`post_compact_installed`、`post_compact_closed` 供本地宿主展示检查、安装和收口。
 
-这些事件有 typed 构造、validator 和实际消费者。工具 running、结果/回答收口及 Hook activity 分别受对应 durable 边界约束，事件本身不替代 Session/native facts。普通 usage、摘要 usage 与来源证据在成功 Sync/finalize 后才可投影；`assistant_reasoning` 已通过 `started/delta/completed` 三阶段消费被动推理展示；独立实时 usage 和 patch delta 事件尚未实现。外部 headless DTO 的词汇独立于本枚举，不自动公开所有内部事件。
+这些事件有 typed 构造、validator 和实际消费者。工具 running、结果/回答收口及 Hook activity 分别受对应 durable 边界约束，事件本身不替代 Session/native facts。普通 usage、摘要 usage 与来源证据在成功 Sync/finalize 后才可投影；`assistant_reasoning` 已通过 `started/delta/completed` 三阶段消费被动推理展示。`patch_draft_updated` 交付可整体替换的临时快照，不广播原始参数增量。独立实时 usage 事件尚未实现。外部 headless DTO 的词汇独立于本枚举，不自动公开所有内部事件。
 
 内部 `transcript_committed.origin` 使用 `input/sample`，sample 分支携带 `sample_index/item_count/bindings`；内部 `turn_failed.sample_resolution.disposition` 使用 `not_committed/durable/uncertain`。这些展示/提交解析不增加 Session record kind 或 Session `turn_failed` 字段，也不扩展外部 headless JSONL 词汇。
 
@@ -566,7 +566,9 @@ Anthropic reducer 负责处理：
 - text/thinking/signature/input_json delta
 - stop reason、usage、异常 block 顺序和中断恢复
 
-OpenAI reducer 负责处理 `response.created`、文本 delta、function call item/arguments delta/done、完成 output item，以及 identity 匹配的 completed/failed/incomplete；Anthropic reducer相应归并 `tool_use` 与 `input_json_delta`。两家都只在参数完整、strict decode 和调用身份一致后产出有序 typed ready calls。completed usage 会在活动 response identity 校验后严格解析并保留 raw/normalized 两层表示。每条 stream 使用独立状态机，约束成功起始、已知输出身份和唯一终态。Responses 的 `type:"error"` 可在 created 前报告 Provider 失败。推理通过 Started、Delta、Completed 语义事件提供有界宿主投影。
+OpenAI reducer 处理 `response.created`、文本 delta、function call item/arguments delta/done、完成的输出项和响应终态。Anthropic reducer 相应归并 `tool_use` 与 `input_json_delta`。两家都只在参数完整、严格解码且调用身份一致后产生有序的 typed ready calls。每条 stream 使用独立状态机，校验成功起始、已知输出身份和唯一终态。推理通过 Started、Delta、Completed 语义事件提供有界宿主投影。
+
+Responses 的 HTTP SSE 和 WebSocket 使用[同一归并器](../../internal/provider/openai/reducer.go)。接纳 `response.completed` 前须核对活动响应身份、已知输出项完整性和响应元数据。`status` 可省略，提供时必须是字符串 `completed`。`error` 与 `incomplete_details` 各自只能省略或为 JSON null。通过后才接纳严格校验的用量，保留原始与归一化两层表示。矛盾完成帧按协议错误处理，沿用既有取消优先级，不能提交样本、审批工具、形成摘要或取得连接续写资格。匹配身份的 `response.failed` 和 `response.incomplete` 保持原有失败语义。`type:"error"` 可在 created 前报告 Provider 失败。
 
 HTTP SSE 从接纳到交给读取方共用五分钟建立期限，覆盖发送、等待响应头及 gzip 初始化。客户端私有持有 Resty，HTTP 只尝试一次，拒绝自动重定向。接纳、发送和响应交接直接观察调用者的取消信号，派生请求负责中止网络操作。到期取消实际请求，向上报告建立失败。交接后撤销建立计时，仅保留调用方期限及活动空闲计时。关闭时先封闭接纳和交接，再发出取消。OpenAI 在等待 WebSocket 前已封闭 HTTP。每个请求由建立方或读取方唯一收回，先取消网络再关闭响应体。读取退出、末次发送及注销完成后关闭单流输出，客户端等所有输出关闭后释放空闲连接池和 Resty。关闭期间可见的响应体关闭错误只汇总安全摘要。
 
@@ -628,7 +630,9 @@ fs.patch
   Executor:  shared PatchExecutor
 ```
 
-两家 Provider 各自归并完整参数，并通过各自 Tool WireCodec 解析 structured Edit 或 freeform apply_patch，生成共享 typed Patch 输入。当前没有通用 `ToolInputStreamDecoder`、`PatchDraftUpdated` 或渐进 diff 事件；完整候选 diff 由工具准备边界生成，供普通批准界面读取。
+两家 Provider 各自归并完整参数，并通过各自 Tool WireCodec 解析 structured Edit 或 freeform apply_patch，生成共享 typed Patch 输入。普通采样还会观察已声明 Patch 的输入，沿用语义事件通路交付 [`patch_draft_updated`](../../internal/protocol/patch_draft.go)。探测、摘要和 Plan 无此展示。观察过程不改变请求、原生历史、缓存或用量。完整候选 diff 仍由工具准备边界根据前置 Hook 后的有效输入生成。
+
+[Runtime](../../internal/runtime/sample_stream.go) 绑定回合和采样，校验采样内的连续编号、目标与收齐顺序。临时快照跳过上下文规划和宿主快照安装。[headless](../../internal/headless/projector.go) 校验后不输出。[TUI](../../internal/tui/patch_draft.go) 复用现有控制订阅和采样游标，仅保留最近一份安全展示。高度变化只调整主线可见范围保护，不触发正文补读。停止先撤下可见内容，采样提交时随 `transcript_committed` 的 sample 分支统一清理，失败沿用当前采样结论。输入提交和单项收齐均不能结束采样。异常闭流清理界面并拒绝迟到更新。
 
 只有参数完整、strict decode 和语义验证全部通过后才能形成 `ToolCallReady`；副作用还必须等待整个 sample 的 durable batch、Hook gate、普通批准与执行开始事实。
 
@@ -1107,7 +1111,7 @@ Bubble Tea 根循环消费有序的 `ControlItem`。模型只保存操作身份�
 
 当前提供只读帮助与快捷键速查、用户/assistant 流式 Markdown、代码/表格/原文阅读、紧凑工具主线、前台 Shell 进度、完整 Patch/Write/Exec 批准、结构化问卷、Hook 浏览/信任、上下文与缓存面板、会话状态与用量面板、压缩边界、Ctrl+O 分页详情、会话命名、启动和聊天内恢复选择器、历史回合分支，以及命名配置之间的原生历史转移和跨协议摘要分支。视图保持无 I/O，按需查询由宿主处理并用身份/generation 拒绝迟到响应。
 
-启动 thinking/display/summary 与普通输出配置已经实现，effort 由 thread owner 为每次操作捕获，`/context` 展示来源与当前捕获；其余运行中推理切换、后台任务、渐进 patch delta、MCP elicitation、Subagent/task 与跨祖先段或回合内切点尚未实现。测试中使用真实 PTY 验收界面，不表示模型命令工具支持 PTY。
+启动 thinking/display/summary 与普通输出配置已经实现，effort 由 thread owner 为每次操作捕获，`/context` 展示来源与当前捕获；其余运行中推理切换、后台任务、MCP elicitation、Subagent/task 与跨祖先段或回合内切点尚未实现。测试中使用真实 PTY 验收界面，不表示模型命令工具支持 PTY。
 
 ### 13.3 REPL 行为
 

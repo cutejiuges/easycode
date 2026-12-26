@@ -141,7 +141,7 @@ func (model Model) chatView() string {
 	if model.history.reasoning.notice != "" {
 		view.WriteString(ansi.Truncate(model.history.reasoning.notice, model.widthOrDefault(), "…") + "\n")
 	}
-	if status := model.reasoningStatus(); status != "" {
+	if status := model.reasoningStatus(); status != "" && !layout.borrowThinking {
 		view.WriteString(ansi.Truncate(status, model.widthOrDefault(), "…") + "\n")
 	}
 	view.WriteString("\n")
@@ -158,6 +158,9 @@ func (model Model) chatView() string {
 	view.WriteString(strings.Join(lines, "\n"))
 	if len(lines) > 0 {
 		view.WriteByte('\n')
+	}
+	if layout.patchRows > 0 {
+		model.history.patch.preview.render(&view, layout.patchRows, model.history.markdown.color)
 	}
 
 	if model.errorSummary != "" {

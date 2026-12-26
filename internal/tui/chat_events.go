@@ -32,6 +32,9 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 
 	terminal := false
 	switch event.Kind {
+	case protocol.EventPatchDraftUpdated:
+		model.projectPatchDraft(event)
+		return model, nil
 	case protocol.EventTranscriptCommitted:
 		payload, err := protocol.DecodeTranscriptCommitted(event)
 		if err != nil || event.TurnID != model.activeTurnID {
@@ -42,9 +45,9 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 			model.errorSummary = "stream_protocol_error: non-monotonic transcript commit"
 			return model, nil
 		}
-		read, commitErr := model.history.commitReasoning(payload)
+		read, commitErr := model.history.commitSample(payload)
 		if commitErr != nil {
-			model.errorSummary = "stream_protocol_error: invalid reasoning commit"
+			model.errorSummary = "stream_protocol_error: invalid sample commit"
 			return model, nil
 		}
 		detailCmd := model.readDetail(read)
@@ -76,7 +79,8 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 			model.errorSummary = "stream_protocol_error: invalid turn start"
 			return model, nil
 		}
-		model.activeTurnID, model.activeTurnSession = event.TurnID, event.SessionID
+		model.activeTurnID = event.TurnID
+		model.activeTurnScope = chatScope{sessionID: event.SessionID, threadID: event.ThreadID}
 		model.effort.operationGeneration++
 		model.planReview.terminal = ""
 		model.clearPromptHookPresentation()
@@ -102,6 +106,11 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 			model.errorSummary = "stream_protocol_error: invalid turn completion event"
 			return model, nil
 		}
+		if model.history.patch.stream.Pending() {
+			model.errorSummary = "stream_protocol_error: unresolved patch sample"
+			terminal = true
+			break
+		}
 		if model.history.reasoning.stream.Pending() {
 			model.errorSummary = "stream_protocol_error: unresolved reasoning sample"
 			return model, nil
@@ -119,8 +128,8 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 		}
 		model.planReview.terminal = ""
 		model.errorSummary = payload.Code + ": " + payload.Message
-		if err := model.history.resolveReasoning(payload); err != nil {
-			model.errorSummary = "stream_protocol_error: invalid reasoning resolution"
+		if err := model.history.resolveSample(payload); err != nil {
+			model.errorSummary = "stream_protocol_error: invalid sample resolution"
 		}
 		if model.history.assistantItem >= 0 {
 			model.history.transcript[model.history.assistantItem].unfinished = true
@@ -176,6 +185,7 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 		}
 	}
 	if terminal {
+		model.history.patch = patchDraft{}
 		if r := &model.history.review; r.turn == event.TurnID && r.readable && r.open {
 			r.dirty = true
 		}
@@ -191,7 +201,7 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 		model.promptHookActivity = nil
 		model.approval = nil
 		model.activeTurnID = ""
-		model.activeTurnSession = ""
+		model.activeTurnScope = chatScope{}
 		model.clearTurnStop()
 	}
 	model.refreshState()

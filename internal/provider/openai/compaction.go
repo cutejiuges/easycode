@@ -140,18 +140,18 @@ func (conversation *Conversation) openCompaction(ctx context.Context, window nat
 	return provider.CompactionStream{
 		Messages: stream, Cancel: cancel, Cleanup: cleanup,
 		Reduce: func(event transport.SSEEvent) (bool, error) {
+			result, err := reducer.reduce(event)
+			if err != nil || result.refusal || (result.native != nil && (result.native.Type == "function_call" || result.native.Type == "custom_tool_call")) {
+				return false, provider.NewCompactionError(provider.CompactionInvalidResponse)
+			}
 			if err := evidenceForFork.observe(event); err != nil {
 				return false, err
-			}
-			result, err := reducer.reduce(event)
-			if err != nil || (result.native != nil && (result.native.Type == "function_call" || result.native.Type == "custom_tool_call")) {
-				return false, provider.NewCompactionError(provider.CompactionInvalidResponse)
 			}
 			return result.completed, nil
 		},
 		ForkSummary: func(source provider.CompactionSource) (provider.ForkSummaryResult, error) {
 			entry := generation()
-			if !reducer.completionConfirmed || reducer.completionError || validateCompactionGeneration(entry) != nil || !completeForkMessages(entry) || !evidenceForFork.matches(entry) {
+			if validateCompactionGeneration(entry) != nil || !completeForkMessages(entry) || !evidenceForFork.matches(entry) {
 				return provider.ForkSummaryResult{}, provider.NewCompactionError(provider.CompactionInvalidResponse)
 			}
 			return provider.CompleteForkSummary(source, entry.Usage.normalized, entry.compactionUsage, func() (domain.ContextSummary, error) {
@@ -398,9 +398,7 @@ func (e *forkStreamEvidence) observe(event transport.SSEEvent) error {
 			Type string `json:"type"`
 		} `json:"part"`
 		Response struct {
-			Status     string          `json:"status"`
-			Incomplete json.RawMessage `json:"incomplete_details"`
-			Output     json.RawMessage `json:"output"`
+			Output json.RawMessage `json:"output"`
 		} `json:"response"`
 	}
 	if codec.UnmarshalExactFields([]byte(event.Data), &envelope) != nil {
@@ -416,13 +414,8 @@ func (e *forkStreamEvidence) observe(event transport.SSEEvent) error {
 		if envelope.Part.Type == "refusal" {
 			e.unsupported = true
 		}
-	case "response.refusal.delta", "response.refusal.done", "response.incomplete", "response.failed":
-		return provider.NewCompactionError(provider.CompactionInvalidResponse)
 	case "response.completed":
 		e.output = envelope.Response.Output
-		if (envelope.Response.Status != "" && envelope.Response.Status != "completed") || (len(envelope.Response.Incomplete) != 0 && string(envelope.Response.Incomplete) != "null") {
-			return provider.NewCompactionError(provider.CompactionInvalidResponse)
-		}
 	}
 	return nil
 }

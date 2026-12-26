@@ -335,7 +335,7 @@ Executor 接收 typed input、受限执行能力和显式生命周期依赖，�
 
 ### 5.10 ToolPresenter
 
-Presenter 将 RuntimeEvent 渲染为 TUI/headless 输出。它可以显示 draft、diff、进度和 artifact 提示，但不得参与执行决策，也不得成为恢复事实源。
+Presenter 按宿主约定投影 RuntimeEvent，展示差异、进度和 artifact 提示。修改草稿仅在交互 TUI 展示，三种 headless 模式校验后消费，不对外输出。展示层不得参与执行决策，也不得成为恢复事实源。
 
 ## 6. 双 Provider Tool Wire
 
@@ -431,6 +431,12 @@ headless 无交互宿主遇到 `ask` 时默认失败关闭。未来若支持预�
 - Patch 必须验证 base evidence，至少能够检测读取后目标变化；静默覆盖并发修改不可接受。
 - artifact 写入使用独立受控根目录和 descriptor，不复用任意模型输入路径。
 
+#### 生成中的单文件修改
+
+[冻结目录](../../internal/tool/catalog.go)按本次声明、名称和原生输入形态确认 Patch。[Messages](../../internal/provider/anthropic/edit_draft.go) 按块观察 Edit 的顶层键、转义和完整行，[Responses](../../internal/provider/openai/patch_draft.go) 按原生调用观察单文件更新区块。两者只记录原始累加器内的位置。路径或行失效时永久退回进度，完整解码仍按原生规则处理。观察不读文件，不参与调度、权限或结果配对。
+
+[发布器](../../internal/provider/patch_draft.go)以帧为单位替换整份快照。每次采样最多观察 64 项，普通进度共用 200 ms 间隔，开始、首次非空、首次目标与增删方向、首次省略、失效和收齐即时发布。无新数据不启动计时刷新。路径上限 4096 字节，增删各保留首行和最近两行，每行最多 640 字节。超限仅影响披露，不能绕过完整候选 256 KiB 的审批展示上限。
+
 ### 9.3 进程工具
 
 - shell/argv 形式、cwd、环境变量、网络、超时、输出预算和 sandbox 在启动前冻结。
@@ -498,7 +504,7 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 | 权限请求与决定 | 决定是；瞬时 UI 状态否 | 仅交互宿主 | 决定影响恢复，动画不影响 |
 | 执行开始 | `tool_execution_started`，先于对应执行 | `tool_started` | ledger 线性化点 |
 | 结果/拒绝/取消/不确定 | `tool_call_result` | `tool_terminal` | 保证 call/output 配对 |
-| 高频参数 delta | 否 | 可节流发布 | 不作为恢复事实 |
+| Patch 生成进度与片段 | 否 | `patch_draft_updated` | 采样内临时替换，不授权、不回放 |
 | 高频 stdout/stderr chunk | 默认否 | 可节流发布 | 完整内容按 artifact 策略处理 |
 | 模型预览字节与截断元数据 | 是 | 可投影 | 恢复必须精确复用 |
 | 同步前后置计划、运行和门禁 | 是 | `hook_activity`，信任请求和响应仅瞬态 | Hook started 不等于工具 started |

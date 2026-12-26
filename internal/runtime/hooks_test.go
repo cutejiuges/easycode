@@ -8,6 +8,7 @@ import (
 
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
+	"easycode/internal/provider"
 	"easycode/internal/session"
 	"easycode/internal/tool"
 )
@@ -132,32 +133,66 @@ func TestHookGateContinueStillRequiresOrdinaryApproval(t *testing.T) {
 		t.Run(map[bool]string{true: "allow", false: "deny"}[allow], func(t *testing.T) {
 			journal := &fakeJournal{}
 			r, inv, runner, _ := hookRuntimeFixture(t, journal, 2)
-			tg := &toolGroup{session: r}
-			seedRuntimeToolCall(t, tg, runtimeTurnID, inv, 0, 0)
+			r.newInvocationID = func() (tool.InvocationID, error) { return inv.InvocationID(), nil }
+			ready, err := inv.ReadyCall()
+			requireNoError(t, err)
+			generating, collected := patchDraftEvents(t)
+			first := fixedStream(generating, collected, completedProviderEventWithSample(t, newPreparedSampleWithReady(t, ready)))
+			conv := r.conversation.(*fakeConversation)
+			var before int
+			conv.stream = func(ctx context.Context, input provider.TurnInput) (<-chan provider.StreamEvent, error) {
+				if conv.calls.Load() == 1 {
+					before = len(journal.snapshot())
+					return first(ctx, input)
+				}
+				return fixedStream(completedProviderEventWithSample(t, newPreparedSample(t, func() {})))(ctx, input)
+			}
 			_, candidate := runtimePatchInvocation(t)
 			preparer := &fixedPatchPreparer{candidate: candidate}
 			executor := &fixedPatchExecutor{}
 			r.tools.PreparePatch, r.tools.Patch = preparer, executor
 			trust := hookTrustEmitter(t, r, protocol.HookTrustSession, nil)
-			var events []protocol.Event
+			var stages []protocol.PatchDraftStage
+			var committed, approvalRequested bool
 			decision := tool.ApprovalDeny
 			if allow {
 				decision = tool.ApprovalAllowOnce
 			}
 			emit := func(e protocol.Event) {
+				// emit 同步阻塞流消费。在首个可读片段和收齐两个位置检查实际副作用。
+				switch e.Kind {
+				case protocol.EventPatchDraftUpdated:
+					p, err := protocol.DecodePatchDraftUpdated(e)
+					requireNoError(t, err)
+					if committed || approvalRequested || runner.preflights != 0 || runner.runs != 0 || preparer.calls != 0 || executor.calls != 0 || len(journal.snapshot()) != before {
+						t.Fatal("patch draft crossed the tool admission boundary")
+					}
+					stages = append(stages, p.Stage)
+				case protocol.EventTranscriptCommitted:
+					p, _ := protocol.DecodeTranscriptCommitted(e)
+					committed = p.Origin == protocol.TranscriptCommitSample
+				case protocol.EventToolReady, protocol.EventHookTrustRequested:
+					if !committed {
+						t.Fatal("tool activity preceded sample commit")
+					}
+				}
 				trust(e)
 				if e.Kind == protocol.EventToolApprovalRequested {
+					approvalRequested = true
 					p, _ := protocol.DecodeToolApprovalRequested(e)
 					id, _ := tool.ParseApprovalRequestID(p.RequestID)
 					response, _ := tool.NewApprovalResponse(id, runtimeTurnID, inv.InvocationID(), tool.CandidateFingerprint(p.Fingerprint), decision, "")
 					requireNoError(t, r.ResolveToolApproval(response))
 				}
-				events = append(events, e)
 			}
-			result, _, err := tg.executeExclusiveCall(context.Background(), emit, runtimeTurnID, inv)
-			if err != nil || runner.runs != 2 || preparer.calls != 1 {
+			err = r.runFixtureTurn(t.Context(), runtimeInputs("patch"), emit)
+			if err != nil || runner.runs != 2 || preparer.calls != 1 || len(conv.results) != 1 || !approvalRequested {
 				t.Fatal("gate did not continue through ordinary approval", err)
 			}
+			if len(stages) != 2 || stages[0] != protocol.PatchDraftGenerating || stages[1] != protocol.PatchDraftCollected {
+				t.Fatal("missing pre-commit patch preview", stages)
+			}
+			result := conv.results[0]
 			if allow && (executor.calls != 1 || result.Status() != tool.ResultSuccess) {
 				t.Fatal("approved tool not executed")
 			}

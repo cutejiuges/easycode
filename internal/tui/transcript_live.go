@@ -1,11 +1,15 @@
 package tui
 
 import (
+	"fmt"
+
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
 )
 
 func (h *transcriptState) startTurn() {
+	h.sampleIndex = 0
+	h.patch = patchDraft{}
 	h.preInputs = make(map[string]protocol.HookActivityPayload)
 	h.postHooks = make(map[string]protocol.PostHookCommittedPayload)
 
@@ -43,6 +47,36 @@ func (h *transcriptState) startTurn() {
 		b.items = kept
 	}
 	h.reasoning = activeReasoning{notice: notice}
+}
+
+// commitSample 只在真实采样提交后推进共享游标。取消可能抑制草稿收齐事件。
+func (h *transcriptState) commitSample(payload protocol.TranscriptCommittedPayload) (*detailRead, error) {
+	if payload.Origin != protocol.TranscriptCommitSample {
+		return nil, nil
+	}
+	if payload.Sample.SampleIndex != h.sampleIndex {
+		return nil, fmt.Errorf("commit sample is stale or unknown")
+	}
+	read, err := h.commitReasoning(payload)
+	if err != nil {
+		return nil, err
+	}
+	h.patch = patchDraft{}
+	h.sampleIndex++
+	return read, nil
+}
+
+func (h *transcriptState) resolveSample(payload protocol.TurnFailedPayload) error {
+	if payload.Resolution == nil {
+		if h.patch.stream.Pending() {
+			return fmt.Errorf("patch sample is unresolved")
+		}
+		return h.reasoning.stream.Complete()
+	}
+	if payload.Resolution.SampleIndex != h.sampleIndex {
+		return fmt.Errorf("failed sample is stale or unknown")
+	}
+	return h.resolveReasoning(*payload.Resolution)
 }
 
 func (h *transcriptState) appendInput(payload protocol.UserInputCommittedPayload) {

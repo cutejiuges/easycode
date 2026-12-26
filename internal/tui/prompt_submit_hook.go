@@ -14,7 +14,7 @@ func promptSubmitHookDisclosure() []string {
 }
 
 func (model Model) acceptPromptHookEvent(event protocol.Event, target domain.PromptSubmitTarget) bool {
-	if model.turnStop != nil || model.activeTurnID != target.TurnID || model.activeTurnSession != event.SessionID || !model.matchesChatScope(event) {
+	if model.turnStop != nil || model.activeTurnID != target.TurnID || model.activeTurnScope.sessionID != event.SessionID || !model.matchesChatScope(event) {
 		return false
 	}
 	for _, input := range model.queue.inputs {

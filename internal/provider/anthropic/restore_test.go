@@ -22,7 +22,7 @@ import (
 func TestRestoreConversationMatchesUninterruptedNextRequest(t *testing.T) {
 	t.Parallel()
 	instance, err := New(Config{
-		BaseURL: "https://example.invalid/v1", APIKey: secret.New("fixture-key"), Model: "claude-test",
+		BaseURL: "https://example.invalid/v1", APIKey: secret.New("fixture-key"), Model: "claude-test", CachePolicy: testCachePolicy(t, domain.AnthropicCache1h),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -80,13 +80,20 @@ func TestRestoreConversationMatchesUninterruptedNextRequest(t *testing.T) {
 		nativeHistoryEntry{Kind: nativeHistoryToolOutputs, ToolOutputs: nativeMessage{Role: roleUser, Content: []NativeItem{{Type: blockTypeToolResult, ToolUseID: "toolu-write", Content: "Created new/a (8 bytes, 1 lines, 1 directories created)"}}}},
 	)
 	entries = testAssociatedHistory(entries)
-	uninterrupted := &Conversation{provider: instance}
+	uninterrupted := testConversation(t, instance)
 	commits := make([]provider.NativeCommitEnvelope, 0, len(entries))
 	for _, entry := range entries {
-		uninterrupted.history.Append(entry)
 		commit, encodeErr := encodeNativeCommit(entry)
 		if encodeErr != nil {
 			t.Fatal(encodeErr)
+		}
+		if entry.Metadata.ID == "msg-edit" {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stream := testConsumeStream(t, uninterrupted, ctx, cancel, nil, testsupport.ToolCatalog(t), testsupport.PatchMessages(editFrames()))
+			commit = testsupport.CommitPatchStream(t, stream, commit)
+		} else {
+			uninterrupted.history.Append(entry)
 		}
 		commits = append(commits, commit)
 	}
@@ -104,6 +111,15 @@ func TestRestoreConversationMatchesUninterruptedNextRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored := restoredValue.(*Conversation)
+	input := testsupport.DefaultSamplingInput(t, instance.config.Inference)
+	before, err := uninterrupted.TestRequest(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := restored.TestRequest(input)
+	if err != nil || !before.Equal(after) || !bytes.Contains(after.Bytes(), []byte(`"ttl":"1h"`)) {
+		t.Fatal("restored patch changed the TTL request", err)
+	}
 	_, uninterruptedFootprint, err := uninterrupted.ProjectContextWindow()
 	if err != nil {
 		t.Fatal(err)
@@ -260,5 +276,20 @@ func TestRestoreConversationRejectsEntireHistoryOnOneBadCommit(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "first") || strings.Contains(err.Error(), "claude-test") {
 		t.Fatalf("restore error exposed payload: %v", err)
+	}
+}
+
+func editFrames() []string {
+	return []string{
+		`{"type":"message_start","message":{"id":"msg-edit","model":"claude-test"}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"private-edit"}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"opaque-edit-signature"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu-edit","name":"Edit","input":{}}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"file_path\":\"main.go\",\"old_string\":\"old\","}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\"new_string\":\"new\"}"}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"message_stop"}`,
 	}
 }

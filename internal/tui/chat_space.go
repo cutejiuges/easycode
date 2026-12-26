@@ -65,6 +65,8 @@ func (model editorState) candidateRows() int { return model.completion.rows + mo
 
 type chatAuxiliaryLayout struct {
 	space, transcriptRows, effortRows, shortcutRows int
+	patchRows                                       int
+	borrowThinking                                  bool
 	shortcutHint                                    bool
 	inputs                                          inputLayout
 	taskLines                                       []string
@@ -98,6 +100,7 @@ func (model Model) auxiliaryLayout(completionRows int) chatAuxiliaryLayout {
 	remaining -= len(layout.taskLines)
 	// 余量足够时沿用主线两行留白，紧凑窗口优先保留一行正文。
 	layout.transcriptRows = min(remaining, max(1, remaining-2))
+	model.allocatePatchRows(&layout)
 	return layout
 }
 

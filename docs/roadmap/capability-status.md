@@ -1,5 +1,6 @@
 # 当前能力与实现边界
 
+> 2026-12-26 已验收 [F07 修改草稿](../../openspec/changes/archive/2026-12-26-add-progressive-patch-preview/verification.md)和 [Responses 完成帧校验](../../openspec/changes/archive/2026-12-26-fix-openai-completion-metadata/verification.md)。
 > F08 已接入命名模型配置。恢复会核对每条线程的有效服务，跨服务携带历史须在当前会话中单独授权。见[配置与存储](#配置存储与平台)和[使用指南](../usage.md#在聊天中选择模型)。
 > 2026-12-26 复核[输入区常驻状态、上下文压力与面板隔离](../../openspec/changes/archive/2026-12-26-add-context-status-line/verification.md)。
 > 2026-12-18 复核第二阶段会话装配和回合控制。2026-12-16 核对的能力包括交互式 Plan Mode 与方案审阅、本地 Plugin 技能包、启动推理控制、会话内 effort 选择及本轮回归修复、结构化用户提问、PreToolUse 参数改写、15 种本地命令 Hook、命令/Skill 首词补全、交互帮助与快捷键速查、工作区文件引用、任务清单、会话命名、聊天内会话恢复、同 Provider 最新及历史回合分支、双 Provider 被动推理阅读与当前线程状态和用量。
@@ -9,7 +10,7 @@
 
 | 能力 | 当前实现 | 边界与证据 |
 | --- | --- | --- |
-| 双 Provider | Anthropic Messages、OpenAI Responses；HTTP/SSE，OpenAI 可显式启用 WebSocket | 不隐式支持 Chat Completions，不实现登录/OAuth/订阅鉴权；`cmd/easycode/main.go`、`internal/provider/{anthropic,openai,transport}` |
+| 双 Provider | Anthropic Messages、OpenAI Responses；HTTP/SSE，OpenAI 可显式启用 WebSocket。Responses [完成元数据](../../openspec/specs/provider/openai-responses-text/spec.md)与成功事件矛盾时，拒绝提交该样本，也不触发其工具审批 | 不隐式支持 Chat Completions，不实现登录/OAuth/订阅鉴权；`cmd/easycode/main.go`、`internal/provider/{anthropic,openai,transport}` |
 | CLI | `--help` 列出公开入口，默认 TUI 拒绝多余参数，显式空配置路径或空恢复目标报用法错误。支持 `--version`、`--config PATH`、`--profile NAME`、`--plugin-dir PATH`、`--resume ID`、`--continue`、`--print`、`--json`、`--json --input-format stream-json` | `--resume` 与 `--continue` 互斥；非交互模式只在启动时选定目标，不能创建分支；`cmd/easycode/*_test.go` |
 | 模型选择 | `/model current` 和 `/status` 显示当前配置和来源。空闲时用 `/model` 浏览，或用 `/model 名称` 直达目标页，确认后新建独立根会话 | 只查看不结算后台工作。选择新建或进入携史审阅可能取消后台工作并保存结果。未接管前仍使用原配置，不写回文件。见 `internal/app/picker_models.go` 与 `internal/app/fresh_session_test.go` |
 | 离线诊断 | `doctor [--config PATH] [--profile NAME]` 检查配置来源、首个失败、推理及窗口预算、编译支持 | 不联网、不试运行工具、不写入会话。只展示安全字段，分开提示字段结构错误和预算约束，未完成检查单独标记。本地管道可取消。见 `cmd/easycode/doctor.go` 与 `internal/config/inspection.go` |
@@ -41,7 +42,7 @@
 | 读取 | `Read` / `Read` | 只读，UTF-8、路径/文件大小/行与预览限制；大文件不保证形成可覆盖 Write 的完整 Read 证据 |
 | 文件查找 | `Glob` / `Glob` | 工作区内有界确定性 walker；不是无限递归扫描 |
 | 文本搜索 | `Grep` / `Grep` | 有界逐行 RE2、上下文和输出模式，搜索原文可按策略保存 |
-| 局部修改 | `Edit` / custom `apply_patch` | 一个已有 UTF-8 文件，完整候选/diff、普通批准、原子替换；不支持任意多文件 patch |
+| 局部修改 | `Edit` / custom `apply_patch` | 一个已有 UTF-8 文件。交互聊天可看[生成进度与片段](../usage.md#查看生成中的修改草稿)，服务缓冲时可能直接交接。完整候选、批准和原子替换独立于草稿。无任意多文件 patch |
 | 整文件写入 | `Write` / `Write` | 新建或整文件覆盖，输入最多 1 MiB；覆盖需先前已交付完整 Read；同 sample 读取不能预授权覆盖 |
 | 前台命令 | `Bash` / `exec_command` | Darwin，非 login `/bin/sh`、最小环境、工作区写入/禁网沙箱、单次批准、取消/超时/有界输出；不提供 PTY、write_stdin 或后台任务 |
 | 保存输出读取 | `ReadArtifact` / `ReadArtifact` | 当前线程已授权 artifact 的有界 raw 范围；不产生 Write 的读取资格 |

@@ -16,6 +16,7 @@ import (
 	"easycode/internal/codec"
 	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
+	"easycode/internal/fault"
 	"easycode/internal/provider"
 	"easycode/internal/provider/testsupport"
 	"easycode/internal/secret"
@@ -310,6 +311,14 @@ func websocketCacheSources(t *testing.T, c *Conversation) contextplan.CacheSourc
 }
 
 func TestWebSocketPostCreateErrorDoesNotRetry(t *testing.T) {
+	const providerError = `{"type":"error","error":{"code":"previous_response_not_found","message":"private-body"}}`
+	const conflict = `{"type":"response.completed","response":{"id":"resp-edit","error":{"message":"private-body"}}}`
+	t.Run("immediate", func(t *testing.T) { checkPostCreateError(t, false, providerError, fault.CodeProviderRequest) })
+	t.Run("after patch", func(t *testing.T) { checkPostCreateError(t, true, providerError, fault.CodeProviderRequest) })
+	t.Run("contradictory completion", func(t *testing.T) { checkPostCreateError(t, true, conflict, fault.CodeStreamProtocol) })
+}
+
+func checkPostCreateError(t *testing.T, afterPatch bool, terminal string, want fault.Code) {
 	var creates, posts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
@@ -338,8 +347,20 @@ func TestWebSocketPostCreateErrorDoesNotRetry(t *testing.T) {
 		}
 		n := creates.Add(1)
 		if n == 1 {
-			_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"error","error":{"code":"previous_response_not_found","message":"private-body"}}`))
+			if afterPatch {
+				frames := patchFrames()
+				for _, frame := range frames[:len(frames)-1] {
+					if err := conn.Write(r.Context(), websocket.MessageText, []byte(frame)); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			}
+			_ = conn.Write(r.Context(), websocket.MessageText, []byte(terminal))
 			return
+		}
+		if len(request.Input) != 2 || request.Input[0].Role != "user" || request.Input[1].Role != "user" {
+			t.Error("next explicit input lost full history or replayed failed output")
 		}
 		for _, event := range []string{`{"type":"response.created","response":{"id":"r2"}}`, `{"type":"response.output_item.done","item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}`, `{"type":"response.completed","response":{"id":"r2"}}`} {
 			_ = conn.Write(r.Context(), websocket.MessageText, []byte(event))
@@ -359,8 +380,19 @@ func TestWebSocketPostCreateErrorDoesNotRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	failed := readOpenAITerminal(t, c, stream)
-	if failed.Kind() != provider.StreamEventFailed || creates.Load() != 1 || posts.Load() != 0 {
+	var failed provider.StreamEvent
+	if afterPatch {
+		failed = testsupport.ReadPatchStream(t, stream)
+	} else {
+		failed = readOpenAITerminal(t, c, stream)
+	}
+	if failed.Kind() != provider.StreamEventFailed || failed.PreparedSample() != nil || fault.Project(failed.Error()).Code != want {
+		t.Fatalf("expected failed sample with %s, got %s", want, failed.Kind())
+	}
+	if c.socket != nil || c.wsResponseID != "" {
+		t.Fatal("failed response retained websocket continuation")
+	}
+	if creates.Load() != 1 || posts.Load() != 0 {
 		t.Fatal("generation retried")
 	}
 	if bytes.Contains([]byte(failed.Error().Error()), []byte("private")) {

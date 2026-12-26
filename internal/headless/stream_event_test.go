@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/protocol"
 )
@@ -19,6 +20,12 @@ func TestStreamProjectorAndEncoderMatchV1Fixture(t *testing.T) {
 	accepted, _ := protocol.NewAcceptedCommandResult(submit, protocol.CommandDispositionStarting)
 	events = append(events, projectControlItem(t, projectorValue, mustResultItem(t, accepted)))
 	events = append(events, projectControlItem(t, projectorValue, mustTurnItem(t, "input-1", decoratedRuntimeEvent(protocol.NewTurnStarted()))))
+	commit, _ := protocol.NewSampleTranscriptCommitted(5, 0, domain.EmptySamplePresentation(1))
+	for _, internal := range []protocol.Event{runtimePatchDraft(t, protocol.PatchDraftGenerating), runtimePatchDraft(t, protocol.PatchDraftCollected), decorateRuntime(commit)} {
+		if projectControlItem(t, projectorValue, mustTurnItem(t, "input-1", internal)) != nil {
+			t.Fatal("internal draft or sample generated an external event")
+		}
+	}
 	delta, _ := protocol.NewAssistantTextDelta("hello")
 	events = append(events, projectControlItem(t, projectorValue, mustTurnItem(t, "input-1", decoratedRuntimeEvent(delta))))
 	completed, _ := protocol.NewTurnCompleted(testHeadlessUsage(t))

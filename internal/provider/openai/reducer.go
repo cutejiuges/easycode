@@ -58,6 +58,7 @@ type outputTokensDetailsWire struct {
 
 type reducerResult struct {
 	incomplete bool
+	refusal    bool
 	reference  *responseReference
 	semantic   *protocol.Event
 	reasoning  provider.ReasoningDrafts
@@ -76,13 +77,13 @@ type responsesStreamReducer struct {
 	items               []NativeItem
 	toolCalls           map[string]*toolCallState
 	toolCallIDs         map[string]struct{}
+	patches             map[*toolCallState]*patchDraft
+	patchPublisher      provider.PatchDraftPublisher
 	outputIDs           map[string]*outputIdentity
 	outputIndexes       map[int]*outputIdentity
 	pendingMessages     int
 	pendingFunctions    int
 	pendingCustoms      int
-	completionConfirmed bool
-	completionError     bool
 	ready               []tool.ReadyCall
 	catalog             tool.CatalogSnapshot
 	usage               rawUsage
@@ -116,8 +117,9 @@ func (reducer *responsesStreamReducer) reduce(event transport.SSEEvent) (reducer
 		return reducerResult{}, fault.New(fault.CodeStreamProtocol, "Responses event is invalid JSON")
 	}
 	var envelope responsesEventEnvelope
+	// 解码器的类型错误可能包含相邻的响应正文，信封及响应元数据只返回固定错误。
 	if err := codec.UnmarshalExactFields(data, &envelope); err != nil {
-		return reducerResult{}, fault.Wrap(fault.CodeStreamProtocol, "Responses event is invalid JSON", err)
+		return reducerResult{}, fault.New(fault.CodeStreamProtocol, "Responses event is invalid JSON")
 	}
 	if envelope.Type == "" {
 		return reducerResult{}, fault.New(fault.CodeStreamProtocol, "Responses event type is required")
@@ -144,6 +146,9 @@ func (reducer *responsesStreamReducer) reduce(event transport.SSEEvent) (reducer
 	}
 
 	switch envelope.Type {
+	case "response.refusal.delta", "response.refusal.done":
+		// 普通回答沿用原生输出项，独立摘要还需拒绝流中的拒答信号。
+		return reducerResult{refusal: true}, nil
 	case "response.reasoning_summary_part.added", "response.reasoning_summary_part.done", "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done":
 		return reducer.reduceReasoningPart(envelope)
 	case "response.output_text.delta":
@@ -169,7 +174,7 @@ func (reducer *responsesStreamReducer) reduce(event transport.SSEEvent) (reducer
 	case "response.custom_tool_call_input.done":
 		return reducer.reduceToolInputDone(tool.WireCustomFreeform, envelope.ItemID, envelope.OutputIndex, envelope.Input)
 	case "response.output_item.done":
-		if len(envelope.Item) == 0 || string(envelope.Item) == "null" {
+		if absentOrNull(envelope.Item) {
 			return reducerResult{}, fault.New(fault.CodeStreamProtocol, "Responses output item is required")
 		}
 		if err := reducer.preflightReasoningItem(envelope.Item); err != nil {
@@ -185,15 +190,22 @@ func (reducer *responsesStreamReducer) reduce(event transport.SSEEvent) (reducer
 		if item.Type == "reasoning" {
 			return reducer.completeReasoning(envelope.OutputIndex, item)
 		}
+		result := reducerResult{native: &item}
 		if item.Type == "function_call" || item.Type == "custom_tool_call" {
 			ready, err := reducer.completeToolCall(envelope.OutputIndex, item)
 			if err != nil {
 				return reducerResult{}, err
 			}
+			if draft := reducer.patches[reducer.toolCalls[item.ID]]; draft != nil {
+				result.semantic, err = reducer.publishPatch(draft, item.Input, protocol.PatchDraftCollected)
+				if err != nil {
+					return reducerResult{}, err
+				}
+			}
 			reducer.ready = append(reducer.ready, ready)
 		}
 		reducer.items = append(reducer.items, item)
-		return reducerResult{native: &item}, nil
+		return result, nil
 	case "response.completed":
 		if err := reducer.acceptCompleted(envelope.Response); err != nil {
 			return reducerResult{}, err
@@ -214,12 +226,12 @@ func (reducer *responsesStreamReducer) reduce(event transport.SSEEvent) (reducer
 }
 
 func (reducer *responsesStreamReducer) acceptCompleted(raw json.RawMessage) error {
-	if len(raw) == 0 || string(raw) == "null" {
+	if absentOrNull(raw) {
 		return fault.New(fault.CodeStreamProtocol, "Responses response metadata is required")
 	}
 	var response responseCompletedWire
 	if err := codec.UnmarshalExactFields(raw, &response); err != nil {
-		return fault.Wrap(fault.CodeStreamProtocol, "Responses response metadata is invalid", err)
+		return fault.New(fault.CodeStreamProtocol, "Responses response metadata is invalid")
 	}
 	if response.ID == "" || response.ID != reducer.responseID {
 		return fault.New(fault.CodeStreamProtocol, "Responses terminal response ID does not match response.created")
@@ -238,29 +250,30 @@ func (reducer *responsesStreamReducer) acceptCompleted(raw json.RawMessage) erro
 	if reducer.pendingMessages != 0 {
 		return fault.New(fault.CodeStreamProtocol, "Responses message item is incomplete")
 	}
+	if !completedStatus(response.Status) || !absentOrNull(response.Incomplete) || !absentOrNull(response.Error) {
+		return fault.New(fault.CodeStreamProtocol, "Responses completion metadata contradicts response.completed")
+	}
 	usage := decodeResponsesUsage(response.Usage)
 	if _, err := usage.normalized(); err != nil {
 		return fault.Wrap(fault.CodeStreamProtocol, "Responses usage is invalid", err)
 	}
 	reducer.usage = usage
-	reducer.completionConfirmed = response.confirmsCompletion()
-	reducer.completionError = len(response.Error) > 0 && string(response.Error) != "null"
 	reducer.terminal = true
 	return nil
 }
 
-// 计划审阅与探测共享完成元数据的判定，普通提交和 Stop 沿用已有归并语义。
-func (response responseCompletedWire) confirmsCompletion() bool {
-	return (len(response.Incomplete) == 0 || string(response.Incomplete) == "null") && completedStatus(response.Status)
+func absentOrNull(raw json.RawMessage) bool {
+	return len(raw) == 0 || string(raw) == "null"
 }
 
+// 状态可以省略，显式 null 不能表示成功。
 func completedStatus(raw json.RawMessage) bool {
 	var status string
 	return len(raw) == 0 || codec.Unmarshal(raw, &status) == nil && status == "completed"
 }
 
 func (reducer *responsesStreamReducer) reduceOutputItemAdded(index *int, raw json.RawMessage) (reducerResult, error) {
-	if len(raw) == 0 || string(raw) == "null" {
+	if absentOrNull(raw) {
 		return reducerResult{}, fault.New(fault.CodeStreamProtocol, "Responses output item is required")
 	}
 	if err := reducer.preflightReasoningItem(raw); err != nil {
@@ -359,12 +372,12 @@ func optionalUintFromPointer(value *uint64) optionalUint {
 }
 
 func decodeResponseReference(raw json.RawMessage) (responseReference, error) {
-	if len(raw) == 0 || string(raw) == "null" {
+	if absentOrNull(raw) {
 		return responseReference{}, fault.New(fault.CodeStreamProtocol, "Responses response metadata is required")
 	}
 	var response responseReference
 	if err := codec.UnmarshalExactFields(raw, &response); err != nil {
-		return responseReference{}, fault.Wrap(fault.CodeStreamProtocol, "Responses response metadata is invalid", err)
+		return responseReference{}, fault.New(fault.CodeStreamProtocol, "Responses response metadata is invalid")
 	}
 	if response.ID == "" {
 		return responseReference{}, fault.New(fault.CodeStreamProtocol, "Responses response ID is required")

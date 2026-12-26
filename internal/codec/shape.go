@@ -19,6 +19,19 @@ func UnmarshalRecord(data []byte, target any) error {
 	return unmarshalValidated(value, target, true)
 }
 
+// UnmarshalBoundedRecord 限制字节数、深度和值总数，拒绝 null。对象和数组自身各计一个值，深度同时受标准库限制。
+func UnmarshalBoundedRecord[T any](data []byte, target *T, maxBytes, maxDepth, maxValues int) error {
+	if maxValues < 1 {
+		return fmt.Errorf("JSON value limit must be positive")
+	}
+	scanner := jsonScanner{maxDepth: maxDepth, maxValues: maxValues, rejectNull: true, indexDepth: -1}
+	value, err := scanner.scanBounded(data, maxBytes)
+	if err != nil {
+		return err
+	}
+	return unmarshalValidated(value, target, true)
+}
+
 // recordShapeValidator 单次遍历保留缺失字段，typed 错误仍按既有顺序优先返回。
 type recordShapeValidator struct {
 	required bool

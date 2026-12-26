@@ -317,3 +317,102 @@ func TestHydrationRechecksProtectionBeforeEviction(t *testing.T) {
 		t.Fatal("evicted visible text or repeated a blocked read")
 	}
 }
+
+func TestPatchDraftReusesMainRowsAndProtectsVisibleBodies(t *testing.T) {
+	m, files := fileCompletionModel(t, "next\n@a")
+	m = startPatchTurn(t, m)
+	m = fileReply(t, m, m.editor.files.identity, 1, []string{"a.go"}, domain.FileSearchComplete, domain.FileDiscoveryReport{})
+	q := &markdownHydrationQueries{text: "older body"}
+	m = m.WithTranscriptQueries(taskTestThread, q)
+	m.history.main.invalidate()
+	key := transcriptPageKey{kind: transcriptBodyPage, source: protocol.TranscriptText, cursor: protocol.TranscriptCursor{Sequence: 1}}
+	m.history.main.items = []transcriptMessage{
+		{role: "Assistant", cursor: key.cursor, text: "older summary", more: true},
+		{role: "Assistant", cursor: protocol.TranscriptCursor{Sequence: 2}, text: strings.Repeat("later\n\n", 3)},
+	}
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 18})
+	if !m.history.browser.visibleBody(key) || m.editor.files.rows == 0 {
+		t.Fatal(m.View())
+	}
+	main := &m.history.markdown.lines[0]
+	p := protocol.PatchDraftUpdatedPayload{Stage: protocol.PatchDraftGenerating, ReceivedBytes: 1, Lines: []protocol.PatchDraftLine{}}
+	draft := patchDraftMessage(t, m, p)
+	item, _ := protocol.NewCorrelatedTurnItem(m.activeRequest, draft.Event)
+	m, wait := updateModelWithCommand(t, m, item)
+	if wait == nil || m.history.main.hydrating || main != &m.history.markdown.lines[0] {
+		t.Fatal("draft refreshed a pending main window")
+	}
+	body := m.scheduleHydration()
+	if body == nil {
+		t.Fatal(m.View())
+	}
+	p.ReceivedBytes, p.Path = 100, "x.go"
+	for range 3 {
+		p.Lines = append(p.Lines, protocol.PatchDraftLine{Kind: protocol.PatchDraftRemove, Text: "x"}, protocol.PatchDraftLine{Kind: protocol.PatchDraftAdd, Text: "y"})
+	}
+	m, cmd := updateModelWithCommand(t, m, patchDraftMessage(t, m, p))
+	priority, _ := m.history.hydrationPolicy(key)
+	if cmd != nil || priority != pageOptional || main != &m.history.markdown.lines[0] || len(files.queries) != 1 || !strings.Contains(m.View(), "a.go") {
+		t.Fatal(m.View())
+	}
+	// 面板隐藏片段，退出时恢复大草稿，随后切到只有标题的下一项。
+	m, _ = openDiff(t, m, &diffFixture{})
+	expanded := p
+	expanded.DraftIndex, expanded.Truncated = 1, true
+	m = updateModel(t, m, patchDraftMessage(t, m, expanded))
+	m, cmd = browserKey(t, m, tea.KeyEsc)
+	priority, _ = m.history.hydrationPolicy(key)
+	if cmd != nil || priority != pageOptional || strings.Contains(m.View(), "older summary") {
+		t.Fatal(m.View())
+	}
+	pending := protocol.PatchDraftUpdatedPayload{DraftIndex: 2, Stage: p.Stage, Lines: []protocol.PatchDraftLine{}}
+	m, cmd = updateModelWithCommand(t, m, patchDraftMessage(t, m, pending))
+	priority, _ = m.history.hydrationPolicy(key)
+	if cmd != nil || priority != pageFollowing || main != &m.history.markdown.lines[0] || !strings.Contains(m.View(), "older summary") {
+		t.Fatal(m.View())
+	}
+	m = updateModel(t, m, body())
+	m, _ = browserKey(t, m, tea.KeyPgUp)
+	anchor := m.history.reading.anchor
+	p.Path, p.Lines = "", []protocol.PatchDraftLine{}
+	m = updateModel(t, m, patchDraftMessage(t, m, p))
+	if !m.history.reading.detached || anchor != m.history.reading.anchor || strings.Contains(m.View(), "Draft") {
+		t.Fatal(m.View())
+	}
+	m, _ = browserKey(t, m, tea.KeyPgDown)
+	if v := m.View(); q.reads != 1 || strings.Contains(v, "x.go") || !strings.Contains(v, "Draft 1 · Generating · 100 B") {
+		t.Fatal(v)
+	}
+}
+
+func TestPatchDraftDoesNotSkipLastHistoryPage(t *testing.T) {
+	m := startPatchTurn(t, completionModel(t, ""))
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 90, Height: 20})
+	// 回看能放下十二行，回到实时输出时只能放下十行。
+	text, _ := protocol.NewAssistantTextDelta(strings.Repeat("before\n\n", 12) + "between\n\n" + strings.Repeat("after\n\n", 10))
+	m = updateModel(t, m, RuntimeEventMsg{Event: text})
+	p := protocol.PatchDraftUpdatedPayload{Stage: protocol.PatchDraftGenerating, ReceivedBytes: 100, Path: "x.go",
+		Lines: []protocol.PatchDraftLine{{Kind: protocol.PatchDraftRemove, Text: "x"}, {Kind: protocol.PatchDraftAdd, Text: "y"}}}
+	m = updateModel(t, m, patchDraftMessage(t, m, p))
+	m, _ = browserKey(t, m, tea.KeyPgUp)
+	m, _ = browserKey(t, m, tea.KeyPgUp)
+	m, _ = browserKey(t, m, tea.KeyPgDown)
+	if view := m.View(); !strings.Contains(view, "between") || strings.Contains(view, "Draft") {
+		t.Fatal(view)
+	}
+	m, _ = browserKey(t, m, tea.KeyPgDown)
+	if !strings.Contains(m.View(), "Draft 1") {
+		t.Fatal(m.View())
+	}
+
+	// 只有标题的下一项可以借用 Thinking 行，向上回看还要归还这一行。
+	text, _ = protocol.NewAssistantTextDelta("\n\nadjacent\n\n" + strings.Repeat("latest\n\n", 12))
+	m = updateModel(t, m, RuntimeEventMsg{Event: text})
+	m = reasoningUIStart(t, m, 0)
+	p = protocol.PatchDraftUpdatedPayload{Stage: protocol.PatchDraftGenerating, DraftIndex: 1, Lines: []protocol.PatchDraftLine{}}
+	m = updateModel(t, m, patchDraftMessage(t, m, p))
+	m, _ = browserKey(t, m, tea.KeyPgUp)
+	if !strings.Contains(m.View(), "adjacent") {
+		t.Fatal(m.View())
+	}
+}
