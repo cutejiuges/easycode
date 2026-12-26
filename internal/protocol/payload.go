@@ -249,7 +249,7 @@ func validApprovalPath(value string) bool {
 	if value == "" || strings.HasPrefix(value, "/") || strings.ContainsAny(value, "\\\x00") {
 		return false
 	}
-	for _, component := range strings.Split(value, "/") {
+	for component := range strings.SplitSeq(value, "/") {
 		if component == "" || component == "." || component == ".." {
 			return false
 		}

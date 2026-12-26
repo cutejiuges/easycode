@@ -133,7 +133,7 @@ func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
 	}
 	if key.Type == tea.KeyPgUp || key.Type == tea.KeyPgDown {
 		model.effort.clearFeedback()
-		model.history.navigateTranscript(key, model.transcriptHeight())
+		model.navigateTranscript(key)
 		return model, nil
 	}
 	if key.Type == tea.KeyCtrlC {
@@ -180,6 +180,7 @@ func (model Model) requestTurnCancellation(turnID domain.TurnID) (tea.Model, tea
 		model.queue.pendingCancel()
 	}
 	model.turnStop = &operationHandle{}
+	model.history.patch.preview = nil
 	model.revokeDecision()
 	model.clearPromptHookPresentation()
 	return model, model.interrupt(turnID)

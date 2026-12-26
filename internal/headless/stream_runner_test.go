@@ -245,6 +245,20 @@ func TestStreamRunnerCleanEOFAndShutdownExitSuccessfully(t *testing.T) {
 	}
 }
 
+func TestStreamRunnerRejectsUnsettledDraftAtEOF(t *testing.T) {
+	loop := newScriptedStreamLoop(false)
+	loop.outputs <- mustScriptedTurnItem("input-1", protocol.NewTurnStarted())
+	loop.outputs <- mustScriptedTurnItem("input-1", runtimePatchDraft(t, protocol.PatchDraftGenerating))
+	output := newBufferWriteCloser()
+	runner := newTestStreamRunner(t, loop, io.NopCloser(strings.NewReader("")), output, output)
+	result := runner.Run(t.Context())
+	wire := output.String()
+	if result.Completed || !result.Reported || result.Failure.Code != fault.CodeStreamProtocol ||
+		strings.Count(wire, `"type":"error"`) != 1 || strings.Contains(wire, "hidden-change") {
+		t.Fatal("stream closed without settling the draft", result)
+	}
+}
+
 func TestStreamRunnerMalformedInputReportsTerminalErrorAndCleansUp(t *testing.T) {
 	inputReader, inputWriter := io.Pipe()
 	output := newBufferWriteCloser()

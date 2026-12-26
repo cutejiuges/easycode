@@ -3,6 +3,7 @@ package openai
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"easycode/internal/domain"
@@ -163,5 +164,88 @@ func TestResponsesRejectsUnfinishedOrDuplicatedMessage(t *testing.T) {
 				t.Fatalf("invalid message stream resolved as terminal=%v, %v", reducer.terminal, err)
 			}
 		})
+	}
+}
+
+func TestPatchDraftIdentityAndBoundaries(t *testing.T) {
+	catalog := testsupport.ToolCatalog(t)
+	plan, err := catalog.ForPlanMode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const start = `{"type":"response.created","response":{"id":"resp"}}`
+	const added = `{"type":"response.output_item.added","output_index":%d,"item":{"type":"custom_tool_call","id":"i%d","call_id":"c%d","name":"apply_patch","input":%q}}`
+	add := func(i int, initial string) string { return fmt.Sprintf(added, i, i, i, initial) }
+	const full = "*** Begin Patch\n*** Update File: main.go\n@@\n-a\n *** End Patch\n+@@\n@@\n-b\n+\n*** End Patch"
+	planned := newResponsesStreamReducer(plan)
+	planned.patches = make(map[*toolCallState]*patchDraft)
+	for _, r := range []*responsesStreamReducer{newResponsesStreamReducer(), newResponsesStreamReducer(catalog), planned} {
+		reduceOpenAIEvent(t, r, start)
+		if reduceOpenAIEvent(t, r, add(0, full)).semantic != nil {
+			t.Fatal("probe, summary or Plan exposed a patch")
+		}
+	}
+	r := newResponsesStreamReducer(catalog)
+	r.patches = make(map[*toolCallState]*patchDraft)
+	reduceOpenAIEvent(t, r, start)
+	if reduceOpenAIEvent(t, r, strings.Replace(add(5, ""), "custom_tool_call", "function_call", 1)).semantic != nil {
+		t.Fatal("structured input opened freeform draft")
+	}
+	for i, initial := range []string{"", "", full} {
+		p := testsupport.PatchDraft(t, reduceOpenAIEvent(t, r, add(i, initial)).semantic)
+		if p.DraftIndex != uint32(i) || p.ReceivedBytes != len(initial) {
+			t.Fatal("lost call start")
+		}
+	}
+	input := func(kind string, i int, value string) string {
+		field := "delta"
+		if kind == "done" {
+			field = "input"
+		}
+		return fmt.Sprintf(`{"type":"response.custom_tool_call_input.%s","output_index":%d,"item_id":"i%d","%s":%q}`, kind, i, i, field, value)
+	}
+	if reduceOpenAIEvent(t, r, input("delta", 0, "")).semantic != nil {
+		t.Fatal("empty input advanced")
+	}
+	p := testsupport.PatchDraft(t, reduceOpenAIEvent(t, r, input("done", 1, full)).semantic)
+	if p.DraftIndex != 1 || p.ReceivedBytes != len(full) || !p.Truncated || len(p.Lines) != 4 ||
+		p.Lines[1].Text != "@@" || !p.Lines[1].GapBefore || !p.Lines[2].GapBefore || p.Lines[3].Text != "" || p.Lines[3].GapBefore {
+		t.Fatal("context or hunk boundaries lost", p)
+	}
+	tail := strings.TrimSuffix(full, "ch")
+	shown := testsupport.PatchDraft(t, reduceOpenAIEvent(t, r, input("delta", 0, tail)).semantic)
+	withdrawn := testsupport.PatchDraft(t, reduceOpenAIEvent(t, r, input("done", 0, tail)).semantic)
+	if shown.Path != "main.go" || withdrawn.Path != "" || shown.ReceivedBytes != withdrawn.ReceivedBytes || withdrawn.DraftIndex != 0 || len(r.readyCalls()) != 0 {
+		t.Fatal("invalid tail kept draft or prepared tool")
+	}
+	if _, err := r.reduce(transport.SSEEvent{Data: input("done", 2, full+"x")}); err == nil {
+		t.Fatal("conflicting completion accepted")
+	}
+}
+
+func TestPatchDraftDiscardsUnsupportedTargetAndBoundsTracking(t *testing.T) {
+	r := newResponsesStreamReducer(testsupport.ToolCatalog(t))
+	r.patches = make(map[*toolCallState]*patchDraft)
+	initial := "*** Begin Patch\n*** Update File: a\n@@\n-old\n+" + strings.Repeat("中", 220) + "\n"
+	for i := 0; i <= protocol.MaxPatchDrafts; i++ {
+		id := fmt.Sprint(i)
+		event, err := r.addToolCall(&i, NativeItem{Type: "custom_tool_call", ID: id, CallID: id, Name: "apply_patch", Input: initial})
+		if err != nil || (event.semantic != nil) != (i < protocol.MaxPatchDrafts) {
+			t.Fatal("draft limit changed native admission", i, err)
+		}
+		if i == 0 {
+			p := testsupport.PatchDraft(t, event.semantic)
+			if !p.Truncated || len(p.Lines) != 2 || len(p.Lines[1].Text) != 639 {
+				t.Fatal("broken UTF-8 prefix")
+			}
+			second := "*** Update File: b"
+			x, err := r.reduceToolInputDelta(tool.WireCustomFreeform, id, &i, &second)
+			if err != nil || testsupport.PatchDraft(t, x.semantic).Path != "" {
+				t.Fatal("second target stayed visible before LF")
+			}
+		}
+	}
+	if len(r.patches) != protocol.MaxPatchDrafts || len(r.toolCalls) != protocol.MaxPatchDrafts+1 {
+		t.Fatal("unbounded observations or rejected native call")
 	}
 }

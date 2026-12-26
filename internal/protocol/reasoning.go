@@ -192,5 +192,5 @@ func (s *ReasoningStreamState) Reset() { *s = ReasoningStreamState{} }
 
 // IsTransientPresentation 标识不会改变已提交上下文的高频展示事件。
 func IsTransientPresentation(kind EventKind) bool {
-	return kind == EventAssistantTextDelta || kind == EventAssistantReasoning
+	return kind == EventAssistantTextDelta || kind == EventAssistantReasoning || kind == EventPatchDraftUpdated
 }

@@ -46,7 +46,6 @@ type reasoningPreview struct {
 // activeReasoning 持有一个 sample 共用的显示预算；严格校验状态独立于淘汰。
 type activeReasoning struct {
 	stream      protocol.ReasoningStreamState
-	sample      uint32
 	items       []reasoningPreview
 	tick        uint64
 	status      string
@@ -130,7 +129,7 @@ func (m *transcriptState) acceptReasoning(event protocol.Event, activeTurnID dom
 		return fmt.Errorf("reasoning turn mismatch")
 	}
 	a := &m.reasoning
-	if payload.SampleIndex != a.sample {
+	if payload.SampleIndex != m.sampleIndex {
 		return fmt.Errorf("reasoning sample is stale or unknown")
 	}
 	if err := a.stream.Accept(payload); err != nil {
@@ -239,17 +238,11 @@ func (m *transcriptState) prepareLiveReasoningPage() {
 		b.errorText = "Reasoning text unavailable"
 	}
 }
+
 func (m *transcriptState) commitReasoning(payload protocol.TranscriptCommittedPayload) (*detailRead, error) {
-	if payload.Origin != protocol.TranscriptCommitSample {
-		return nil, nil
-	}
-	if payload.Sample.SampleIndex != m.reasoning.sample {
-		return nil, fmt.Errorf("reasoning commit sample is stale or unknown")
-	}
 	if err := m.reasoning.stream.Commit(*payload.Sample); err != nil {
 		return nil, err
 	}
-	m.reasoning.sample++
 	b := &m.browser
 	selected := m.selectedReasoning()
 	outsidePage := m.upgradeReasoning(*payload.Sample, payload.Sequence)
@@ -267,34 +260,28 @@ func (m *transcriptState) commitReasoning(payload protocol.TranscriptCommittedPa
 	}
 	return nil, nil
 }
-func (m *transcriptState) resolveReasoning(payload protocol.TurnFailedPayload) error {
-	if payload.Resolution != nil {
-		if payload.Resolution.SampleIndex != m.reasoning.sample {
-			return fmt.Errorf("reasoning failure sample is stale or unknown")
-		}
-		observed := m.reasoning.stream.Pending()
-		m.reasoning.disposition = payload.Resolution.Disposition
-		if err := m.reasoning.stream.Resolve(*payload.Resolution); err != nil {
-			return err
-		}
-		if !observed {
-			m.reasoning.status = ""
-			m.reasoning.failed = false
-			return nil
-		}
-		switch payload.Resolution.Disposition {
-		case protocol.SampleNotCommitted:
-			m.reasoning.status = "Reasoning not saved · Ctrl+O to inspect"
-		case protocol.SampleUncertain:
-			m.reasoning.status = "Reasoning save status uncertain · Ctrl+O to inspect"
-		case protocol.SampleDurable:
-			m.upgradeReasoning(*payload.Resolution.Committed.Sample, payload.Resolution.Committed.Sequence)
-			m.reasoning.status = "Reasoning saved · display refresh failed · Ctrl+O"
-		}
-		m.reasoning.failed = true
-	} else if err := m.reasoning.stream.Complete(); err != nil {
+
+func (m *transcriptState) resolveReasoning(resolution protocol.SampleResolution) error {
+	observed := m.reasoning.stream.Pending()
+	if err := m.reasoning.stream.Resolve(resolution); err != nil {
 		return err
 	}
+	m.reasoning.disposition = resolution.Disposition
+	if !observed {
+		m.reasoning.status = ""
+		m.reasoning.failed = false
+		return nil
+	}
+	switch resolution.Disposition {
+	case protocol.SampleNotCommitted:
+		m.reasoning.status = "Reasoning not saved · Ctrl+O to inspect"
+	case protocol.SampleUncertain:
+		m.reasoning.status = "Reasoning save status uncertain · Ctrl+O to inspect"
+	case protocol.SampleDurable:
+		m.upgradeReasoning(*resolution.Committed.Sample, resolution.Committed.Sequence)
+		m.reasoning.status = "Reasoning saved · display refresh failed · Ctrl+O"
+	}
+	m.reasoning.failed = true
 	return nil
 }
 func (m Model) reasoningStatus() string {

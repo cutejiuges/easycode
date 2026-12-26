@@ -17,13 +17,14 @@ type projection struct {
 }
 
 type projector struct {
-	sessionID domain.SessionID
-	threadID  domain.ThreadID
-	turnID    domain.TurnID
-	started   bool
-	terminal  bool
-	sample    uint32
-	reasoning protocol.ReasoningStreamState
+	sessionID   domain.SessionID
+	threadID    domain.ThreadID
+	turnID      domain.TurnID
+	started     bool
+	terminal    bool
+	sample      uint32
+	reasoning   protocol.ReasoningStreamState
+	patchDrafts protocol.PatchDraftStreamState
 }
 
 func newProjector(sessionID domain.SessionID, threadID domain.ThreadID) *projector {
@@ -92,6 +93,8 @@ func (projector *projector) project(event protocol.Event) (projection, error) {
 			}
 			err = projector.reasoning.Commit(*payload.Sample)
 			if err == nil {
+				// 取消可能抑制收齐通知，宿主以真实采样提交为准。
+				projector.patchDrafts = protocol.PatchDraftStreamState{}
 				projector.sample++
 			}
 		}
@@ -102,6 +105,18 @@ func (projector *projector) project(event protocol.Event) (projection, error) {
 		}
 		_, err := protocol.DecodeUserInputCommitted(event)
 		return projection{}, err
+	case protocol.EventPatchDraftUpdated:
+		if err := projector.validateActiveTurn(event); err != nil {
+			return projection{}, err
+		}
+		payload, err := protocol.DecodePatchDraftUpdated(event)
+		if err != nil {
+			return projection{}, err
+		}
+		if payload.SampleIndex != projector.sample {
+			return projection{}, fmt.Errorf("runtime patch draft sample index is invalid")
+		}
+		return projection{}, projector.patchDrafts.Accept(payload)
 	case protocol.EventAssistantReasoning:
 		if err := projector.validateActiveTurn(event); err != nil {
 			return projection{}, err
@@ -128,8 +143,8 @@ func (projector *projector) project(event protocol.Event) (projection, error) {
 		if err := projector.validateActiveTurn(event); err != nil {
 			return projection{}, err
 		}
-		if projector.reasoning.Pending() {
-			return projection{}, fmt.Errorf("runtime reasoning sample is unresolved")
+		if projector.reasoning.Pending() || projector.patchDrafts.Pending() {
+			return projection{}, fmt.Errorf("runtime sample is unresolved")
 		}
 		if err := projector.reasoning.Complete(); err != nil {
 			return projection{}, err
@@ -160,8 +175,9 @@ func (projector *projector) project(event protocol.Event) (projection, error) {
 			if err := projector.reasoning.Resolve(*payload.Resolution); err != nil {
 				return projection{}, err
 			}
-		} else if projector.reasoning.Pending() {
-			return projection{}, fmt.Errorf("runtime reasoning failure resolution is missing")
+			projector.patchDrafts = protocol.PatchDraftStreamState{}
+		} else if projector.reasoning.Pending() || projector.patchDrafts.Pending() {
+			return projection{}, fmt.Errorf("runtime failure resolution is missing")
 		} else if err := projector.reasoning.Complete(); err != nil {
 			return projection{}, err
 		}

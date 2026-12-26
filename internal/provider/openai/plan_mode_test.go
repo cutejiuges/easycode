@@ -11,6 +11,7 @@ import (
 
 	"easycode/internal/codec"
 	"easycode/internal/domain"
+	"easycode/internal/fault"
 	"easycode/internal/provider"
 	"easycode/internal/provider/testsupport"
 	"easycode/internal/secret"
@@ -75,14 +76,15 @@ func TestPlanProposalSelectsOneCommittedResponsesMessage(t *testing.T) {
 	for _, tc := range []struct {
 		name, want, stopText, terminalFields string
 		items                                []string
+		invalidTerminal                      bool
 	}{
-		{"commentary followed by final", markdown, "Interim finding.\n" + block, `,"status":"completed","incomplete_details":null`, []string{commentary, final}},
-		{"single unphased message", markdown, block, "", []string{message("unphased", "", part(block))}},
-		{"commentary with complete markers", "", block, "", []string{message("preliminary", `,"phase":"commentary"`, part(block))}},
-		{"split across unphased messages", "", block, "", []string{message("first", "", part("<proposed_plan>\r\n"+markdown)), message("second", "", part("</proposed_plan>"))}},
-		{"multiple final messages", "", block + "Another answer", "", []string{final, message("other", `,"phase":"final_answer"`, part("Another answer"))}},
-		{"closed block with incomplete status", "", block, `,"status":"incomplete"`, []string{final}},
-		{"closed block with incomplete details", "", block, `,"status":"completed","incomplete_details":{"reason":"max_output_tokens"}`, []string{final}},
+		{"commentary followed by final", markdown, "Interim finding.\n" + block, `,"status":"completed","incomplete_details":null,"error":null`, []string{commentary, final}, false},
+		{"single unphased message", markdown, block, "", []string{message("unphased", "", part(block))}, false},
+		{"commentary with complete markers", "", block, "", []string{message("preliminary", `,"phase":"commentary"`, part(block))}, false},
+		{"split across unphased messages", "", block, "", []string{message("first", "", part("<proposed_plan>\r\n"+markdown)), message("second", "", part("</proposed_plan>"))}, false},
+		{"multiple final messages", "", block + "Another answer", "", []string{final, message("other", `,"phase":"final_answer"`, part("Another answer"))}, false},
+		{"closed block with incomplete status", "", "", `,"status":"incomplete"`, []string{final}, true},
+		{"closed block with incomplete details", "", "", `,"status":"completed","incomplete_details":{"reason":"max_output_tokens"}`, []string{final}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -106,12 +108,21 @@ func TestPlanProposalSelectsOneCommittedResponsesMessage(t *testing.T) {
 				t.Fatal(err)
 			}
 			terminal := readOpenAITerminal(t, c, stream)
-			if terminal.Kind() != provider.StreamEventCompleted {
-				t.Fatal(terminal.Error())
-			}
 			ref := domain.AssistantSampleReference{TurnID: c.historySnapshot()[0].TurnID}
 			if _, ok := c.ProjectPlanProposal(ref); ok {
 				t.Fatal("uncommitted sample was reviewable")
+			}
+			if tc.invalidTerminal {
+				if terminal.Kind() != provider.StreamEventFailed || fault.Project(terminal.Error()).Code != fault.CodeStreamProtocol || terminal.PreparedSample() != nil {
+					t.Fatal("contradictory completion did not fail with a protocol error")
+				}
+				if _, err := c.ProjectAssistantSample(ref); err == nil {
+					t.Fatal("failed sample was available to Stop")
+				}
+				return
+			}
+			if terminal.Kind() != provider.StreamEventCompleted {
+				t.Fatal(terminal.Error())
 			}
 			if err := terminal.PreparedSample().Finalize(); err != nil {
 				t.Fatal(err)

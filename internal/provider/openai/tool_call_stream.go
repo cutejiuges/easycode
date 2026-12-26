@@ -5,6 +5,7 @@ import (
 
 	"easycode/internal/domain"
 	"easycode/internal/fault"
+	"easycode/internal/protocol"
 	"easycode/internal/tool"
 )
 
@@ -63,6 +64,11 @@ func (reducer *responsesStreamReducer) addToolCall(index *int, item NativeItem) 
 	} else {
 		reducer.pendingCustoms++
 	}
+	if reducer.patches != nil && len(reducer.patches) < protocol.MaxPatchDrafts &&
+		len(input) <= protocol.MaxPatchDraftInputBytes && reducer.catalog.AdvertisesPatch(domain.ProviderOpenAI, item.Name, wire) {
+		reducer.patches[state] = newPatchDraft(uint32(len(reducer.patches)))
+		return reducer.observePatch(state)
+	}
 	return reducerResult{}, nil
 }
 
@@ -87,7 +93,10 @@ func (reducer *responsesStreamReducer) reduceToolInputDelta(wire tool.ProviderWi
 		return reducerResult{}, fault.New(fault.CodeStreamProtocol, "Responses "+format.inputLabel+" delta is invalid")
 	}
 	state.input.WriteString(*delta)
-	return reducerResult{}, nil
+	if *delta == "" {
+		return reducerResult{}, nil
+	}
+	return reducer.observePatch(state)
 }
 
 func (reducer *responsesStreamReducer) reduceToolInputDone(wire tool.ProviderWireKind, itemID string, index *int, input *string) (reducerResult, error) {
@@ -105,7 +114,7 @@ func (reducer *responsesStreamReducer) reduceToolInputDone(wire tool.ProviderWir
 		return reducerResult{}, fault.New(fault.CodeStreamProtocol, "Responses "+format.conflict)
 	}
 	state.inputDone = true
-	return reducerResult{}, nil
+	return reducer.observePatch(state)
 }
 
 func (reducer *responsesStreamReducer) completeToolCall(index *int, item NativeItem) (tool.ReadyCall, error) {

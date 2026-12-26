@@ -51,61 +51,72 @@ func TestHostReportsOnlyRetainedProjectInstructions(t *testing.T) {
 	}
 }
 
+func receiveHostInputCommit(t *testing.T, ctx context.Context, stream <-chan protocol.Event) {
+	t.Helper()
+	for _, kind := range []protocol.EventKind{protocol.EventTurnStarted, protocol.EventTranscriptCommitted} {
+		select {
+		case event := <-stream:
+			if event.Kind != kind || event.TurnID != runtimeTurnID {
+				t.Fatal("unexpected host event before draft", event.Kind)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}
+
 func TestHostDetachDrainsFullOutputBuffer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	produced := make(chan struct{})
-	release := make(chan struct{})
 	delivered := make(chan struct{})
+	progress, collected := patchDraftEvents(t)
+	text, _ := protocol.NewAssistantTextDelta("buffered")
+	delta := semanticProviderEvent(t, text)
+	terminal := cancelledProviderEvent(t, context.Canceled)
 	conversation := &fakeConversation{stream: func(ctx context.Context, _ provider.TurnInput) (<-chan provider.StreamEvent, error) {
 		output := make(chan provider.StreamEvent)
 		go func() {
 			defer close(output)
 			defer close(produced)
-			<-release
-			for index := range 1000 {
-				semantic, _ := protocol.NewAssistantTextDelta("buffered")
-				event, err := provider.NewSemanticStreamEvent(semantic)
-				if err != nil {
-					return
+			// 宿主停读后依次占住分发器、控制队列、循环和 worker 的同步交接点。
+			for i := range agentLoopOutputBuffer + 3 {
+				event := delta
+				switch i {
+				case 0:
+					event = progress
+				case 1:
+					event = collected
 				}
 				select {
 				case output <- event:
-					if index == 0 {
-						close(delivered)
-					}
 				case <-ctx.Done():
 					return
 				}
 			}
+			close(delivered)
 			<-ctx.Done()
+			output <- terminal
 		}()
 		return output, nil
 	}}
 	journal := &fakeJournal{}
 	host := NewChatSession(newTestRuntime(t, conversation, journal))
-	if err := host.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	stream, err := host.Submit(context.Background(), "hello")
+	requireNoError(t, host.Start(ctx))
+	t.Cleanup(func() { _ = host.Shutdown(context.Background()) })
+	stream, err := host.Submit(ctx, "hello")
 	requireNoError(t, err)
-	if event := <-stream; event.Kind != protocol.EventTurnStarted {
-		t.Fatal(event.Kind)
+	receiveHostInputCommit(t, ctx, stream)
+	select {
+	case <-delivered:
+		if len(host.loop.outputs) != cap(host.loop.outputs) {
+			t.Fatal("host output queue did not fill")
+		}
+	case <-ctx.Done():
+		t.Fatal("provider did not reach the backpressure barrier")
 	}
-	// 在 Provider 仍受 barrier 控制时填满宿主 buffer，确定性模拟已退出消费者。
-	host.mu.Lock()
-	var destination chan protocol.Event
-	for _, value := range host.streams {
-		destination = value
-	}
-	host.mu.Unlock()
-	for range cap(destination) {
-		destination <- protocol.Event{Kind: protocol.EventAssistantTextDelta}
-	}
-	close(release)
-	<-delivered
 	// 消费者退出后关闭必须排空内部流，不能等待宿主再次读取。
-	if err := host.Shutdown(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, host.Shutdown(ctx))
 	<-produced
 	<-host.Done()
 	assertSingleTurnFailure(t, journal)

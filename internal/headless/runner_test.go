@@ -37,6 +37,65 @@ func TestRunTextDiscardsPartialOutputOnFailureAndProtocolError(t *testing.T) {
 	}
 }
 
+func runtimePatchDraft(t *testing.T, stage protocol.PatchDraftStage) protocol.Event {
+	t.Helper()
+	event, err := protocol.NewPatchDraftUpdated(protocol.PatchDraftUpdatedPayload{
+		Stage: stage, ReceivedBytes: 96, Path: "draft-only.go",
+		Lines: []protocol.PatchDraftLine{{Kind: protocol.PatchDraftAdd, Text: "hidden-change"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return decorateRuntime(event)
+}
+
+func TestRunPatchDraftSettlement(t *testing.T) {
+	draft := runtimePatchDraft(t, protocol.PatchDraftGenerating)
+	commit, _ := protocol.NewSampleTranscriptCommitted(5, 0, domain.EmptySamplePresentation(1))
+	commit = decorateRuntime(commit)
+	var out bytes.Buffer
+	success := fixedSession(runtimeStarted(), draft, runtimePatchDraft(t, protocol.PatchDraftCollected), commit, runtimeDelta(t, "answer"), runtimeCompleted())
+	result := Run(t.Context(), success, textConfig(&out))
+	if !result.Completed || out.String() != "answer\n" {
+		t.Fatal("draft changed the plain text response", result)
+	}
+	// 取消期间可能只看到生成进度。采样提交之后的工具失败不再携带采样结论。
+	events := []protocol.Event{runtimeStarted(), draft, commit}
+	failed := runtimeFailure(t, fault.Summary{Code: fault.CodeUserCancelled, Message: "cancelled", Cancelled: true})
+	retracted, _ := protocol.NewPatchDraftUpdated(protocol.PatchDraftUpdatedPayload{
+		Stage: protocol.PatchDraftGenerating, ReceivedBytes: 96, Lines: []protocol.PatchDraftLine{},
+	})
+	resolution := func(index uint32) protocol.Event {
+		e, _ := protocol.NewTurnSampleFailed(string(fault.CodeUserCancelled), "cancelled", true, protocol.NewUncommittedSampleResolution(index))
+		return decorateRuntime(e)
+	}
+	bad := draft
+	bad.CompactionID = domain.CompactionID(testTurnID)
+	malformed := draft
+	malformed.Payload = []byte("null")
+	for _, test := range []struct {
+		name   string
+		events []protocol.Event
+		want   fault.Code
+	}{
+		{"committed", append(events, failed), fault.CodeUserCancelled},
+		{"withdrawn", []protocol.Event{runtimeStarted(), draft, decorateRuntime(retracted), resolution(0)}, fault.CodeUserCancelled},
+		{"wrong envelope", []protocol.Event{runtimeStarted(), bad, resolution(0)}, fault.CodeStreamProtocol},
+		{"malformed", []protocol.Event{runtimeStarted(), malformed, resolution(0)}, fault.CodeStreamProtocol},
+		{"duplicate", []protocol.Event{runtimeStarted(), draft, draft, resolution(0)}, fault.CodeStreamProtocol},
+		{"missing commit", []protocol.Event{runtimeStarted(), draft, runtimeCompleted()}, fault.CodeStreamProtocol},
+		{"missing resolution", []protocol.Event{runtimeStarted(), draft, decorateRuntime(retracted), failed}, fault.CodeStreamProtocol},
+		{"stale sample", append(events, draft, resolution(1)), fault.CodeStreamProtocol},
+	} {
+		out.Reset()
+		result := Run(t.Context(), fixedSession(test.events...), jsonConfig(&out, false))
+		if result.Failure.Code != test.want || !result.Reported || bytes.Count(out.Bytes(), []byte("\n")) != 3 ||
+			strings.Contains(out.String(), "draft-only") || strings.Contains(out.String(), "hidden-change") {
+			t.Fatalf("%s: invalid draft handling: %#v", test.name, result)
+		}
+	}
+}
+
 func TestRunCancellationUsesRuntimeTerminalAndInterruptsOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

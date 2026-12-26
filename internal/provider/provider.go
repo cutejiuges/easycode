@@ -218,14 +218,20 @@ func (event StreamEvent) Validate() error {
 		if event.prepared != nil || event.err != nil || protocolEventEmpty(event.semantic) {
 			return fmt.Errorf("semantic stream event payload is invalid")
 		}
-		if event.semantic.Kind != protocol.EventAssistantTextDelta && event.semantic.Kind != protocol.EventAssistantReasoning {
-			return fmt.Errorf("semantic stream event kind is invalid")
-		}
-		if event.semantic.Kind == protocol.EventAssistantReasoning {
+		switch event.semantic.Kind {
+		case protocol.EventPatchDraftUpdated:
+			if _, _, err := protocol.BindPatchDraftSample(event.semantic, 0); err != nil {
+				return fmt.Errorf("provider patch draft event is invalid")
+			}
+			return nil
+		case protocol.EventAssistantReasoning:
 			p, err := protocol.DecodeAssistantReasoning(event.semantic)
 			if err != nil || p.SampleIndex != 0 || event.semantic.SessionID != "" || event.semantic.ThreadID != "" || event.semantic.TurnID != "" {
 				return fmt.Errorf("provider reasoning event has invalid scope")
 			}
+		case protocol.EventAssistantTextDelta:
+		default:
+			return fmt.Errorf("semantic stream event kind is invalid")
 		}
 		if err := event.semantic.Validate(); err != nil {
 			return fmt.Errorf("semantic stream event is invalid: %w", err)

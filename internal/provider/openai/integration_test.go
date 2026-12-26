@@ -21,12 +21,39 @@ import (
 )
 
 func TestConversationStreamIdentityIntegration(t *testing.T) {
+	failedPatch := patchFrames()
+	failedPatch[len(failedPatch)-1] = `{"type":"response.completed","response":{"id":"resp-edit","status":"failed","usage":{"output_tokens":12}}}`
 	tests := []struct {
 		name      string
 		events    []string
 		wantKind  provider.StreamEventKind
 		wantFault fault.Code
 	}{
+		{
+			name: "failed status after patch", events: failedPatch,
+			wantKind: provider.StreamEventFailed, wantFault: fault.CodeStreamProtocol,
+		},
+		{
+			name: "invalid usage beside error",
+			events: []string{
+				`{"type":"response.created","response":{"id":"r"}}`,
+				`{"type":"response.completed","response":{"id":"r","error":"private","usage":false}}`,
+			},
+			wantKind: provider.StreamEventFailed, wantFault: fault.CodeStreamProtocol,
+		},
+		{
+			name: "invalid envelope beside error",
+			events: []string{
+				`{"type":"response.created","response":{"id":"r"}}`,
+				`{"type":"response.completed","response":{"id":"r","error":"private"},"delta":false}`,
+			},
+			wantKind: provider.StreamEventFailed, wantFault: fault.CodeStreamProtocol,
+		},
+		{
+			name:     "late HTTP event after patch",
+			events:   append(patchFrames(), `{"type":"response.output_text.delta","delta":"late"}`),
+			wantKind: provider.StreamEventFailed, wantFault: fault.CodeStreamProtocol,
+		},
 		{
 			name: "conflicting terminal identity",
 			events: []string{
@@ -86,7 +113,10 @@ func TestConversationStreamIdentityIntegration(t *testing.T) {
 				if !errors.As(terminal.Error(), &faultError) || faultError.Code != test.wantFault {
 					t.Fatalf("terminal error: got %v want code %s", terminal.Error(), test.wantFault)
 				}
-				if len(conversation.historySnapshot()) != 1 {
+				if strings.Contains(terminal.Error().Error(), "private") {
+					t.Fatal("decoder exposed response content")
+				}
+				if terminal.PreparedSample() != nil || len(conversation.historySnapshot()) != 1 {
 					t.Fatalf("invalid stream committed history: %#v", conversation.historySnapshot())
 				}
 				return

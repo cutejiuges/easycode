@@ -124,11 +124,8 @@ func (conversation *Conversation) openCompaction(ctx context.Context, window nat
 	return provider.CompactionStream{
 		Messages: stream, Cancel: cancel, Cleanup: cleanup,
 		Reduce: func(event transport.SSEEvent) (bool, error) {
-			if err := validateCompactionStreamEvent(event); err != nil {
-				return false, err
-			}
 			result, err := reducer.reduce(event)
-			if err != nil || (result.native != nil && (result.native.Type == "function_call" || result.native.Type == "custom_tool_call")) {
+			if err != nil || result.refusal || (result.native != nil && (result.native.Type == "function_call" || result.native.Type == "custom_tool_call")) {
 				return false, provider.NewCompactionError(provider.CompactionInvalidResponse)
 			}
 			return result.completed, nil
@@ -267,29 +264,6 @@ func validateCompactionUsage(envelope provider.NativeCommitEnvelope, expected do
 	normalized, err := raw.normalized()
 	if err != nil || normalized != expected {
 		return fmt.Errorf("compaction usage does not match provenance")
-	}
-	return nil
-}
-
-// validateCompactionStreamEvent 收紧摘要终态，不改变普通 Responses 的归并策略。
-func validateCompactionStreamEvent(event transport.SSEEvent) error {
-	var envelope struct {
-		Type     string `json:"type"`
-		Response struct {
-			Status     string          `json:"status"`
-			Incomplete json.RawMessage `json:"incomplete_details"`
-		} `json:"response"`
-	}
-	if codec.Unmarshal([]byte(event.Data), &envelope) != nil {
-		return provider.NewCompactionError(provider.CompactionInvalidResponse)
-	}
-	switch envelope.Type {
-	case "response.refusal.delta", "response.refusal.done", "response.incomplete", "response.failed":
-		return provider.NewCompactionError(provider.CompactionInvalidResponse)
-	case "response.completed":
-		if (envelope.Response.Status != "" && envelope.Response.Status != "completed") || (len(envelope.Response.Incomplete) != 0 && string(envelope.Response.Incomplete) != "null") {
-			return provider.NewCompactionError(provider.CompactionInvalidResponse)
-		}
 	}
 	return nil
 }

@@ -161,6 +161,10 @@ func (state *agentLoopRunState) handleTurnEvent(publication runtimePublication, 
 		state.cancelActive()
 		return
 	}
+	// 采样交接可能阻塞在停止命令之前。控制循环已受理停止时，只丢弃尚未交付的草稿。
+	if event.Kind == protocol.EventPatchDraftUpdated && state.active.worker.cancelRequested {
+		return
+	}
 	if !protocol.IsTransientPresentation(event.Kind) {
 		state.installPublication(publication)
 	}

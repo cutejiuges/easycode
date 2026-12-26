@@ -10,19 +10,22 @@ import (
 
 // ValidateJSON 拒绝重复键、尾随内容和有损 Unicode，保留合法扩展字段。
 func ValidateJSON(data []byte) error {
-	return validateJSONDepth(data, 0, false)
+	_, err := scanJSONFields(data, 0, false, 0)
+	return err
 }
 
 // ValidateBoundedJSON 在递归解析前施加大小、深度和 null 策略。
 func ValidateBoundedJSON(data []byte, maxBytes, maxDepth int, rejectNull bool) error {
-	if maxBytes < 1 || maxDepth < 1 || len(data) > maxBytes {
-		return errors.New("JSON exceeds limit")
-	}
-	return validateJSONDepth(data, maxDepth, rejectNull)
-}
-func validateJSONDepth(data []byte, maxDepth int, rejectNull bool) error {
-	_, err := scanJSONFields(data, maxDepth, rejectNull, 0)
+	scanner := jsonScanner{maxDepth: maxDepth, rejectNull: rejectNull}
+	_, err := scanner.scanBounded(data, maxBytes)
 	return err
+}
+
+func (s jsonScanner) scanBounded(data []byte, maxBytes int) (jsonValue, error) {
+	if maxBytes < 1 || s.maxDepth < 1 || len(data) > maxBytes {
+		return jsonValue{}, errors.New("JSON exceeds limit")
+	}
+	return s.scan(data)
 }
 
 // DecodeObject 解码封闭对象；required 必须出现，所有当前字段均不接受 null。

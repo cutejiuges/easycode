@@ -88,7 +88,7 @@ func (view sessionStartView) status() string {
 func (model Model) projectSessionStart(event protocol.Event) (tea.Model, tea.Cmd) {
 	value, err := protocol.DecodeSessionStart(event)
 	if err != nil || !model.activeTurnID.Valid() || event.TurnID != model.activeTurnID || model.activeCompactionID.Valid() ||
-		(model.activeTurnSession.Valid() && model.activeTurnSession != event.SessionID) ||
+		(model.activeTurnScope.sessionID.Valid() && model.activeTurnScope.sessionID != event.SessionID) ||
 		(model.history.browser.thread.Valid() && model.history.browser.thread != event.ThreadID) ||
 		!model.sessionStart.accept(event, value) {
 		return model, nil

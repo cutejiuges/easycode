@@ -577,18 +577,31 @@ func (snapshot CatalogSnapshot) View(family domain.ProviderFamily) (FacadeView, 
 	return view, nil
 }
 
-// DecodeReadyCall 按当前 snapshot 的 facade 解码模型参数为封闭联合。
-func (snapshot CatalogSnapshot) DecodeReadyCall(family domain.ProviderFamily, name string, callID ProviderCallID, arguments []byte) (ReadyCall, error) {
+func (snapshot CatalogSnapshot) advertisedFacade(family domain.ProviderFamily, name string) (Facade, error) {
 	view, err := snapshot.View(family)
 	if err != nil {
-		return ReadyCall{}, err
+		return Facade{}, err
 	}
 	index, ok := view.byName[name]
 	if !ok {
-		return ReadyCall{}, errors.New("tool facade is not advertised")
+		return Facade{}, errors.New("tool facade is not advertised")
 	}
-	selected := view.facades[index]
-	return decodeFacadeInput(view.family, selected.capability, selected.wireKind, callID, arguments)
+	return view.facades[index], nil
+}
+
+// AdvertisesPatch 仅确认本次目录是否声明了与原生输入形态匹配的 Patch。
+func (snapshot CatalogSnapshot) AdvertisesPatch(family domain.ProviderFamily, name string, wire ProviderWireKind) bool {
+	selected, err := snapshot.advertisedFacade(family, name)
+	return err == nil && selected.capability == CapabilityPatch && selected.wireKind == wire
+}
+
+// DecodeReadyCall 按当前 snapshot 的 facade 解码模型参数为封闭联合。
+func (snapshot CatalogSnapshot) DecodeReadyCall(family domain.ProviderFamily, name string, callID ProviderCallID, arguments []byte) (ReadyCall, error) {
+	selected, err := snapshot.advertisedFacade(family, name)
+	if err != nil {
+		return ReadyCall{}, err
+	}
+	return decodeFacadeInput(selected.family, selected.capability, selected.wireKind, callID, arguments)
 }
 
 // decodeFacadeInput 由目录解码及原生调用核验共用，不创建执行绑定。

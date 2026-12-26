@@ -39,6 +39,7 @@ const (
 	EventTurnStarted           EventKind = "turn_started"
 	EventAssistantTextDelta    EventKind = "assistant_text_delta"
 	EventAssistantReasoning    EventKind = "assistant_reasoning"
+	EventPatchDraftUpdated     EventKind = "patch_draft_updated"
 	EventTurnCompleted         EventKind = "turn_completed"
 	EventTurnFailed            EventKind = "turn_failed"
 	EventToolApprovalRequested EventKind = "tool_approval_requested"
@@ -71,14 +72,34 @@ func (event Event) Clone() Event {
 	return event
 }
 
-// Validate 按当前协议版本校验事件 kind 与强类型 payload。
-// Provider 阶段的语义事件尚未绑定 Session identity，因此 identity 由宿主边界另行校验。
-func (event Event) Validate() error {
+func (event Event) validateHeader() error {
 	if event.Timestamp.IsZero() {
 		return fmt.Errorf("runtime event timestamp is invalid")
 	}
 	if event.ItemID != "" || event.CallID != "" {
 		return fmt.Errorf("runtime event reserved identity is invalid")
+	}
+	return nil
+}
+
+// Provider 的语义事件可尚未绑定，绑定后必须同时具有三段身份。
+func (event Event) validateTurnScope() error {
+	if event.CompactionID != "" {
+		return fmt.Errorf("turn event contains compaction identity")
+	}
+	if event.SessionID == "" && event.ThreadID == "" && event.TurnID == "" {
+		return nil
+	}
+	if !event.SessionID.Valid() || !event.ThreadID.Valid() || !event.TurnID.Valid() {
+		return fmt.Errorf("runtime event identity is invalid")
+	}
+	return nil
+}
+
+// Validate 按当前协议校验事件种类与强类型载荷。
+func (event Event) Validate() error {
+	if err := event.validateHeader(); err != nil {
+		return err
 	}
 	if event.Kind == EventSessionStart {
 		_, err := DecodeSessionStart(event)
@@ -161,14 +182,14 @@ func (event Event) Validate() error {
 			return err
 		}
 	}
-	if event.CompactionID != "" {
-		return fmt.Errorf("turn event contains compaction identity")
+	if err := event.validateTurnScope(); err != nil {
+		return err
 	}
-	hasIdentity := event.SessionID != "" || event.ThreadID != "" || event.TurnID != ""
-	if hasIdentity && (!event.SessionID.Valid() || !event.ThreadID.Valid() || !event.TurnID.Valid()) {
-		return fmt.Errorf("runtime event identity is invalid")
-	}
+	hasIdentity := event.TurnID != ""
 	switch event.Kind {
+	case EventPatchDraftUpdated:
+		_, err := decodePatchDraftPayload(event.Payload)
+		return err
 	case EventUserQuestionRequested:
 		_, err := DecodeUserQuestionRequested(event)
 		return err

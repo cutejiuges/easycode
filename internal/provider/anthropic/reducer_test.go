@@ -2,10 +2,13 @@ package anthropic
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"easycode/internal/domain"
 	"easycode/internal/fault"
+	"easycode/internal/protocol"
 	"easycode/internal/provider/testsupport"
 	"easycode/internal/provider/transport"
 	"easycode/internal/tool"
@@ -138,4 +141,89 @@ func textBlockStartEvent(index int) string {
 		return `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`
 	}
 	return `{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`
+}
+
+func TestEditDraftInterleavedStrings(t *testing.T) {
+	catalog := testsupport.ToolCatalog(t)
+	r := newStreamReducer(catalog)
+	r.edits = make(map[*blockState]*editDraft)
+	feed := func(data string) *protocol.Event {
+		t.Helper()
+		result, err := reduceAnthropicTestEvent(r, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.semantic
+	}
+	delta := func(index int, part string) *protocol.Event {
+		return feed(fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":{"type":"input_json_delta","partial_json":%s}}`, index, quoteExecJSON(t, part)))
+	}
+	feed(`{"type":"message_start","message":{"id":"m","model":"claude-test"}}`)
+	for i := range 2 {
+		event := feed(fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":{"type":"tool_use","id":"call%d","name":"Edit","input":{"file_path":"ignored"}}}`, i, i))
+		if p := testsupport.PatchDraft(t, event); p.DraftIndex != uint32(i) || p.ReceivedBytes != 0 || p.Path != "" {
+			t.Fatal("edit counted start input")
+		}
+	}
+	const first = `{"new_string":"one\ntwo\nthree\nfour\n","file_\u0070ath":"mai`
+	if p := testsupport.PatchDraft(t, delta(0, first)); p.Path != "" || len(p.Lines) != 0 || p.ReceivedBytes != len(first) {
+		t.Fatal("partial path disclosed content")
+	}
+	const single = `{"file_path":"main.go","old_string":"\n","new_string":""}`
+	second := testsupport.PatchDraft(t, delta(1, single))
+	if second.DraftIndex != 1 || len(second.Lines) != 1 || second.Lines[0].Kind != protocol.PatchDraftRemove || second.Lines[0].Text != "" || second.ReceivedBytes != len(single) {
+		t.Fatal("empty replacement or interleaving changed draft")
+	}
+	path := testsupport.PatchDraft(t, delta(0, `n.go","old_string":"file_path\`))
+	if path.Path != "main.go" || len(path.Lines) != 3 || !path.Truncated || path.Lines[0].Text != "one" || path.Lines[1].Text != "three" || !path.Lines[1].GapBefore || path.Lines[2].Text != "four" {
+		t.Fatal("late target lost confirmed lines", path)
+	}
+	for _, part := range []string{`"\\n\uD8`, `3D\uDE`} {
+		if event := delta(0, part); event != nil && len(testsupport.PatchDraft(t, event).Lines) != 3 {
+			t.Fatal("partial escape became visible")
+		}
+	}
+	both := testsupport.PatchDraft(t, delta(0, `00\u000a`))
+	if len(both.Lines) != 4 || both.Lines[0].Text != "file_path\"\\n😀" || both.Lines[0].Kind != protocol.PatchDraftRemove || both.Lines[1].GapBefore || len(r.readyCalls()) != 0 {
+		t.Fatal("incorrect scalar, order or readiness", both)
+	}
+	delta(0, `","replace_all":false}`)
+	for _, index := range []int{1, 0} {
+		p := testsupport.PatchDraft(t, feed(fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, index)))
+		if p.Stage != protocol.PatchDraftCollected || p.DraftIndex != uint32(index) {
+			t.Fatal("wrong edit collected")
+		}
+	}
+	feed(`{"type":"message_stop"}`)
+	if calls := r.readyCalls(); len(calls) != 2 || calls[0].ProviderCallID() != "call0" || calls[1].ProviderCallID() != "call1" {
+		t.Fatal("preview reordered native tool calls")
+	}
+}
+
+func TestEditDraftWithdrawalPreservesStrictDecode(t *testing.T) {
+	const prefix = `{"file_path":"main.go","new_string":"b","old_string":"`
+	for _, suffix := range []string{`"}`, `a","file_\u0070ath":"other"}`, `a","replace_all":null}`, `a","` + strings.Repeat("x", 256<<10), `a","replace_all":{}}`} {
+		r := newStreamReducer(testsupport.ToolCatalog(t))
+		r.edits = make(map[*blockState]*editDraft)
+		r.messageStarted = true
+		index := 0
+		if _, err := r.reduceBlockStart(&index, []byte(`{"type":"tool_use","id":"c","name":"Edit"}`)); err != nil {
+			t.Fatal(err)
+		}
+		for i, part := range []string{prefix, suffix} {
+			result, err := r.reduceBlockDelta(&index, []byte(fmt.Sprintf(`{"type":"input_json_delta","partial_json":%s}`, quoteExecJSON(t, part))))
+			if err != nil || (testsupport.PatchDraft(t, result.semantic).Path != "") != (i == 0) {
+				t.Fatal("invalid edit did not withdraw")
+			}
+		}
+		if _, err := r.reduceBlockStop(&index); err == nil {
+			t.Fatal("invalid edit accepted")
+		}
+	}
+	for _, input := range []string{`{"file_path":"a","old_string":"\u0000`, `{"file_path":"` + strings.Repeat("x", 256<<10)} {
+		d := newEditDraft(0)
+		if d.advance(input) || d.pos > protocol.MaxPatchDraftPathBytes+32 {
+			t.Fatal("scanner accepted NUL or scanned an oversized path")
+		}
+	}
 }

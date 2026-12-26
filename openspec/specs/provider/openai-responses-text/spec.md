@@ -80,7 +80,11 @@ Plan Mode 的普通采样 SHALL 使用原样的本机固定规划指令作为 Re
 
 ### Requirement: Reduce supported Responses stream events
 
-系统 SHALL以单个Responses sample状态机归并事件：有效`response.created`先建立唯一response ID；text delta继续投影文本；完成的output items按wire顺序保存；只有identity匹配的首次`response.completed`为成功terminal。
+系统 SHALL以单个Responses sample状态机归并事件：有效`response.created`先建立唯一response ID；text delta继续投影文本；完成的output items按wire顺序保存；只有身份匹配、已知输出项完整且完成元数据一致的首个 `response.completed` 才能作为成功终态。
+
+Responses HTTP SSE 与 WebSocket 的 `response.completed.response` 中，`status` SHALL 缺失或为字符串 `completed`，`error` 与 `incomplete_details` SHALL 各自缺失或为 JSON null。显式 `status: null`、错类型、其他状态及任一非 null 的错误或未完成详情 MUST 判为协议冲突，不能仅凭事件名确认成功。无需提供这些可选字段，未知扩展仍按原有规则处理。
+
+普通及 Plan 采样遇到上述冲突 MUST 保留现有取消优先级。若未因取消收口，须以唯一 `stream_protocol_error` 结束。两种结果均不得交付已准备的成功样本、提交该样本的原生输出或用量、安装其缓存与连接续写基线、触发该样本的工具流程、Stop 或计划审阅。不得回显原始错误内容或重发已发送请求。探测与独立摘要须拒绝同类矛盾终态，保留各自失败分类。
 
 function call SHALL从原生function-call item及arguments delta/done事件归并；custom apply_patch SHALL从`custom_tool_call` item及`response.custom_tool_call_input.delta/done`归并。两类调用均须保留非空call ID、名称、wire kind和完整input。只有item完成、input完整且通过匹配facade strict decoder后才能产生typed ready call；partial input或patch draft不得产生approval、executor I/O或durable ready fact。重复call ID、未知tool、wire kind与facade不匹配、冲突item identity、非法/超限input、重复terminal、terminal后事件或identity冲突 MUST作为stream protocol failure。
 
@@ -116,8 +120,16 @@ Responses HTTP 和 WebSocket SHALL 按安全解码后的 `type:"error"` 识别 P
 - **THEN** 已知字段和受控opaque扩展按wire顺序保留在OpenAI包内
 
 #### Scenario: Complete only on response.completed
-- **WHEN** 首个identity匹配且全部function/custom inputs完整的`response.completed`到达
+- **WHEN** 首个身份匹配、全部已知输出项完整、其余校验通过的 `response.completed` 省略三项元数据，或提供 `status=completed` 和两个 null 值
 - **THEN** Provider产生且只产生一次completed terminal
+
+#### Scenario: Reject contradictory completion after a complete tool item
+- **WHEN** 已收齐合法工具输入与输出项，响应身份匹配，但 `response.completed` 含失败状态或非 null 的 `error`，即使同时提供有效用量
+- **THEN** 已显示的草稿随失败清除，不交付调用或发起工具审批、Hook、执行。原有已提交历史不变，失败的 WebSocket 连接失去续写资格，下一次显式请求使用完整输入
+
+#### Scenario: Reject ambiguous success without a tool
+- **WHEN** 已收到正文或完整计划，但 `response.completed` 单独提供非 null 的 `incomplete_details`、非法类型的状态、显式 null 状态或未完成状态
+- **THEN** 不能生成成功样本、可审阅计划、Stop 候选或成功摘要。即使已投影增量也不能覆盖失败结论
 
 #### Scenario: Reject a conflicting completion identity
 - **WHEN** completed/failed/incomplete identity缺失或与created冲突
@@ -137,7 +149,7 @@ Responses HTTP 和 WebSocket SHALL 按安全解码后的 `type:"error"` 识别 P
 
 #### Scenario: Complete an apply_patch custom call
 - **WHEN** custom tool input跨多个delta到达并以完整合法单文件Update File patch完成
-- **THEN** custom item按wire顺序保留且prepared sample产生匹配typed Patch ready call
+- **THEN** custom item 按 wire 顺序保留，响应合法完成后 prepared sample 产生匹配的 typed Patch ready call
 
 #### Scenario: Complete a Read function call
 - **WHEN** function call arguments跨多个delta到达并以完整合法Read输入完成

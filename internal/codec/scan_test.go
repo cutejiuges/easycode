@@ -36,6 +36,12 @@ func TestScannedObjectRangesAndOwnership(t *testing.T) {
 }
 
 func TestScannedDepthNullAndNumberBoundaries(t *testing.T) {
+	data := []byte(`[{},{}]`)
+	var items []struct{}
+	if UnmarshalBoundedRecord(data, &items, len(data), 2, 2) == nil || items != nil ||
+		UnmarshalBoundedRecord(data, &items, len(data), 2, 3) != nil || len(items) != 2 {
+		t.Fatal("value budget must count the array and its objects before decoding")
+	}
 	for _, test := range []struct {
 		data       string
 		depth      int

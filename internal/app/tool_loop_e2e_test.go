@@ -8,10 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"easycode/internal/config"
 	"easycode/internal/domain"
@@ -21,67 +21,143 @@ import (
 )
 
 func TestInteractivePatchDenyFeedbackAndConflictForBothProviders(t *testing.T) {
-	providers := []struct {
-		name   string
-		family domain.ProviderFamily
-		model  string
-		serve  func(io.Writer, int)
-	}{
-		{name: "OpenAI Responses", family: domain.ProviderOpenAI, model: "gpt-test", serve: writeOpenAIPatchSample},
-		{name: "Anthropic Messages", family: domain.ProviderAnthropic, model: "claude-test", serve: writeAnthropicPatchSample},
-	}
-	for _, providerCase := range providers {
-		for _, scenario := range []string{"deny feedback", "conflict"} {
-			t.Run(providerCase.name+"/"+scenario, func(t *testing.T) {
+	for _, family := range []domain.ProviderFamily{domain.ProviderOpenAI, domain.ProviderAnthropic} {
+		for _, scenario := range []string{"deny feedback", "conflict", "lost terminal"} {
+			if scenario == "lost terminal" && family != domain.ProviderAnthropic {
+				continue
+			}
+			t.Run(string(family)+"/"+scenario, func(t *testing.T) {
 				workspace := t.TempDir()
 				path := filepath.Join(workspace, "main.go")
 				writeAppTestFile(t, path, []byte("old\n"), 0o600)
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				steps := [2]chan struct{}{make(chan struct{}), make(chan struct{})}
 				var recorder requestRecorder
-				server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-					requestIndex, _ := recorder.record(t, request)
-					sample := requestIndex + 1
-					writer.Header().Set("Content-Type", "text/event-stream")
-					providerCase.serve(writer, sample)
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					n, _ := recorder.record(t, r)
+					w.Header().Set("Content-Type", "text/event-stream")
+					if n != 0 {
+						if family == domain.ProviderOpenAI {
+							writeOpenAIAppTurn(w, n+1)
+						} else {
+							writeAnthropicAppTurn(w, n+1)
+						}
+						return
+					}
+					// 两处都只等宿主真正接收快照，不以服务端已写出或等待时长代替。
+					writeStreamingPatchFixture(w, family, scenario, func(step int) bool {
+						w.(http.Flusher).Flush()
+						wait, stop := context.WithTimeout(r.Context(), 5*time.Second)
+						defer stop()
+						select {
+						case <-steps[step]:
+							return true
+						case <-ctx.Done():
+						case <-wait.Done():
+						}
+						return false
+					})
 				}))
 				defer server.Close()
-				resources := mustOpenChatResourcesWithHooks(t,
-					context.Background(), config.Config{Provider: config.Provider{
-						Family: providerCase.family, BaseURL: server.URL, APIKey: secret.New("patch-scenario-secret"), Model: providerCase.model,
-					}}, dataPaths{sessionRoot: filepath.Join(t.TempDir(), "sessions")}, "", false, workspace,
-					chatResourceHooks{interactiveApprovals: true},
-				)
-				controlSession := mustStartTUIControlSession(t, context.Background(), resources)
-				events, err := submitInteractiveFixture(t, controlSession, context.Background(), "Update main.go")
+				defer cancel()
+				resources := mustOpenChatResourcesWithHooks(t, ctx, config.Config{Provider: config.Provider{
+					Family: family, BaseURL: server.URL, APIKey: secret.New("patch-scenario-secret"), Model: "fixture-model",
+				}}, dataPaths{sessionRoot: filepath.Join(t.TempDir(), "sessions")}, "", false, workspace,
+					chatResourceHooks{interactiveApprovals: true})
+				defer closeAppTestResources(t, resources)
+				control := mustStartTUIControlSession(t, ctx, resources)
+				admission, err := appendInteractiveText(ctx, control, "Update main.go")
 				requireNoError(t, err)
-				for event := range events {
-					if event.Kind != protocol.EventToolApprovalRequested {
+				want := []string{"new"}
+				if scenario == "deny feedback" {
+					want = append(want, "later")
+				}
+				partial, collected, approvals, committed := false, 0, 0, false
+			events:
+				for {
+					var item protocol.ControlItem
+					select {
+					case <-ctx.Done():
+						t.Fatal("patch stream did not advance")
+					case next, ok := <-control.Outputs():
+						if !ok {
+							t.Fatal("control stream closed before terminal")
+						}
+						item = next
+					}
+					event, ok := item.TurnEvent()
+					if !ok {
 						continue
 					}
-					payload, decodeErr := protocol.DecodeToolApprovalRequested(event)
-					if decodeErr != nil {
-						t.Fatal(decodeErr)
+					if item.RequestID() != admission.RequestID() {
+						t.Fatal("turn changed request")
 					}
-					decision := protocol.ApprovalDeny
-					feedback := "keep the old name"
-					if scenario == "conflict" {
-						writeAppTestFile(t, path, []byte("external\n"), 0o600)
-						decision = protocol.ApprovalAllowOnce
-						feedback = ""
-					}
-					if resolveErr := controlSession.ResolveApproval(context.Background(), event.TurnID, payload, decision, feedback); resolveErr != nil {
-						t.Fatal(resolveErr)
+					switch event.Kind {
+					case protocol.EventPatchDraftUpdated:
+						p, err := protocol.DecodePatchDraftUpdated(event)
+						if err != nil || committed || p.SampleIndex != 0 || collected >= len(want) || int(p.DraftIndex) != collected {
+							t.Fatal("unexpected draft", err)
+						}
+						if p.Stage == protocol.PatchDraftCollected {
+							if !partial || p.Path != "main.go" || len(p.Lines) != 2 || p.Lines[1].Text != want[collected] {
+								t.Fatal("incomplete final draft")
+							}
+							collected++
+							if collected == len(want) {
+								close(steps[1])
+							}
+						} else if !partial && p.Path == "main.go" && len(p.Lines) == 1 && p.Lines[0].Text == "old" {
+							partial = true
+							close(steps[0])
+						}
+					case protocol.EventTranscriptCommitted:
+						p, err := protocol.DecodeTranscriptCommitted(event)
+						requireNoError(t, err)
+						if p.Sample != nil {
+							if collected != len(want) || scenario == "lost terminal" {
+								t.Fatal("invalid sample commit")
+							}
+							committed = true
+						}
+					case protocol.EventToolReady, protocol.EventToolStarted, protocol.EventToolTerminal:
+						if !committed {
+							t.Fatal("tool activity before sample commit")
+						}
+					case protocol.EventToolApprovalRequested:
+						p, err := protocol.DecodeToolApprovalRequested(event)
+						if err != nil || !committed || approvals >= len(want) || p.Presentation == nil || !strings.Contains(p.Presentation.Text(), "+"+want[approvals]+"\n") {
+							t.Fatal("approval did not use the ordered candidate", err)
+						}
+						approvals++
+						decision, feedback := protocol.ApprovalDeny, "keep the old name"
+						if scenario == "conflict" {
+							writeAppTestFile(t, path, []byte("external\n"), 0o600)
+							decision, feedback = protocol.ApprovalAllowOnce, ""
+						}
+						requireNoError(t, control.ResolveApproval(ctx, event.TurnID, p, decision, feedback))
+					case protocol.EventTurnCompleted, protocol.EventTurnFailed:
+						if (event.Kind == protocol.EventTurnFailed) != (scenario == "lost terminal") || collected != len(want) {
+							t.Fatal("unexpected patch terminal", event.Kind)
+						}
+						break events
 					}
 				}
-				requireNoError(t, controlSession.Shutdown(context.Background()))
-				closeAppTestResources(t, resources)
-				content, _ := os.ReadFile(path)
+				content := readAppTestFile(t, path)
 				captured := recorder.snapshot()
+				if scenario == "lost terminal" {
+					journal, err := resources.service.repository.JournalPath(resources.identity.ThreadID)
+					requireNoError(t, err)
+					if len(captured) != 1 || string(content) != "old\n" || approvals != 0 || bytes.Contains(readAppTestFile(t, journal), []byte("toolu-edit")) {
+						t.Fatal("retried or executed a discarded draft")
+					}
+					return
+				}
 				wantContent, wantOutput := "old\n", "keep the old name"
 				if scenario == "conflict" {
 					wantContent, wantOutput = "external\n", "patch_conflict"
 				}
-				if string(content) != wantContent || len(captured) != 2 || !strings.Contains(string(captured[1]), wantOutput) {
-					t.Fatalf("content=%q continuation=%s", content, captured[len(captured)-1])
+				if approvals != len(want) || string(content) != wantContent || len(captured) != 2 || !strings.Contains(string(captured[1]), wantOutput) || bytes.Contains(captured[1], []byte("patch_draft_updated")) {
+					t.Fatalf("incorrect patch effect, approvals=%d requests=%d", approvals, len(captured))
 				}
 			})
 		}
@@ -286,14 +362,7 @@ func writeOpenAIPatchSample(writer io.Writer, sample int) {
 		writeOpenAIAppTurn(writer, sample)
 		return
 	}
-	patch := "*** Begin Patch\n*** Update File: main.go\n@@\n-old\n+new\n*** End Patch\n"
-	encoded, _ := json.Marshal(patch)
-	_, _ = io.WriteString(writer, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-patch\"}}\n\n")
-	_, _ = io.WriteString(writer, "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"custom_tool_call\",\"id\":\"ctc-1\",\"call_id\":\"call-patch\",\"name\":\"apply_patch\"}}\n\n")
-	_, _ = fmt.Fprintf(writer, "data: {\"type\":\"response.custom_tool_call_input.delta\",\"item_id\":\"ctc-1\",\"output_index\":0,\"delta\":%s}\n\n", encoded)
-	_, _ = fmt.Fprintf(writer, "data: {\"type\":\"response.custom_tool_call_input.done\",\"item_id\":\"ctc-1\",\"output_index\":0,\"input\":%s}\n\n", encoded)
-	_, _ = fmt.Fprintf(writer, "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"custom_tool_call\",\"id\":\"ctc-1\",\"call_id\":\"call-patch\",\"name\":\"apply_patch\",\"input\":%s}}\n\n", encoded)
-	_, _ = io.WriteString(writer, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-patch\"}}\n\n")
+	writeStreamingPatchFixture(writer, domain.ProviderOpenAI, "", func(int) bool { return true })
 }
 
 func writeAnthropicPatchSample(writer io.Writer, sample int) {
@@ -301,9 +370,51 @@ func writeAnthropicPatchSample(writer io.Writer, sample int) {
 		writeAnthropicAppTurn(writer, sample)
 		return
 	}
-	_, _ = io.WriteString(writer, "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg-patch\",\"model\":\"claude-test\"}}\n\n")
-	writeAnthropicToolUse(writer, 0, "toolu-edit", "Edit", `{"file_path":"main.go","old_string":"old","new_string":"new"}`)
-	_, _ = io.WriteString(writer, "data: {\"type\":\"message_stop\"}\n\n")
+	writeStreamingPatchFixture(writer, domain.ProviderAnthropic, "", func(int) bool { return true })
+}
+
+func writeStreamingPatchFixture(w io.Writer, family domain.ProviderFamily, scenario string, proceed func(int) bool) {
+	frame := func(format string, args ...any) { fmt.Fprintf(w, "data: "+format+"\n\n", args...) }
+	if family == domain.ProviderOpenAI {
+		frame(`{"type":"response.created","response":{"id":"resp-patch"}}`)
+	} else {
+		frame(`{"type":"message_start","message":{"id":"msg-patch","model":"claude-test"}}`)
+	}
+	for i, next := range []string{"new", "later"} {
+		if i == 1 && scenario != "deny feedback" {
+			break
+		}
+		if family == domain.ProviderOpenAI {
+			id, call := fmt.Sprintf("ctc-%d", i+1), []string{"call-patch", "call-later"}[i]
+			prefix, suffix := "*** Begin Patch\n*** Update File: main.go\n@@\n-old\n", "+"+next+"\n*** End Patch\n"
+			frame(`{"type":"response.output_item.added","output_index":%d,"item":{"type":"custom_tool_call","id":%q,"call_id":%q,"name":"apply_patch"}}`, i, id, call)
+			const delta = `{"type":"response.custom_tool_call_input.delta","item_id":%q,"output_index":%d,"delta":%q}`
+			frame(delta, id, i, prefix)
+			if i == 0 && !proceed(0) {
+				return
+			}
+			frame(delta, id, i, suffix)
+			frame(`{"type":"response.custom_tool_call_input.done","item_id":%q,"output_index":%d,"input":%q}`, id, i, prefix+suffix)
+			frame(`{"type":"response.output_item.done","output_index":%d,"item":{"type":"custom_tool_call","id":%q,"call_id":%q,"name":"apply_patch","input":%q}}`, i, id, call, prefix+suffix)
+		} else {
+			frame(`{"type":"content_block_start","index":%d,"content_block":{"type":"tool_use","id":%q,"name":"Edit","input":{}}}`, i, []string{"toolu-edit", "toolu-later"}[i])
+			const delta = `{"type":"content_block_delta","index":%d,"delta":{"type":"input_json_delta","partial_json":%q}}`
+			frame(delta, i, `{"file_path":"main.go","old_string":"old",`)
+			if i == 0 && !proceed(0) {
+				return
+			}
+			frame(delta, i, `"new_string":"`+next+`"}`)
+			frame(`{"type":"content_block_stop","index":%d}`, i)
+		}
+	}
+	if !proceed(1) || scenario == "lost terminal" {
+		return
+	}
+	if family == domain.ProviderOpenAI {
+		frame(`{"type":"response.completed","response":{"id":"resp-patch"}}`)
+	} else {
+		frame(`{"type":"message_stop"}`)
+	}
 }
 
 func writeOpenAIFunctionCall(writer io.Writer, index int, itemID string, callID string, name string, arguments string) {

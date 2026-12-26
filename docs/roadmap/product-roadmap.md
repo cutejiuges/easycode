@@ -374,6 +374,8 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 8. `add-tool-transcript-and-result-budget`（已实现，合并原工具预算与 UI 切片）：单调用 256 KiB（搜索 64 KiB）、sample 512 KiB、turn 2 MiB，顺序冻结、搜索原文保存、工具紧凑主线（当前十项）及四页缓存详情；不改写历史 native outputs，不实现上下文替换。
 9. `add-same-turn-steering`（已实现）：活动 composer 自动追加，单 FIFO/strict 屏障；仅在完整 tool outputs 后、下一 sample 前注入独立原生输入。支持按 IDs 原子取回、停止返还、提交前预检、input-only 恢复，当前只维护唯一无版本 Session 结构，自动压缩直接更新其字段与 fixture。
 
+10. [F07](../../openspec/changes/archive/2026-12-26-add-progressive-patch-preview/verification.md) 已实现[双协议修改草稿](../usage.md#查看生成中的修改草稿)。在已有参数流上展示进度、有限增删片段和等待状态。仅对交互聊天可见，单项收齐后仍等待整批提交。正式审批依据有效候选，恢复不回放临时事件。
+
 首个切片选择 Read，是因为它能用最低副作用风险验证最关键的双 Provider、Session durable 和 call/output 配对边界，并让接口由真实消费者驱动；不先建立万能 registry、空 facade 或没有行为证据的完整框架。
 
 ### 7.4 工作内容
@@ -385,7 +387,7 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 - 引入实际 sandbox plan 与平台 adapter，P3 只完成已验证的 Darwin 前台命令隔离，缺少能力时失败关闭，禁止普通进程执行 fallback；完整 macOS/Linux/Windows sandbox 与兼容矩阵延后 P8。
 - 实现工具 schema 编译和稳定排序。
 - 实现 Anthropic JSON Edit decoder 和 OpenAI freeform patch decoder。
-- 实现 PatchDraftUpdated、ToolProgress 和有序 result collection。
+- 已实现 `patch_draft_updated`、命令进度与有序结果收集。
 - 实现 tool call/result pairing 修复与拒绝策略。
 
 本地 Skill 为第八项模型工具；PreToolUse/PostToolUse/PostToolUseFailure 分别作为三项 mutation 的前置门禁、成功后检查与执行尝试失败诊断，Stop 作为成功无 calls 答复的完成检查与有界续轮，均已在 P6 接入；本地原生插件可提供静态技能及 Hook 声明，结构化 Question 为第九项模型工具。MCP 与 Agent/Subagent 仍需在 P6/P7 建立真实契约后接入。
@@ -404,7 +406,7 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 - 已 durable `execution_started` 但没有确定结果的调用恢复为 `outcome_uncertain`，且不会自动重跑。
 - ready 但未批准的 Patch/Write 恢复为 `session_interrupted_before_approval`；已允许但未 started 的调用恢复为 `session_interrupted_before_execution`。恢复阶段零 preparer/executor 与 Provider 请求，不恢复 Read 观察或 grant，不清理私有暂存项。
 - 多个只读工具可并行，写工具独占，结果仍按模型调用顺序提交。
-- patch delta 可以逐步形成稳定 diff；不完整或非法 patch 不执行。
+- 生成期间可显示进度和可撤下的增删片段。正式审批按有效参数与文件基线独立生成完整差异，不执行不完整或非法的 Patch。
 - 大工具输出按 capability 策略生成权限受控 artifact 和确定性预览；resume 后模型获得完全相同的预览字节。
 - tool schema 顺序在文件系统枚举或注册顺序变化后仍保持稳定。
 - tool call/output pairing 在 resume、取消和部分失败后仍合法。
@@ -424,7 +426,7 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 
 ### 7.8 退出条件
 
-基本 coding loop、安全策略、并发、有序结果、patch streaming、至多一次自动执行、不确定结果失败关闭和恢复等价测试全部通过。当前前台 Exec 与命令输出 artifact 闭环已补齐，共享 sample/turn 输出预算与主线/详情已经交付；后台控制、渐进 patch delta 和其余 P3 目标仍未完成，不能据此宣布整个 P3 退出。
+基本 coding loop、安全策略、并发、有序结果、patch streaming、至多一次自动执行、不确定结果失败关闭和恢复等价测试全部通过。当前前台 Exec 与命令输出 artifact 闭环已补齐，共享 sample/turn 输出预算与主线/详情已经交付；渐进式 Patch 展示已交付。后台控制等其余 P3 目标仍未完成，P3 尚未退出。
 
 ## 8. P4：缓存与上下文强化
 
@@ -527,7 +529,7 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 - composer、多行输入、paste 保护、历史、补全和 slash command。
 - assistant commentary/final、thinking/reasoning 折叠。
 - tool use/result、并行工具组、Bash 实时输出。
-- Edit/apply_patch 渐进 diff 和最终结果。
+- Edit/apply_patch 已支持有限增删片段、完整候选审批和最终结果。
 - permission 与 AskUser overlay 已交付独立切片；MCP elicitation overlay 留待独立设计。
 - Ctrl+C、Esc、Ctrl+D 和终端恢复。
 - [输入区常驻行](../usage.md#查看会话状态和用量)已显示模式、Provider、模型、当前与下次 effort 及上下文压力。任务区因布局隐藏时可补位显示模型报告的进度。缓存详情仍通过 `/cache` 查询，费用展示另行规划。

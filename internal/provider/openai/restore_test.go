@@ -78,13 +78,20 @@ func TestRestoreConversationMatchesUninterruptedNextRequest(t *testing.T) {
 		nativeHistoryEntry{Kind: nativeHistoryToolOutputs, ToolOutputs: []NativeItem{{Type: "function_call_output", CallID: "call-write", Output: `{"status":"success","code":"ok","content":"Created new/a (8 bytes, 1 lines, 1 directories created)"}`}}},
 	)
 	entries = testAssociatedHistory(entries)
-	uninterrupted := &Conversation{provider: instance}
+	uninterrupted := testConversation(t, instance)
 	commits := make([]provider.NativeCommitEnvelope, 0, len(entries))
 	for _, entry := range entries {
-		uninterrupted.history.Append(entry)
 		commit, encodeErr := encodeNativeCommit(entry)
 		if encodeErr != nil {
 			t.Fatal(encodeErr)
+		}
+		if entry.Kind == nativeHistorySample && len(entry.Outputs) == 2 && entry.Outputs[1].ID == "ctc-edit" {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stream := testConsumeStream(t, uninterrupted, ctx, cancel, nil, testsupport.ToolCatalog(t), testsupport.PatchMessages(patchFrames()))
+			commit = testsupport.CommitPatchStream(t, stream, commit)
+		} else {
+			uninterrupted.history.Append(entry)
 		}
 		commits = append(commits, commit)
 	}
@@ -256,5 +263,18 @@ func TestRestoreConversationRejectsEntireHistoryOnOneBadCommit(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "first") || strings.Contains(err.Error(), "assistant") {
 		t.Fatalf("restore error exposed payload: %v", err)
+	}
+}
+
+func patchFrames() []string {
+	return []string{
+		`{"type":"response.created","response":{"id":"resp-edit"}}`,
+		`{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"reason-edit","encrypted_content":"opaque-edit"}}`,
+		`{"type":"response.output_item.added","output_index":1,"item":{"type":"custom_tool_call","id":"ctc-edit","call_id":"call-edit","name":"apply_patch","input":"*** Begin Pa"}}`,
+		`{"type":"response.custom_tool_call_input.delta","item_id":"ctc-edit","output_index":1,"delta":"tch\n*** Update File: main.go\n@@\n-old\n+new\n"}`,
+		`{"type":"response.custom_tool_call_input.delta","item_id":"ctc-edit","output_index":1,"delta":"*** End Patch\n"}`,
+		`{"type":"response.custom_tool_call_input.done","item_id":"ctc-edit","output_index":1,"input":"*** Begin Patch\n*** Update File: main.go\n@@\n-old\n+new\n*** End Patch\n"}`,
+		`{"type":"response.output_item.done","output_index":1,"item":{"type":"custom_tool_call","id":"ctc-edit","call_id":"call-edit","name":"apply_patch","input":"*** Begin Patch\n*** Update File: main.go\n@@\n-old\n+new\n*** End Patch\n"}}`,
+		`{"type":"response.completed","response":{"id":"resp-edit"}}`,
 	}
 }

@@ -114,7 +114,7 @@ func (state *agentLoopRunState) retireStatus() {
 	}
 }
 
-// prepareStatus 在完整控制转换和队列调度后运行，普通文本与推理分片不构造投影。
+// prepareStatus 在完整控制转换和队列调度后运行，临时展示事件不构造投影。
 func (state *agentLoopRunState) prepareStatus() error {
 	watch := &state.status
 	if watch.id == "" || !watch.dirty && watch.send == nil {

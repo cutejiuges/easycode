@@ -186,6 +186,7 @@ func (conversation *Conversation) openSamplingPlan(history provider.SamplingHist
 
 func (conversation *Conversation) sampleStream(turn domain.TurnID, catalog tool.CatalogSnapshot, messages <-chan transport.SSEMessage, request codec.CanonicalJSON, evidence provider.RequestEvidence, comparison provider.RequestComparison, selection requestSelection, cleanup func()) provider.SampleStream {
 	reducer := newResponsesStreamReducer(catalog)
+	reducer.patches = make(map[*toolCallState]*patchDraft)
 	return provider.SampleStream{
 		Messages:     messages,
 		ValidateTail: selection.transport == domain.TransportHTTP,
@@ -234,11 +235,8 @@ func (conversation *Conversation) sampleStream(turn domain.TurnID, catalog tool.
 					conversation.wsResponseID = reducer.responseIdentity()
 				}
 				conversation.nextReason = domain.ResetNone
-				conversation.planReviewTurn.Store(nil)
-				if reducer.completionConfirmed {
-					reviewTurn := entry.TurnID
-					conversation.planReviewTurn.Store(&reviewTurn)
-				}
+				reviewTurn := entry.TurnID
+				conversation.planReviewTurn.Store(&reviewTurn)
 			}, func() {
 				conversation.closeWebsocket()
 				conversation.operations.ResolvePrepared()

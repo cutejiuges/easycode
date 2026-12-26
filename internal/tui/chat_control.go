@@ -32,7 +32,7 @@ func (model Model) projectControlItem(item protocol.ControlItem) (tea.Model, tea
 			return model, nil, false
 		}
 		next, cmd := model.projectTurnItem(item.RequestID(), event)
-		return next, cmd, true
+		return next, cmd, event.Kind != protocol.EventPatchDraftUpdated
 	}
 	return model.projectCommandItem(item)
 }
@@ -43,6 +43,9 @@ func (m Model) acceptsTurn(id protocol.RequestID, e protocol.Event) bool {
 		return false
 	}
 	if m.activeTurnID.Valid() {
+		if e.Kind == protocol.EventPatchDraftUpdated && m.activeRequest == "" {
+			return false
+		}
 		return e.Kind != protocol.EventTurnStarted && e.TurnID == m.activeTurnID && (m.activeRequest == "" || id == m.activeRequest)
 	}
 	if e.Kind != protocol.EventTurnStarted && e.Kind != protocol.EventTurnFailed {

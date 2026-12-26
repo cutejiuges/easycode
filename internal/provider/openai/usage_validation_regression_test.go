@@ -7,8 +7,13 @@ import (
 	"easycode/internal/provider/transport"
 )
 
-func TestReasoningUsageDuplicateFieldsCannotBecomeSuccessfulSample(t *testing.T) {
+func TestResponsesRejectAmbiguousCompletionBeforeUsage(t *testing.T) {
 	for _, response := range []string{
+		`{"id":"usage-regression","status":null}`,
+		`{"id":"usage-regression","status":false}`,
+		`{"id":"usage-regression","status":""}`,
+		`{"id":"usage-regression","error":{},"usage":{"output_tokens":40}}`,
+		`{"id":"usage-regression","incomplete_details":{}}`,
 		`{"id":"usage-regression","usage":{"output_tokens":40,"output_tokens_details":{"reasoning_tokens":null},"output_tokens_details":{"reasoning_tokens":30}}}`,
 		`{"id":"usage-regression","usage":{"output_tokens":40,"output_tokens_details":{"reasoning_tokens":30,"reasoning_tokens":0}}}`,
 		`{"id":"usage-regression","usage":{"output_tokens":20,"output_tokens":40,"output_tokens_details":{"reasoning_tokens":30}}}`,

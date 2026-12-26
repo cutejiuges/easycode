@@ -77,16 +77,16 @@ type Model struct {
 	outputs    <-chan protocol.ControlItem
 	scope      chatScope
 
-	state             turnState
-	errorSummary      string
-	activeTurnID      domain.TurnID
-	activeTurnSession domain.SessionID
-	activeRequest     protocol.RequestID
-	idleTurn          domain.TurnID
-	reminder          reminder
-	turnStop          *operationHandle
-	interruptNext     bool
-	quitRequested     bool
+	state           turnState
+	errorSummary    string
+	activeTurnID    domain.TurnID
+	activeTurnScope chatScope
+	activeRequest   protocol.RequestID
+	idleTurn        domain.TurnID
+	reminder        reminder
+	turnStop        *operationHandle
+	interruptNext   bool
+	quitRequested   bool
 
 	handoffEnabled      bool
 	handoffIntent       *chatHandoffIntent
@@ -180,6 +180,9 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case protocol.ControlItem:
 		next, cmd, refresh = model.projectControlItem(value)
 		cmd = tea.Batch(cmd, waitForControl(model.outputs))
+	case RuntimeEventMsg:
+		next, cmd = model.reduceRuntimeEvent(value.Event)
+		refresh = value.Event.Kind != protocol.EventPatchDraftUpdated
 	case transcriptHydration:
 		if !model.history.receiveHydration(value) {
 			return model, nil
@@ -229,6 +232,8 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		updated.history.main.resumeHydration()
 		updated.history.prepareMarkdownView(updated.widthOrDefault(), updated.transcriptHeight(), updated.planReview.open, updated.state == stateStreaming)
 		projection = updated.scheduleHydration()
+	} else if model.focus() == focusComposer || updated.focus() == focusComposer {
+		updated.history.syncVisibleBodies(model.transcriptHeight(), updated.transcriptHeight())
 	}
 	// 本地帮助按键也属于用户交互，必须撤销回合结束后的空闲提醒。
 	notice := updated.updateReminder(message, time.Now())
@@ -304,6 +309,9 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		model.history.browser.markdown.preserveAnchor = true
 		model.width = value.Width
 		model.height = value.Height
+		if p := model.history.patch.preview; p != nil {
+			p.fit(model.widthOrDefault())
+		}
 		model.history.review.fit(model.changeRows())
 		model.creation.wrap(model.widthOrDefault())
 		if model.editor.recalledSend == rewindProceed && !model.recalledSendFits() {
@@ -320,7 +328,6 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		model.title.resize(model.widthOrDefault(), model.heightOrDefault())
 		return model, nil
 	case eventStreamClosedMsg:
-		model.outputs = nil
 		model.editor.closeFileQueries()
 		model.revokeDecision()
 		model.closeStatusPanel()
@@ -393,8 +400,6 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			model.finishPlanReviewConfirmation(safeErrorSummary(value.err))
 		}
 		return model, nil
-	case RuntimeEventMsg:
-		return model.reduceRuntimeEvent(value.Event)
 	case submissionFailedMsg:
 		return model.failSubmission(value)
 	case retractFailedMsg:
