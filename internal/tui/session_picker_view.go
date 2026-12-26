@@ -76,7 +76,14 @@ func (m StartupModel) View() string {
 		if m.request.Operation == PickerSelectModel {
 			return pickerWrapped("Preparing model…\nEsc: cancel", m.width, m.height, 0)
 		}
-		if m.request.Operation == PickerReviewTransfer {
+		if m.request.Operation == PickerGenerateSummary {
+			text := "Checking summary request…"
+			if m.models.progress.Generating {
+				text = "Generating summary on " + m.config.Profile + "…"
+			}
+			return pickerWrapped(text+"\nEsc: cancel", m.width, m.height, 0)
+		}
+		if m.request.Operation == PickerReviewTransfer || m.request.Operation == PickerReviewSummary {
 			return pickerWrapped("Checking committed history…\nEsc: cancel", m.width, m.height, 0)
 		}
 		if m.request.Operation == PickerRewind {

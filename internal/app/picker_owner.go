@@ -39,7 +39,8 @@ type pickerOwner struct {
 	offered      *pickerCandidate
 	accepted     bool
 	rewindReady  bool
-	modelReady   bool
+	modelStage   modelPreparationStage
+	operations   *pickerOperations
 	stopping     bool
 	wake         chan struct{}
 	results      chan tui.PickerResult
@@ -83,6 +84,7 @@ func newPickerOwner(operations *pickerOperations, startup *config.Config) *picke
 	o := &pickerOwner{wake: make(chan struct{}, 1), results: make(chan tui.PickerResult, 1), done: make(chan struct{})}
 	if operations != nil {
 		o.startup = startup
+		o.operations = operations
 		o.load, o.cwd, o.execute = operations.loadCatalog, operations.cwd, operations.execute
 	}
 	return o
@@ -100,12 +102,12 @@ func (o *pickerOwner) finishRequestLocked(id uint64) {
 	if o.latest.ID == id {
 		o.latest = tui.PickerRequest{ID: id}
 		o.activeCancel, o.activeDone = nil, nil
-		o.rewindReady, o.modelReady = false, false
+		o.rewindReady, o.modelStage = false, 0
 	}
 }
 
 func (o *pickerOwner) Submit(r tui.PickerRequest) bool {
-	if r.ID == 0 || r.Operation < tui.PickerList || r.Operation > tui.PickerReviewTransfer || !validModelRequest(r) ||
+	if r.ID == 0 || r.Operation < tui.PickerList || r.Operation > tui.PickerGenerateSummary || !validModelRequest(r) ||
 		!validPickerSelection(r) || (r.Source != "" && !r.Source.Valid()) ||
 		(!r.Operation.CreatesJournal() && r.Title != "") {
 		return false
@@ -149,7 +151,7 @@ func (o *pickerOwner) Submit(r tui.PickerRequest) bool {
 	o.latest = r
 	o.generation++
 	o.pending = &r
-	o.rewindReady, o.modelReady = false, false
+	o.rewindReady, o.modelStage = false, 0
 	cancel := o.activeCancel
 	o.mu.Unlock()
 	if cancel != nil {
@@ -363,7 +365,7 @@ func (s *pickerRun) discardCandidate() error {
 
 func pickerHandoffIntent(op tui.PickerOperation) chatRuntime.HandoffIntent {
 	switch op {
-	case tui.PickerBranch, tui.PickerRewind, tui.PickerReviewTransfer:
+	case tui.PickerBranch, tui.PickerRewind, tui.PickerReviewTransfer, tui.PickerReviewSummary, tui.PickerGenerateSummary:
 		return chatRuntime.HandoffBranch
 	case tui.PickerFresh:
 		return chatRuntime.HandoffFresh
@@ -378,7 +380,7 @@ func (s *pickerRun) prepareHandoff(ctx context.Context, request tui.PickerReques
 	intent := pickerHandoffIntent(request.Operation)
 	var reserve bool
 	switch request.Operation {
-	case tui.PickerOpen, tui.PickerRewind, tui.PickerReviewTransfer, tui.PickerFresh:
+	case tui.PickerOpen, tui.PickerRewind, tui.PickerReviewTransfer, tui.PickerReviewSummary, tui.PickerFresh:
 		reserve = true
 	case tui.PickerBranch:
 		reserve = request.ModelSelectionID == 0 && request.BrowseID == 0
@@ -441,7 +443,7 @@ func (s *pickerRun) serve(ctx context.Context, generation uint64, request tui.Pi
 		return true
 	}
 
-	if request.Operation == tui.PickerReviewTransfer {
+	if request.Operation.ModelStep() {
 		return s.presentModel(ctx, operation, generation, request)
 	}
 	if request.Operation == tui.PickerRewind {
@@ -558,7 +560,8 @@ func (s *pickerRun) executeCreation(
 	selection := creationSelection{target: source.target}
 	if s.model != nil {
 		selection.target = s.model.target
-		selection.transfer = s.model.transfer
+		selection.transfer, selection.summary = s.model.transfer, s.model.summary
+		s.model.stage = modelConsumed
 	}
 	if request.BrowseID != 0 {
 		chosen, ok := s.rewind[request.RewindSelection]
@@ -577,6 +580,7 @@ func (s *pickerRun) executeCreation(
 		if !o.currentOperation(generation) || o.latest != request ||
 			prepared != selection.target || !permit.Matches(source.session, intent) || admitted.ThreadID != "" ||
 			(selection.transfer != nil && target.ThreadID != selection.transfer.thread) ||
+			(selection.summary != nil && target.ThreadID != selection.summary.thread) ||
 			(s.model != nil && (s.model.source != source || s.model.target != selection.target || s.model.id != request.ModelSelectionID)) ||
 			!target.ThreadID.Valid() || !target.SessionID.Valid() || target.ThreadID == request.Source ||
 			sameSession != (intent == chatRuntime.HandoffBranch) {
@@ -614,6 +618,8 @@ func pickerCancellation(request tui.PickerRequest) tui.PickerResult {
 		message = "New session cancelled"
 	case tui.PickerSelectModel:
 		message = "Model selection cancelled"
+	case tui.PickerReviewSummary, tui.PickerGenerateSummary:
+		message = "Summary transfer cancelled"
 	case tui.PickerReviewTransfer:
 		message = "History transfer cancelled"
 	case tui.PickerBranch:
@@ -649,6 +655,7 @@ func (s *pickerRun) returnToSource(ctx context.Context, result tui.PickerResult)
 		s.permit = nil
 	}
 	s.rewind = nil
+	observed := s.model != nil && s.model.observed
 	s.model = nil
 	if s.current != nil {
 		s.discovery = pickerDiscovery{}
@@ -679,6 +686,7 @@ func (s *pickerRun) returnToSource(ctx context.Context, result tui.PickerResult)
 	}
 	s.recovery = nil
 	result.Stage = tui.PickerCancelled
+	result.SummaryObserved = observed
 	s.publish(ctx, result)
 	return true
 }

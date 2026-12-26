@@ -1,10 +1,11 @@
 package anthropic
 
 import (
+	"fmt"
+
 	"easycode/internal/codec"
 	"easycode/internal/domain"
 	"easycode/internal/provider"
-	"fmt"
 )
 
 var _ provider.UserInputPreparer = (*Conversation)(nil)
@@ -57,12 +58,16 @@ func (conversation *Conversation) planSamplingRequest(window nativeWindowSnapsho
 }
 
 func (conversation *Conversation) planWindowSamplingRequest(input provider.TurnInput, activeWindow func() []nativeHistoryEntry) (samplingRequestPlan, error) {
-	sources, err := provider.ReadSamplingSources(input, conversation.Family(), activeWindow)
+	return planWindowSamplingRequest(conversation.provider.config.Model, input, activeWindow)
+}
+
+func planWindowSamplingRequest(model string, input provider.TurnInput, activeWindow func() []nativeHistoryEntry) (samplingRequestPlan, error) {
+	sources, err := provider.ReadSamplingSources(input, domain.ProviderAnthropic, activeWindow)
 	if err != nil {
 		return samplingRequestPlan{}, err
 	}
 	project := sources.Instructions != nil && sources.Instructions.HasDocuments()
-	request := buildMessagesRequest(conversation.provider.config.Model, int(sources.Inference.MaxOutputTokens()), sources.History, sources.Instructions, sources.Tools)
+	request := buildMessagesRequest(model, int(sources.Inference.MaxOutputTokens()), sources.History, sources.Instructions, sources.Tools)
 	request.System = sources.ModeInstructions()
 	request.applyInference(sources.Inference)
 	if sources.Skills.HasEntries() {
@@ -104,4 +109,13 @@ func userInputEntry(a domain.InputAssociation, inputs []domain.UserInput) (nativ
 		return nativeHistoryEntry{}, err
 	}
 	return nativeHistoryEntry{Kind: nativeHistoryUserInputs, TurnID: a.TurnID(), InputMetadata: &metadata, UserInputs: messages}, nil
+}
+
+func checkImportedRequest(source provider.HistorySource, input provider.TurnInput, cache domain.CachePolicy, entries []nativeHistoryEntry) error {
+	plan, err := planWindowSamplingRequest(source.Model, input, func() []nativeHistoryEntry { return entries })
+	if err != nil {
+		return err
+	}
+	_, err = plan.body(cache.Anthropic())
+	return err
 }

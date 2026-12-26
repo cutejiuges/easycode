@@ -19,7 +19,7 @@ func validateSegment(identity Identity, batch []Record) error {
 		if record.ParentThreadID != "" {
 			return replayCorrupt("root thread record contains a parent thread")
 		}
-		if record.EventKind == EventSessionMeta || record.EventKind == EventThreadMeta {
+		if record.EventKind == EventSessionMeta || record.EventKind == EventThreadMeta || record.EventKind == EventThreadSummaryForked {
 			return replayCorrupt("session metadata is duplicated")
 		}
 	}
@@ -31,6 +31,9 @@ func (c *replayCursor) acceptBatch(batch []Record) error {
 		return err
 	}
 	active, first := c.active, batch[0]
+	if c.compaction.settlingFork && first.EventKind != EventHookRunFinished {
+		return replayCorrupt("record interrupts fork summary hook settlement")
+	}
 	switch first.EventKind {
 	case EventHookRunStarted, EventHookRunFinished:
 		if len(batch) != 1 || c.sessionStart.open != nil || c.compaction.postCompact != nil || active != nil && active.promptSubmit.open() {
@@ -41,6 +44,12 @@ func (c *replayCursor) acceptBatch(batch []Record) error {
 		}
 		if active != nil {
 			active.lastSequence = first.Sequence
+		}
+		if c.compaction.settlingFork && len(c.plan.runs.pending) == 0 {
+			c.compaction.settlingFork = false
+			if c.plan.projectHistory {
+				c.plan.ForkSummaries[len(c.plan.ForkSummaries)-1].settledSequence = first.Sequence
+			}
 		}
 		c.compaction.sessionStartTarget = domain.SessionStartTarget{}
 		return nil
@@ -60,7 +69,7 @@ func (c *replayCursor) acceptBatch(batch []Record) error {
 		return replayCorrupt("turn progressed after an aborted prompt submit check")
 	}
 	switch first.EventKind {
-	case EventCompactionStarted, EventPreCompactHookStarted, EventPreCompactHookFinished, EventPreCompactHookDecided,
+	case EventForkSummaryStarted, EventForkSummaryFinished, EventCompactionStarted, EventPreCompactHookStarted, EventPreCompactHookFinished, EventPreCompactHookDecided,
 		EventCompactionCompleted, EventCompactionFailed, EventPostCompactHookStarted, EventPostCompactHookFinished, EventPostCompactHookClosed:
 		return c.acceptCompaction(batch)
 	}
@@ -117,7 +126,7 @@ func (c *replayCursor) acceptAfterPrefix(batch []Record) error {
 	c.compaction.sessionStartTarget = domain.SessionStartTarget{}
 	switch first.EventKind {
 	case EventSessionStartHookPlanned:
-		if err := c.sessionStart.begin(first, active, target, c.plan.hasCommittedInput); err != nil {
+		if err := c.sessionStart.begin(first, active, target, c.plan.hasCommittedInput || !c.plan.ThreadMetadata.Root); err != nil {
 			return err
 		}
 		if active != nil {

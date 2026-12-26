@@ -136,11 +136,11 @@ func DecodeRecord(line []byte) (Record, error) {
 		if members["parent_thread_id"] != nil {
 			return Record{}, fmt.Errorf("prompt submit record has an unexpected parent thread identity")
 		}
-	case EventThreadForked:
+	case EventThreadForked, EventThreadSummaryForked:
 		if members["turn_id"] != nil {
 			return Record{}, fmt.Errorf("thread fork record turn identity must be absent")
 		}
-	case EventCompactionCompleted, EventPostCompactHookStarted, EventPostCompactHookFinished, EventPostCompactHookClosed:
+	case EventForkSummaryStarted, EventForkSummaryFinished, EventCompactionCompleted, EventPostCompactHookStarted, EventPostCompactHookFinished, EventPostCompactHookClosed:
 		if members["turn_id"] != nil || members["parent_thread_id"] != nil {
 			return Record{}, fmt.Errorf("compaction record identity fields must be absent")
 		}
@@ -225,13 +225,18 @@ func validateRecord(record Record, requireChecksum bool) error {
 			return err
 		}
 	}
+	if record.EventKind == EventThreadSummaryForked {
+		if err := validateSummaryOriginEnvelope(record); err != nil {
+			return err
+		}
+	}
 	if record.EventKind == EventThreadForked {
 		if err := validateThreadForkedEnvelope(record); err != nil {
 			return err
 		}
 	}
 	// 完整压缩开始、检查和成功记录不能被误判为可修复尾批。
-	if descriptor.Placement == PlacementCompactionStart || descriptor.Placement == PlacementCompactionHook || record.EventKind == EventCompactionCompleted {
+	if descriptor.Placement == PlacementCompactionStart || descriptor.Placement == PlacementCompactionHook || record.EventKind == EventCompactionCompleted || record.EventKind == EventForkSummaryFinished {
 		if record.BatchID != record.Sequence || record.BatchIndex != 0 || record.BatchSize != 1 || record.TurnID != "" || record.ParentThreadID != "" {
 			return fmt.Errorf("invalid compaction admission record envelope")
 		}

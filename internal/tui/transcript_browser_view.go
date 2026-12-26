@@ -14,7 +14,7 @@ func savedContextTitle(item protocol.TranscriptListItem) string {
 	switch item.Kind {
 	case domain.TranscriptSessionStartContext:
 		return "SessionStart (" + string(item.SessionStartSource) + ") · Saved model context"
-	case domain.TranscriptPromptContext, domain.TranscriptAsyncHookContext:
+	case domain.TranscriptImportedSummary, domain.TranscriptPromptContext, domain.TranscriptAsyncHookContext:
 		return item.Text
 	}
 	return ""

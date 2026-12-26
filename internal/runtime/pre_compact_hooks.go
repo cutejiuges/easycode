@@ -16,8 +16,9 @@ import (
 
 type preCompactCheck struct {
 	hookExecutionConfig
-	plan         session.PreCompactPlan
-	declarations []domain.HookDeclaration
+	plan           session.PreCompactPlan
+	declarations   []domain.HookDeclaration
+	priorTrustOnly bool
 }
 
 func (runtime *Runtime) planPreCompact(id domain.CompactionID, scope domain.CompactionScope, preview provider.CompactionPreview) (preCompactCheck, protocol.CompactionFailureCode, error) {
@@ -97,6 +98,16 @@ func (runtime *Runtime) checkPreCompact(ctx context.Context, id domain.Compactio
 		if ctx.Err() != nil {
 			return outcome.fail(protocol.CompactionFailureCancelled, domain.HookCancelled)
 		}
+		if check.priorTrustOnly {
+			switch runtime.hookTrustDecision(declaration) {
+			case protocol.HookTrustSession:
+				continue
+			case protocol.HookTrustDeny:
+				return outcome.fail(protocol.CompactionFailureHookTrustDenied, domain.HookTrustDenied)
+			default:
+				return outcome.fail(protocol.CompactionFailureHookTrustRequired, domain.HookTrustRequired)
+			}
+		}
 		code, trustErr := runtime.trustHook(ctx, emit, scope.TurnID, target, check.plan.Digest(), declaration)
 		if ctx.Err() != nil {
 			return outcome.fail(protocol.CompactionFailureCancelled, domain.HookCancelled)
@@ -139,7 +150,7 @@ func (runtime *Runtime) checkPreCompact(ctx context.Context, id domain.Compactio
 			return outcome.fail(protocol.CompactionFailureSession, domain.HookOutcomeUncertain)
 		}
 		activity := protocol.HookActivityPayload{Target: target, PlanDigest: check.plan.Digest(), Reference: declaration.Reference, State: protocol.HookActivityChecking, Code: domain.HookOK}
-		runtime.publishPreCompactActivity(emit, scope.TurnID, activity)
+		runtime.emitHookActivity(emit, scope.TurnID, activity)
 		reportCheck, err := runtime.beginSynchronousCheck(identity, declaration)
 		if err != nil {
 			runtime.blockExecution()
@@ -161,7 +172,7 @@ func (runtime *Runtime) checkPreCompact(ctx context.Context, id domain.Compactio
 		outcome.finished++
 		activity.State, activity.Code = protocol.HookActivityState(result.Status), result.Code
 		activity.StdoutBytes, activity.StderrBytes = result.StdoutBytes, result.StderrBytes
-		runtime.publishPreCompactActivity(emit, scope.TurnID, activity)
+		runtime.emitHookActivity(emit, scope.TurnID, activity)
 		switch result.Status {
 		case domain.HookContinue:
 			if focus != "" {
@@ -207,11 +218,4 @@ func (runtime *Runtime) recheckCompactionFocus(admission compactionAdmission, ou
 	}
 	outcome.preview = preview
 	return outcome
-}
-
-func (runtime *Runtime) publishPreCompactActivity(emit Emitter, turn domain.TurnID, activity protocol.HookActivityPayload) {
-	event, err := protocol.NewHookActivity(activity)
-	if err == nil {
-		emit(runtime.decorate(event, turn))
-	}
 }

@@ -76,7 +76,7 @@ func acceptBoundInputBatch(plan *replayAccumulator, active *activeReplayTurn, ba
 		start, seen := plan.runs.starts[active.activationID]
 		if !seen {
 			start.TurnID = active.turnID
-			if plan.hasCommittedInput {
+			if plan.hasCommittedInput || !plan.ThreadMetadata.Root {
 				start.Source = domain.SessionStartResume
 			}
 			plan.runs.starts[active.activationID] = start

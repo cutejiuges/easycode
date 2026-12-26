@@ -1,6 +1,6 @@
 # EasyCode 产品与工程 Roadmap
 
-[F08 命名模型配置](feature-development-plan.md#第三迭代--工作区审阅与模型选择)已支持在启动、诊断、探测和交互新建会话时选择目标。常规恢复需要服务相同。协议和模型相同但服务改变时，用户可以通过 `/model` 审阅并单独授权创建独立分支。F09 的跨 Provider 摘要分支仍待实施。见[配置指南](../usage.md#配置多个目标)与[当前边界](capability-status.md#配置存储与平台)。
+[F08 命名模型配置](feature-development-plan.md#第三迭代--工作区审阅与模型选择)已支持在启动、诊断、探测和交互新建会话时选择目标。常规恢复需要服务相同。协议和模型相同但服务改变时，用户可以通过 `/model` 审阅并单独授权创建独立分支。[F09 跨协议摘要分支](../usage.md#跨协议使用摘要)支持复用已有压缩终答或单独授权源端生成，审阅全文后再发布。见[配置指南](../usage.md#配置多个目标)与[当前边界](capability-status.md#配置存储与平台)。
 
 2026-12-26 归档 [F05a 常驻状态与上下文压力](feature-development-plan.md)。输入区显示当前操作和下一次的推理设置，窗口估算按有效输入上限显示已用比例。[使用说明](../usage.md#查看会话状态和用量) · [刷新与布局](../architecture/overall-architecture.md#输入区常驻状态) · [双协议验收](../../openspec/changes/archive/2026-12-26-add-context-status-line/verification.md)
 
@@ -28,7 +28,7 @@
 
 2026-12-13 新增交互命令 `/status` 和 `/usage`。运行中即可核对当前操作与下一次操作的设置，并区分当前窗口估算和本线程累计用量。两页复用本地提交与恢复证据，查询不改变后续模型请求或缓存策略。 [使用说明](../usage.md#查看会话状态和用量) · [计量边界](../architecture/overall-architecture.md#当前线程用量)
 
-2026-11-24 新增历史回合分支 `/rewind`。用户可从当前线程段的合格回合开始前创建独立分支，将该轮首条初始输入作为待发送草稿。分支沿用当前工作区文件和切点上的有效原生历史，原对话可通过 `/resume` 恢复。根线程首轮前的空前缀、跨祖先段或回合内切点，以及跨 Provider 摘要分支仍在后续范围。 [主规格](../../openspec/specs/session/branch/spec.md) · [终端回归](../../internal/tui/rewind_test.go)
+2026-11-24 新增历史回合分支 `/rewind`。用户可从当前线程段的合格回合开始前创建独立分支，将该轮首条初始输入作为待发送草稿。分支沿用当前工作区文件和切点上的有效原生历史，原对话可通过 `/resume` 恢复。根线程首轮前的空前缀、跨祖先段或回合内切点仍在后续范围。 [主规格](../../openspec/specs/session/branch/spec.md) · [终端回归](../../internal/tui/rewind_test.go)
 
 2026-11-24 实现会话分支。空闲时通过 `/branch [标题]` 或 `/fork [标题]` 从最新提交创建并进入同一 Session 下的独立线程，沿用当前工作区及双 Provider 原生历史。分支保留自身可验证的历史和持久化切点，并通过现有选择器、列表和恢复入口访问。 [主规格](../../openspec/specs/session/branch/spec.md) · [归档验收](../../openspec/changes/archive/2026-11-24-add-session-branch/verification.md)
 
@@ -55,7 +55,7 @@
 
 ## 当前状态总览（2026-12-16）
 
-实现与测试逐项核对见[当前能力清单](capability-status.md)。P0–P8 是并行推进的阶段目标，不以某个后期切片交付推定整个阶段完成。当前已交付十项模型工具、本地 Skills、15 种命令 Hook、单项预审和手动重载、三能力 PreToolUse 完整参数改写、结构化提问、任务清单、流式 Markdown、交互帮助与快捷键速查、命令/Skill 首词补全、正文文件引用与路径补全、会话内 effort、会话命名、按标题查找、聊天内会话恢复、命名模型配置、同服务最新及历史回合分支、同协议同模型的跨服务授权分支、会话状态与用量、Provider 缓存、手动/自动压缩、双 Provider 推理阅读及启动推理/display/输出配置。原生插件技能和 Hook 声明及受限 importer 已交付。仍缺少 effort 之外的运行中推理切换、跨 Provider fork、后台进程、插件脚本执行、MCP、Subagent 与完整发布矩阵。
+实现与测试逐项核对见[当前能力清单](capability-status.md)。P0–P8 是并行推进的阶段目标，不以某个后期切片交付推定整个阶段完成。当前已交付十项模型工具、本地 Skills、15 种命令 Hook、单项预审和手动重载、三能力 PreToolUse 完整参数改写、结构化提问、任务清单、流式 Markdown、交互帮助与快捷键速查、命令/Skill 首词补全、正文文件引用与路径补全、会话内 effort、会话命名、按标题查找、聊天内会话恢复、命名模型配置、同服务最新及历史回合分支、同协议同模型的跨服务授权分支、跨协议摘要分支、会话状态与用量、Provider 缓存、手动/自动压缩、双 Provider 推理阅读及启动推理/display/输出配置。原生插件技能和 Hook 声明及受限 importer 已交付。仍缺少 effort 之外的运行中推理切换、后台进程、插件脚本执行、MCP、Subagent 与完整发布矩阵。
 
 下文“工作内容/交付物/验收标准”保留阶段的完整目标；已完成状态以本总览、各节进度和当前能力清单为准。所有迁移、历史 reader 或兼容窗口必须先有用户明确要求及新 OpenSpec，不因路线图提到未来发布而预先授权。
 
@@ -268,11 +268,11 @@ make verify
 
 TUI、一次性 `--print`/`--json` 和 stream-json 共用 AgentLoop。自动输入可在完整工具 outputs 后进入同一 turn 的下一 sample，strict-next 仍是独立 turn；原子取回、停止返还、EOF drain 与 shutdown 已实现。队列只在内存，成功 Sync 的输入与原生正文才是恢复事实。Session 元数据保存创建目录。显式恢复继续使用新进程当前目录，不回放旧动态环境。
 
-根记录、`thread_forked` 与私有 Catalog 条目保存 `service_id`。它只标识实际 API 前缀，包含路径差异，不包含密钥或账号信息。服务地址、配置名、配置文件路径和密钥不写入这些元数据。允许同一服务更名或轮换密钥，无法区分仅凭密钥路由的租户。旧开发日志缺少服务标识时保留原文件并拒绝恢复。
+根记录、`thread_forked`、`thread_summary_forked` 与私有 Catalog 条目保存 `service_id`。它只标识实际 API 前缀，包含路径差异，不包含密钥或账号信息。服务地址、配置名、配置文件路径和密钥不写入这些元数据。允许同一服务更名或轮换密钥，无法区分仅凭密钥路由的租户。旧开发日志缺少服务标识时保留原文件并拒绝恢复。
 
 ContextPlanner 固定六类来源：`provider_profile -> tool_catalog -> [project_instructions] -> [skill_catalog] -> committed_history -> current_input`，使用 canonical bytes、内容 revision 与本地 `byte_heuristic_v1`。十项真实工具纳入 schema/预算；配置/trust/真实命令和环境不污染稳定前缀。层级项目指令在正式装配聊天时首次成功加载后冻结。浏览启动选择器不读指令。本地 Skill catalog 仍由宿主冻结。Provider 缓存、三态 usage、`/cache`、`/context`、手动与阈值自动压缩已在 P4 切片交付，不能继续列为 P2 未实现。
 
-P2 后续范围为更完整的会话检索/线程组织、费用与配额、后台索引和跨平台运行矩阵；全工具 artifact、Subagent 与跨 Provider fork 在对应阶段另行推进。没有 migration/legacy reader，不把尚未授权的兼容转换列为当前实现承诺。工程与平台证据分别见[能力清单](capability-status.md)、各 change 验收和根 AGENTS 规约。
+P2 后续范围为更完整的会话检索/线程组织、费用与配额、后台索引和跨平台运行矩阵；全工具 artifact 与 Subagent 在对应阶段另行推进。没有 migration/legacy reader，不把尚未授权的兼容转换列为当前实现承诺。工程与平台证据分别见[能力清单](capability-status.md)、各 change 验收和根 AGENTS 规约。
 
 ### 6.1 目标
 
@@ -292,7 +292,7 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 - 已实现 text user input、Read/Glob/Grep/Patch/Write 多 sample Tool Loop 与 final assistant output；Patch approval 已具备交互与 headless 失败关闭语义，整文件 Write 已支持完整 Read 后批准覆盖及原子创建，Darwin 前台命令已交付，same-turn steer 已通过独立输入 batch 接入。
 - 已实现有界 FIFO queued follow-up、request identity 去重、定向 interrupt、EOF drain 与显式 shutdown；同轮自动输入已接入 P3 safe point。
 - 已实现 `provider_profile`、可选 `project_instructions`、`committed_history`、`current_input` 的固定顺序、正交 lifecycle/cache stability、canonical segments、stable prefix、SemanticHistoryView 可见估算与 Provider-native footprint 覆盖合并；后续来源必须随真实消费者独立落地。
-- 已实现 JSONL SessionMeta、native commit、`sample_usage` 和文本 turn boundary。当前线程用量从已保存的采样与压缩记录恢复，按最后一次分支切点排除继承部分。P4 缓存诊断保留有界的进程级来源失效解释。
+- 已实现 JSONL SessionMeta、native commit、`sample_usage` 和文本 turn boundary。当前线程从采样、压缩和 `fork_summary_finished` 记录恢复本地用量。原生分支从最后一条 `thread_forked` 之后累计。摘要分支从本地第 1 条 `thread_summary_forked` 开始，不把父线程的切点当作本地序号。P4 缓存诊断保留有界的进程级来源失效解释。
 - 已实现由同一 exclusive lease 覆盖 load/repair、Provider 恢复、续写和最终关闭的跨进程单 writer，及 `Sync`、尾部半行/未完成尾批修复、唯一当前无版本 envelope 与不可变 current fixture；旧开发 shape 失败关闭，未经用户明确指示不得引入版本转换或兼容设计。
 - 已实现 Catalog 快照的根线程与分支元数据、全量前台 reconciliation 与损坏或结构不兼容时重建。显式标题由 journal 投影并参与选择器搜索。其余目标包括 project/worktree、tag、正文搜索、实时索引和 thread graph。
 - 已实现 `--resume <thread-id>`、`--continue`、单 turn `--print`/JSONL v1 `--json`，以及独立 `stream-json` 双向控制模式的同进程多 turn。
@@ -428,10 +428,10 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 
 ## 8. P4：缓存与上下文强化
 
-`add-provider-prompt-caching` 已实现并归档，提供双 Provider 显式策略：Anthropic 5m/1h 断点、OpenAI thread key、默认 HTTP/SSE 与可选 WebSocket durable 原生增量、process 级 /cache 与 cache.query。内容/策略/请求/原生证据分开，未知计量保持未知，摘要与普通用量隔离；恢复、窗口、取消和关闭边界均回归。没有新增内部格式版本或迁移。验收见[矩阵](../../openspec/changes/archive/2026-11-03-add-provider-prompt-caching/verification.md)与 [ADR-0009](../architecture/adr/0009-provider-cache-and-transient-continuation.md)。跨 Provider fork、Plugin/MCP 动态目录、远端费用和累计遥测仍未实现；本地 Skill 目录已交付，不代表 P4 整体完成。
+`add-provider-prompt-caching` 已实现并归档，提供双 Provider 显式策略：Anthropic 5m/1h 断点、OpenAI thread key、默认 HTTP/SSE 与可选 WebSocket durable 原生增量、process 级 /cache 与 cache.query。内容/策略/请求/原生证据分开，未知计量保持未知，摘要与普通用量隔离；恢复、窗口、取消和关闭边界均回归。没有新增内部格式版本或迁移。验收见[矩阵](../../openspec/changes/archive/2026-11-03-add-provider-prompt-caching/verification.md)与 [ADR-0009](../architecture/adr/0009-provider-cache-and-transient-continuation.md)。Plugin/MCP 动态目录、远端费用和累计遥测仍未实现；本地 Skill 目录已交付，不代表 P4 整体完成。
 
 
-`add-durable-manual-compaction` 已实现手动压缩、独立上下文查询、双 Provider 有效窗口、durable checkpoint 和 stream-json 控制。Load 只读，完整 replay/Provider 校验后在同一 lease 下 Repair 与 Sync；Catalog 不修改 journal。摘要预算默认 4096，取消有独立身份，失败保留旧窗口；完整历史与工具授权边界保持。后续自动压缩状态见下文；其余 Hook 事件、远程 token count 和跨 Provider fork 未实现，P4 尚未整体完成。变更已归档，验收见[验收记录](../../openspec/changes/archive/2026-10-31-add-durable-manual-compaction/verification.md)。
+`add-durable-manual-compaction` 已实现手动压缩、独立上下文查询、双 Provider 有效窗口、durable checkpoint 和 stream-json 控制。Load 只读，完整 replay/Provider 校验后在同一 lease 下 Repair 与 Sync；Catalog 不修改 journal。摘要预算默认 4096，取消有独立身份，失败保留旧窗口；完整历史与工具授权边界保持。后续自动压缩状态见下文；其余 Hook 事件、远程 token count 未实现，P4 尚未整体完成。变更已归档，验收见[验收记录](../../openspec/changes/archive/2026-10-31-add-durable-manual-compaction/verification.md)。
 
 `add-threshold-auto-compaction` 已实现阈值自动摘要：统一采样准备、未提交输入保真、工具输出闭合后切窗、可恢复失败继续、来源抑制与三次熔断、活动 turn 的 durable 恢复和宿主控制投影。Session/native/checkpoint 不包含格式版本或 canary；压缩来源不保存固定 prompt revision，Catalog 只校验实际结构与完整性。质量门结果见 [验收记录](../../openspec/changes/archive/2026-11-01-add-threshold-auto-compaction/verification.md)；change 已归档，不据此宣布 P4 整体完成。
 
@@ -446,9 +446,9 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 - world state 使用 full snapshot + diff，不重复注入整块动态内容。
 - Anthropic 和 OpenAI 各自决定 cache marker/key/incremental request。
 - compaction 替换模型窗口但不删除原始 transcript。
-- 跨 provider 切换通过 compacted fork，而不是强行转换 thinking/reasoning。
+- 跨 Provider 继续会话只携带审阅并授权的摘要，保留源端原生推理记录。
 
-上述 compacted cross-provider fork 是 P4 计划，当前尚未实现；现有 resume 要求 Provider、wire、模型和服务均相同。F08 的同协议同模型跨服务分支保留原生历史，在另一次授权后绑定新服务。手动与阈值自动摘要共用同步 PreCompact 门禁，在新窗口保存后共用 PostCompact 检查。
+常规恢复要求 Provider、wire、模型和服务均相同。F08 允许在同协议同模型换址时授权复制原生历史。F09 支持[跨协议摘要分支](../usage.md#跨协议使用摘要)，可复用覆盖当前对话的压缩终答，或经单独确认在源端生成。独立生成经过手动范围的 PreCompact 检查，不替换源窗口，也不触发 PostCompact。手动与阈值自动压缩在新窗口保存后执行 PostCompact 检查。
 
 ### 8.3 工作内容
 
@@ -461,15 +461,15 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 - 实现手动 `/compact` 和阈值自动 compact。
 - 实现 compact 前后 hooks 和重要 context 重新注入。
 - 实现 provider/model compatibility hash。
-- 实现跨 provider fork/summary 迁移。
+- 已交付跨协议摘要分支，目标从独立的摘要记录恢复。
 
 ### 8.4 交付物
 
 - cache plan 诊断和每 turn cache metrics。
 - manual/auto compaction。
-- 常驻行、`/context` 与 `/status` 共用普通窗口估算和有效输入上限，`/usage` 独立累计普通采样与压缩用量。
+- 常驻行、`/context` 与 `/status` 共用普通窗口估算和有效输入上限，`/usage` 分开累计普通采样、压缩和源端分支摘要生成的用量。
 - 交互式 `/context` 可[查看项目指令来源](../usage.md#查看项目指令来源)，按冻结快照中的注入顺序列出相对路径，单独说明项目指令的字节预算截断。
-- 跨 provider fork 命令或内部能力。
+- `/model` 中的跨协议摘要审阅与发布。
 
 ### 8.5 验收标准
 

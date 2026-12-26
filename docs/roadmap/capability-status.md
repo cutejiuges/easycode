@@ -17,6 +17,7 @@
 | 会话发现与切换 | `sessions list [--all] [--search TEXT] [--limit N] [--cursor TOKEN]`、`resume [--all] [--config PATH] [--profile NAME]`、聊天内 `/resume [thread-id]` | 全范围先检索元数据再分页。离线列表无需模型配置，拒绝 `--profile`，续页复核匹配结果。选择器需要配置和终端，允许只读预览其他服务的会话，按线程 ID 保持位置，预览独立读日志。聊天内要求空闲且目录与配置兼容。见[用法](../usage.md#查找更早的会话)、[双协议验收](../../openspec/changes/archive/2026-12-26-search-and-page-session-metadata/verification.md#真实服务端到端验证)、`internal/app/chat_resume_e2e_test.go` 与 `scripts/session-picker-smoke.py` |
 | 新建会话 | 空闲时用 `/clear [标题]` 或 `/new [标题]` 新建独立根会话，Ctrl+G 查看返回命令。同名技能用 `$clear` 或 `$new` | 复用当前已激活配置和工作区，重新建立历史、用量和权限。保存后取消切换仍可恢复，空会话参与 `--continue` 排序。源实例的 `SessionEnd` 匹配 `clear`。 [新会话规格](../../openspec/specs/session/fresh-session/spec.md) |
 | 会话分支 | 空闲时用 `/branch [标题]` 或 `/fork [标题]` 从最新已提交历史创建并进入分支，在 `/resume`、会话列表和 `--continue` 使用独立 ThreadID | 同一工作区、Provider、wire、模型和服务。保留有效原生窗口、任务清单与历史工具预览。原文访问、写入证据和临时批准按当前线程重新建立。 [分支规格](../../openspec/specs/session/branch/spec.md) |
+| 跨协议摘要分支 | `/model` 复用最近且覆盖当前对话的压缩终答，或经独立计费确认后向源服务生成。授权前按目标配置预检最短输入，展示完整原文。目标只以独立摘要起点恢复，Ctrl+O 可查看 | 两种方向均支持。生成计入源线程的 `/usage`。不迁移原生历史、权限、文件、任务或缓存，不在 headless 中授权。见 [F09 验收](../../openspec/changes/archive/2026-12-26-add-cross-provider-summary-fork/verification.md) |
 | 跨服务历史授权 | 当前目录、协议和模型相同且服务不同时，可从 `/model` 进入独立审阅。核对来源、目标与提交范围后单独授权一次创建，分支绑定目标服务 | 只复制当前线程最新已提交前缀。发布后即使取消进入也保留。创建不发请求，后续对话或压缩可能向目标发送有效原生窗口，包括文件、工具结果和不透明推理数据。见 `internal/app/session_branch_e2e_test.go` |
 | 历史回合分支 | 空闲时用 `/rewind` 浏览最近最多 200 个合格回合，确认后从该轮开始前创建并进入分支，首条初始输入回填为临时草稿。原样发送需单独确认 | 只选当前线程段已收口且有初始输入的回合，切点前须有已提交输入。分支使用当前文件。首词未改时保留正文或显式 Skill 意图，提交时按当前来源准备。 [分支规格](../../openspec/specs/session/branch/spec.md) · [终端回归](../../internal/tui/rewind_test.go) |
 | 会话命名 | 空闲时用 `/rename <名称>` 保存或用裸命令打开预填编辑框。标题 Sync 后确认，按最新有效事实恢复 | 单行 256 UTF-8 bytes，允许重名。改名计入最近活动，可影响 `--continue`。标题仅供宿主展示和发现，测试见 `internal/app/session_title_test.go` 与 `scripts/session-titles-smoke.py` |
@@ -90,13 +91,13 @@ UserPromptSubmit 在输入进入自动压缩预算、SessionStart 或原生交�
 
 | 领域 | 当前实现 | 仍未实现 |
 | --- | --- | --- |
-| 原生历史 | 两家共用会话准入、原生窗口、普通采样、独立摘要与有序回放，各自负责 request、reducer 和 native codec。保留 thinking/signature/redacted thinking、encrypted reasoning、message phase 与未知 opaque 扩展，单向投影供读取 | 跨 Provider/wire 转换、跨 Provider compacted fork、Subagent 子线程执行 |
+| 原生历史 | 两家共用会话准入、原生窗口、普通采样、独立摘要与有序回放，各自负责 request、reducer 和 native codec。保留 thinking/signature/redacted thinking、encrypted reasoning、message phase 与未知 opaque 扩展，单向投影供读取 | 跨 Provider/wire 转换、Subagent 子线程执行 |
 | Session | append-only JSONL、批次/seq/checksum、typed 当前 decoder、跨进程 lease、验证后 repair、原生恢复与本地中断补偿；私有原子快照为可重建根线程和分支索引，投影最后已验证会话标题及线程有效服务 | tag、项目/worktree 聚合、全文搜索、实时索引、迁移器/历史 reader；内部 Session/native/checkpoint 无格式版本标记 |
 | 上下文 | `provider_profile -> tool_catalog -> [project_instructions] -> [skill_catalog] -> committed_history -> current_input`，确定性 CachePlan、来源 fingerprint、本地 `byte_heuristic_v1`、显式窗口预算 | 远端精确 token count、自动文件 rehydrate、动态 git/env/world-state 注入 |
 | 项目指令 | 从启动目录发现并冻结分层的 AGENTS.md/CLAUDE.md，临时注入双 Provider 请求。交互式 [`/context`](../usage.md#查看项目指令来源) 只读展示实际保留的项目根相对路径、顺序和整体字节截断状态 | 正文查看、逐文件计量、全局用户指令、includes、`.claude/rules`、热加载 |
 | 缓存 | Anthropic disabled/5m/1h 显式断点；OpenAI omit/thread key；可选 WebSocket durable 前缀增量与受限回退；`/cache`/`cache.query` | 费用/价格、长期累计遥测、动态 plugin/MCP 目录策略；不能保证服务端命中 |
-| Usage | 双 Provider 保留原生 usage，恢复和离线预览时按原生证据核对普通采样。五项三态指标供回合聚合和进程近期观测。当前线程分列普通采样、成功压缩、有观测的失败压缩，另记无观测的失败次数。推理量已含在输出中，Anthropic `thinking_tokens` 可为已知或未知。恢复延续本线程累计值，分支排除所有祖先 | 实时独立 usage 流、cost 面板、配额与完整 metrics/tracing |
-| 压缩 | 手动 `/compact`、显式窗口下阈值自动摘要、独立 CompactionID/checkpoint、失败保留旧窗口、完整历史可读、取消和恢复、同步 PreCompact 与 PostCompact | 删除旧 JSONL、跨 Provider fork、通用分块摘要 |
+| Usage | 双 Provider 保留原生 usage，恢复和离线预览时按原生证据核对普通采样。五项三态指标供回合聚合和进程近期观测。当前线程分列普通采样、成功压缩、有观测的失败压缩和源端分支摘要生成（`Fork summaries`）。失败压缩与分支摘要生成各自记录无观测次数。推理量已含在输出中，Anthropic `thinking_tokens` 可为已知或未知。恢复延续本线程累计值，分支排除所有祖先 | 实时独立 usage 流、cost 面板、配额与完整 metrics/tracing |
+| 压缩 | 手动 `/compact`、显式窗口下阈值自动摘要、独立 CompactionID/checkpoint、失败保留旧窗口、完整历史可读、取消和恢复、同步 PreCompact 与 PostCompact | 删除旧 JSONL、通用分块摘要 |
 | TUI | 只读帮助与快捷键速查、流式 Markdown、代码/表格/原文阅读、resize/窄屏/NO_COLOR、普通批准/问卷/Hook 审查、紧凑工具主线、Ctrl+O 分页详情、上下文与缓存、常驻输入压力与 effort、状态与用量面板、会话恢复及最新和历史回合分支、命令/Skill 与正文文件补全、thinking/summary 活动提示及 Ctrl+O 阅读、冻结设置查询与有界滚动 | effort 之外的运行中推理切换、跨祖先段或回合内切点、后台任务 UI、通用命令管理面板 |
 | 输出保存 | Exec stdout/stderr 与搜索连续前缀、授权 descriptor、ReadArtifact、独立宿主详情查询；恢复不重读 artifact | Read/Patch/Write/Skill/Question 的通用自动 artifact、自动过期、远程 artifact 服务 |
 
@@ -130,7 +131,7 @@ SessionStart 在新根线程首轮使用 `startup`，在成功创建并进入分
 
 ## 后续能力与审阅入口
 
-P6 已提供本地 Skills、15 种命令 Hook、显式插件目录和手动 Hook 重载。MCP、插件脚本执行、marketplace、安装和自动热加载仍是后续目标。P7 Subagent 和 P8 telemetry 的批准占位尚未接入 Runtime/app。`doctor` 已提供离线检查，`provider probe` 已支持显式在线检查。同线程原地换模、跨 Provider 压缩分支、后台任务和通用迁移尚未交付。
+P6 已提供本地 Skills、15 种命令 Hook、显式插件目录和手动 Hook 重载。MCP、插件脚本执行、marketplace、安装和自动热加载仍是后续目标。P7 Subagent 和 P8 telemetry 的批准占位尚未接入 Runtime/app。`doctor` 已提供离线检查，`provider probe` 已支持显式在线检查。同线程原地换模、后台任务和通用迁移尚未交付。
 
 - [快速开始](../../README.md) · [使用与配置](../usage.md) · [本地命令 Hooks](../hooks.md)
 - 长期目标及剩余验收：[产品 Roadmap](product-roadmap.md)。

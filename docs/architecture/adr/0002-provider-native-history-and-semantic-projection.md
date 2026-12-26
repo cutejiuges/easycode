@@ -1,6 +1,6 @@
 # ADR-0002：保留 Provider 原生历史并提供单向语义投影
 
-> 当前对照（2026-11-19）。两家 HistoryProjector 与 TranscriptProjector 已有消费者和 golden，Stop Hook 按采样身份获取已提交答复。Provider 根包共用原生窗口、采样、摘要和回放骨架，各适配器保有原生条目、编解码和投影规则。Subagent 投影消费和持久化投影缓存仍属规划。[当前能力清单](../../roadmap/capability-status.md) · [总体架构](../overall-architecture.md#5-provider-kernel)
+> 当前对照（2026-12-26）。两家 HistoryProjector 与 TranscriptProjector 按真实原生顺序投影，Stop Hook 按采样身份获取已提交答复。跨协议交接从已验证的原生生成选取终答，目标保存自己的历史参考消息。只读的 `imported_summary` 详情与语义历史都不能反向生成请求。Subagent 投影消费和持久化投影缓存仍属规划。 [当前能力清单](../../roadmap/capability-status.md) · [总体架构](../overall-architecture.md#5-provider-kernel)
 
 - 状态：accepted
 - 日期：2026-09-18

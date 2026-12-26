@@ -49,7 +49,8 @@ func threadUsageLines(usage protocol.ThreadUsagePayload, width int) []string {
 	groups := [...]usageColumn{
 		usageValues("Samples", usage.Samples),
 		usageValues("Compacted", usage.Compactions),
-		usageValues("Failed with usage", usage.FailedCompactions),
+		usageValues("Failed compact", usage.FailedCompactions),
+		usageValues("Fork summaries", usage.ForkSummaries),
 	}
 	columns := append([]usageColumn{labels}, groups[:]...)
 	sizes := make([]int, len(columns))
@@ -81,7 +82,9 @@ func threadUsageLines(usage protocol.ThreadUsagePayload, width int) []string {
 		}
 	}
 	lines = append(lines, "Failed compactions without usage    "+statusNumber(usage.UnavailableCompactions))
-	if usage.Samples.State == protocol.StatusUsageEmpty || usage.Compactions.State == protocol.StatusUsageEmpty || usage.FailedCompactions.State == protocol.StatusUsageEmpty {
+	lines = append(lines, "Fork summaries without usage    "+statusNumber(usage.UnavailableForkSummaries),
+		"Generating a summary does not create a branch. Missing usage does not rule out charges.")
+	if usage.ForkSummaries.State == protocol.StatusUsageEmpty || usage.Samples.State == protocol.StatusUsageEmpty || usage.Compactions.State == protocol.StatusUsageEmpty || usage.FailedCompactions.State == protocol.StatusUsageEmpty {
 		lines = append(lines, "-  No observations")
 	}
 	return lines

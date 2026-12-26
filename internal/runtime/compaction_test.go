@@ -65,6 +65,9 @@ func (conversation *compactionConversation) ProjectContextWindow() (domain.Activ
 	view, err := conversation.ProjectActiveContext()
 	return view, footprint, err
 }
+func (conversation *compactionConversation) ForkSummarySource() (provider.CompactionSource, error) {
+	return provider.NewCompactionSource(domain.ProviderOpenAI, "responses", "fixture-model", conversation.revision, conversation.revision, provider.RootCompactionPredecessor(), strings.Repeat("a", 64))
+}
 func (conversation *compactionConversation) PreflightCompaction(input provider.CompactionInput) (provider.CompactionPreview, provider.ContextWindowProjection, error) {
 	if conversation.policies != nil {
 		conversation.policies <- input.Sampling().InferenceSettings()
@@ -72,7 +75,7 @@ func (conversation *compactionConversation) PreflightCompaction(input provider.C
 	if conversation.installed.Load() {
 		return provider.CompactionPreview{}, nil, provider.NewCompactionError(provider.CompactionNothing)
 	}
-	source, err := provider.NewCompactionSource(domain.ProviderOpenAI, "responses", "model", conversation.revision, conversation.revision, provider.RootCompactionPredecessor(), strings.Repeat("a", 64))
+	source, err := conversation.ForkSummarySource()
 	if err != nil {
 		return provider.CompactionPreview{}, nil, err
 	}

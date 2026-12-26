@@ -1,7 +1,9 @@
 package provider
 
 import (
+	"encoding/hex"
 	"fmt"
+	"math"
 
 	"easycode/internal/domain"
 )
@@ -42,6 +44,39 @@ func VerifyCompactionSource[E nativeWindowEntry[E], C any](window NativeWindow[E
 	return VerifiedCompactionSource{source: source, prefix: nativePrefix{position: sequence.nativePosition, ids: sequence.local}}, nil
 }
 
+// ContextRevision 同时计入普通提交、已安装的 checkpoint 和唯一一次导入。
+func (w NativeWindow[E]) ContextRevision() (uint64, error) {
+	if w.Revision > math.MaxUint64-w.Count {
+		return 0, fmt.Errorf("context revision overflow")
+	}
+	revision := w.Revision + w.Count
+	if w.importedSHA256 != "" {
+		if revision == math.MaxUint64 {
+			return 0, fmt.Errorf("context revision overflow")
+		}
+		revision++
+	}
+	return revision, nil
+}
+
+// CompactionSource 绑定有效原生序列的指纹、起点或本地最近一次安装的边界。
+func (w NativeWindow[E]) CompactionSource(family domain.ProviderFamily, wire, model string, digest [32]byte) (CompactionSource, error) {
+	revision, err := w.ContextRevision()
+	if err != nil {
+		return CompactionSource{}, err
+	}
+	previous := RootCompactionPredecessor()
+	if w.Checkpoint != nil {
+		previous, err = AfterCompactionCheckpoint(w.Checkpoint.ID())
+	} else if w.importedSHA256 != "" {
+		previous, err = AfterImportedSummary(w.importedSHA256)
+	}
+	if err != nil {
+		return CompactionSource{}, err
+	}
+	return NewCompactionSource(family, wire, model, w.Revision, revision, previous, hex.EncodeToString(digest[:]))
+}
+
 // 完整窗口保留绝对偏移，活动窗口按已验证的前缀还原绝对位置。两者的修订号都包含前缀。
 func (w NativeWindow[E]) validBoundary() bool {
 	if w.Checkpoint == nil {
@@ -49,7 +84,8 @@ func (w NativeWindow[E]) validBoundary() bool {
 	}
 	source := w.Checkpoint.Source()
 	covered := source.CommittedRevision()
-	if w.Count == 0 || source.ContextRevision()-covered != w.Count-1 {
+	revision, err := w.ContextRevision()
+	if err != nil || w.Count == 0 || source.ContextRevision()-covered != revision-w.Revision-1 {
 		return false
 	}
 	if w.boundary == nil {

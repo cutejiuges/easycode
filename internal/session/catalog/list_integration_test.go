@@ -335,7 +335,7 @@ func TestCatalogSelectsEffectiveServiceAfterTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer repo.Close()
-	for _, name := range []string{"root", "branch_lineage"} {
+	for _, name := range []string{"root", "branch_lineage", "summary_branch_anthropic"} {
 		data := readCatalogFixture(t, "../testdata/current/"+name+".jsonl")
 		lines := bytes.Split(bytes.TrimSpace(data), []byte{'\n'})
 		last, err := session.DecodeRecord(lines[len(lines)-1])
@@ -358,12 +358,38 @@ func TestCatalogSelectsEffectiveServiceAfterTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	selector := Selector{CreationCWD: "/workspace/easycode", ProviderFamily: domain.ProviderOpenAI, ProviderWire: "responses", Model: "fixture-model"}
-	for _, id := range []domain.ServiceID{testServiceID, domain.ServiceID(domain.ContentFingerprint([]byte("https://other.invalid")))} {
+	otherService := domain.ServiceID(domain.ContentFingerprint([]byte("https://other.invalid")))
+	for _, id := range []domain.ServiceID{testServiceID, otherService} {
 		selector.ServiceID = id
 		entry, found, err := instance.LatestCompatible(t.Context(), selector)
 		if err != nil || !found || (entry.ParentThreadID == "") != (id == testServiceID) {
 			t.Fatalf("wrong effective service for branch or root: %v", err)
 		}
+	}
+	selector = Selector{CreationCWD: "/fixture/workspace", ProviderFamily: domain.ProviderAnthropic, ProviderWire: "messages", Model: "fixture-target", ServiceID: otherService}
+	summary, found, err := instance.LatestCompatible(t.Context(), selector)
+	if err != nil || !found || summary.LastSequence != 1 || summary.Title != "Summary branch" || summary.ParentThreadID != "019a39ab-0000-7000-8000-000000000002" {
+		t.Fatalf("summary branch missing without its parent: %v", err)
+	}
+	appendCatalogTitle(t, repo, summary.ThreadID, "New name")
+	if err := instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "catalog.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := instance.Open(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := instance.Reconcile(t.Context(), repo); err != nil {
+		t.Fatal(err)
+	}
+	after, found, err := instance.LatestCompatible(t.Context(), selector)
+	if err != nil || !found || after.Title != "New name" || after.CreatedAt != summary.CreatedAt || after.LastSequence != 2 || after.ParentThreadID != summary.ParentThreadID {
+		t.Fatalf("summary branch was not rebuilt after rename: %v", err)
+	}
+	if bytes.Contains(readCatalogFixture(t, filepath.Join(dir, "catalog.json")), []byte("Scope preserved.")) {
+		t.Fatal("imported text leaked into the catalog")
 	}
 }
 

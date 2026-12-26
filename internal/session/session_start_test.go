@@ -181,6 +181,9 @@ func TestSessionStartCompactFixturePrecedesPendingStop(t *testing.T) {
 			t.Fatal("compact closure did not preserve the real checkpoint and Stop obligation")
 		}
 
+		if _, supplement, covered := plan.ReusableCheckpoint(); !covered || !supplement {
+			t.Fatal("compact context was counted as a new conversation")
+		}
 		prefix := finalLoadResult(loaded.Identity, loaded.Records[:20], testThreadID, RepairReport{})
 		interrupted := replayBoth(t, prefix)
 		_, hasStop = interrupted.TurnRecovery().(StopRecoveryPlan)

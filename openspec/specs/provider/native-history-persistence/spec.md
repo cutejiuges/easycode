@@ -107,7 +107,7 @@ OpenAI codec MUST 无损保留 Responses item 顺序、message role/content、ph
 
 ### Requirement: Restore validates all native commits transactionally
 
-恢复会话前，对应Provider SHALL只接收 Session 语义回放计划中已通过 lifecycle 校验的原生增量和压缩 checkpoint，并按seq校验其family、wire、commit shape、结构、角色/边界和原生不变量。只有所有待恢复提交均有效时才能创建可用Conversation；任一损坏、不匹配或不受支持的提交 MUST使恢复整体失败，不得加载前缀后继续网络请求。
+恢复会话前，对应Provider SHALL只接收 Session 语义回放计划中已通过 lifecycle 校验的目标初始摘要、原生增量和压缩 checkpoint，并按seq校验其family、wire、commit shape、结构、角色/边界和原生不变量。只有所有待恢复提交均有效时才能创建可用Conversation；任一损坏、不匹配或不受支持的提交 MUST使恢复整体失败，不得加载前缀后继续网络请求。
 
 同一 thread 中的 user-input、sample、tool-output、hook-feedback、session-start-context 和 async-hook-context entries SHALL按持久化顺序恢复。Provider MUST验证每组原生outputs与前一未闭合tool calls的wire kind、call ID、capability、数量和顺序匹配，并验证首个 sample 前存在 initial user_inputs、工具 continuation sample 位于已闭合 tool outputs、可选的异步上下文及适用 steering user_inputs 之后，Stop continuation sample 则位于合法无 calls sample 及已闭合 continued/hook_feedback 之后，异步额外采样只承接无 calls sample 与同批已验证的异步上下文；全部 sample 不含 input 字段；孤立output、function/custom错配、重复output、跨Provider output、遗漏call或非法sample边界 MUST使恢复整体失败。Provider不得从`SemanticHistoryView`、RuntimeEvent、TUI transcript、approval fact或错误摘要补全缺失原生数据，也不得仅根据原生call/output推断共享工具副作用；执行、批准与重放决策只来自独立Session ledger。
 
@@ -136,7 +136,7 @@ OpenAI codec MUST 无损保留 Responses item 顺序、message role/content、ph
 - **WHEN** 首个 sample 缺少 initial user_inputs，或后续 sample 前工具组未闭合，或 steering 关联非法
 - **THEN** Provider恢复整体失败且不构造下一请求
 
-恢复 SHALL 按 Session seq 交错验证普通增量和 checkpoint；checkpoint 必须匹配此前 committed/context revision、前驱或 root、有效原生内容 digest、family/wire/model。完整旧原生历史仍验证工具配对和 opaque 结构；checkpoint 不得掩盖被覆盖区域损坏。最新 checkpoint 非法时 MUST 整体拒绝，不回退旧 checkpoint，不调用网络。
+恢复 SHALL 从本线程实际起点开始，按 Session seq 交错验证初始摘要、普通增量、压缩和分支摘要的来源证据及 checkpoint。每份来源必须匹配此前 committed/context revision、前驱、有效原生内容 digest、family/wire/model。无已安装 checkpoint 时，空白起点使用 `root`，摘要起点使用 `imported` 并核对初始摘要正文 SHA-256。已有 checkpoint 时只允许最近一次真实安装的 checkpoint ID。三类前驱互斥，分支摘要生成本身不产生前驱。`previous` 的唯一当前编码要求 `root` 显式存在。为 true 时只含该字段。为 false 时必须且只能附加 `checkpoint_id` 或 `imported_sha256` 之一。后者使用初始正文的 64 位小写十六进制 SHA-256，仅允许在摘要起点尚无本地 checkpoint 且已有真实增量时使用。不接受省略必需字段、null 或跨分支字段混用。完整旧原生历史仍验证工具配对和 opaque 结构；checkpoint 不得掩盖被覆盖区域损坏。最新 checkpoint 非法时 MUST 整体拒绝，不回退旧 checkpoint，不调用网络。
 
 #### Scenario: Reject a stale checkpoint source
 - **WHEN** checksum 合法但 checkpoint 引用了不匹配的前驱、窗口 digest 或提交位置
@@ -167,6 +167,10 @@ startup/resume 的上下文与同批真实 initial user_inputs 构成完整边�
 #### Scenario: Keep the real predecessor after automatic compaction
 - **WHEN** 已闭合工具结果或合法待交付 Stop 反馈的 turn 安装新窗口并保存 compact 上下文
 - **THEN** 已验证的 compact 原生条目位于窗口摘要之后。工具续写即使没有 steering 仍按原工具结果进入下一真实样本，且保持真实 TurnID 和样本下标。Stop 续写仍依据真实 sample 及其独立验证的反馈交付
+
+#### Scenario: 拒绝隐藏在后继压缩之前的错误前驱
+- **WHEN** 目标已有初始摘要和本地真实输入，首次本地压缩来源却指向 root、其他正文摘要值或源端的压缩 ID，后面还有完整的 checkpoint
+- **THEN** 在线恢复和离线预览均拒绝，既不修复日志也不启用部分窗口。后继合法记录不能掩盖早期错误
 
 ### Requirement: Restored requests match uninterrupted requests
 
@@ -281,7 +285,7 @@ OpenAI native commit SHALL 在当前无格式版本字段的 payload 中保存 c
 
 每个受支持 Provider Conversation SHALL 从已成功提交的原生历史生成只读、强类型的上下文 footprint。footprint MUST 表示下一次请求会重放的已提交原生内容总估算，包括可见文本以及 Anthropic thinking/signature/redacted thinking、OpenAI reasoning/encrypted content 和受控未知原生项；不得计入 usage、response ID、transport metadata 或尚未提交的 streaming staging。
 
-footprint SHALL 只暴露 Provider family、可恢复等价的单调 context revision、版本化 estimator method、`estimated` 或 `unknown` 状态及 token 数，不得暴露原生 item、正文、signature、encrypted bytes、raw JSON 或可逆摘要。空历史且无 checkpoint 时 context revision SHALL 为零；每个成功 finalized native commit 或 checkpoint SHALL 恰好推进一次 context revision，失败或 staging sample 不得推进。读取 footprint MUST 是无网络、文件、数据库和进程副作用的内存操作，不得修改原生历史或后续请求编译结果。
+footprint SHALL 只暴露 Provider family、可恢复等价的单调 context revision、版本化 estimator method、`estimated` 或 `unknown` 状态及 token 数，不得暴露原生 item、正文、signature、encrypted bytes、raw JSON 或可逆摘要。没有初始摘要、普通提交和 checkpoint 时 context revision SHALL 为零。初始摘要生效时起点为一，每个成功 finalized native commit 或 checkpoint 再恰好推进一次。分支摘要的生成、复用、审阅或放弃均不改变源修订，失败或 staging sample 不得推进。读取 footprint MUST 是无网络、文件、数据库和进程副作用的内存操作，不得修改原生历史或后续请求编译结果。
 
 #### Scenario: Estimate committed opaque Anthropic history
 
@@ -318,9 +322,13 @@ footprint SHALL 仅覆盖当前有效原生窗口；完整 native committed revi
 - **WHEN** 一个有效 checkpoint 成功 Sync 并 finalize
 - **THEN** context revision 恰好推进一次，普通 native committed revision 和原 item 顺序不变，footprint 只计算新窗口
 
+#### Scenario: 初始摘要只贡献一次窗口体量
+- **WHEN** 刚激活摘要分支且尚未输入
+- **THEN** 普通原生提交数为零，context revision 为一，footprint 覆盖目标实际发送的完整历史参考包装一次，无源原生历史、生成响应或源任务段的额外占用
+
 ### Requirement: Restored native footprint matches uninterrupted history
 
-对于相同 Provider 配置和相同已提交 native commits 和 checkpoints，从 Session 恢复的 Conversation SHALL 产生与未退出进程的 Conversation 相同 family、context revision、estimator method、估算状态和 token 数。恢复路径 MUST 从已验证的 Provider-native history 重新计算 footprint，不得从 `SemanticHistoryView`、RuntimeEvent、normalized usage 或 Session 错误摘要反推 opaque 内容。
+对于相同 Provider 配置和相同初始窗口、已提交 native commits 和 checkpoints，从 Session 恢复的 Conversation SHALL 产生与未退出进程的 Conversation 相同 family、context revision、estimator method、估算状态和 token 数。恢复路径 MUST 从已验证的 Provider-native history 重新计算 footprint，不得从 `SemanticHistoryView`、RuntimeEvent、normalized usage 或 Session 错误摘要反推 opaque 内容。
 
 #### Scenario: Compare uninterrupted and restored Anthropic footprints
 
@@ -337,6 +345,10 @@ footprint SHALL 仅覆盖当前有效原生窗口；完整 native committed revi
 - **WHEN** 任一 native commit 无法通过既有事务性恢复校验
 - **THEN** Provider 不返回可供 footprint 读取的部分 Conversation
 - **THEN** Runtime 不会使用部分历史继续规划或发起网络请求
+
+#### Scenario: 无父日志也能恢复相同的体量
+- **WHEN** 两个方向的摘要分支分别在首次输入前和又一次本地压缩后独立恢复，父日志不可用
+- **THEN** 同一分支的即时与恢复窗口具有相同的体量、修订与有效原生顺序，不需要源服务配置或补发摘要请求
 
 ### Requirement: Tool result preparation is pure and finalized after durability
 
@@ -790,7 +802,7 @@ user_inputs SHALL 使用独立、必需且非 null 的有序同步检查附件�
 
 ### Requirement: Ordinary native reads scale with the active window
 
-两家 Provider 在存在已验证 checkpoint 时，普通采样、输入及续轮候选准备、工具输出预检与准备、窗口投影和规划 SHALL 各自在一次读取中取得一致的已提交范围、摘要和修订。不同操作独立取值。固定有效窗口与候选时，每次操作 MUST NOT 复制或逐条重验已归档原生条目，也不得逐次复制整个前缀身份集合。候选的预览和检查只能基于其捕获的事实及本次候选。
+两家 Provider 在存在已验证初始摘要或 checkpoint 时，普通采样、输入及续轮候选准备、工具输出预检与准备、窗口投影和规划 SHALL 各自在一次读取中取得一致的已提交范围、摘要和修订。不同操作独立取值。固定有效窗口与候选时，每次操作 MUST NOT 复制或逐条重验已归档原生条目，也不得逐次复制整个前缀身份集合。候选的预览和检查只能基于其捕获的事实及本次候选。
 
 #### Scenario: Grow only the archived prefix
 - **WHEN** 分别在相同摘要内容、有效原生后缀、候选和配置下扩大已归档前缀
@@ -803,13 +815,17 @@ user_inputs SHALL 使用独立、必需且非 null 的有序同步检查附件�
 - **THEN** 改动返回的可写值不能改变已提交内容。新读取观察新版本，不能看到旧摘要搭配新条目或新修订
 
 #### Scenario: Distinguish the covered prefix from the current revision
-- **WHEN** 在已有 C 个 checkpoint、N 条普通原生提交时安装下一次 checkpoint，随后又发布 A 条普通原生提交
-- **THEN** 来源修订仍为 N 和 N+C，安装后上下文修订为 N+C+1，追加后为 N+C+1+A，checkpoint 自身不占原生序号
+- **WHEN** 初始摘要计数 I 为零或一，已有 C 个已安装 checkpoint、N 条普通原生提交，此时安装下一次 checkpoint，随后又发布 A 条普通原生提交
+- **THEN** 来源修订为 N 和 N+C+I，安装后上下文修订为 N+C+I+1，追加后为 N+C+I+1+A。初始摘要和 checkpoint 都不占普通原生序号。覆盖初始摘要后 I 保持不变
 - **THEN** 当前请求按已安装的原生摘要与 A 条后缀构造。后缀为空时不重复截断或用归档正文填充
 
 #### Scenario: Preserve the uncompressed and historical views
-- **WHEN** 尚无 checkpoint，或者显式查询完整历史、历史样本或指定原生序号后的转录
+- **WHEN** 尚无初始摘要和 checkpoint，或者显式查询完整历史、历史样本或指定原生序号后的转录
 - **THEN** 按原有范围返回真实条目，既不把摘要伪造成历史条目，也不截掉请求范围内已归档的内容
+
+#### Scenario: 第二次压缩只计算当前替换窗口
+- **WHEN** 含初始摘要的目标已安装首个本地 checkpoint，新增普通提交后再次压缩
+- **THEN** 新来源以首个本地 checkpoint 为前驱，摘要请求只有它的原生摘要与后续有效增量，不再加入初始摘要。普通提交数、真实工具配对和身份校验均按完整目标历史计算
 
 ### Requirement: Continuation validation spans the checkpoint boundary
 
@@ -867,3 +883,34 @@ Provider SHALL 在最新有效窗口上维持完整原生序列的接受和拒�
 #### Scenario: Detect corruption before the latest checkpoint
 - **WHEN** 最新摘要和后缀可读，但更早的原生事实、工具或任务证据、补充来源或 checkpoint 链有误
 - **THEN** 恢复与离线预览按原有校验优先级失败，不能从最新摘要跳过错误或对外交付局部结果
+
+### Requirement: 目标初始摘要具有独立的原生边界
+
+目标 Provider SHALL 仅将用户最终授权的完整摘要文本用于持久发布。授权前允许按同一候选在内存中完成实际编码、验证和预算预检，不能提前写入或发送。它必须是非空白、至多 256 KiB 的合法 UTF-8，逐字保留原始空白和换行，以正文原始 UTF-8 字节的 SHA-256 供关联校验。来源必须是源 Provider 从已验证 checkpoint 的生成证据或本次完整成功生成中按 `context/fork-summary` 选定的唯一最终正文，不得直接合并该次生成的全部助手消息。禁止使用语义历史、终端展示字节、源请求包装或整份源 generation 构造目标内容。
+
+目标 SHALL 使用现有的历史参考包装，只说明摘要来自较早对话、没有提出新请求或授予权限。Messages 使用一条 user 文本消息，Responses 使用一个 user 的 input_text 消息项。不得附加自动继续指令、源任务快照、来源身份、原生推理、用量或可执行权限。唯一当前的目标原生包装仅在首批 `thread_summary_forked` 中保存一次，不能另存正文副本、伪造输入或生成结果，也不能占用普通增量的 kind、ordinal、TurnID、InputID 或 checkpoint 身份。未发布的候选不能使目标成为当前会话。
+
+目标解码 SHALL 在本线程起点严格验证来源类型、目标 family、wire、model、唯一位置、字段、角色、原生项数量及顺序、编码上限、规范包装与正文摘要值。必须从已保存的目标原生内容中无损取得正文，不能按正文中的标签或命令推断角色或截取片段。核验时的纯内存比对不得取代已保存的包装。正式恢复、派生和离线预览均须从头验证，不查找父文件、访问源服务或恢复父线程能力。
+
+初始摘要在首次本地成功压缩前 SHALL 仅作为目标有效窗口的第一项，按序追加本地真实增量。它不能使普通采样、工具续写、Stop、异步补充或再压缩获得资格。首次真实输入及其获准的上下文沿用真实提交位置。相同目标线程、实际设置、目录、项目指令、获准上下文和输入下，直接续写与恢复续写的完整请求规范字节、原生顺序、体量与缓存指纹必须相同。
+
+#### Scenario: 从一种协议带入纯文本历史参考
+- **WHEN** 两家分别作为源，摘要生成含推理和可见文本，原会话还有任务列表、工具结果和文件附件
+- **THEN** 目标只编码经过审阅的可见摘要。首次输入前没有请求，首份请求在真实输入及其获准上下文之前包含一次目标原生摘要。源模型私有项、调用、附件和任务状态均未被复制
+
+#### Scenario: 拒绝错误或重复的初始摘要
+- **WHEN** 外层校验和正确，但原生项角色、完整包装、正文摘要值或目标协议不符，或初始摘要出现两次、出现在普通提交之后
+- **THEN** 拒绝发布、恢复和离线预览，不回退空白窗口，不访问源文件或网络
+
+#### Scenario: 逐字保留看似控制指令的正文
+- **WHEN** 授权文本中有首尾换行、结束标签、斜杠命令或类似工具调用的文本
+- **THEN** 恢复后的正文摘要值和原生内容与授权时逐字一致，不解析为命令、授权、任务更新或额外消息
+
+### Requirement: Repeated non-installing operations verify the unchanged native window once per replay
+
+目标初始摘要 SHALL 在本地普通原生提交之前恢复。源端每个已完成或待补偿的独立生成均须在其开始位置验证来源，不生成 checkpoint 或普通增量。对同一次回放中连续作用于同一未变原生窗口的操作，系统 MUST 复用从已验证窗口实际计算的当前来源证据，逐次比较各自声明。不得信任首条记录提供的 digest、跳过单次计量核验或跨线程、回放共享。起点改变、普通原生追加或成功安装 checkpoint 后必须按新窗口验证。
+
+#### Scenario: Several abandoned summaries on one large window
+
+- **WHEN** 用户多次生成后放弃创建，最后一次只有开始记录，期间只有记账和检查事实
+- **THEN** 同一回放对不变窗口只计算一次来源，每次按原位置比对。任何一次声明被替换均在修复或补偿前拒绝。新增真实提交后再使用旧证据必须失败

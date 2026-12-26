@@ -272,9 +272,13 @@ func (h *hookState) publish(next domain.HookSnapshot) []domain.HookReference {
 }
 
 func (r *Runtime) hookTrusted(d domain.HookDeclaration) bool {
+	return r.hookTrustDecision(d) == protocol.HookTrustSession
+}
+
+func (r *Runtime) hookTrustDecision(d domain.HookDeclaration) protocol.HookTrustDecision {
 	r.hooks.mu.Lock()
 	defer r.hooks.mu.Unlock()
-	return r.hooks.trust[d.Reference.Key()] == protocol.HookTrustSession
+	return r.hooks.trust[d.Reference.Key()]
 }
 func (r *Runtime) hookDelegated(ref domain.HookReference) bool {
 	r.hooks.mu.Lock()

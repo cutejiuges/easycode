@@ -12,6 +12,7 @@ import (
 
 type transcriptNode struct {
 	compaction *compactionTranscript
+	imported   *domain.ContextSummary
 	cursor     protocol.TranscriptCursor
 	item       domain.TranscriptItem
 	tool       *session.ToolHistoryEntry
@@ -158,7 +159,11 @@ func (q *transcriptQueries) bindTranscript(projector provider.TranscriptProjecto
 	for _, entry := range entries {
 		q.tools[entry.Invocation.InvocationID()] = entry
 	}
-	q.nodes.restored = mergeCompactionTranscript(initial.nodes, compactions)
+	nodes := mergeCompactionTranscript(initial.nodes, compactions)
+	if len(q.nodes.restored) > 0 {
+		nodes = append(q.nodes.restored, nodes...)
+	}
+	q.nodes.restored = nodes
 	q.mainNodes.restored, err = indexTranscript(q.thread, &q.changes, q.nodes.restored, 0, false)
 	return err
 }

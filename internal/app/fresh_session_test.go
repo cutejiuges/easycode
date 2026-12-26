@@ -368,7 +368,7 @@ func assertTargetRecoveryFailureIsLocal(t *testing.T, ctx context.Context, sourc
 	}
 	binding := source.binding
 	binding.serviceID = (config.Provider{BaseURL: url}).ServiceID()
-	creation := &journalCreation{branchSource: writer, transfer: &tip, target: session.Identity{SessionID: source.identity.SessionID, ThreadID: thread}}
+	creation := &journalCreation{branchSource: writer, origin: &historyTransfer{tip: tip, thread: thread}, target: session.Identity{SessionID: source.identity.SessionID, ThreadID: thread}}
 	_, err = service.createStaged(ctx, binding, source.target.Provider.Model, source.creationCWD, creation, nil)
 	if fault.Project(err).Code != fault.CodeSessionCorruption || session.IsBranchSourceUnsafe(err) || writer.Poisoned() || creation.publication != session.NotPublished {
 		t.Fatal("target replay failure affected healthy source", err)

@@ -25,20 +25,26 @@ type planReviewViewport struct {
 }
 
 func newPlanReviewViewport(markdown string) planReviewViewport {
+	source, raw := reviewText(markdown, planReviewMinWidth)
+	return planReviewViewport{source: source, forceRaw: raw}
+}
+
+// reviewText 按正文可用列数转义放不下的单个字素，避免自动折行后又被截去。
+func reviewText(text string, columns int) (string, bool) {
 	var source strings.Builder
 	forceRaw := false
-	for rest, state := markdown, -1; rest != ""; {
+	for rest, state := text, -1; rest != ""; {
 		var cluster string
 		cluster, rest, state = nextComposerCluster(rest, state)
-		_, cells := displayComposerCluster(cluster, 0)
-		wide := cells > planReviewMinWidth
+		cells := ansi.StringWidth(cluster)
+		escape := cells == 0 || cells > columns
 		for _, r := range cluster {
 			switch {
 			case r == '\n':
 				source.WriteByte('\n')
 			case r == '\\':
 				source.WriteString(`\\`)
-			case wide || unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
+			case escape || !unicode.IsPrint(r) || unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point):
 				fmt.Fprintf(&source, `\u{%04X}`, r)
 				forceRaw = true
 			default:
@@ -46,7 +52,7 @@ func newPlanReviewViewport(markdown string) planReviewViewport {
 			}
 		}
 	}
-	return planReviewViewport{source: source.String(), forceRaw: forceRaw}
+	return source.String(), forceRaw
 }
 
 func (model Model) planReviewBodyRows() int { return max(1, model.heightOrDefault()-5) }

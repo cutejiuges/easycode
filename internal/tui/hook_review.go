@@ -95,6 +95,12 @@ func hookDisclosure(d domain.HookDeclaration) []string {
 		} else {
 			lines = compactionHookDisclosure(d, d.Scope.MatchesCompaction(domain.CompactionManual))
 		}
+		if r.Event == domain.HookPreCompact && d.Scope.MatchesCompaction(domain.CompactionManual) {
+			lines = append(lines, "Manual scope also covers cross-provider branch summaries. Only prior decisions apply. No user instructions are passed for a branch summary.")
+			if !r.Async && r.Feedback == domain.HookFeedbackModel {
+				lines = append(lines, "The source may repeat your script's instructions in the summary. A new provider may receive that text after separate review and approval.")
+			}
+		}
 	case domain.HookPermissionRequest:
 		lines = []string{"Receives final tool input and the exact approval candidate, including file content or a diff for file changes."}
 		if !r.Async {

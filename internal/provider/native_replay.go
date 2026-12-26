@@ -27,14 +27,16 @@ type NativeReplayCodec[E nativeReplayEntry[E], C any] struct {
 	ResultFacts        func([]C, E, []tool.InvocationResult) error
 	CompactionSource   func(NativeWindow[E], string, func() error) (CompactionSource, error)
 	DecodeCheckpoint   func(CheckpointEnvelope) (DecodedCheckpoint[E], error)
+	DecodeImported     func(NativeCommitEnvelope, string) (E, domain.ContextSummary, error)
 }
 
 type nativeReplay[E nativeReplayEntry[E], C any] struct {
-	history      *nativeHistoryState[E]
-	sequence     *nativeSequence[E, C]
-	codec        NativeReplayCodec[E, C]
-	checkpoints  *checkpointReplay[E]
-	readyResults []tool.InvocationResult
+	history        *nativeHistoryState[E]
+	sequence       *nativeSequence[E, C]
+	codec          NativeReplayCodec[E, C]
+	checkpoints    *checkpointReplay[E]
+	verifiedSource CompactionSource
+	readyResults   []tool.InvocationResult
 }
 
 // RestoreNativeHistory 回放尚未发布的新历史。各检查点保留既有的错误优先顺序。
@@ -60,6 +62,17 @@ func restoreNativeHistory[E nativeReplayEntry[E], C any](ctx context.Context, mo
 		}
 		if err := record.Validate(); err != nil {
 			return err
+		}
+		if record.importedSHA256 != "" {
+			if index != 0 || codec.DecodeImported == nil {
+				return fmt.Errorf("imported summary must start a supported native history")
+			}
+			entry, summary, err := codec.DecodeImported(record.envelope, record.importedSHA256)
+			if err != nil {
+				return err
+			}
+			history.native, history.summary, history.importedSHA256 = entry, summary, record.importedSHA256
+			continue
 		}
 		if expected, ok := record.CompactionSource(); ok {
 			if source, err := replay.compactionSource(model); err != nil || source != expected {
@@ -93,9 +106,17 @@ func restoreNativeHistory[E nativeReplayEntry[E], C any](ctx context.Context, mo
 }
 
 func (r *nativeReplay[E, C]) compactionSource(model string) (CompactionSource, error) {
+	// 一次回放内只有提交和安装会改变窗口。相邻的独立操作必须逐次核对来源，但不重复编码同一段历史。
+	if r.verifiedSource.CommittedRevision() != 0 {
+		return r.verifiedSource, nil
+	}
 	window := r.history.window()
 	window.Revision = uint64(len(window.Entries))
-	return r.codec.CompactionSource(window, model, r.sequence.complete)
+	source, err := r.codec.CompactionSource(window, model, r.sequence.complete)
+	if err == nil {
+		r.verifiedSource = source
+	}
+	return source, err
 }
 
 func (r *nativeReplay[E, C]) checkpoint(model string, record RestoreRecord, checkpoint CheckpointEnvelope) error {
@@ -113,6 +134,7 @@ func (r *nativeReplay[E, C]) checkpoint(model string, record RestoreRecord, chec
 	}
 	installed := NativeCheckpoint{envelope: checkpoint, prefix: r.sequence.replayPrefix()}
 	r.history.setCheckpoint(installed, decoded.Replacement.CloneNativeEntry(), decoded.Summary)
+	r.verifiedSource = CompactionSource{}
 	return nil
 }
 
@@ -177,6 +199,7 @@ func (r *nativeReplay[E, C]) commit(index int, record RestoreRecord) error {
 	}
 	frozen := entry.CloneNativeEntry()
 	r.history.entries = append(r.history.entries, frozen)
+	r.verifiedSource = CompactionSource{}
 	// 提前计算时序，保留首错到原先读取历史前缀的时刻再报告。
 	r.sequence.observe(frozen)
 	return nil

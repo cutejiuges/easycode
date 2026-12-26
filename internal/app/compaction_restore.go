@@ -22,7 +22,18 @@ func orderedRestoreRecords(ctx context.Context, plan session.ReplayPlan) ([]prov
 		sequence uint64
 		record   provider.RestoreRecord
 	}
-	entries := make([]entry, 0, len(ordinary)+len(plan.Compactions)*2+1)
+	entries := make([]entry, 0, len(ordinary)+len(plan.Compactions)*2+len(plan.ForkSummaries)+1)
+	if origin := plan.ImportedSummary; origin != nil {
+		envelope, err := importedEnvelope(origin)
+		if err != nil {
+			return nil, err
+		}
+		record, err := provider.NewImportedSummaryRestoreRecord(envelope, origin.SummarySHA256)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry{1, record})
+	}
 	type readyFacts struct {
 		calls   []tool.Invocation
 		results []tool.InvocationResult
@@ -63,6 +74,16 @@ func orderedRestoreRecords(ctx context.Context, plan session.ReplayPlan) ([]prov
 		}
 		entries = append(entries, entry{sequence, record})
 		return nil
+	}
+	if pending, ok := plan.PendingForkSummary(); ok {
+		if err := appendSource(pending.Sequence, pending.Source); err != nil {
+			return nil, err
+		}
+	}
+	for _, operation := range plan.ForkSummaries {
+		if err := appendSource(operation.StartedSequence, operation.Started.Source); err != nil {
+			return nil, err
+		}
 	}
 	if pending, ok := plan.PendingCompaction(); ok {
 		if err := appendSource(pending.Sequence, pending.Source); err != nil {
@@ -121,26 +142,55 @@ func validateCompactionUsageEvidence(ctx context.Context, validator provider.Com
 			}
 			continue
 		}
-		if validator == nil {
-			return fmt.Errorf("provider cannot validate compaction usage")
-		}
-		raw := operation.Failed.Provenance
-		envelope, err := provider.NewNativeCommitEnvelope(raw.Provider, raw.Wire, raw.Payload)
+		usage, err := verifiedSummaryUsage(validator, operation.Failed.Provenance, operation.Failed.Usage)
 		if err != nil {
-			return err
-		}
-		usage, err := operation.Failed.Usage.Domain()
-		if err != nil {
-			return err
-		}
-		if err := validator.ValidateCompactionUsage(envelope, usage); err != nil {
 			return err
 		}
 		if include {
 			total.FailedCompactions.Add(usage)
 		}
 	}
+	for _, operation := range plan.ForkSummaries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		include := includeThreadUsage(total, plan.Branch, operation.TerminalSequence)
+		finished := operation.Finished
+		if finished.Usage == nil {
+			if include {
+				total.UnavailableForkSummaries++
+			}
+			continue
+		}
+		usage, err := verifiedSummaryUsage(validator, finished.Provenance, finished.Usage)
+		if err != nil {
+			return err
+		}
+		if include {
+			total.ForkSummaries.Add(usage)
+		}
+	}
 	return ctx.Err()
+}
+
+func importedEnvelope(origin *session.ThreadSummaryForkedPayload) (provider.NativeCommitEnvelope, error) {
+	return provider.NewNativeCommitEnvelope(origin.Provider, origin.ProviderWire, origin.NativeSummary)
+}
+
+// verifiedSummaryUsage 以协议原始计量为准复核普通压缩失败和独立生成的观测。
+func verifiedSummaryUsage(validator provider.CompactionUsageValidator, raw *session.NativeCommitPayload, value *session.SampleUsagePayload) (domain.SampleUsage, error) {
+	if validator == nil {
+		return domain.SampleUsage{}, fmt.Errorf("provider cannot validate compaction usage")
+	}
+	envelope, err := provider.NewNativeCommitEnvelope(raw.Provider, raw.Wire, raw.Payload)
+	if err != nil {
+		return domain.SampleUsage{}, err
+	}
+	usage, err := value.Domain()
+	if err != nil {
+		return domain.SampleUsage{}, err
+	}
+	return usage, validator.ValidateCompactionUsage(envelope, usage)
 }
 
 func reconcileInterruptedCompaction(ctx context.Context, writer chatRuntimeJournal, operation session.CompactionRecovery) error {

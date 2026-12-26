@@ -10,19 +10,32 @@ import (
 
 // RestoreRecord 将 opaque 原生增量绑定到已校验的 turn 和提交角色。
 type RestoreRecord struct {
-	feedback     *domain.StopFeedback
-	sessionStart *SessionStartMetadata
-	async        *domain.AsyncHookDelivery
-	toolOutputs  []tool.ModelOutput
-	readyCalls   []tool.Invocation
-	readyResults []tool.InvocationResult
-	expectedTask *domain.TaskProgressState
-	source       *CompactionSource
-	checkpoint   *CheckpointEnvelope
-	turnID       domain.TurnID
-	role         domain.NativeCommitRole
-	association  domain.InputAssociation
-	envelope     NativeCommitEnvelope
+	feedback       *domain.StopFeedback
+	sessionStart   *SessionStartMetadata
+	async          *domain.AsyncHookDelivery
+	toolOutputs    []tool.ModelOutput
+	readyCalls     []tool.Invocation
+	readyResults   []tool.InvocationResult
+	expectedTask   *domain.TaskProgressState
+	source         *CompactionSource
+	checkpoint     *CheckpointEnvelope
+	importedSHA256 string
+	turnID         domain.TurnID
+	role           domain.NativeCommitRole
+	association    domain.InputAssociation
+	envelope       NativeCommitEnvelope
+}
+
+// NewImportedSummaryRestoreRecord 创建独立于普通增量和 checkpoint 的初始摘要记录。
+func NewImportedSummaryRestoreRecord(envelope NativeCommitEnvelope, digest string) (RestoreRecord, error) {
+	if !domain.ValidFingerprint(digest) {
+		return RestoreRecord{}, fmt.Errorf("imported summary digest is invalid")
+	}
+	cloned, err := envelope.Clone()
+	if err != nil {
+		return RestoreRecord{}, err
+	}
+	return RestoreRecord{importedSHA256: digest, envelope: cloned}, nil
 }
 
 // NewInputRestoreRecord 创建必须具有完整输入关联的恢复记录。
@@ -87,8 +100,8 @@ func (record RestoreRecord) Role() domain.NativeCommitRole { return record.role 
 
 // Envelope 返回经校验的独立原生增量。
 func (record RestoreRecord) Envelope() (NativeCommitEnvelope, error) {
-	if record.checkpoint != nil || record.source != nil {
-		return NativeCommitEnvelope{}, fmt.Errorf("checkpoint is not a native commit")
+	if record.checkpoint != nil || record.source != nil || record.importedSHA256 != "" {
+		return NativeCommitEnvelope{}, fmt.Errorf("restore record is not a native commit")
 	}
 
 	if err := record.Validate(); err != nil {
@@ -173,6 +186,13 @@ func (record RestoreRecord) Validate() error {
 			}
 			seenResults[result.ProviderCallID()] = true
 		}
+	}
+	if record.importedSHA256 != "" {
+		if record.source != nil || record.checkpoint != nil || record.turnID != "" || record.role != "" || record.association.TurnID() != "" || !domain.ValidFingerprint(record.importedSHA256) {
+			return fmt.Errorf("imported summary restore record is invalid")
+		}
+		_, err := record.envelope.Clone()
+		return err
 	}
 	if record.source != nil {
 		if record.checkpoint != nil || record.turnID != "" || record.role != "" || record.association.TurnID() != "" || record.envelope.Family() != "" {

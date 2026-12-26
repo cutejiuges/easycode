@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"easycode/internal/codec"
 	"easycode/internal/config"
 	"easycode/internal/domain"
 	"easycode/internal/fault"
@@ -274,6 +275,287 @@ func TestSessionBranchPreservesNativeContinuation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCrossProviderSummaryFork(t *testing.T) {
+	for _, from := range []domain.ProviderFamily{domain.ProviderOpenAI, domain.ProviderAnthropic} {
+		t.Run(string(from), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			cwd, home := privateAppTempDir(t), privateAppTempDir(t)
+			t.Setenv("HOME", home)
+			paths := dataPaths{sessionRoot: filepath.Join(home, "sessions"), catalogPath: filepath.Join(home, "catalog.json")}
+			var src, dst requestRecorder
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				family := domain.ProviderOpenAI
+				if strings.HasSuffix(r.URL.Path, "/messages") {
+					family = domain.ProviderAnthropic
+				}
+				rec := &dst
+				if family == from {
+					rec = &src
+				}
+				n, body := rec.record(t, r)
+				wire := activeReasoningFixture(family, n+1, false)
+				if bytes.Contains(body, []byte(`"tool_choice"`)) {
+					wire = bytes.ReplaceAll(wire, []byte(`"phase":"final"`), []byte(`"phase":"final_answer"`))
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write(wire)
+			}))
+			t.Cleanup(server.Close)
+			path := filepath.Join(home, "profiles.json")
+			writeAppTestFile(t, path, []byte(fmt.Sprintf(`{"profiles":{
+				"openai":{"provider":"openai","base_url":%[1]q,"model":"fixture-model","api_key":"fixture-openai","openai_prompt_cache_key":"thread"},
+				"anthropic":{"provider":"anthropic","base_url":%[1]q,"model":"fixture-model","api_key":"fixture-anthropic","anthropic_prompt_cache":"ephemeral_1h"}}}`, server.URL)), 0600)
+			cfg, profiles, err := config.LoadInteractive(config.Selection{Path: path, Profile: string(from)})
+			requireNoError(t, err)
+			to := domain.ProviderOpenAI
+			runner := &compactionFixtureRunner{t: t, fork: true}
+			hooks := chatResourceHooks{}
+			generate := from == domain.ProviderOpenAI
+			if generate {
+				to = domain.ProviderAnthropic
+				hooks = compactionFixtureHooks(t, runner, "manual")
+			}
+			target, err := profiles.Prepare(string(to))
+			requireNoError(t, err)
+			owner, source, candidates := startBranchFixtureWithHooks(t, ctx, cfg, paths, cwd, hooks, profiles)
+			appEffortTurn(t, source, strings.Repeat("source-only-marker ", 300), false)
+			waitCompactionIdle(t, source)
+			var id uint64
+			if !generate {
+				compactForSwitch(t, ctx, source)
+				id++
+				source, _ = finishCreationFixture(t, ctx, owner, tui.PickerRequest{ID: id, Operation: tui.PickerBranch, Source: source.identity.ThreadID}, candidates)
+			}
+			thread := source.identity.ThreadID
+			sourcePath, err := source.service.repository.JournalPath(thread)
+			requireNoError(t, err)
+			before := readSwitchJournal(t, sourcePath)
+			step := func(op tui.PickerOperation) tui.PickerResult {
+				t.Helper()
+				r := tui.PickerRequest{ID: id + 1, Operation: op, Source: thread, ModelSelectionID: id}
+				if op == tui.PickerSelectModel {
+					r.Profile = string(to)
+					r.ModelSelectionID = 0
+				}
+				id++
+				submitPickerRequest(t, owner, r)
+				res := waitSwitchResult(t, ctx, owner)
+				for res.Stage == tui.PickerProgress {
+					res = waitSwitchResult(t, ctx, owner)
+				}
+				if res.Request != r || res.Fatal {
+					t.Fatal("invalid picker result", res.Error)
+				}
+				return res
+			}
+			review := func() tui.PickerResult {
+				t.Helper()
+				if !step(tui.PickerSelectModel).Selection.MaySummarize {
+					t.Fatal("same origin hid cross-protocol choice")
+				}
+				r := step(tui.PickerReviewSummary)
+				if r.Stage != tui.PickerCompleted {
+					t.Fatal("source review failed", r.Error)
+				}
+				if generate {
+					if r.Summary.Text.Text() != "" || owner.Submit(tui.PickerRequest{ID: id + 1, Operation: tui.PickerBranch, Source: thread, ModelSelectionID: id}) {
+						t.Fatal("bypassed generation consent")
+					}
+					return step(tui.PickerGenerateSummary)
+				}
+				return r
+			}
+			if generate {
+				blocked := review()
+				if !strings.Contains(blocked.Error, "hook_trust_required") || len(src.snapshot()) != 1 || runner.runs != 0 {
+					t.Fatal("untrusted summary sent", blocked.Error)
+				}
+				trustEndHook(t, ctx, source)
+				abandoned := review()
+				if abandoned.Summary.Text.Text() != "answer-2" {
+					t.Fatal("no generated candidate", abandoned.Error)
+				}
+				owner.CancelResume(abandoned.Request)
+				if !awaitPickerStage(t, ctx, owner, tui.PickerCancelled).SummaryObserved {
+					t.Fatal("lost billed usage")
+				}
+				appEffortTurn(t, source, "latest correction", false)
+				waitCompactionIdle(t, source)
+				if !bytes.Contains(src.snapshot()[2], []byte("source-only-marker")) {
+					t.Fatal("generation replaced the source")
+				}
+			}
+			if !generate {
+				// 在审阅与发布之间注入合法的标题提交，旧选择过期后仍可按最新切点复用。
+				_ = review()
+				draft, err := session.NewSessionTitleUpdatedDraft("renamed after review")
+				requireNoError(t, err)
+				_, err = source.writer.(*session.JournalWriter).AppendBatch(ctx, []session.RecordDraft{draft})
+				requireNoError(t, err)
+				before = readSwitchJournal(t, sourcePath)
+				if failed := step(tui.PickerBranch); failed.Stage != tui.PickerCancelled || failed.CreationPublication != tui.CreationNotPublished ||
+					!strings.Contains(failed.Error, "/model") || <-candidates != nil {
+					t.Fatal("expired summary selection did not return to model selection", failed.Error)
+				}
+			}
+			r := review()
+			text := r.Summary.Text.Text()
+			want := "answer-2"
+			if generate {
+				want = "answer-4"
+			}
+			if text != want || generate != r.Summary.Generated || len(dst.snapshot()) != 0 {
+				t.Fatal("summary review did not match the source", r.Error, text)
+			}
+			durable := readSwitchJournal(t, sourcePath)
+			if generate {
+				bodies := src.snapshot()
+				if len(bodies) != 4 || !bytes.Contains(bodies[3], []byte(preCompactFixtureFocus)) || !bytes.Contains(bodies[3], []byte("latest correction")) ||
+					bytes.Contains(durable, []byte(want)) || !bytes.HasPrefix(durable, before) || runner.runs != 2 {
+					t.Fatal("generated summary leaked or missed the latest context")
+				}
+			} else if len(src.snapshot()) != 2 || !bytes.Equal(before, durable) {
+				t.Fatal("checkpoint reuse charged or changed the source")
+			}
+			id++
+			branch, result := finishCreationFixture(t, ctx, owner, tui.PickerRequest{ID: id, Operation: tui.PickerBranch, Source: thread, ModelSelectionID: id - 1}, candidates)
+			bid := branch.identity.ThreadID
+			journal, err := branch.service.repository.JournalPath(bid)
+			requireNoError(t, err)
+			seed := readSwitchJournal(t, journal)
+			if result.CreatedThreadID != r.Selection.TargetThread || bytes.Count(seed, []byte("\n")) != 1 || !bytes.Contains(seed, []byte(want)) ||
+				bytes.Contains(seed, []byte("source-only-marker")) || bytes.Contains(seed, []byte("reasoning-sentinel")) || bytes.Contains(seed, []byte(preCompactFixtureFocus)) {
+				t.Fatal("target origin crossed disclosure boundary")
+			}
+			root, _ := installThreadFixture(t, seed, bid)
+			preview, _, err := previewSession(ctx, root, bid, defaultPreviewDependencies())
+			if err != nil || len(preview.Messages) != 0 || preview.ParentThreadID != thread {
+				t.Fatal("invalid independent preview", err)
+			}
+			restarted := mustOpenChatResources(t, ctx, target, root, string(bid), cwd)
+			defer closeResumeTestResources(t, restarted)
+			_, err = assembleChatModel(ctx, restarted)
+			requireNoError(t, err)
+			checkImportedTranscript(t, ctx, restarted)
+			status := queryFixtureStatus(t, ctx, restarted, "fork-status")
+			if status.Usage.ForkSummaries.Count != 0 || status.Usage.Samples.Count != 0 || status.ParentThreadID != thread || len(dst.snapshot()) != 0 {
+				t.Fatal("imported execution or usage")
+			}
+			if !reflect.DeepEqual(branchContextFixture(t, ctx, branch).Sources, branchContextFixture(t, ctx, restarted).Sources) {
+				t.Fatal("restored footprint changed")
+			}
+			for _, b := range []*chatResources{branch, restarted} {
+				appEffortTurn(t, b, strings.Repeat("target input ", 240), false)
+				waitCompactionIdle(t, b)
+			}
+			requests := dst.snapshot()
+			if len(requests) != 2 || !bytes.Equal(requests[0], requests[1]) || bytes.Count(requests[0], []byte(want)) != 1 || bytes.Contains(requests[0], []byte("source-only-marker")) ||
+				bytes.Contains(requests[0], []byte("reasoning-sentinel")) || bytes.Index(requests[0], []byte(want)) >= bytes.Index(requests[0], []byte("target input")) {
+				t.Fatal("independent request differs or leaked source items")
+			}
+			assertSwitchCacheEqual(t, ctx, branch, restarted)
+			assertCreationCachePolicy(t, to, bid, requests[0])
+			local := branch
+			if generate {
+				if entries := branch.session.HookEntries(); len(entries) != 1 || entries[0].State != "untrusted" && entries[0].State != "unsupported" {
+					t.Fatal("source hook approval crossed providers")
+				}
+				// 恢复副本没有源实例注入的检查声明，直接验证新窗口可压缩。
+				local = restarted
+			}
+			compactForSwitch(t, ctx, local)
+			page, err := local.transcriptQueries.ReadTranscriptBody(ctx, protocol.TranscriptBodyQuery{ThreadID: bid, Cursor: protocol.TranscriptCursor{Sequence: 1}, Source: protocol.TranscriptText, Limit: 128})
+			if err != nil || page.Text != want {
+				t.Fatal("origin missing after compaction", err)
+			}
+			if !generate {
+				appEffortTurn(t, branch, "after imported checkpoint", false)
+				waitCompactionIdle(t, branch)
+				branch = activateHistoricalBranchFixture(t, ctx, owner, branch, candidates, id+1, "after imported checkpoint")
+				id += 2
+			}
+			id++
+			child, _ := finishCreationFixture(t, ctx, owner, tui.PickerRequest{ID: id, Source: branch.identity.ThreadID, Operation: tui.PickerBranch}, candidates)
+			if got := queryFixtureStatus(t, ctx, child, "child-usage"); got.Usage.Compactions.Count != 0 || got.Usage.ForkSummaries.Count != 0 || got.ParentThreadID != branch.identity.ThreadID {
+				t.Fatal("wrong child lineage")
+			}
+			thread, to = child.identity.ThreadID, from
+			if !step(tui.PickerSelectModel).Selection.MaySummarize {
+				t.Fatal("return to source bypassed cross-provider review")
+			}
+			checkSummaryContinue(t, ctx, path, cwd, seed, restarted.identity, source.identity.ThreadID, cfg, target)
+			if !bytes.Equal(durable, readSwitchJournal(t, sourcePath)) {
+				t.Fatal("branch modified source")
+			}
+		})
+	}
+}
+
+func checkImportedTranscript(t *testing.T, ctx context.Context, resources *chatResources) {
+	t.Helper()
+	q := resources.transcriptQueries
+	for _, mode := range []protocol.TranscriptListMode{protocol.TranscriptMain, protocol.TranscriptDetail} {
+		page, err := q.ListTranscript(ctx, protocol.TranscriptListQuery{Mode: mode, ThreadID: resources.identity.ThreadID, Limit: 2})
+		if err != nil || len(page.Items) != 1 || !reflect.DeepEqual(page.Items[0], protocol.NewImportedSummaryTranscriptListItem()) || q.hasCommittedInput() {
+			t.Fatal("summary appeared as a user input or leaked its text", err)
+		}
+	}
+	item := protocol.NewImportedSummaryTranscriptListItem()
+	check := func(valid bool) {
+		t.Helper()
+		encoded, err := codec.MarshalStable(item)
+		requireNoError(t, err)
+		var decoded protocol.TranscriptListItem
+		if (codec.UnmarshalRecord(encoded, &decoded) == nil) != valid {
+			t.Fatal("unexpected imported summary decode")
+		}
+	}
+	check(true)
+	item.TurnID = domain.TurnID(resources.identity.ThreadID)
+	check(false)
+	item.TurnID, item.CompactionID = "", domain.CompactionID(resources.identity.ThreadID)
+	check(false)
+	item.CompactionID, item.Cursor.Item = "", 1
+	check(false)
+	item.Cursor.Item, item.Kind = 0, domain.TranscriptAssistant
+	check(false)
+}
+
+// checkSummaryContinue 使用只有独立起点的目录，分开验证目录协调与按 ID 恢复。
+func checkSummaryContinue(t *testing.T, ctx context.Context, path, cwd string, seed []byte, id session.Identity, parent domain.ThreadID, source, target config.Config) {
+	t.Helper()
+	t.Chdir(cwd)
+	root, journal := installThreadFixture(t, seed, id.ThreadID)
+	wrong, err := openChatResources(ctx, source, root, string(id.ThreadID), cwd)
+	if wrong != nil || fault.Project(err).Code != fault.CodeSessionIncompatible || !bytes.Equal(seed, readSwitchJournal(t, journal)) {
+		t.Fatal("source binding accepted or modified an independent target")
+	}
+	var output bytes.Buffer
+	options := Options{Mode: headless.ModeJSON, Prompt: "continue independently", ContinueSession: true,
+		Profile: target.ProfileName, ConfigPath: path, SessionDataRoot: root,
+		SessionCatalogPath: filepath.Join(filepath.Dir(root), "catalog.json"), Output: &output}
+	if outcome := Run(ctx, options); outcome.ExitCode() != 0 {
+		t.Fatalf("headless summary continuation failed: %+v", outcome)
+	}
+	started := decodeThreadStarted(t, output.String())
+	if !started.Resumed || started.SessionID != id.SessionID || started.ThreadID != id.ThreadID ||
+		bytes.Contains(output.Bytes(), []byte("fork_summar")) || bytes.Contains(output.Bytes(), []byte("imported_summary")) {
+		t.Fatal("summary changed headless events")
+	}
+	repo, err := session.OpenOrCreateRepository(root)
+	requireNoError(t, err)
+	defer repo.Close()
+	lease, err := repo.Create(ctx, parent)
+	requireNoError(t, err)
+	defer lease.Close()
+	if outcome := Run(ctx, options); outcome.Failure.Code != fault.CodeSessionBusy {
+		t.Fatalf("unindexed leased journal was ignored: %+v", outcome)
+	}
+	restarted := mustOpenChatResources(t, ctx, target, root, string(id.ThreadID), cwd)
+	closeResumeTestResources(t, restarted)
 }
 
 func TestAuthorizedServiceBranch(t *testing.T) {

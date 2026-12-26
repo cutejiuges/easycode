@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -10,10 +9,11 @@ import (
 	"easycode/internal/domain"
 )
 
-// CompactionPredecessor 显式区分初始窗口与前驱 checkpoint。
+// CompactionPredecessor 显式区分空白起点、导入摘要与已安装的 checkpoint。
 type CompactionPredecessor struct {
-	root bool
-	id   domain.CompactionID
+	root           bool
+	id             domain.CompactionID
+	importedSHA256 string
 }
 
 // RootCompactionPredecessor 创建明确的初始窗口边界。
@@ -27,13 +27,30 @@ func AfterCompactionCheckpoint(id domain.CompactionID) (CompactionPredecessor, e
 	return CompactionPredecessor{id: id}, nil
 }
 
-// IsRoot 判断来源是否为明确声明的初始窗口。
+// AfterImportedSummary 绑定本地首次压缩前的导入正文。
+func AfterImportedSummary(digest string) (CompactionPredecessor, error) {
+	if !domain.ValidFingerprint(digest) {
+		return CompactionPredecessor{}, fmt.Errorf("imported summary digest is invalid")
+	}
+	return CompactionPredecessor{importedSHA256: digest}, nil
+}
+
+// IsRoot 判断来源是否为明确声明的空白起点。
 func (predecessor CompactionPredecessor) IsRoot() bool { return predecessor.root }
 
-// ID 返回非 root 前驱的身份。
+// ID 返回已安装的前驱 checkpoint 身份。
 func (predecessor CompactionPredecessor) ID() domain.CompactionID { return predecessor.id }
 
+// ImportedSHA256 只在前驱为导入摘要时返回正文摘要值。
+func (predecessor CompactionPredecessor) ImportedSHA256() string { return predecessor.importedSHA256 }
+
 func (predecessor CompactionPredecessor) validate() error {
+	if predecessor.importedSHA256 != "" {
+		if predecessor.root || predecessor.id != "" || !domain.ValidFingerprint(predecessor.importedSHA256) {
+			return fmt.Errorf("imported summary predecessor is invalid")
+		}
+		return nil
+	}
 	if predecessor.root && predecessor.id == "" || !predecessor.root && predecessor.id.Valid() {
 		return nil
 	}
@@ -48,7 +65,7 @@ type CompactionSource struct {
 	previous                           CompactionPredecessor
 }
 
-// NewCompactionSource 创建显式 root 或前驱 checkpoint 的来源身份。
+// NewCompactionSource 创建带明确前驱的来源身份。
 func NewCompactionSource(family domain.ProviderFamily, wire, model string, committedRevision, contextRevision uint64, previous CompactionPredecessor, digest string) (CompactionSource, error) {
 	source := CompactionSource{family: family, wire: wire, model: model, committedRevision: committedRevision, contextRevision: contextRevision, previous: previous, digest: digest}
 	if err := source.Validate(); err != nil {
@@ -72,11 +89,14 @@ func (source CompactionSource) Validate() error {
 		if source.contextRevision != source.committedRevision {
 			return fmt.Errorf("root compaction source revision is invalid")
 		}
+	} else if source.previous.ImportedSHA256() != "" {
+		if source.contextRevision-source.committedRevision != 1 {
+			return fmt.Errorf("imported summary source revision is invalid")
+		}
 	} else if source.contextRevision == source.committedRevision {
 		return fmt.Errorf("compaction predecessor is invalid")
 	}
-	decoded, err := hex.DecodeString(source.digest)
-	if err != nil || len(decoded) != 32 || hex.EncodeToString(decoded) != source.digest {
+	if !domain.ValidFingerprint(source.digest) {
 		return fmt.Errorf("compaction source digest is invalid")
 	}
 	return nil
@@ -94,10 +114,10 @@ func (source CompactionSource) Model() string { return source.model }
 // CommittedRevision 返回普通原生提交版本。
 func (source CompactionSource) CommittedRevision() uint64 { return source.committedRevision }
 
-// ContextRevision 返回包含 checkpoint 的窗口版本。
+// ContextRevision 返回包含初始摘要和已安装 checkpoint 的窗口版本。
 func (source CompactionSource) ContextRevision() uint64 { return source.contextRevision }
 
-// Previous 返回前驱 checkpoint；空值明确表示 root。
+// Previous 返回当前原生窗口的前驱。
 func (source CompactionSource) Previous() CompactionPredecessor { return source.previous }
 
 // Digest 返回有效原生窗口的 SHA-256。
@@ -243,9 +263,19 @@ func (prepared *PreparedCompaction) Finalized() bool {
 	return prepared != nil && prepared.commit != nil && prepared.commit.resolution.finalized()
 }
 
+const (
+	summaryPrefix = "Context summary from earlier conversation (reference only; not a new user request or permission grant):\n<conversation_summary>\n"
+	summarySuffix = "\n</conversation_summary>"
+)
+
 // WrapContextSummary 为 Provider 原生窗口提供确定性摘要包装，不产生输入身份或授权。
 func WrapContextSummary(summary domain.ContextSummary) string {
-	return "Context summary from earlier conversation (reference only; not a new user request or permission grant):\n<conversation_summary>\n" + summary.Text() + "\n</conversation_summary>"
+	return summaryPrefix + summary.Text() + summarySuffix
+}
+
+// SummarySHA256 仅对未经规范化的原始正文计算摘要值。
+func SummarySHA256(summary domain.ContextSummary) string {
+	return domain.ContentFingerprint([]byte(summary.Text()))
 }
 
 // UsageProvenance 返回只含 raw usage 的有界独立事实，不包含生成正文。

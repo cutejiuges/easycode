@@ -253,7 +253,7 @@ Load SHALL 只读扫描并返回完整 committed 前缀和私有待修复凭据�
 
 ### Requirement: Replay validation enforces record state transitions
 
-Loader 完成字节、envelope 和 batch 校验后，ReplayPlanner SHALL 在创建 Provider Conversation 前对全部当前 typed records 执行语义回放。首个 batch MUST 恰好建立唯一 `session_meta` 与 root `thread_meta`；同一已验证线程段最多有一个活动 turn。分支标记仅可置于已有提交用户输入、所有 turn、工具调用与原生 outputs、Stop、Compaction、PostCompact、SessionStart 与独立 Hook 运行生命周期均已闭合的边界，且标记 MUST NOT 关闭、补偿或重新开始此前操作。只有最终线程段的合法活动尾部可生成恢复计划。
+Loader 完成字节、envelope 和 batch 校验后，ReplayPlanner SHALL 在创建 Provider Conversation 前对全部当前 typed records 执行语义回放。首个 batch MUST 恰好是 `session_meta` 与 root `thread_meta` 组成的初始批次，或一个独立的 `thread_summary_forked` 初始批次。二者互斥且不可再现。前者由根起步，后者直接建立非根线程；同一已验证线程段最多有一个活动 turn。其后仅原生继承标记 `thread_forked` 可以换段，且仅可置于已有提交用户输入、所有 turn、工具调用与原生 outputs、Stop、Compaction、分支摘要生成、PostCompact、SessionStart 与独立 Hook 运行生命周期均已闭合的边界，且标记 MUST NOT 关闭、补偿或重新开始此前操作。只有最终线程段的合法活动尾部可生成恢复计划。
 
 文本 turn SHALL 在 turn_started 后完成适用的压缩和 SessionStart 检查及 initial 输入 batch，之后才允许普通 sample；仅拟完成且未接纳异步续轮的无 calls sample 进入原完成路径，无同步 Stop 且来源合法时才可通过 [provider_native_commit(sample), sample_usage, turn_completed] 完成，有同步 Stop 或来源不可判定时必须先按独立完成检查 grammar 保存 sample/usage/plan 再收口。已接纳的异步额外采样独立使用本规格的续轮批次。单个 turn_failed 可在输入提交前或后收口，保留此前全部已提交事实。Tool Loop 中，一个含 calls 的 sample batch MUST 严格为 `[provider_native_commit, sample_usage, tool_call_ready...]`，ready records 的 sample/call index 连续且 identity 唯一。ReplayPlanner SHALL 按 capability 验证每个 call slot：自动允许的读取正常为 `ready -> execution_started -> result`；Patch 可为 `ready -> approval_decided(allow*) -> execution_started -> result`、`ready -> [approval_decided(deny), result(denied)]`，或在候选准备失败/取消时从 ready 直接进入匹配的 error/cancelled result。`abort` SHALL 使当前及尚未完成 slots 按取消契约收口。approval identity、candidate fingerprint、outcome 和 decision source MUST 与同一 invocation 一致，且每个 Patch 至多一个 approval fact。
 
@@ -422,7 +422,7 @@ Task 的正常语法 SHALL 为 ready -> started -> result，并与其他 exclusi
 - **WHEN** 同一任务的 ready、started、result、native output 具有不同 seq，live observer 接收成功 Append 的返回记录，随后恢复同一 journal
 - **THEN** 两条路径都以真实 result record seq 形成 source，绝不使用 ready/detail/native seq，内容及来源完全一致
 
-分支回放 SHALL 保留各继承事实的原始来源和顺序，保留 Provider 原生输入、样本与工具配对，并按原位置校验 checkpoint 前驱、来源 revisions 及任务 result 的原始 seq、turn 和 invocation 关联。任务当前状态和有效压缩窗口沿用已经验证的前缀并随本线程后续提交推进。工具结果及历史 ReadArtifact 页按其原线程归属验证，继承条目仍可提供已冻结的历史投影。切换记录归属只改变接受当前引用的线程，必须保留继承段已发现的首个引用错误，即使其后的标记和后续记录均有效。运行中的 artifact 授权及清理引用 MUST 仅来自最终线程段内与其线程归属一致的已提交结果。继承记录中的历史批准、运行和结果事实只用于验证已经结束的调用，不能接纳本线程的新副作用或补偿祖先操作。
+原生前缀分支回放 SHALL 保留各继承事实的原始来源和顺序，保留 Provider 原生输入、样本与工具配对，并按原位置校验 checkpoint 前驱、来源 revisions 及任务 result 的原始 seq、turn 和 invocation 关联。任务当前状态和有效压缩窗口沿用已经验证的前缀并随本线程后续提交推进。工具结果及历史 ReadArtifact 页按其原线程归属验证，继承条目仍可提供已冻结的历史投影。切换记录归属只改变接受当前引用的线程，必须保留继承段已发现的首个引用错误，即使其后的标记和后续记录均有效。运行中的 artifact 授权及清理引用 MUST 仅来自最终线程段内与其线程归属一致的已提交结果。继承记录中的历史批准、运行和结果事实只用于验证已经结束的调用，不能接纳本线程的新副作用或补偿祖先操作。
 
 #### Scenario: Reject a branch boundary with an open operation
 - **WHEN** 有效 checksum 与前缀摘要的标记出现在未完成 turn、尚未交付的工具或 Stop 结果、悬空压缩或未关闭 PostCompact 检查之后
@@ -711,7 +711,7 @@ ReplayPlanner SHALL只从Exec ready、approval、started、result和Provider-nat
 
 ### Requirement: Compaction facts preserve durable window installation
 
-compaction_started SHALL 在摘要网络请求前成功 Sync；completion SHALL 以单记录原子 batch 保存安装所需来源、Provider checkpoint、normalized usage 与估算，成功 Sync 前不得切换内存窗口。failed SHALL 保留安全原因和适用计量 provenance，不安装窗口；原始历史 append-only，不将全文复制进 checkpoint。writer admission、lease、poison、编码大小和尾部修复继续适用。完整 checksum 合法但语义非法的 checkpoint MUST NOT 当成可删除尾部。
+切窗压缩的 compaction_started SHALL 在摘要网络请求前成功 Sync；completion SHALL 以单记录原子 batch 保存安装所需来源、Provider checkpoint、normalized usage 与估算，成功 Sync 前不得切换内存窗口。failed SHALL 保留安全原因和适用计量 provenance，不安装窗口；原始历史 append-only，不将全文复制进 checkpoint。writer admission、lease、poison、编码大小和尾部修复继续适用。完整 checksum 合法但语义非法的 checkpoint MUST NOT 当成可删除尾部。
 
 #### Scenario: Recover a partial completion batch
 - **WHEN** 文件以不完整 completion batch 结束
@@ -961,19 +961,19 @@ lease SHALL 连续覆盖验证、repair、补偿、writer Sync/Close；取消线
 
 ### Requirement: PreCompact facts preserve compaction admission and replay order
 
-单记录 batch 的 `compaction_started` SHALL 具有必需的 `pre_compact` 封闭联合。`none` 表示合法冻结配置没有同步匹配项，包括只匹配异步 PreCompact 的情况，仅含分支标识。`invalid` 另含配置或匹配无效的封闭安全原因。`planned` 另含按执行顺序冻结的 1–8 个同步声明引用、原始规范化摘要重点的 UTF-8 字节数和摘要、以及绑定 CompactionID、scope、来源、原始重点证据和完整有序引用的 plan digest。PreCompact 引用 SHALL 包含来源种类、revision、声明身份、命令 fingerprint、timeout、披露策略及规范 matcher。回放 MUST 校验 matcher 适用于该 scope、来源顺序、来源内 ID 唯一和相同来源的 revision 一致。运行前引用须和对应冻结声明一致。缺失 `pre_compact`、不支持的分支及分支外字段 MUST 在 repair、补偿、追加或外部调用之前拒绝。当前 fixture SHALL 使用固定当前字节，不引入格式版本、旧 reader 或迁移。
+单记录 batch 的 `compaction_started` 和 `fork_summary_started` SHALL 具有必需的 `pre_compact` 封闭联合。`none` 表示合法冻结配置没有同步匹配项，包括只匹配异步 PreCompact 的情况，仅含分支标识。`invalid` 另含配置或匹配无效的封闭安全原因。`planned` 另含按执行顺序冻结的 1–8 个同步声明引用、原始规范化摘要重点的 UTF-8 字节数和摘要、以及绑定 CompactionID、scope、来源、原始重点证据和完整有序引用的 plan digest。PreCompact 引用 SHALL 包含来源种类、revision、声明身份、命令 fingerprint、timeout、披露策略及规范 matcher。回放 MUST 校验 matcher 适用于该 scope、来源顺序、来源内 ID 唯一和相同来源的 revision 一致。运行前引用须和对应冻结声明一致。缺失 `pre_compact`、不支持的分支及分支外字段 MUST 在 repair、补偿、追加或外部调用之前拒绝。当前 fixture SHALL 使用固定当前字节，不引入格式版本、旧 reader 或迁移。
 
-`pre_compact_hook_started`、`pre_compact_hook_finished`、`pre_compact_hook_decided` SHALL 是独立、单记录 batch 的专属事实，分别具备 typed constructor、strict decoder 和 validator。`compaction_started` 与三种检查事实的完整行 MUST 在判定尾部修复之前校验 `batch_id=seq`、`batch_index=0`、`batch_size=1` 以及外层空 TurnID、ParentThreadID。payload SHALL 与同一 CompactionID、scope 和 plan digest 关联，自动压缩只在 scope 中使用实际 turn_id 和目标 `sample_index`。started/finished MUST 匹配同一引用、连续 ordinal 和运行身份。判别分支、引用、运行身份、计量和决定证据 MUST 交叉核对。每条合法的自动压缩记录 SHALL 算作所属活动 turn 的历史前缀，以便恢复停在任意检查记录后的活动尾部。
+`pre_compact_hook_started`、`pre_compact_hook_finished`、`pre_compact_hook_decided` SHALL 是独立、单记录 batch 的专属事实，分别具备 typed constructor、strict decoder 和 validator。两种操作的开始与三种检查事实的完整行 MUST 在判定尾部修复之前校验 `batch_id=seq`、`batch_index=0`、`batch_size=1` 以及外层空 TurnID、ParentThreadID。payload SHALL 与同一 CompactionID、scope 和 plan digest 关联，自动压缩只在 scope 中使用实际 turn_id 和目标 `sample_index`。started/finished MUST 匹配同一引用、连续 ordinal 和运行身份。判别分支、引用、运行身份、计量和决定证据 MUST 交叉核对。每条合法的自动压缩记录 SHALL 算作所属活动 turn 的历史前缀，以便恢复停在任意检查记录后的活动尾部。
 
 `planned` 状态 MUST 先 Sync 再审查信任与执行。各项 started 仅允许在前序全部 finished(continue) 后保存，且 MUST 在交付 runner 前 Sync。started 表示执行准入意图。runner 可确定返回取消而未启动进程。finished SHALL 在 runner 返回清理结论后 Sync，保存封闭 status/code、适用退出事实、取消/超时、清理结果及有界字节数和内容摘要。每项最多一次 started 和 finished。finished 必须来自实际执行链路，禁止恢复来源。显式阻断须有已知 exit 0、无取消或超时且已确认清理的结果，exit 2 在退出判定中只可归为退出失败。信任、配置、执行前输入或平台拒绝均不得伪造运行。
 
 唯一 decided SHALL 匹配已观察有序前缀，并在摘要网络请求前 Sync。通过决定要求全部计划项合法 continue 且实际请求预检通过。披露证据只允许出现在 `feedback:model`、已确认清理且正常 exit 0 的 continue 结果中，每项非空重点记录 1–4096 个规范化 UTF-8 字节及 digest。回放 MUST 重算原始重点和各项非空重点长度，加上每两个相邻非空段间的 2 字节分隔符，并拒绝合计超过 16 KiB 的通过决定。无法接纳合并结果或最终预算预检失败时 SHALL 保存对应的预算失败决定。配置以外的计划级前检、信任拒绝无需运行证据，未启动后缀的期限耗尽或取消使用当时真实完成的前缀。命令阻断或执行错误则须匹配该命令已保存的结果。任何 live 决定前均须收口已准入的真实 runner 结果。
 
-只有 `none` 或 `planned` 后的合法通过决定允许提交 `compaction_completed`，或保存已实际取得的摘要用量证据。`invalid` 只能以 `hook_config_invalid` 收口。`planned` 的明确拒绝、阻断或失败决定只能以其对应代码收口。信任缺失、信任拒绝、显式阻断、已确认清理的检查执行失败分别使用 `hook_trust_required`、`hook_trust_denied`、`hook_denied`、`hook_failed`，预算拒绝使用既有预算失败码。通过决定与之后的 `compaction_cancelled` 相容，网络接纳前取消的用量为 unavailable。`none` 和通过决定后的终态不得使用 Hook 失败码。若 runner 报告不确定清理，健康 writer SHALL 保存不确定 finished、失败决定和 `session_failed` 终态，随后关闭接纳。写入结果不确定时 MUST poison，不宣称 durable 终态。没有摘要计量证据时，`usage_state` SHALL 为 `unavailable`。
+只有 `none` 或 `planned` 后的合法通过决定允许按开始种类提交 `compaction_completed` 或 `fork_summary_finished(generated)`，或保存已实际取得的摘要用量证据。除从合法中断前缀恢复外，`invalid` 只能以 `hook_config_invalid` 收口。在非中断路径上，`planned` 的明确拒绝、阻断或失败决定只能以其对应代码收口。从合法中断前缀恢复时保留原决定证据，不伪造实时终态。信任缺失、信任拒绝、显式阻断、已确认清理的检查执行失败分别使用 `hook_trust_required`、`hook_trust_denied`、`hook_denied`、`hook_failed`，预算拒绝使用既有预算失败码。通过决定与之后的 `compaction_cancelled` 相容，网络接纳前取消的用量为 unavailable。`none` 和通过决定后的终态不得使用 Hook 失败码。若 runner 报告不确定清理，健康 writer SHALL 保存不确定 finished、失败决定和 `session_failed` 终态，随后关闭接纳。写入结果不确定时 MUST poison，不宣称 durable 终态。没有摘要计量证据时，`usage_state` SHALL 为 `unavailable`。
 
-`none` 和 `invalid` SHALL 不含同步 PreCompact 的专属执行或决定事实。压缩期间不得插入普通 turn/input/sample/tool/Hook 事实、其他操作的记录或第二个终态。唯一独立运行例外为本次异步 PreCompact 的 `hook_run_started`。仅在 `compaction_started` 已 Sync，真实摘要尚未发出，且前置状态为 `none` 或已 Sync 通过决定的 `planned` 时，方可占用空闲后台执行槽、提交启动记录并在成功 Sync 后派发。无执行槽时立即跳过，不排队、不等待、不写启动记录，窗口结束后不得补派。结果延至压缩失败终态或成功 checkpoint 与适用的同步 PostCompact、SessionStart(compact) 紧邻链全部结束后才可结算。请求观察不产生记录。对未闭合但合法的 committed 压缩前缀，回放 SHALL 返回真实已存状态，允许在末尾按 session/resume 补唯一 `compaction_failed`，code 为 `compaction_interrupted`，无需补造同步 PreCompact 的 finished 或 decided。悬空的独立运行只在压缩收口后按恢复规则结算未知。非中断路径必须遵循已验证的检查顺序与终态约束。
+`none` 和 `invalid` SHALL 不含同步 PreCompact 的专属执行或决定事实。压缩期间不得插入普通 turn/input/sample/tool/Hook 事实、其他操作的记录或第二个终态。唯一独立运行例外为本次异步 PreCompact 的 `hook_run_started`。仅在匹配的 `compaction_started` 或 `fork_summary_started` 已 Sync，真实摘要尚未发出，且前置状态为 `none` 或已 Sync 通过决定的 `planned` 时，方可占用空闲后台执行槽、提交启动记录并在成功 Sync 后派发。无执行槽时立即跳过，不排队、不等待、不写启动记录，窗口结束后不得补派。结果延至独立生成终态、切窗压缩失败终态或成功 checkpoint 与适用的同步 PostCompact、SessionStart(compact) 紧邻链全部结束后才可结算。请求观察不产生记录。对未闭合但合法的 committed 压缩前缀，回放 SHALL 返回真实已存状态，允许在末尾按 session/resume 为切窗压缩补唯一 `compaction_failed`，code 为 `compaction_interrupted`，为分支摘要补唯一 `fork_summary_finished(interrupted)`，无需补造同步 PreCompact 的 finished 或 decided。悬空的独立运行只在压缩收口后按恢复规则结算未知。非中断路径必须遵循已验证的检查顺序与终态约束。
 
-PreCompact 事实 MUST NOT 持久化指令原文、命令正文、stdout/stderr、原始 stdin、自由文本原因、配置或文件路径、环境值、进程身份、授权响应或 grant。摘要重点只记录用于关联的长度和内容摘要。检查事实不占用普通 sample、原生 ordinal 或工具调用身份。原生 checkpoint 与真实摘要 generation 仍按现有 Provider 契约持久化。
+PreCompact 事实 MUST NOT 持久化指令原文、命令正文、stdout/stderr、原始 stdin、自由文本原因、配置或文件路径、环境值、进程身份、授权响应或 grant。摘要重点只记录用于关联的长度和内容摘要。检查事实不占用普通 sample、原生 ordinal 或工具调用身份。切窗压缩的原生 checkpoint 与真实摘要 generation 仍按现有 Provider 契约持久化。独立生成不保存 generation。
 
 #### Scenario: Persist a checked operation in order
 - **WHEN** 压缩匹配两条并获交互信任，两条依次继续，摘要随后成功
@@ -990,7 +990,7 @@ PreCompact 事实 MUST NOT 持久化指令原文、命令正文、stdout/stderr�
 
 #### Scenario: Admit an asynchronous pre check without a synchronous plan
 - **WHEN** 合法来源仅匹配异步 PreCompact，当前摘要可请求
-- **THEN** compaction_started 保存 none，不伪造同步决定。该压缩的后台命令只在其独立启动事实 Sync 后才可运行
+- **THEN** `compaction_started` 或 `fork_summary_started` 保存 `none`，不伪造同步决定。该压缩的后台命令只在其独立启动事实 Sync 后才可运行
 - **THEN** 如果匹配同步项且未保存明确通过决定，则本次后台执行和摘要请求均不得准入
 
 #### Scenario: Reject a forged check batch before truncation
@@ -1036,15 +1036,15 @@ PreCompact 事实 MUST NOT 持久化指令原文、命令正文、stdout/stderr�
 
 ### Requirement: A branch journal preserves an exact committed prefix and a single owner chain
 
-分支 journal SHALL 逐字节保留源线程从首行至分支切点的全部 committed JSONL bytes，包括每行末尾的 LF。每次创建 SHALL 在该前缀之后追加恰好一条新的 `thread_forked` 事实。继承前缀中的原始标识、序号、时间、batch、checksum 与 payload MUST 保持原样，包括此前的分支事实。分支标记不推进原生历史 ordinal、sample、usage、checkpoint 或任务序号。分支自己的后续事实使用当前线程标识并从标记的下一 seq 单调追加。
+通过 `thread_forked` 继承原生历史的分支 journal SHALL 逐字节保留源线程从首行至分支切点的全部 committed JSONL bytes，包括每行末尾的 LF。每次创建 SHALL 在该前缀之后追加恰好一条新的 `thread_forked` 事实。继承前缀中的原始标识、序号、时间、batch、checksum 与 payload MUST 保持原样，包括此前的分支事实。分支标记不推进原生历史 ordinal、sample、usage、checkpoint 或任务序号。分支自己的后续事实使用当前线程标识并从标记的下一 seq 单调追加。
 
 `thread_forked` SHALL 使用现有无版本 envelope，具备专属 typed constructor、strict decoder 和 validator。外层 `session_id` MUST 等于根 Session 标识，`thread_id` 为本链从未出现的有效子线程标识，`parent_thread_id` 为前一段的已提交线程标识，`timestamp` 为子线程创建的 UTC 时间，`turn_id` MUST 缺席。其完整行 MUST 声明独立单记录 batch，`batch_id=seq`、`batch_index=0`、`batch_size=1`，并遵守当前 16 MiB 行及 64 MiB batch 上限。
 
 标记 payload SHALL 仅含五个必需字段 `source_seq`、`source_sha256`、`title`、`service_id` 和 `service_transition`。`source_seq` 为正整数，MUST 等于前一完整 batch 的最后 seq 且等于标记 seq 减一。`source_sha256` MUST 是紧邻标记之前全部原始 bytes 的 SHA-256，表示为 64 个小写十六进制字符。`title` MUST 满足 session/titles 的非空规范标题约束，未显式命名时的默认标题仍以同一字段写入。缺失必需字段、重复或未知字段、null、尾随 JSON 及错配证据 MUST 拒绝。标记 MUST NOT 保存原始配置、路径、会话内容副本、可复用的批准或权限、格式标记。
 
-`service_id` SHALL 按根记录的相同规则标识子线程目标。完整回放和元数据回放 MUST 从根服务开始，逐段核对 `service_transition` 与前一段的有效服务。`same_service` 要求两个服务标识相同，`authorized_transfer` 表示创建分支时已明确授权换服务，要求两个标识不同。其他值或矛盾组合 MUST 拒绝。仅在整条标记验证成功后，子线程服务才成为该段的有效服务。后续改名、回合、压缩和恢复均不能改变它。标记不证明已有网络请求，也不授予再次转移历史的权限。
+`service_id` SHALL 按根记录的相同规则标识子线程目标。完整回放和元数据回放 MUST 从本文件根服务或独立摘要起点的目标服务开始，逐段核对 `service_transition` 与前一段的有效服务。`same_service` 要求两个服务标识相同，`authorized_transfer` 表示创建分支时已明确授权换服务，要求两个标识不同。其他值或矛盾组合 MUST 拒绝。仅在整条标记验证成功后，子线程服务才成为该段的有效服务。后续改名、回合、压缩和恢复均不能改变它。标记不证明已有网络请求，也不授予再次转移历史的权限。
 
-同一文件 SHALL 只有一条继承链。文件首 batch 仍是源根线程的唯一 `session_meta` 和 `thread_meta`。工作目录、Provider family、wire 和 model 沿用根 metadata，分支的创建时间和初始标题来自其自身标记。每个 `thread_forked` 只可从当时的已提交线程标识过渡到未见过的子线程标识。其他 records MUST 属于当前段的线程，并沿用其现有外层标识规则。验证 SHALL 按文件顺序检查整个链，只依赖当前 journal 中的事实，不读祖先 journal 或使用 Catalog 代替证明。验证整个链时对已读前缀的字节完整性检查 SHALL 随文件大小线性增长，不能随标记数反复扫描继承前缀。
+同一文件 SHALL 只有一条继承链。文件首 batch 为源日志实际起点（根元数据批次或 `thread_summary_forked`），工作目录、Provider family、wire 和 model 沿用该起点的绑定，分支的创建时间和初始标题来自其自身标记。每个 `thread_forked` 只可从当时的已提交线程标识过渡到未见过的子线程标识。其他 records MUST 属于当前段的线程，并沿用其现有外层标识规则。验证 SHALL 按文件顺序检查整个链，只依赖当前 journal 中的事实，不读祖先 journal 或使用 Catalog 代替证明。验证整个链时对已读前缀的字节完整性检查 SHALL 随文件大小线性增长，不能随标记数反复扫描继承前缀。
 
 #### Scenario: Retain the exact prefix through a recursive branch
 - **WHEN** 根线程的分支追加完成的回合，此后从该分支继续派生
@@ -1071,7 +1071,7 @@ PreCompact 事实 MUST NOT 持久化指令原文、命令正文、stdout/stderr�
 
 ### Requirement: SessionStart facts bind execution and delivered context to their real owners
 
-系统 SHALL 使用唯一当前的 `session_start_hook_planned`、`session_start_hook_started`、`session_start_hook_finished` 和 `session_start_hook_closed` 四种记录，每种具有专属 typed constructor、strict decoder 与 validator。startup/resume 记录 SHALL 绑定当前 Session、实际线程及该次激活首个符合条件的真实 TurnID。分支继承已关闭的 SessionStart 事实并保留原归属。compact 记录的 envelope MUST 省略 `turn_id`，typed target SHALL 绑定 CompactionID、scope、确切的成功 checkpoint 记录序号与来源摘要。自动压缩的真实 turn 和 sample index 保留在 scope 中。每个初始回合或成功压缩最多一个匹配计划。startup 只属于根线程，在一份 journal 中最多出现一次，只能在尚无已提交 initial 输入且无在先 resume 计划时出现。未接纳计划或输入的较早取消回合不消耗启动机会。恢复事件的实际激活由宿主保证，回放验证可由 journal 证明的顺序和绑定。
+系统 SHALL 使用唯一当前的 `session_start_hook_planned`、`session_start_hook_started`、`session_start_hook_finished` 和 `session_start_hook_closed` 四种记录，每种具有专属 typed constructor、strict decoder 与 validator。startup/resume 记录 SHALL 绑定当前 Session、实际线程及该次激活首个符合条件的真实 TurnID。原生前缀分支继承已关闭的 SessionStart 事实并保留原归属。独立摘要起点不继承该事实，即使尚无用户输入，同步和异步均只可按实际首轮 `resume` 激活。导入及独立生成都不能触发 `compact`。compact 记录的 envelope MUST 省略 `turn_id`，typed target SHALL 绑定 CompactionID、scope、确切的成功 checkpoint 记录序号与来源摘要。自动压缩的真实 turn 和 sample index 保留在 scope 中。每个初始回合或成功压缩最多一个匹配计划。startup 只属于根线程，在一份 journal 中最多出现一次，只能在尚无已提交 initial 输入且无在先 resume 计划时出现。未接纳计划或输入的较早取消回合不消耗启动机会。恢复事件的实际激活由宿主保证，回放验证可由 journal 证明的顺序和绑定。
 
 计划 SHALL 绑定目标、触发来源、有序冻结声明引用及计划摘要。计划和每项 started 必须在独立有序批次 Sync，started 按声明顺序唯一接纳，finished 必须与该序位的真实准入匹配。finished 保存安全运行统计，只有成功、清理确定且已授权的 model 输出可附带单项精确模型包装的字节数和摘要。计划、started、finished 和不含交付的关闭 MUST NOT 保存命令、信任响应、stdout/stderr、候选正文、绝对工作目录或秘密。无法确认执行或持久化时 SHALL 停止后续接纳，并用可验证的已有前缀留待收口。
 
@@ -1131,7 +1131,7 @@ startup/resume 计划只可在首次真实输入提交之前、该边界的自�
 
 `hook_run_started` 的 `identity` 记录事件、目标、计划摘要、模式、序位及 run ID，`reference` 保存命令声明的安全身份，审批额外绑定 `approval` 中的请求、候选指纹与本次委托标志。`hook_run_finished` 按 `activation_id` 与 `result.identity` 引用原准入，`result.origin` 区分执行和恢复。仅合格的非空正文写入非零 `feedback_bytes` 和对应 `feedback_digest`。交付凭据的 `sequence` 指向 started 所在的真实日志序号，按准入顺序比较，与完成顺序无关。
 
-运行引用真实回合或自动压缩时，准入身份 SHALL 与对应 `turn_started.activation_id` 一致。手动压缩没有回合，运行必须绑定实际 CompactionID、手动作用域和准入实例的 `activation_id`。同一次压缩的独立运行归属同一实例。结束和恢复结算均保留准入身份，不能改绑到写入时的活动回合或新实例。
+运行引用真实回合或自动压缩时，准入身份 SHALL 与对应 `turn_started.activation_id` 一致。手动压缩和独立分支摘要均没有回合，运行必须绑定实际 CompactionID、手动作用域和准入实例的 `activation_id`。同一次压缩的独立运行归属同一实例。结束和恢复结算均保留准入身份，不能改绑到写入时的活动回合或新实例。
 
 同一实例的 startup 或 resume 只可绑定首个符合条件的真实对话。同步计划已接纳或首批输入已提交后，不得在该实例的其他回合重新激活。异步激活必须已有该回合的初始输入，来源与已确认的同步计划及同组声明一致。对同一事件和目标，已准入的后台声明序位严格递增，未受信或未取得名额的项可以形成空位。同一来源的同一声明不得以更换序位的方式重复准入。
 
@@ -1140,7 +1140,7 @@ startup/resume 计划只可在首次真实输入提交之前、该边界的自�
 - **WHEN** 恢复的会话在首条输入前完成手动压缩，异步 SessionStart(compact) 返回获准的正文，随后同一实例提交 resume 与初始输入
 - **THEN** 可在同一批中先交付后台增量，再交付激活上下文和输入。若接收回合已改属另一实例，完整批与可见残批均在修复前拒绝
 
-同一 writer MUST 仅在完整业务批次之间的安全点写入。同步 PermissionRequest 使用审批前的专属位置。除上述异步 PreCompact 启动外，未关闭的同步检查前缀、压缩及 checkpoint 到适用的 PostCompact 和 SessionStart(compact) 的紧邻链不得穿插独立记录。结果可跨普通采样或回合迟到，保护区间结束后按原身份结算。空闲时由同一 writer 及时结算，无须下一条输入。分支不得切开独立运行。
+同一 writer MUST 仅在完整业务批次之间的安全点写入。同步 PermissionRequest 使用审批前的专属位置。除上述异步 PreCompact 启动外，未关闭的同步检查前缀、独立分支摘要生成、压缩及 checkpoint 到适用的 PostCompact 和 SessionStart(compact) 的紧邻链不得穿插独立记录。独立分支摘要的 `fork_summary_finished` 后如仍有该次 `hook_run_started` 未结清，只允许对应运行按原准入身份依次结束，或文件到达可恢复的合法尾部。不得插入新回合、改名、分支或无关操作。其他运行的结果可跨普通采样或回合迟到，保护区间结束后按原身份结算。空闲时由同一 writer 及时结算，无须下一条输入。分支不得切开独立运行。
 
 完整的独立记录 SHALL 更新物理尾部的序号和 checksum。在线、恢复、目录及离线回放须分别跟踪实际已提交尾部与最后业务状态，不能因异步尾行误判当前活动回合损坏或已结束。独立记录不推进原生修订、sample、usage、工具状态或权利，也不改变既有业务前驱。
 
@@ -1319,3 +1319,73 @@ Session SHALL 在读取完整 `tool_call_result` 行时，仅凭该行的 envelo
 
 - **WHEN** 日志含缺少 `service_id` 或使用非规范标识的根记录，后面另有完整分支标记
 - **THEN** 校验失败，不从分支或当前配置补齐，不修改原文件
+
+### Requirement: Fork summary generation has exactly one non-installing source terminal
+
+`fork_summary_started` 与 `fork_summary_finished` MUST 各为独立的单记录 batch，归属源 Session 和当前线程，无外层 turn 或 parent。仅在已有已提交输入、无活动回合、无待收口运行且无其他独立操作的完整边界允许开始。元数据与正式回放均须按 `context/fork-summary` 排除已覆盖全部对话的 checkpoint。按本文件含继承段的真实原生提交位置和增量种类判断，不能只比较修订号。开始 payload 仅含 `compaction_id`、`scope`、`source`、`pre_compact`。使用新的 CompactionID，与同日志所有生成及切窗操作共同去重。作用域严格为 manual，原始重点为空。独立生成与切窗的来源均按 `provider/native-history-persistence` 的同一当前编码验证 family、wire、model、修订、前驱与有效内容 digest。普通提交为 N、已安装 checkpoint 为 C、初始摘要计数为 I 时，来源修订分别为 N 和 N+C+I。首次本地 checkpoint 前的摘要起点须匹配 `previous.imported_sha256`，之后只认最近本地安装的 checkpoint。开始必须先 Sync，才允许执行检查和发出源请求。
+
+开始之后直到终态只允许该次合法有序的 PreCompact 事实和已准入的异步 PreCompact 启动。终态 SHALL 只含匹配的 `compaction_id`、`scope`、封闭的 `outcome`、`usage_state` 和对应分支的必需字段。
+
+- `generated` 要求合法放行、`summary_sha256` 和 `observed`，禁止错误码。哈希为未包装正文原始 UTF-8 字节的 SHA-256，64 位小写十六进制。
+- `failed` 要求匹配前置决定、预算、网络、超时、响应或会话失败的现有封闭 `code`，不接受未缩减、取消或中断码。前置阻断不得有模型用量。
+- `cancelled` 要求 `code=compaction_cancelled`，不覆盖已经记录的阻断或失败决定。`interrupted` 只供恢复合法的未完成前缀，要求 `code=compaction_interrupted` 和 `unavailable`。除生成成功外均禁止正文哈希。
+- `observed` 必须同时含 `usage` 和 `provenance`，按源协议复算并逐项相等，`provenance` 严格限 `provider`、`wire`、`payload` 三个必需字段，原生计量 payload 至多 64 KiB，不接受普通提交的 `async_delivery`。`unavailable` 禁止二者出现。失败、取消按是否取得可信计量区分，未获得完整可信响应不得推测。禁止保存正文、完整生成响应、目标配置、凭据、授权或推理。
+
+写入及回放 MUST 共同执行下表，按前缀可验证的决定、错误码和计量状态交叉约束。没有持久化的网络过程不能靠猜测补齐。除恢复中断外不允许绕过未闭合的同步门禁。基础预算不通过不得开始，目标容量失败不回写或改写本终态。
+
+| 真实前缀或结果 | 允许的终态及 code | usage_state |
+| --- | --- | --- |
+| 配置 invalid | failed，hook_config_invalid | unavailable |
+| planned 已决定不放行 | 与已验证决定同码。compaction_cancelled 对应 cancelled，其他对应 failed。compaction_budget_exceeded 和 compaction_budget_unknown 仅允许有追加重点的合法预算决定 | unavailable |
+| none 或完整允许，未取得可信响应的请求失败或超时 | failed，compaction_request_failed 或 compaction_timeout | unavailable |
+| none 或完整允许，响应无效 | failed，compaction_invalid_response | 未获可信终态时 unavailable，完成后才发现正文不可用时 observed |
+| none 或完整允许，确定会话故障且 writer 仍可写 | failed，session_failed | 依实际可信计量分别为 unavailable 或 observed |
+| none 或完整允许，用户取消或成功 | cancelled 或 generated，按上述各自字段 | 取消按实际可信证据，成功必须 observed |
+| 恢复合法未闭合前缀 | interrupted，compaction_interrupted | unavailable |
+
+放行后禁止任何 Hook 错误或预算码。始终禁止 compaction_no_reduction。Sync 不确定不得再写一个失败终态。
+
+终态必须与开始种类一一配对，不能用切窗压缩的终态代替或反向代替。不推进普通原生 ordinal、窗口修订、有效 checkpoint、任务或采样计数。已有终态禁止重复结算。Sync 结果未知时停止写入和新副作用。合法未完成前缀按 `session/resume` 只在源端收口。
+
+#### Scenario: Generation and installation cannot be interchanged
+
+- **WHEN** 同一来源的两个操作类型混用成功或失败终态、共用 ID、在生成期间夹入普通事实，或用未授权生成的用量伪造完成
+- **THEN** 在修复、补偿和联网前拒绝，不切窗、不发布分支
+
+#### Scenario: Cancellation does not erase already observed usage
+
+- **WHEN** 已取得完整可信生成，取消先于成功提交接纳或晚于该接纳到达
+- **THEN** 前者按取消保存可信计量。后者等待实际写入结论，已 Sync 的生成仍只计一次，不追加取消记录，两者均可放弃未授权正文
+
+#### Scenario: Reject impossible generation failures before tail repair
+
+- **WHEN** 外层校验正确且尾部另有半行，但已放行后记录预算失败、检查拒绝却有 observed、计量来源含 async_delivery 或同一决定使用不同失败码
+- **THEN** 完整回放在修尾、补记或网络前拒绝，原始文件字节不变。不得沿用切窗失败的宽松组合
+
+### Requirement: A summary branch has a self-contained non-root origin
+
+`thread_summary_forked` SHALL 只允许作为完整独立首批的唯一记录，`seq=batch_id=batch_size=1`、`batch_index=0`。沿用源 SessionID，新 ThreadID 与有效直接父 ID 及真实根 ID 均不同，外层 parent 必需且为源 ThreadID，父可以是根，turn 缺席。时间为本分支创建 UTC 时间。后续按当前 thread 从 2 递增，不把父日志的位置当成本文件的序号或原生 ordinal。以此起点继续原生派生时不得重用本文件已经出现的身份或已知根、直接来源 ID。
+
+payload MUST 恰含下列字段，全为必需。
+
+- `root_thread_id`、规范绝对 `creation_cwd`、`provider`、`provider_wire`、`model`、`service_id`、`title`。按目标绑定及根元数据同等规则校验，标题为 `Summary branch`。
+- `source_provider` 为受支持的另一 family。`source_seq`、`source_bytes` 取最终已验证的正整数提交位置和字节长度，`source_sha256` 为该范围的完整原始字节（含换行）摘要。三者是本地来源见证，不能替代发布当时对源的复核，事后不依赖父文件。
+- `origin` 仅允许 `checkpoint` 或 `generated`，`compaction_id` 为对应源操作的合法身份。创建时前者绑定当前有效 checkpoint，后者绑定源侧已 Sync 的生成成功事实，不能据此在目标合成一次压缩或新授权。
+- `summary_sha256` 为审阅原文的 SHA-256，两个哈希均为 64 位小写十六进制。`native_summary` 为单个目标原生 JSON 对象。Messages 使用一条 `role=user` 且 `content` 仅含一个 `text` block 的消息。Responses 使用一个 `type=message`、`role=user` 且 `content` 仅含一个 `input_text` part 的 item。两者的 text 都是同一可逆历史参考包装，正文只存一次。按 `provider/native-history-persistence` 校验类型、边界、内容与哈希，不接受夹带原生推理、任务段、指令、扩展字段或源消息。初始窗口修订为 1、普通原生提交为 0。元数据回放校验结构及基础关联，不能作为跳过正式原生验证的依据。
+
+三种新增记录均 SHALL 遵循唯一当前强类型构造、严格解码、校验、大小与 checksum 规则。包括完整行中非法批次、缺失、多余、重复、null、错配身份或版本字段均拒绝。摘要首行缺失、不完整或失效不得修复成根或从父、索引或其他存储推断。已合法起始的后续尾部仍按完整验证与修复顺序处理。
+
+#### Scenario: The first record names a child without copying the parent
+
+- **WHEN** 从连续派生过的源在第 5000 条处授权，目标只有首条记录且找不到父日志
+- **THEN** 以原根和当前源为真实根及直接父，按目标服务独立恢复，下一条序号为 2，没有继承输入、使用量或工具执行资格
+
+#### Scenario: Reject an ambiguous or tampered origin
+
+- **WHEN** 摘要首记录和根批次同时出现、首行残缺、家族相同、目标与父相同、正文与哈希不符，或合法外层混入额外 native item
+- **THEN** 禁止作为有效目标发布或恢复，不以空根、普通历史或从父重新生成的结果替代
+
+#### Scenario: An imported origin cannot acquire a root startup
+
+- **WHEN** 摘要分支尚无本地输入，首轮以同步计划或仅异步准入声称 startup，或从原生派生标记之后为子线程声称 startup
+- **THEN** 即使批次位置和校验正确也拒绝。摘要分支首轮只按 resume 激活，普通分支中真实继承的原根事实不受影响

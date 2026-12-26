@@ -1,10 +1,11 @@
 package openai
 
 import (
+	"fmt"
+
 	"easycode/internal/codec"
 	"easycode/internal/domain"
 	"easycode/internal/provider"
-	"fmt"
 )
 
 var _ provider.UserInputPreparer = (*Conversation)(nil)
@@ -41,6 +42,16 @@ func (plan samplingRequestPlan) body() (codec.CanonicalJSON, error) {
 	return codec.MarshalCanonical(plan.request, maxResponsesRequestBytes)
 }
 
+// 摘要和导入后的首次请求只能完整发送。握手回退使用逻辑请求，WebSocket 的
+// response.create 包装稍长，两者必须在启动实际操作前各自通过编码上限。
+func (plan samplingRequestPlan) preflightFull(websocket bool) (codec.CanonicalJSON, error) {
+	body, err := plan.body()
+	if err == nil && websocket {
+		_, err = plan.websocketBody("", 0)
+	}
+	return body, err
+}
+
 func (conversation *Conversation) compileSamplingWindow(entries []nativeHistoryEntry, input provider.TurnInput) (codec.CanonicalJSON, error) {
 	plan, err := conversation.planWindowSamplingRequest(input, func() []nativeHistoryEntry { return entries })
 	if err != nil {
@@ -54,12 +65,16 @@ func (conversation *Conversation) planSamplingRequest(window nativeWindowSnapsho
 }
 
 func (conversation *Conversation) planWindowSamplingRequest(input provider.TurnInput, activeWindow func() []nativeHistoryEntry) (samplingRequestPlan, error) {
-	sources, err := provider.ReadSamplingSources(input, conversation.Family(), activeWindow)
+	return planWindowSamplingRequest(conversation.provider.config.Model, conversation.threadID, conversation.provider.config.CachePolicy, input, activeWindow)
+}
+
+func planWindowSamplingRequest(model string, threadID domain.ThreadID, cache domain.CachePolicy, input provider.TurnInput, activeWindow func() []nativeHistoryEntry) (samplingRequestPlan, error) {
+	sources, err := provider.ReadSamplingSources(input, domain.ProviderOpenAI, activeWindow)
 	if err != nil {
 		return samplingRequestPlan{}, err
 	}
 	project := sources.Instructions != nil && sources.Instructions.HasDocuments()
-	request := buildResponsesRequest(conversation.provider.config.Model, sources.History, sources.Instructions, sources.Tools)
+	request := buildResponsesRequest(model, sources.History, sources.Instructions, sources.Tools)
 	request.Instructions = sources.ModeInstructions()
 	request.applyInference(sources.Inference)
 	if sources.Skills.HasEntries() {
@@ -71,8 +86,8 @@ func (conversation *Conversation) planWindowSamplingRequest(input provider.TurnI
 		items = append(items, NewUserItem(sources.Skills.RenderedText()))
 		request.Input = append(items, request.Input[index:]...)
 	}
-	if conversation.provider.config.CachePolicy.Key() == domain.OpenAICacheThread {
-		request.PromptCacheKey, err = domain.ThreadCacheKey(conversation.threadID)
+	if cache.Key() == domain.OpenAICacheThread {
+		request.PromptCacheKey, err = domain.ThreadCacheKey(threadID)
 		if err != nil {
 			return samplingRequestPlan{}, err
 		}
@@ -101,4 +116,13 @@ func userInputEntry(a domain.InputAssociation, inputs []domain.UserInput) (nativ
 		return nativeHistoryEntry{}, err
 	}
 	return nativeHistoryEntry{Kind: nativeHistoryUserInputs, TurnID: a.TurnID(), InputMetadata: &metadata, UserInputs: messages}, nil
+}
+
+func checkImportedRequest(source provider.HistorySource, input provider.TurnInput, cache domain.CachePolicy, entries []nativeHistoryEntry) error {
+	plan, err := planWindowSamplingRequest(source.Model, source.ThreadID, cache, input, func() []nativeHistoryEntry { return entries })
+	if err != nil {
+		return err
+	}
+	_, err = plan.preflightFull(cache.Transport() == domain.OpenAIWebSocketAuto)
+	return err
 }

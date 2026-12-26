@@ -141,7 +141,7 @@ committed_history 的 cache canonical 正文 SHALL 仅含封闭 summary/text/ski
 - **WHEN** 仅改变输入和 turn 身份但原生可见内容及其顺序相同
 - **THEN** 请求与语义规划内容 fingerprint 相同，stable prefix 不变
 
-committed_history source revision SHALL 使用独立单调 context revision；普通 native commit 和成功 checkpoint 各推进一次，失败/查询不推进。摘要正文按有来源标记的文本参与该尾部分段 canonical 内容，CompactionID、原始记录位置和时间不得进入内容 fingerprint。既有“角色/文本”规范在摘要出现时扩展为封闭 summary/text/skill_attachment/file_attachment kind，仍不得纳入展示身份。
+committed_history source revision SHALL 使用独立单调 context revision；含初始摘要的目标以一为起点，空白根以零为起点，普通 native commit 和成功 checkpoint 各推进一次。复制原生前缀的分支保留被复制窗口的修订。分支摘要生成和审阅不推进源修订，失败或查询不推进。摘要正文按有来源标记的文本参与该尾部分段 canonical 内容，CompactionID、原始记录位置和时间不得进入内容 fingerprint。既有“角色/文本”规范在摘要出现时扩展为封闭 summary/text/skill_attachment/file_attachment kind，仍不得纳入展示身份。
 
 #### Scenario: Change only compaction identity
 - **WHEN** 两个窗口的摘要与增量内容、source revisions 相同但 CompactionID 或 Session 路径不同
@@ -201,6 +201,10 @@ Question 的静态 schema/description SHALL 纳入同一 tool_catalog source；�
 - **WHEN** 普通采样冻结了 Plan Mode 的已声明目录
 - **THEN** `tool_catalog` 的顺序、canonical 定义、内容派生身份和估算覆盖 Read、Glob、Grep、ReadArtifact、Skill、Question 与任务进度，恢复完整声明时得到普通模式对应的目录身份
 - **THEN** 变动可定位到 `tool_catalog` 来源，原生历史中的既有调用与结果保留原内容身份
+
+#### Scenario: 区分初始摘要和本地用户输入
+- **WHEN** 用户在刚创建或恢复的摘要分支查看上下文，尚未提交任何真实输入
+- **THEN** committed_history 的修订为一。相同目标、实际来源与正文在恢复后得到相同的规划、体量及分段指纹。下一真实输入按本地实际提交的增量推进修订，不把初始摘要变成普通输入
 
 ### Requirement: Token estimates preserve method and uncertainty
 
@@ -347,3 +351,17 @@ compact 上下文 SHALL 对已安装的新摘要窗口与确定的后续候选�
 #### Scenario: Explain a committed context change
 - **WHEN** 两份已提交历史只在实际保存的 SessionStart 模型包装内容上不同
 - **THEN** 可观察的变化定位于 committed_history，稳定来源与稳定前缀相同。相同历史在恢复前后的估算、有效窗口 revision 和分段 fingerprint 一致
+
+### Requirement: 初始摘要只参与目标的有效历史规划
+
+初始摘要 SHALL 使用现有 `committed_history` 的 summary 内容参与规划，不增加额外来源或 `current_input` 正文。共享语义估算与目标 Provider 对完整原生包装的 footprint 必须来自同一窗口，沿用单一覆盖值和 unknown 规则。不能累加两份正文、加入父窗口占用、把源端生成用量当作长度，或以源配置替代已冻结的目标上下文。任务状态从目标真实成功的工具事实派生，初始为 none，不附加任务内容标识。
+
+初始摘要的原始正文和有效后缀 SHALL 参与历史内容指纹。来源服务、父线程、切点证据、正文校验值、生成身份、审阅进度、计量及保存时间不进入模型内容和内容指纹。预算按目标自身实际配置和上下文核对，不裁剪摘要。创建前须按 `context/fork-summary` 独立确认已配置窗口内仍有输入余量。估算不完整与明确超限须分开报告，普通输入的预算判定保持不变。首个本地 checkpoint 生效后，只有新摘要包装和有效后缀参与估算，原始摘要不再贡献正文或估算。
+
+#### Scenario: 只改变摘要正文
+- **WHEN** 相同目标设置、目录和修订的两份初始摘要长度相同、正文不同
+- **THEN** 历史内容指纹不同，稳定前缀不变。仅改变来源关联而正文相同时，历史内容指纹相同。线程路由选择独立于内容指纹
+
+#### Scenario: 核对目标完整包装
+- **WHEN** 初始摘要语义估算为 100，目标完整原生包装估算为 125，源端还有已完成任务与工具输出
+- **THEN** 历史估算为 125，不引入父线程的任务、输出或用量。目标后来安装本地 checkpoint 时按届时的新窗口重新计算

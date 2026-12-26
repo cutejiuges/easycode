@@ -1,6 +1,6 @@
 # ADR-0009：缓存策略与原生瞬态续写分离
 
-> 当前对照（2026-11-06）：显式缓存策略、WebSocket 原生增量、/cache 与 cache.query 已实现；Skill catalog 已纳入当前六类上下文来源。下文五来源/七工具描述对应本决策的历史范围；当前不提供 Plugins/MCP 动态目录、精确费用、远端计数或 telemetry。 [当前能力清单](../../roadmap/capability-status.md)。
+> 当前对照（2026-12-26）。显式缓存策略、WebSocket 原生增量、`/cache` 与 `cache.query` 已实现，Skill 目录已纳入六类上下文来源。独立生成沿用源端完整摘要请求，保留成功观测。目标只用自身的缓存策略和续写状态，初始摘要正文进入 `committed_history`，父线程见证和生成用量不进入指纹。下文五来源和七工具描述对应本决策的历史范围。当前不提供动态 Plugin/MCP 目录、精确费用、远端计数或 telemetry。 [当前能力清单](../../roadmap/capability-status.md)。
 
 - 状态：accepted
 - 日期：2026-11-03

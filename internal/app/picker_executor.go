@@ -61,6 +61,7 @@ type creationSelection struct {
 	target   *config.Config
 	rewind   *rewindCandidate
 	transfer *historyTransfer
+	summary  *summaryTransfer
 }
 
 func (p *pickerOperations) create(
@@ -94,14 +95,17 @@ func (p *pickerOperations) create(
 				return execution
 			}
 			execution.draft = draft
-			creation.historical = &selection.rewind.cut
-		} else if selection.transfer == nil {
-			creation.sourceConfig = rootConfig(source.binding, source.target.Provider.Model, source.creationCWD)
+			creation.origin = historicalBranch(selection.rewind.cut)
+		} else if selection.transfer == nil && selection.summary == nil {
+			creation.origin = currentBranch(rootConfig(source.binding, source.target.Provider.Model, source.creationCWD))
 		}
 		creation.target.SessionID = source.identity.SessionID
-		if selection.transfer != nil {
+		if selection.summary != nil {
+			creation.target.ThreadID = selection.summary.thread
+			creation.origin = selection.summary
+		} else if selection.transfer != nil {
 			creation.target.ThreadID = selection.transfer.thread
-			creation.transfer = &selection.transfer.tip
+			creation.origin = selection.transfer
 		} else {
 			creation.target.ThreadID, err = domain.GenerateThreadID()
 		}

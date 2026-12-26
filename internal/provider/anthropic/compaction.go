@@ -2,7 +2,6 @@ package anthropic
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 
@@ -13,6 +12,7 @@ import (
 )
 
 var _ provider.CompactionKernel = (*Conversation)(nil)
+var _ provider.ForkSummaryGenerator = (*Conversation)(nil)
 
 type checkpointPayload struct {
 	Summary      nativeMessage            `json:"summary"`
@@ -33,8 +33,7 @@ func nativeCompactionSource(snapshot nativeWindowSnapshot, model string) (provid
 }
 
 func nativeCompactionSourceChecked(snapshot nativeWindowSnapshot, model string, validate func() error) (provider.CompactionSource, error) {
-	entries, revision := snapshot.Entries, snapshot.Revision
-	checkpoint, offset, count := snapshot.Checkpoint, snapshot.Offset, snapshot.Count
+	entries, offset := snapshot.Entries, snapshot.Offset
 	last, found := provider.LastNativeConversationEntry(entries[offset:])
 	if !found {
 		return provider.CompactionSource{}, provider.NewCompactionError(provider.CompactionNothing)
@@ -44,10 +43,6 @@ func nativeCompactionSourceChecked(snapshot nativeWindowSnapshot, model string, 
 	}
 	if last.Kind == nativeHistorySample && len(toolUses(last.Assistant.Content)) != 0 {
 		return provider.CompactionSource{}, fmt.Errorf("compaction cannot cover pending tool calls")
-	}
-	predecessor := provider.RootCompactionPredecessor()
-	if checkpoint != nil {
-		predecessor, _ = provider.AfterCompactionCheckpoint(checkpoint.ID())
 	}
 	items := make([]nativeMessage, 0, max(len(entries)-offset, 0))
 	for _, entry := range snapshot.RequestEntries() {
@@ -59,8 +54,7 @@ func nativeCompactionSourceChecked(snapshot nativeWindowSnapshot, model string, 
 	if err != nil {
 		return provider.CompactionSource{}, err
 	}
-	digest := canonical.SHA256()
-	return provider.NewCompactionSource(domain.ProviderAnthropic, messagesWire, model, revision, revision+count, predecessor, hex.EncodeToString(digest[:]))
+	return snapshot.CompactionSource(domain.ProviderAnthropic, messagesWire, model, canonical.SHA256())
 }
 
 func (conversation *Conversation) compileCompactionRequest(window nativeWindowSnapshot, input provider.CompactionInput) (codec.CanonicalJSON, error) {
@@ -95,9 +89,26 @@ func (conversation *Conversation) PreflightCompaction(input provider.CompactionI
 	return provider.PreflightCompaction(input, &conversation.operations, conversation.history.Snapshot, conversation.compactionSource, conversation.compileCompactionRequest, projectContextWindow)
 }
 
+// ForkSummarySource 从完整已提交窗口复核本次生成绑定的来源。
+func (conversation *Conversation) ForkSummarySource() (provider.CompactionSource, error) {
+	return conversation.compactionSource(conversation.history.Snapshot())
+}
+
+func (conversation *Conversation) summaryExecution() provider.SummaryExecution[nativeHistoryEntry] {
+	return provider.SummaryExecution[nativeHistoryEntry]{
+		Operations: &conversation.operations, Snapshot: conversation.history.Snapshot,
+		VerifySource: conversation.verifiedCompactionSource, OpenStream: conversation.openCompaction,
+	}
+}
+
+// RunForkSummary 只生成供本次审阅的摘要，不建立待提交的 checkpoint。
+func (conversation *Conversation) RunForkSummary(ctx context.Context, id domain.CompactionID, preview provider.CompactionPreview) (provider.ForkSummaryResult, error) {
+	return conversation.summaryExecution().RunForkSummary(ctx, id, preview)
+}
+
 // RunCompaction 独立消费摘要流，不发普通 turn 事件，也不调用工具调度器。
 func (conversation *Conversation) RunCompaction(ctx context.Context, id domain.CompactionID, preview provider.CompactionPreview) (*provider.PreparedCompaction, error) {
-	return provider.RunCompaction(ctx, id, preview, &conversation.operations, conversation.history.Snapshot, conversation.verifiedCompactionSource, conversation.openCompaction)
+	return conversation.summaryExecution().RunCompaction(ctx, id, preview)
 }
 
 func (conversation *Conversation) openCompaction(ctx context.Context, window nativeWindowSnapshot, input provider.CompactionInput) (provider.CompactionStream, error) {
@@ -122,24 +133,62 @@ func (conversation *Conversation) openCompaction(ctx context.Context, window nat
 	}
 	catalog, _, _ := input.Sampling().ToolCatalog()
 	reducer := newStreamReducer(catalog)
+	var validForFork bool
+	generation := func() nativeHistoryEntry {
+		return nativeHistoryEntry{Kind: nativeHistorySample, Assistant: reducer.assistantMessage(), Metadata: reducer.messageMetadata()}
+	}
 	return provider.CompactionStream{
 		Messages: stream, Cancel: cancel,
 		Reduce: func(event transport.SSEEvent) (bool, error) {
+			started := reducer.messageStarted
 			result, err := reducer.reduce(event)
 			if err != nil || (result.native != nil && result.native.Type == blockTypeToolUse) {
 				return false, provider.NewCompactionError(provider.CompactionInvalidResponse)
 			}
+			if !started && reducer.messageStarted {
+				validForFork = validForkStart(event)
+			}
+			// 普通归并器保留最后一次终止原因，交接不能让后续帧覆盖此前明确的拒答或截断。
+			if reason := reducer.metadata.StopReason; reason.Known && reason.Value != "end_turn" {
+				validForFork = false
+			}
 			return result.complete, nil
 		},
+		ForkSummary: func(source provider.CompactionSource) (provider.ForkSummaryResult, error) {
+			entry := generation()
+			if !validForFork || !entry.Metadata.StopReason.Known || entry.Metadata.StopReason.Value != "end_turn" {
+				return provider.ForkSummaryResult{}, provider.NewCompactionError(provider.CompactionInvalidResponse)
+			}
+			return provider.CompleteForkSummary(source, entry.Metadata.Usage.normalized, entry.compactionUsage, func() (domain.ContextSummary, error) {
+				return compactionSummary(entry)
+			})
+		},
 		Checkpoint: func(id domain.CompactionID, source provider.VerifiedCompactionSource) (*provider.PreparedCompaction, error) {
-			generation := nativeHistoryEntry{Kind: nativeHistorySample, Assistant: reducer.assistantMessage(), Metadata: reducer.messageMetadata()}
 			receipt, err := conversation.describeRequest(request, evidence, plan.purpose)
 			if err != nil {
 				return nil, err
 			}
-			return conversation.prepareCheckpoint(input.Scope(), id, source, generation, receipt, input.TaskProgress())
+			return conversation.prepareCheckpoint(input.Scope(), id, source, generation(), receipt, input.TaskProgress())
 		},
 	}, nil
+}
+
+// 起始元数据不得与助手身份冲突。正文只能来自逐项闭合的块，不能夹带未归并的内容。
+func validForkStart(event transport.SSEEvent) bool {
+	var start struct {
+		Message struct {
+			Type    *string           `json:"type"`
+			Role    *string           `json:"role"`
+			Content []json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	return codec.UnmarshalExactFields([]byte(event.Data), &start) == nil && len(start.Message.Content) == 0 &&
+		(start.Message.Type == nil || *start.Message.Type == "message") &&
+		(start.Message.Role == nil || *start.Message.Role == roleAssistant)
+}
+
+func (entry nativeHistoryEntry) compactionUsage() ([]byte, error) {
+	return codec.MarshalStable(encodeMetadata(entry.Metadata).Usage)
 }
 
 func compactionSummary(generation nativeHistoryEntry) (domain.ContextSummary, error) {
@@ -188,13 +237,19 @@ func (conversation *Conversation) prepareCheckpoint(scope domain.CompactionScope
 		Footprint: func(revision uint64) (domain.NativeHistoryFootprint, error) {
 			return historyFootprint([]nativeHistoryEntry{summaryEntry}, revision)
 		},
-		EncodeUsage: func() ([]byte, error) { return codec.MarshalStable(encodeMetadata(generation.Metadata).Usage) },
+		EncodeUsage: generation.compactionUsage,
 		Install: func(checkpoint provider.NativeCheckpoint) {
 			conversation.baseline = provider.RequestBaseline{}
 			conversation.nextReason = domain.ResetCompacted
 			conversation.history.InstallCheckpoint(checkpoint, summaryEntry, summary)
 		},
 	})
+}
+
+// SelectForkSummary 只返回已验证的 end_turn 助手正文，不携带私有思考和任务包装。
+func (*HistoryReader) SelectForkSummary(checkpoint provider.CheckpointEnvelope) (domain.ContextSummary, error) {
+	evidence, err := decodeCheckpoint(checkpoint)
+	return evidence.Summary, err
 }
 
 func decodeCheckpoint(checkpoint provider.CheckpointEnvelope) (provider.DecodedCheckpoint[nativeHistoryEntry], error) {

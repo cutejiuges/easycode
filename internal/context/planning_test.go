@@ -55,6 +55,60 @@ func TestPlannerBudgetBoundaryAndOverLimit(t *testing.T) {
 	}
 }
 
+func TestImportedSummaryBudgetUsesTheWholeCandidate(t *testing.T) {
+	family := domain.ProviderOpenAI
+	profile, _ := NewProviderProfile(family, "fixture-model")
+	tools := testToolCatalog(t)
+	instructions := emptyProjectInstructions(t)
+	plan := func(text string, footprint domain.NativeHistoryFootprint, budget Budget) ContextPlan {
+		t.Helper()
+		summary, err := domain.NewContextSummary(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view, err := domain.NewActiveContextView(emptyHistory(family), summary, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input, err := NewWindowPlanningInput(profile, tools, instructions, domain.SkillCatalog{}, domain.NewNoTaskProgress(), view, footprint, budget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidate, err := NewPlanner().Plan(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return candidate
+	}
+	full := estimatedFootprint(t, family, 1, 90)
+	base := plan("alpha", full, DisabledBudget())
+	replaced := plan("bravo", full, DisabledBudget())
+	first, _ := base.CachePlan().StablePrefixFingerprint()
+	second, _ := replaced.CachePlan().StablePrefixFingerprint()
+	history := func(p ContextPlan) string {
+		for _, segment := range p.CachePlan().Segments() {
+			if segment.ID() == string(SourceCommittedHistory) {
+				return segment.Fingerprint()
+			}
+		}
+		return ""
+	}
+	if first != second || history(base) == history(replaced) {
+		t.Fatal("equal-length summaries must change only the history fingerprint")
+	}
+	total, ok := base.TotalEstimate().Tokens()
+	exact, _ := NewBudget(total+2, 1, 1)
+	short, _ := NewBudget(total+1, 1, 1)
+	unknown, _ := domain.NewUnknownTokenEstimate(estimate.MethodByteHeuristic)
+	missing, _ := domain.NewNativeHistoryFootprint(family, 1, unknown)
+	if !ok || base.Decision().State() != BudgetNotEnforced ||
+		plan("alpha", full, exact).Decision().State() != BudgetWithinLimit ||
+		plan("alpha", full, short).Decision().State() != BudgetOverLimit ||
+		plan("alpha", missing, exact).Decision().State() != BudgetIndeterminate {
+		t.Fatal("summary budget ignored the candidate footprint or its measurement state")
+	}
+}
+
 func TestPlannerCacheFingerprintIgnoresVolatileInputAndSecrets(t *testing.T) {
 	t.Parallel()
 	profile, err := NewProviderProfile(domain.ProviderAnthropic, "claude-test")

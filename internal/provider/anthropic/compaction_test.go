@@ -14,6 +14,16 @@ import (
 	"easycode/internal/tool"
 )
 
+func TestImportedSummaryWindow(t *testing.T) {
+	policy := testCachePolicy(t, domain.AnthropicCache1h)
+	instance, err := New(Config{CachePolicy: policy, BaseURL: "https://example.invalid", APIKey: secret.New("fixture-key"), Model: "model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.Close()
+	testsupport.CheckImportedSummary(t, testConversation(t, instance), NewHistoryReader(), testsupport.DefaultSamplingInput(t, instance.config.Inference), policy, `{"role":"user","content":[{"type":"text","text":"BODY"}]}`)
+}
+
 func TestCheckpointWindowAndRestoredRequest(t *testing.T) {
 	auto := testsupport.AutoCompactionScope(t, "01900000-0000-7000-8000-000000000099", 1)
 	for _, scope := range []domain.CompactionScope{domain.ManualCompactionScope(), auto} {
