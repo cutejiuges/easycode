@@ -27,7 +27,7 @@ func (workspace *Workspace) ReadWorkspaceFile(ctx context.Context, path string, 
 	if ref.Path() != path || limit < 0 || limit > domain.MaxFileSourceBytes || workspace == nil || workspace.handle == nil {
 		return "", 0, domain.NewFileFailure(domain.FileInvalid)
 	}
-	file, err := workspace.handle.openFile(path, workspace.hooks)
+	file, err := workspace.handle.openFile(path, workspace.hooks, nil)
 	if err != nil {
 		kind := domain.FileUnavailable
 		switch {
@@ -44,6 +44,11 @@ func (workspace *Workspace) ReadWorkspaceFile(ctx context.Context, path string, 
 }
 
 func (workspace *Workspace) readOpenedContent(ctx context.Context, file *os.File, closeHandle func() error, limit int) (content string, consumed int, resultErr error) {
+	return workspace.readStableContent(ctx, file, closeHandle, limit, nil)
+}
+
+// readStableContent 仅向需要复核路径的读取方返回已验证的文件事实，不签发工具读取资格。
+func (workspace *Workspace) readStableContent(ctx context.Context, file *os.File, closeHandle func() error, limit int, evidence *readFileState) (content string, consumed int, resultErr error) {
 	var closing atomic.Bool
 	closed := make(chan struct{})
 	closeFile := func() {
@@ -99,8 +104,15 @@ func (workspace *Workspace) readOpenedContent(ctx context.Context, file *os.File
 		return "", consumed, domain.NewFileFailure(domain.FileChanged)
 	}
 	content = data.String()
-	if !utf8.ValidString(content) || strings.IndexByte(content, 0) >= 0 {
+	if !isWorkspaceText(content) {
 		return "", consumed, domain.NewFileFailure(domain.FileEncoding)
 	}
+	if evidence != nil {
+		*evidence = after
+	}
 	return content, consumed, nil
+}
+
+func isWorkspaceText(content string) bool {
+	return utf8.ValidString(content) && strings.IndexByte(content, 0) < 0
 }

@@ -11,6 +11,7 @@ const (
 	focusApproval
 	focusHelp
 	focusChanges
+	focusWorkspaceDiff
 	focusStatus
 	focusHooks
 	focusSkills
@@ -40,6 +41,8 @@ func (model Model) focus() chatFocus {
 		return focusHelp
 	case model.history.review.open:
 		return focusChanges
+	case model.diff.open:
+		return focusWorkspaceDiff
 	case model.statusPanel.phase != statusClosed:
 		return focusStatus
 	case model.hooks.open:

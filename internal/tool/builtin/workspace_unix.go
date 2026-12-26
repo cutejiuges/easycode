@@ -86,7 +86,7 @@ func (handle *unixWorkspaceHandle) openDirectory(relative string, hooks workspac
 	return current, nil
 }
 
-func (handle *unixWorkspaceHandle) openFile(relative string, hooks workspaceHooks) (*os.File, error) {
+func (handle *unixWorkspaceHandle) openFile(relative string, hooks workspaceHooks, parent *os.FileInfo) (*os.File, error) {
 	components := strings.Split(relative, "/")
 	parentPath := strings.Join(components[:len(components)-1], "/")
 	directory, err := handle.openDirectory(parentPath, hooks)
@@ -94,6 +94,13 @@ func (handle *unixWorkspaceHandle) openFile(relative string, hooks workspaceHook
 		return nil, err
 	}
 	defer func() { _ = directory.close() }()
+	// 需要在异步交付前复核路径时，绑定实际用于打开子项的父目录。
+	if parent != nil {
+		*parent, err = directory.(*unixWorkspaceNode).handle.Stat()
+		if err != nil {
+			return nil, err
+		}
+	}
 	child, err := directory.openChild(components[len(components)-1], hooks)
 	if err != nil {
 		return nil, err

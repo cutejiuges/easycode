@@ -23,7 +23,7 @@ func TestHeadlessResumeNameStillInvokesSkill(t *testing.T) {
 	for _, name := range []string{"EASYCODE_PROVIDER", "EASYCODE_BASE_URL", "EASYCODE_API_KEY", "EASYCODE_MODEL"} {
 		t.Setenv(name, "")
 	}
-	for _, name := range []string{"resume", "clear", "new"} {
+	for _, name := range []string{"resume", "clear", "new", "diff"} {
 		path := filepath.Join(workspace, ".easycode", "skills", name, "SKILL.md")
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
@@ -40,7 +40,7 @@ func TestHeadlessResumeNameStillInvokesSkill(t *testing.T) {
 	defer server.Close()
 	configuration := writeAppConfig(t, t.TempDir(), domain.ProviderOpenAI, server.URL)
 	storage := filepath.Join(privateAppTempDir(t), "sessions")
-	for _, prompt := range []string{"/resume exact args", "/clear exact args", "/new exact args"} {
+	for _, prompt := range []string{"/resume exact args", "/clear exact args", "/new exact args", "/diff exact args"} {
 		start := len(recorder.snapshot())
 		var plain bytes.Buffer
 		if outcome := Run(context.Background(), Options{

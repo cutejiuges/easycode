@@ -28,6 +28,8 @@ type darwinProcessLauncher struct {
 	beforeRelease  func(int, *os.File, *os.File) error
 }
 
+var errChildNotReaped = errors.New("command child was not reaped")
+
 func newPlatformProcessLauncher(workspace *Workspace, environment CommandEnvironment) processLauncher {
 	return &darwinProcessLauncher{workspace: workspace, environment: environment}
 }
@@ -79,22 +81,29 @@ func (launcher *darwinProcessLauncher) startSpec(ctx context.Context, spec comma
 	if !ok {
 		return nil, process.SandboxUnavailable
 	}
-	// FcntlInt通过libSystem调用；固定缓冲区地址，避免整数参数跨调用时失去指针生命周期。
-	pathBuffer := new([1024]byte)
-	var pinned runtime.Pinner
-	pinned.Pin(pathBuffer)
-	defer pinned.Unpin()
-	_, err = unix.FcntlInt(rootHandle.root.Fd(), unix.F_GETPATH, int(uintptr(unsafe.Pointer(pathBuffer))))
+	root, err := darwinDirectoryPath(rootHandle.root)
 	if err != nil {
 		return nil, process.SandboxUnavailable
 	}
-	root := unix.ByteSliceToString(pathBuffer[:])
 	plan, err := spec.policy.Plan(root)
 	if err != nil {
 		return nil, err
 	}
 	env := append(append([]string(nil), launcher.environment.entries...), "HOME="+plan.Workspace(), "TMPDIR="+plan.TemporaryDirectory(), "GOCACHE="+plan.CacheDirectory())
 	return launcher.startBound(ctx, spec, node.handle, plan, env)
+}
+
+func darwinDirectoryPath(directory *os.File) (string, error) {
+	// FcntlInt通过libSystem调用；固定缓冲区地址，避免整数参数跨调用时失去指针生命周期。
+	pathBuffer := new([1024]byte)
+	var pinned runtime.Pinner
+	pinned.Pin(pathBuffer)
+	defer pinned.Unpin()
+	_, err := unix.FcntlInt(directory.Fd(), unix.F_GETPATH, int(uintptr(unsafe.Pointer(pathBuffer))))
+	if err != nil {
+		return "", err
+	}
+	return unix.ByteSliceToString(pathBuffer[:]), nil
 }
 
 // startBound 仅接收本次授权策略选定的目录、只读计划和环境，复用准入屏障与进程回收。
@@ -110,17 +119,15 @@ func (launcher *darwinProcessLauncher) startBound(ctx context.Context, spec comm
 		profile = launcher.sandboxProfile
 	}
 	command := exec.Command(launcher.environment.executable, "--internal-command-child", profile(plan), spec.command)
-	readyRead, readyWrite, err := os.Pipe()
-	if err != nil {
-		return nil, process.SandboxUnavailable
+	command.Env = env
+	return launcher.startChild(ctx, directory, command, spec.pipeInput, true)
+}
+
+// startChild 共用目录绑定、准入和进程组所有权。仅 Shell 协议持有就绪与私有诊断管道。
+func (launcher *darwinProcessLauncher) startChild(ctx context.Context, directory *os.File, command *exec.Cmd, pipeInput, shellReady bool) (process.Handle, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	readyOwned := true
-	defer func() {
-		_ = readyWrite.Close()
-		if readyOwned {
-			_ = readyRead.Close()
-		}
-	}()
 	gateRead, gateWrite, err := os.Pipe()
 	if err != nil {
 		return nil, process.SandboxUnavailable
@@ -137,78 +144,77 @@ func (launcher *darwinProcessLauncher) startBound(ctx context.Context, spec comm
 		}
 	}()
 	unix.CloseOnExec(queue)
-	command.Env = env
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	outRead, outWrite, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	errRead, errWrite, err := os.Pipe()
+	defer outWrite.Close()
+	var errRead, errWrite, readyRead, readyWrite, inRead, inWrite *os.File
+	defer func() {
+		if queueOwned {
+			_ = outRead.Close()
+			_ = errRead.Close()
+			_ = readyRead.Close()
+			_ = inWrite.Close()
+		}
+	}()
+	errRead, errWrite, err = os.Pipe()
 	if err != nil {
-		_ = outRead.Close()
-		_ = outWrite.Close()
 		return nil, err
 	}
-	// sandbox初始化诊断接到空设备，只有已启动的受限shell才把fd6接为用户stderr。
-	// 因而启动失败的宿主路径不会进入瞬态progress或最终工具结果。
+	defer errWrite.Close()
 	command.Stdout = outWrite
-	command.ExtraFiles = []*os.File{directory, gateRead, readyWrite, errWrite}
-	var inRead, inWrite *os.File
-	inputOwned := true
-	if spec.pipeInput {
+	command.ExtraFiles = []*os.File{directory, gateRead}
+	if shellReady {
+		// Shell 启动诊断接到空设备，只有已启动的受限 Shell 才把 FD 6 接为用户诊断。
+		readyRead, readyWrite, err = os.Pipe()
+		if err != nil {
+			return nil, process.SandboxUnavailable
+		}
+		defer readyWrite.Close()
+		command.ExtraFiles = append(command.ExtraFiles, readyWrite, errWrite)
+	} else {
+		command.Stderr = errWrite
+	}
+	if pipeInput {
 		inRead, inWrite, err = os.Pipe()
 		if err != nil {
-			_ = outRead.Close()
-			_ = outWrite.Close()
-			_ = errRead.Close()
-			_ = errWrite.Close()
 			return nil, process.SandboxUnavailable
 		}
 		defer inRead.Close()
-		defer func() {
-			if inputOwned {
-				_ = inWrite.Close()
-			}
-		}()
 		command.Stdin = inRead
 	}
 	err = command.Start()
 	if err == nil && launcher.beforeRelease != nil {
 		err = launcher.beforeRelease(command.Process.Pid, outWrite, errWrite)
 	}
-	_ = readyWrite.Close()
-	_ = outWrite.Close()
-	_ = errWrite.Close()
-	if err != nil {
-		if command.Process != nil {
-			_ = command.Process.Kill()
-			_ = command.Wait()
-		}
-		_ = outRead.Close()
-		_ = errRead.Close()
-		return nil, process.SandboxUnavailable
-	}
-	handle := &darwinProcess{command: command, out: outRead, errout: errRead, group: command.Process.Pid, queue: queue, sandboxReady: readyRead, input: inWrite}
 	register := launcher.registerExit
 	if register == nil {
 		register = registerDarwinExit
 	}
-	err = register(queue, command.Process.Pid)
+	if err == nil {
+		err = register(queue, command.Process.Pid)
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err == nil {
 		_, err = gateWrite.Write([]byte{1})
 	}
 	if err != nil {
 		// 启动屏障尚未放行，helper不能执行用户命令；回收前只操作仍被持有的进程身份。
-		_ = command.Process.Kill()
-		_ = command.Wait()
-		_ = outRead.Close()
-		_ = errRead.Close()
+		if command.Process != nil {
+			_ = command.Process.Kill()
+			_ = command.Wait()
+			if command.ProcessState == nil {
+				return nil, errChildNotReaped
+			}
+		}
 		return nil, process.SandboxUnavailable
 	}
 	queueOwned = false
-	readyOwned = false
-	inputOwned = false
-	return handle, nil
+	return &darwinProcess{command: command, out: outRead, errout: errRead, group: command.Process.Pid, queue: queue, sandboxReady: readyRead, input: inWrite}, nil
 }
 
 func registerDarwinExit(queue, pid int) error {
@@ -220,10 +226,11 @@ func registerDarwinExit(queue, pid int) error {
 // RunCommandChild 只在新启动的辅助进程中绑定目录描述符并替换为sandbox进程。
 // 该入口必须在任何应用资源或信号owner启动前调用。
 func RunCommandChild(arguments []string) (bool, error) {
-	if len(arguments) == 0 || arguments[0] != "--internal-command-child" {
+	if len(arguments) == 0 || arguments[0] != "--internal-command-child" && arguments[0] != "--internal-git-child" {
 		return false, nil
 	}
-	if len(arguments) != 3 {
+	git := arguments[0] == "--internal-git-child"
+	if !git && len(arguments) != 3 || git && len(arguments) < 5 {
 		return true, process.SandboxUnavailable
 	}
 	gate := os.NewFile(4, "command-start-gate")
@@ -241,6 +248,9 @@ func RunCommandChild(arguments []string) (bool, error) {
 		return true, process.SandboxUnavailable
 	}
 	_ = unix.Close(3)
+	if git {
+		return true, execGitChild(arguments[1:])
+	}
 	// 只有sandbox中的shell启动成功才确认准入；先关闭私有描述符再执行不可信命令。
 	const trampoline = "exec 2>&6; exec 6>&-; printf '\\001' >&5 || exit 125; exec 5>&-; exec /bin/sh -c \"$1\""
 	if err := syscall.Exec("/usr/bin/sandbox-exec", []string{"sandbox-exec", "-p", arguments[1], "/bin/sh", "-c", trampoline, "command-sandbox", arguments[2]}, os.Environ()); err != nil {
@@ -290,11 +300,13 @@ func (p *darwinProcess) Wait() (int, error) {
 	p.reaped = true
 	defer func() { _ = unix.Close(p.queue) }()
 	err := p.command.Wait()
-	var ready [1]byte
-	_, readyErr := io.ReadFull(p.sandboxReady, ready[:])
-	_ = p.sandboxReady.Close()
-	if readyErr != nil || ready[0] != 1 {
-		return 0, process.SandboxUnavailable
+	if p.sandboxReady != nil {
+		var ready [1]byte
+		_, readyErr := io.ReadFull(p.sandboxReady, ready[:])
+		_ = p.sandboxReady.Close()
+		if readyErr != nil || ready[0] != 1 {
+			return 0, process.SandboxUnavailable
+		}
 	}
 	var exitErr *exec.ExitError
 	if err == nil || errors.As(err, &exitErr) {

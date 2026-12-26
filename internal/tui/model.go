@@ -103,6 +103,7 @@ type Model struct {
 	hookTrust *hookTrustOverlay
 
 	help        helpState
+	diff        workspaceDiff
 	directory   directoryState
 	hooks       hookBrowser
 	panelQuery  panelQuery
@@ -181,6 +182,8 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return model, nil
 		}
 		next = model
+	case diffReply:
+		return model.receiveWorkspaceDiff(value)
 	case changeReply:
 		if !model.acceptChanges(value) {
 			return model, nil
@@ -305,6 +308,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		model.inspection.navigate(0, model.widthOrDefault(), model.heightOrDefault())
 		model.statusPanel.resize(model.version, model.scope, model.widthOrDefault(), model.heightOrDefault())
 		model.editor.composer.resize(value.Width, value.Height)
+		model.prepareWorkspaceDiff()
 		model.tasks.restoreTaskPanelAnchor(taskAnchor, model.widthOrDefault(), model.heightOrDefault())
 		if model.question != nil {
 			model.question.resize(value.Width, value.Height)

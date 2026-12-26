@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -22,7 +23,7 @@ func TestCompletionLocalDispatchAndInvalidArguments(t *testing.T) {
 	if len(s.queries) != 1 {
 		t.Fatal("cache was not queried exactly once")
 	}
-	for _, command := range []string{"/context bad", "/cache bad", "/skills bad", "/hooks bad", "/plugins bad", "/usa @src", "/cha @src"} {
+	for _, command := range []string{"/context bad", "/cache bad", "/skills bad", "/hooks bad", "/plugins bad", "/usa @src", "/cha @src", "/di @src"} {
 		m := completionModel(t, command)
 		m.editor.composer.moveTo(strings.IndexByte(command, ' '))
 		m.prepareCompletion(true)
@@ -40,10 +41,20 @@ func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 	plugin.Name, plugin.Metadata.Name = "qa:help", "qa:help"
 	plugin.Source = domain.SkillSource{Scope: "plugin", Directory: "qa", Kind: "claude"}
 	plugin.Metadata.Source = plugin.Source
-	base := NewModel(testOperations{context.Background()}, "test", session).WithFileQueries(files).WithSkills([]domain.SkillListEntry{
+	qualified := plugin
+	qualified.Name, qualified.Metadata.Name = "qa:diff", "qa:diff"
+	skills := []domain.SkillListEntry{
 		local, plugin, completionSkillEntry(t, "changes", "Skill"), completionSkillEntry(t, "status", "Inspect"), completionSkillEntry(t, "usage", "Usage"),
-	})
-	for prefix, expected := range map[string]string{"/hel": "/help ", "$hel": "$help ", "/qa:hel": "/qa:help ", "/cha": "/changes ", "$cha": "$changes "} {
+		completionSkillEntry(t, "diff", "Local diff"), qualified,
+	}
+	for len(skills) < domain.MaxSkills {
+		skills = append(skills, completionSkillEntry(t, fmt.Sprintf("other-%d", len(skills)), "Other"))
+	}
+	base := NewModel(testOperations{context.Background()}, "test", session).WithFileQueries(files).WithSkills(skills)
+	for prefix, expected := range map[string]string{
+		"/hel": "/help ", "$hel": "$help ", "/qa:hel": "/qa:help ", "/cha": "/changes ", "$cha": "$changes ",
+		"/di": "/diff ", "$di": "$diff ", "/qa:di": "/qa:diff ", "$other-255": "$other-255 ",
+	} {
 		m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(prefix)})
 		m, cmd := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyTab})
 		if cmd != nil || m.help.surface == helpPanel || m.editor.composer.text != expected {
@@ -51,7 +62,7 @@ func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 		}
 	}
 	enter := tea.KeyMsg{Type: tea.KeyEnter}
-	for _, command := range []string{"/help @src", "/status @src", "/changes @src"} {
+	for _, command := range []string{"/help @src", "/status @src", "/changes @src", "/diff @src"} {
 		m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(command)})
 		m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 4})
 		m, cmd := updateModelWithCommand(t, m, enter)
@@ -63,7 +74,7 @@ func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 	m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/skills")})
 	m = updateModel(t, m, enter)
 	panel := m
-	for _, invocation := range []string{"$help ", "/qa:help ", "$changes ", "$status ", "$usage "} {
+	for _, invocation := range []string{"$help ", "/qa:help ", "$changes ", "$status ", "$usage ", "$diff ", "/qa:diff "} {
 		choice := updateModel(t, panel, enter)
 		if !strings.Contains(panel.View(), "> "+invocation) || choice.directory.skillsOpen || choice.editor.composer.text != invocation {
 			t.Fatalf("display and insertion must agree on %q: %s", invocation, panel.View())
@@ -249,5 +260,47 @@ func TestStatusCompletionRespectsVisibleChoiceAndLiteralText(t *testing.T) {
 	cmd()
 	if len(session.submits) != 1 || session.submits[0] != "/Status" {
 		t.Fatal("suppressed completion changed literal text")
+	}
+}
+
+func TestDiffCompletionKeepsOriginalDraftAndSelection(t *testing.T) {
+	m, session := workModeModel(resumeThreadA)
+	m = m.WithWorkspaceDiffQueries(&diffFixture{}).WithSkills([]domain.SkillListEntry{completionSkillEntry(t, "diff-tool", "Inspect")})
+	m.editor.composer = composerWithText(t, "keep")
+	m.editor.composer.history.add("/di")
+	m, _ = browserKey(t, m, tea.KeyUp)
+	prefix, read := browserKey(t, m, tea.KeyEnter)
+	prefix, _ = browserKey(t, prefix, tea.KeyEsc)
+	if read == nil || prefix.editor.composer.text != "/di" || prefix.editor.composer.cursor != 3 || prefix.editor.completion.rows != 0 {
+		t.Fatal("diff changed the original candidate draft")
+	}
+	prefix, _ = browserKey(t, prefix, tea.KeyDown)
+	if prefix.editor.composer.text != "keep" {
+		t.Fatal("diff ended history browsing on a prefix")
+	}
+	m, _ = browserKey(t, m, tea.KeyDown)
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("ff")})
+	exact, _ := browserKey(t, m, tea.KeyEnter)
+	if !exact.diff.open || exact.editor.composer.text != "" || exact.editor.composer.history.browsing {
+		t.Fatal("exact diff was not selected or consumed")
+	}
+	m, _ = browserKey(t, m, tea.KeyDown)
+	m, cmd := browserKey(t, m, tea.KeyEnter)
+	if cmd != nil || m.editor.composer.text != "/diff-tool " {
+		t.Fatal("diff overrode a deliberate skill selection")
+	}
+	m.restoreComposer(newComposer())
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/Diff"), Paste: true})
+	m, cmd = browserKey(t, m, tea.KeyEnter)
+	cmd()
+	if len(session.submits) != 1 || session.submits[0] != "/Diff" {
+		t.Fatal("suppressed diff candidate ran on paste")
+	}
+	m = completionModel(t, "/di"+strings.Repeat(" ", protocol.MaxInputBytes-3))
+	m.editor.composer.moveTo(3)
+	m, cmd = browserKey(t, m, tea.KeyEnter)
+	if cmd != nil || !strings.Contains(m.errorSummary, "exceeds") || m.editor.composer.cursor != 3 ||
+		len(m.editor.composer.text) != protocol.MaxInputBytes || m.editor.completion.rows == 0 || m.editor.completion.selectedCandidate().id.name != "diff" {
+		t.Fatal("oversized completion was not refused atomically")
 	}
 }

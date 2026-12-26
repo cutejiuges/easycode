@@ -50,7 +50,7 @@ const (
 // workspaceHandle 和子 handle 只暴露相对已验证目录描述符的操作。
 type workspaceHandle interface {
 	inspectRoot() (os.FileInfo, error)
-	openFile(string, workspaceHooks) (*os.File, error)
+	openFile(string, workspaceHooks, *os.FileInfo) (*os.File, error)
 	openDirectory(string, workspaceHooks) (workspaceDirectory, error)
 	openPatchFile(string, workspaceHooks) (patchFile, error)
 	openWritePath(string, workspaceHooks) (writePath, error)
@@ -150,7 +150,7 @@ func (executor *ReadExecutor) Execute(ctx context.Context, invocation tool.ReadI
 	if err != nil {
 		return readError(invocation, tool.ResultError, "path_outside_workspace", "Read failed: path is outside workspace", safeRelative(invocation.Input().FilePath()))
 	}
-	file, err := executor.workspace.handle.openFile(relative, executor.workspace.hooks)
+	file, err := executor.workspace.handle.openFile(relative, executor.workspace.hooks, nil)
 	if err != nil {
 		switch {
 		case errors.Is(err, errWorkspaceUnsupported):

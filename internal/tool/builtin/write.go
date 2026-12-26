@@ -110,7 +110,7 @@ func (p *WritePreparer) Prepare(ctx context.Context, v tool.WriteInvocation, obs
 			return candidate, writeError("write_no_changes")
 		}
 	}
-	preview, err := buildWritePreview(v.Input(), state.operation, state.content, state.directories)
+	preview, err := buildWritePreview(ctx, v.Input(), state.operation, state.content, state.directories)
 	if err != nil {
 		return candidate, err
 	}

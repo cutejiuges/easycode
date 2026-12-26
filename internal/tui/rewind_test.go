@@ -190,6 +190,8 @@ func TestRewindLocalCommandsRetainOriginalIntent(t *testing.T) {
 		{"/help", " arg", domain.InputSkillRequired},
 		{"/status", " ", domain.InputSkillLiteral},
 		{"/usage", " ", domain.InputSkillRequired},
+		{"/diff", " ", domain.InputSkillLiteral},
+		{"/diff", " arg", domain.InputSkillRequired},
 	} {
 		s := &rewindInputSession{}
 		m := NewModel(testOperations{context.Background()}, "test", s).WithTaskProgressScope(taskTestSession, taskTestThread)

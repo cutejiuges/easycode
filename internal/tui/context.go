@@ -365,9 +365,10 @@ func (p *inspectionView) navigate(key tea.KeyType, width, height int) {
 
 // inspectionView 保存互斥的缓存与上下文快照及其滚动位置。
 type inspectionView struct {
-	cachePanel    *protocol.CacheSnapshotPayload
-	cacheScroll   int
-	contextPanel  *protocol.ContextSnapshotPayload
-	inference     domain.InferenceSettings
-	contextScroll int
+	retiredContext protocol.RequestID
+	cachePanel     *protocol.CacheSnapshotPayload
+	cacheScroll    int
+	contextPanel   *protocol.ContextSnapshotPayload
+	inference      domain.InferenceSettings
+	contextScroll  int
 }

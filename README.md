@@ -37,7 +37,7 @@ fi
 
 > 从 `cmd/easycode/main.go` 开始，追踪一次 `easycode --print` 调用。请求失败时，哪里决定进程的退出码？请列出关键文件和函数。
 
-换到自己的项目目录也可以这样开始。输入 `/help` 查看交互帮助，工作时用 `/changes` [审阅本轮修改和命令](docs/usage.md#审阅本轮修改和命令)。下次回到同一目录，运行 `easycode --continue` 继续最近的兼容会话。要[查找更早的会话](docs/usage.md#查找更早的会话)，运行 `easycode resume` 后直接输入标题、模型或目录中的关键词。
+换到自己的项目目录也可以这样开始。输入 `/help` 查看交互帮助，工作时用 `/changes` [审阅本轮修改和命令](docs/usage.md#审阅本轮修改和命令)。在 macOS 上用 `/diff` [查看工作区 Git 差异](docs/usage.md#查看工作区-git-差异)。下次回到同一目录，运行 `easycode --continue` 继续最近的兼容会话。要[查找更早的会话](docs/usage.md#查找更早的会话)，运行 `easycode resume` 后直接输入标题、模型或目录中的关键词。
 
 ## 参与贡献
 

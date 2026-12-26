@@ -83,23 +83,24 @@ func (model Model) projectContextItem(id protocol.RequestID, event protocol.Even
 		pending := model.workMode.pending
 		next, cmd := model.projectWorkModeSnapshot(id, event)
 		return next, cmd, pending != nil && pending.id == id
-	case protocol.EventCacheSnapshot, protocol.EventContextSnapshot:
-		if id != model.panelQuery.id || !model.panelQuery.accepted {
+	case protocol.EventCacheSnapshot:
+		if id != model.panelQuery.id || !model.panelQuery.accepted || model.panelQuery.kind != protocol.CommandQueryCache {
 			return model, nil, false
 		}
-		if event.Kind == protocol.EventCacheSnapshot {
-			if model.panelQuery.kind != protocol.CommandQueryCache {
+		model.panelQuery.clear()
+		next, cmd := model.projectCacheEvent(event)
+		return next, cmd, true
+	case protocol.EventContextSnapshot:
+		old := id != "" && id == model.inspection.retiredContext
+		if old {
+			model.inspection.retiredContext = ""
+		} else {
+			if id != model.panelQuery.id || !model.panelQuery.accepted || model.panelQuery.kind != protocol.CommandQueryContext {
 				return model, nil, false
 			}
+			old = model.panelQuery.operationGeneration != model.effort.operationGeneration
 			model.panelQuery.clear()
-			next, cmd := model.projectCacheEvent(event)
-			return next, cmd, true
 		}
-		if model.panelQuery.kind != protocol.CommandQueryContext {
-			return model, nil, false
-		}
-		old := model.panelQuery.operationGeneration != model.effort.operationGeneration
-		model.panelQuery.clear()
 		if old {
 			if payload, err := protocol.DecodeContextSnapshot(event); err == nil {
 				model.effort.recordSelection(payload.Effort)
