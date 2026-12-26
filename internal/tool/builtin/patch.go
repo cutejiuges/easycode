@@ -67,7 +67,7 @@ func (preparer *PatchPreparer) Prepare(ctx context.Context, invocation tool.Patc
 	if err != nil {
 		return tool.PatchCandidate{}, err
 	}
-	diff, summary, err := buildPatchDiff(invocation.Input().FilePath(), base, final, len(invocation.Input().Replacements()))
+	diff, summary, err := buildPatchDiff(ctx, invocation.Input().FilePath(), base, final, len(invocation.Input().Replacements()))
 	if err != nil {
 		return tool.PatchCandidate{}, err
 	}

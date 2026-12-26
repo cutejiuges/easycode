@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
+	"sync"
 
 	"easycode/internal/context/projectinstructions"
 	"easycode/internal/domain"
@@ -15,7 +17,6 @@ import (
 	"easycode/internal/session"
 	"easycode/internal/session/artifact"
 	"easycode/internal/tool/builtin"
-	"slices"
 )
 
 // chatEnvironment 由终端宿主持有，直到最后一个借用它的会话完成清理。
@@ -29,6 +30,8 @@ type chatRoots struct {
 	repository *session.Repository
 	layout     *artifact.Layout
 	workspace  *builtin.Workspace
+	reviewOnce sync.Once
+	diff       *builtin.WorkspaceGitDiff
 }
 
 type chatExtensions struct {
@@ -88,11 +91,24 @@ func acquireChatRoots(ctx context.Context, dataRoot, cwd string, environment *ch
 	return r, nil
 }
 
+// 首次装配交互聊天时建立查询，切换会话仍与旧操作共享准入和最终清理状态。
+func (r *chatRoots) review() *builtin.WorkspaceGitDiff {
+	r.reviewOnce.Do(func() {
+		r.diff = builtin.NewWorkspaceGitDiff(r.workspace, r.layout.CheckSource)
+	})
+	return r.diff
+}
+
 func (r *chatRoots) close() error {
 	if r == nil {
 		return nil
 	}
-	return errors.Join(r.workspace.Close(), r.layout.Close(), r.repository.Close())
+	// 使用者均已退出。即使面板先关闭、消息已过期，也不能丢掉进程清理失败。
+	var reviewErr error
+	if r.diff != nil {
+		reviewErr = r.diff.CleanupError()
+	}
+	return errors.Join(reviewErr, r.workspace.Close(), r.layout.Close(), r.repository.Close())
 }
 
 // 借用终端已发布的扩展。首次装配让工具和输入共享尚未加载的同一个技能源。

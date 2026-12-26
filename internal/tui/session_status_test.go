@@ -152,6 +152,11 @@ func TestStatusCloseReopenAndRemountIgnoreEarlierQueries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	diff, _ := openDiff(t, m, &diffFixture{})
+	diff, _ = browserKey(t, diff, tea.KeyEsc)
+	if diff = updateModel(t, diff, late); diff.focus() != focusComposer || diff.panelQuery.id != "" {
+		t.Fatal("workspace review left the previous cache query active")
+	}
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
 	m = updateModel(t, m, late)
 	if m.inspection.cachePanel != nil || m.panelQuery.id != "" || m.turnStop != nil || m.quitRequested {
@@ -218,32 +223,43 @@ func TestStatusPreservesReviewFocusAndCancelsOnlyLiveOperation(t *testing.T) {
 		t.Fatal("review or original draft lost")
 	}
 
-	for _, auto := range []bool{false, true} {
-		session := &contextFixtureSession{}
-		m = NewModel(testOperations{context.Background()}, "test", session).WithTaskProgressScope(taskTestSession, taskTestThread)
-		m.activeTurnID = taskTestTurn
-		m.editor.composer = composerWithText(t, "/sta")
-		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-		m.activeTurnID = ""
-		scope := domain.ManualCompactionScope()
-		if auto {
-			scope, _ = domain.NewAutoCompactionScope(taskTestCall, 0)
-		}
-		m.prepareCompaction(taskTestCall, scope)
-		m.queue.inputs = []inputPreview{{id: implementationEntry, text: "keep"}}
-		m, cancel := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
-		if cancel == nil || m.focus() == focusStatus || m.compaction.stop == nil {
-			t.Fatal("current operation did not enter cancellation")
-		}
-		cancel()
-		if auto && (session.lastInterruptedTurn != taskTestCall || session.interrupts != 1 || session.cancelled != "") ||
-			!auto && (session.cancelled != taskTestCall || session.interrupts != 0) {
-			t.Fatal("wrong operation cancelled")
-		}
-		m.restoreComposer(composerWithText(t, "/usage"))
-		m, cmd := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-		if cmd != nil || m.focus() == focusStatus || m.editor.composer.text != "/usage" || len(m.queue.inputs) != 1 || m.queue.inputs[0].text != "keep" {
-			t.Fatal("query bypassed cancellation cleanup or disturbed queue")
+	for _, panel := range []struct {
+		open, retry string
+		focus       chatFocus
+	}{
+		{"/sta", "/usage", focusStatus},
+		{"/diff", "/diff", focusWorkspaceDiff},
+	} {
+		for _, auto := range []bool{false, true} {
+			session := &contextFixtureSession{}
+			m = NewModel(testOperations{context.Background()}, "test", session).WithTaskProgressScope(taskTestSession, taskTestThread).WithWorkspaceDiffQueries(&diffFixture{})
+			m.activeTurnID = taskTestTurn
+			m.editor.composer = composerWithText(t, panel.open)
+			m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+			if m.focus() != panel.focus {
+				t.Fatal(m.View())
+			}
+			m.activeTurnID = ""
+			scope := domain.ManualCompactionScope()
+			if auto {
+				scope, _ = domain.NewAutoCompactionScope(taskTestCall, 0)
+			}
+			m.prepareCompaction(taskTestCall, scope)
+			m.queue.inputs = []inputPreview{{id: implementationEntry, text: "keep"}}
+			m, cancel := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+			if cancel == nil || m.focus() == panel.focus || m.compaction.stop == nil {
+				t.Fatal("current operation did not enter cancellation")
+			}
+			cancel()
+			if auto && (session.lastInterruptedTurn != taskTestCall || session.interrupts != 1 || session.cancelled != "") ||
+				!auto && (session.cancelled != taskTestCall || session.interrupts != 0) {
+				t.Fatal("wrong operation cancelled")
+			}
+			m.restoreComposer(composerWithText(t, panel.retry))
+			m, cmd := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+			if cmd != nil || m.focus() == panel.focus || m.editor.composer.text != panel.retry || len(m.queue.inputs) != 1 || m.queue.inputs[0].text != "keep" {
+				t.Fatal("query bypassed cancellation cleanup or disturbed queue")
+			}
 		}
 	}
 }

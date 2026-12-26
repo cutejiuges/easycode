@@ -1081,6 +1081,16 @@ Bubble Tea 根循环消费有序的 `ControlItem`。模型只保存操作身份�
 
 Model 的渲染、按键与补全共用焦点判定。问卷、Hook 信任及审批优先于只读面板，保留被覆盖面板的位置与草稿。composer 先处理显式换行和反斜杠续行，再处理补全或 slash 提交。内部 Runtime 控制消息只执行一次补全、Markdown 与查询后处理。普通活动 turn 期间可编辑并 Enter 自动追加。ChatSession 的交互模式只有一个长期 Outputs 消费者，Append 接收强类型 InputDraft，返回不是正式 transcript 事实。pending 快照冻结到 admission response：拒绝保留正文/光标/历史，接受后记入 recall 并清空草稿；只有 UserInputCommitted 才将对应 InputID 的正文移入 transcript。Up（空草稿首行）/普通 Esc 原子取回 queued 项，Ctrl+C 或无 queued 的 Esc 按界面已显示的 turn 身份定向停止。活动回合中，即使只读面板打开，Ctrl+C 仍提交一次停止。Ctrl+R 逐条取回 returned，Ctrl+D 逐条丢弃，不自动执行。状态副本与 returned 共用 64 条/16 MiB 本地保留额度，uncertain 不允许取回重试。布局与用户 transcript 的控制字符只在显示副本转义，实际输入除 TUI 的 CRLF/CR → LF 外保真；headless 保留原换行。
 
+#### 工作区 Git 差异审阅
+
+交互 App 通过 [chatRoots](../../internal/app/chat_environment.go) 按需创建一个 [WorkspaceGitDiff](../../internal/tool/builtin/git_review.go)。同一宿主切换聊天时共享准入位置，最多运行一项、保留一个最新等待者。TUI 只依赖 [列表与详情接口](../../internal/tui/workspace_diff.go)和 [domain 值](../../internal/domain/workspace_diff.go)。查询沿用聊天操作的撤销、关闭与等待，列表和详情各自从调度起计时 5 秒。取消后仍由原进程 owner 负责终止、排空与最终回收。无法确认清理时停止接纳后续审阅。错误随工作区关闭汇总，旧面板关闭不丢失清理结论。
+
+[Darwin 仓库绑定](../../internal/tool/builtin/git_repository_darwin.go)从实际工作区描述符验证最近标记、私有存储隔离、管理目录和祖先规则。关联工作树须验证公共目录与反向关联。刷新和详情在运行 Git 前核对原观察的仓库身份。[直启路径](../../internal/tool/builtin/git_process_darwin.go)复用 Exec 的准入与进程组控制，独立运行系统 Git，不使用 Shell 就绪协议。沙箱仅为进入目录开放文件系统根和工作树根目录本身的数据权限，可能枚举根目录项名称。中间祖先只开放元数据及必要规则文件，不授权兄弟文件正文。配置重定向、外部程序、网络和写入不在授权内。缺少可信程序或隔离条件时拒绝执行。
+
+[状态解析](../../internal/tool/builtin/git_status.go)保存最多 2 MiB 的 NUL 分隔记录和来源偏移。每页最多 50 项，使用原始路径字节定位，取消刷新保留原列表。安装新列表或退出时撤销旧选择。仓库不可用、授权失效或无法确认进程清理时立即清空旧列表与详情。索引中的 [Gitlink](../../internal/tool/builtin/git_submodule_darwin.go) 单独验证指向，外部管理目录无授权时保留受限状态。未跟踪的嵌套工作树折叠为单个目录。[详情查询](../../internal/tool/builtin/git_detail.go)按来源核对状态、对象和属性。对实际 blob 校验内容身份，对 [规则来源](../../internal/tool/builtin/git_detail_rules.go) 区分规则未设置与对象缺失。磁盘侧复用稳定读取并重新打开路径验证，预览与 Patch 共用[行比较和变更块](../../internal/tool/builtin/line_diff.go)。只有审阅允许有标记的截断，审批仍要求完整候选。
+
+面板拥有独立的请求身份、选择和[阅读窗口](../../internal/tui/workspace_diff_preview.go)。它不占用常驻状态查询及转录页缓存，阻塞决策优先。浏览不会轮询或生成工具、Hook、RuntimeEvent、Session、Provider 和缓存事实。`/changes` 仍从已提交工具调用审阅本轮。详见[工作区审阅使用说明](../usage.md#查看工作区-git-差异)。
+
 #### 会话状态与用量面板
 
 沿用 Claude Code 的双入口页签交互，借鉴 Codex 对窗口和累计用量的区分。每次打开由当前交互宿主通过 [ChatSession.QueryStatus](../../internal/runtime/status.go) 提交一次 `query_status`。AgentLoop 读取同一次发布的窗口与线程用量，补入普通请求的工作模式、当前操作捕获的 effort 和后续选择值，依序发出接纳回执和同一 RequestID 的 `status_snapshot`。窗口观测失败时仍可查看累计用量。查询不重算请求、不读取文件、不访问 Provider，也不进入外部 stream-json v1。
@@ -1100,7 +1110,7 @@ Provider 当前 native kind 封闭为 `user_inputs`/`sample`/`tool_outputs`/`hoo
 input-only 崩溃尾部先在本地 durable 收口；工具安全点的 steering 尾部复用现有工具补偿路径，不重跑工具或自动联网。内存队列与 returned tray 不持久化，重启不猜测未保存输入。外部 headless JSONL 仍为 v1，自动 admission 增加 entry_id，input.status 不含正文；一次性 text/JSON 过滤新增内部输入事件。
 
 
-已实现多行、字素编辑、显式粘贴与有界历史。粘贴识别以 Bubble Tea 解码后的事件为准。原始终端缓冲和 RuneError 的限制见[踩坑记录](../roadmap/pitfall-log.md)。当前本地命令为 `/help`、`/changes`、`/status`、`/usage`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level|auto|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/clear [标题]`、`/new [标题]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan [off|review]`，显式 Skill 使用 `/<name>` / `$name`。已支持命令和显式 Skill 的首词补全。尚无 `/model`、`/provider`、`/permissions`、`/mcp`、`/agents`、`/cost`、`/doctor`。`easycode resume` 是独立 CLI 入口。
+已实现多行、字素编辑、显式粘贴与有界历史。粘贴识别以 Bubble Tea 解码后的事件为准。原始终端缓冲和 RuneError 的限制见[踩坑记录](../roadmap/pitfall-log.md)。当前本地命令为 `/help`、`/changes`、`/diff`、`/status`、`/usage`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level|auto|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/clear [标题]`、`/new [标题]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan [off|review]`，显式 Skill 使用 `/<name>` / `$name`。已支持命令和显式 Skill 的首词补全。尚无 `/model`、`/provider`、`/permissions`、`/mcp`、`/agents`、`/cost`、`/doctor`。`easycode resume` 是独立 CLI 入口。
 
 `/rewind` 只向终端投影有界摘要和回合编号。确认先创建分支，源 owner 完成关闭并激活目标后，才将原始用户正文作为临时草稿放入编辑框。未编辑时普通提交键只打开默认返回的发送确认。实际编辑或主动选择原样发送后，强类型输入草稿依据原首词是否保留，选择普通分派、正文或显式 Skill 解释。新输入按当前工作区和权限准备附件，冷恢复使用普通空编辑框。 [终端选择器](../../internal/tui/rewind_picker.go) · [草稿回填](../../internal/tui/rewind_draft.go) · [输入契约](../../internal/domain/file_mentions.go)
 
@@ -1297,7 +1307,7 @@ Model 在 Update 中先准备补全占用，再准备 Markdown 与 hydration；�
 
 ### 交互帮助与快捷键速查
 
-TUI 的 `isHostSlashName` 统一保留 `help`、`status` 和 `usage`，不改变非交互输入的 Skill 解析。Commands 和 Skills 按当前宿主挂载后的补全目录展示，不重扫来源或读技能正文。帮助和 `/skills` 共用调用拼写，同名技能分别显示 `$help`、`$status`、`$usage`，插件限定名仍可用 `/qa:help`。目录不可用时两页明示状态，手输 `/help` 仍可查看 General。[目录与展示](../../internal/tui/help_view.go)
+TUI 的 `isHostSlashName` 统一保留 `help`、`changes`、`diff`、`status` 和 `usage` 等命令名，不改变非交互输入的 Skill 解析。Commands 和 Skills 按当前宿主挂载后的补全目录展示，不重扫来源或读技能正文。帮助和 `/skills` 共用调用拼写，同名技能分别显示 `$help`、`$changes`、`$diff`、`$status`、`$usage`，插件限定名仍可用 `/qa:help`。目录不可用时两页明示状态，手输 `/help` 仍可查看 General。[目录与展示](../../internal/tui/help_view.go)
 
 聊天编辑器统一处理 Enter。显式换行和回填草稿的首词保护优先。普通 Enter 按当前可见高亮分派。无论完整输入 `/help` 还是从前缀选中帮助，成功打开后都清空命令并结束输入历史浏览，不记入输入历史。参数错误或等待方案实施启动时，保留接受候选前的原稿、光标与历史位置。[按键分派](../../internal/tui/chat_keys.go) · [帮助控制](../../internal/tui/help.go)
 

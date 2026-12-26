@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -175,6 +177,14 @@ func testCompletionRequestCases(t *testing.T, pluginPackage bool, selection stri
 				pluginDirs = []string{pack}
 			} else {
 				writeCompletionSkill(t, workspace, manualOnly, "Frozen $ARGUMENTS")
+				if runtime.GOOS == "darwin" {
+					cmd := exec.Command("/Library/Developer/CommandLineTools/usr/bin/git", "init", "-q", workspace)
+					cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+					if err := cmd.Run(); err != nil {
+						t.Fatal(err)
+					}
+					writeAppTestFile(t, filepath.Join(workspace, "review.txt"), []byte("local-review-only\n"), 0600)
+				}
 			}
 			var recorder requestRecorder
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -257,6 +267,19 @@ func testCompletionRequestCases(t *testing.T, pluginPackage bool, selection stri
 					if !strings.Contains(models[branch].View(), "\n> |\n") {
 						t.Fatal("closing help did not leave the composer empty")
 					}
+					completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/diff")})
+					completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyEnter})
+					if runtime.GOOS == "darwin" {
+						completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyEnd})
+						completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyEnter})
+						if !strings.Contains(models[branch].View(), "local-review-only") {
+							t.Fatal("workspace preview not shown", models[branch].View())
+						}
+						completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyEsc})
+					} else if !strings.Contains(models[branch].View(), string(domain.GitUnsupported)) {
+						t.Fatal("missing unsupported Git review notice")
+					}
+					completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyEsc})
 				}
 				if branch == 0 {
 					completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(inputText), Paste: true})
@@ -347,7 +370,7 @@ func testCompletionRequestCases(t *testing.T, pluginPackage bool, selection stri
 				t.Fatal("native item order changed")
 			}
 			for _, body := range captured {
-				if bytes.Contains(body, []byte("completion-fixture")) || bytes.Contains(body, []byte(workspace)) || bytes.Contains(body, []byte("suppressedToken")) {
+				if bytes.Contains(body, []byte("completion-fixture")) || bytes.Contains(body, []byte(workspace)) || bytes.Contains(body, []byte("suppressedToken")) || bytes.Contains(body, []byte("local-review-only")) {
 					t.Fatal("UI state or secret leaked")
 				}
 			}

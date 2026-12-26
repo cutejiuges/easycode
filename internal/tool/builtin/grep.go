@@ -83,7 +83,7 @@ func (executor *GrepExecutor) Execute(ctx context.Context, invocation tool.GrepI
 			incompleteReason = tool.SearchByteLimitReached
 			break
 		}
-		file, openErr := executor.workspace.handle.openFile(candidate.relativePath, executor.workspace.hooks)
+		file, openErr := executor.workspace.handle.openFile(candidate.relativePath, executor.workspace.hooks, nil)
 		if openErr != nil {
 			classifyGrepOpenError(openErr, &skipped)
 			continue

@@ -22,6 +22,10 @@ func (model Model) handleComposerKey(press *chatKey) (tea.Model, tea.Cmd) {
 	if !key.Paste && key.Type == tea.KeyEnter && !key.Alt && model.editor.composer.rewind.intent == domain.InputSkillDefault {
 		head, remainder = domain.SplitInputHead(model.editor.composer.text)
 		selectedHead = model.editor.completion.submissionHead(head)
+		if submit && selectedHead == "/"+diffCommandName {
+			press.local = true
+			return model.openWorkspaceDiff(head, remainder)
+		}
 		if submit && selectedHead == "/"+changesCommandName {
 			press.local = true
 			model.openChanges(head, remainder)

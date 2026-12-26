@@ -8,6 +8,14 @@
 
 同次 Responses 验证中，升级 GET 返回 405，随后一个 HTTP/2 POST 成功。计数时将升级 GET、WebSocket create 和 POST 分开，并记录底层实际写入。升级阶段未发送模型与生成参数，若升级被拒且无法回退，建议应指向升级支持、路径或权限。
 
+## Git 刷新要分别处理请求、列表与仓库身份
+
+2026-12-26，审阅详情时按 `r` 会先查列表，再读取新详情。若在请求发出或后台查询返回时就废弃旧列表，用户在界面接纳新列表前按 Esc，可能回到一份再也打不开的列表。现在由[交互面板](../../internal/tui/workspace_diff.go)在实际安装新列表或退出时退役旧选择。取消刷新只撤销那次交付。仓库不可用、授权失效或无法确认进程清理时，面板立即清空旧列表和详情。
+
+同一工作区的 `.git` 也可能被替换成另一个合法仓库。即使路径、来源完全相同，也不能自动接续旧详情。[仓库绑定](../../internal/tool/builtin/git_repository_darwin.go)在首个 Git 子命令前核对原仓库身份，变化时作废整份观察。验证见[刷新两阶段与乱序回执](../../internal/tui/workspace_diff_test.go)和[真实管理目录替换](../../internal/tool/builtin/git_status_darwin_test.go)。
+
+受限 Git 在读不到子模块 HEAD 时可能成功退出却省略指向变化。即使没有 `.gitmodules`，索引也可以直接记载 Gitlink。审阅按索引核对可授权的指向，外部引用不可验证时显示部分结果。类似地，Git 可能把缺失的历史属性对象报成未设置规则，或在返回等长错误正文时回显原请求编号。显示正文前要核实规则对象和实际内容身份。见[子模块回归](../../internal/tool/builtin/git_repository_darwin_test.go)、[属性回归](../../internal/tool/builtin/git_detail_darwin_test.go)和[对象回归](../../internal/tool/builtin/git_detail_test.go)。
+
 ## 独立探测的重发、解压与关闭
 
 2026-12-25，在 Go 1.24.13 上使用本机 HTTP/2 服务，收到完整 POST 后返回 `REFUSED_STREAM`。仅关闭 Resty 重试时，服务端仍收到两份正文。给探测的请求副本清空 `GetBody` 后，只收到一份。原字节、长度、HTTP/2 协商和普通采样保持不变。见 [HTTP 委托](../../internal/provider/transport/probe_http.go)。

@@ -1,6 +1,7 @@
 package builtin
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"unicode"
@@ -8,12 +9,15 @@ import (
 	"easycode/internal/tool"
 )
 
-func buildWritePreview(input tool.WriteInput, operation tool.WriteOperation, base []byte, directories []string) (string, error) {
+func buildWritePreview(ctx context.Context, input tool.WriteInput, operation tool.WriteOperation, base []byte, directories []string) (string, error) {
 	var raw string
 	if operation == tool.WriteCreate && input.Content() == "" {
 		raw = "Empty file (0 bytes, 0 lines)\n"
 	} else {
-		diff, _, err := buildPatchDiff(input.FilePath(), base, []byte(input.Content()), 1)
+		diff, _, err := buildPatchDiff(ctx, input.FilePath(), base, []byte(input.Content()), 1)
+		if ctx.Err() != nil {
+			return "", writeCancelledError()
+		}
 		if err != nil {
 			return "", writeError("write_preview_too_large")
 		}

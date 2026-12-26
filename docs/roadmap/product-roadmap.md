@@ -492,9 +492,9 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 
 ## 9. P5：Claude 风格 TUI
 
-### 9.0 当前进度（2026-12-16）
+### 9.0 当前进度（2026-12-26）
 
-已实现多行/字素输入、同轮追加与返还、流式 Markdown 与代码/表格/原文阅读、紧凑工具主线及 Ctrl+O 分页详情、完整 Patch/Write/Exec 审批、结构化问卷、Hook 信任、上下文与缓存面板、会话状态与用量面板、当前任务清单、启动和聊天内恢复选择器、新建会话及会话分支。当前本地命令为 `/help`、`/status`、`/usage`、`/cache`、`/context`、`/compact`、`/effort`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename`、`/resume`、`/clear`、`/new`、`/branch`、`/fork`、`/rewind`、`/plan`、`/plan off`、`/plan review`，以及 Skill 显式入口。命令/Skill 首词补全和被动 thinking/summary 活动提示及 Ctrl+O 阅读已交付。启动推理配置、会话内 effort 与 `/context` 设置已实现。其他推理字段切换、后台任务 UI、费用面板和常驻综合状态栏仍属后续目标。
+已实现多行/字素输入、同轮追加与返还、流式 Markdown 与代码/表格/原文阅读、紧凑工具主线及 Ctrl+O 分页详情、完整 Patch/Write/Exec 审批、结构化问卷、Hook 信任、上下文与缓存面板、会话状态与用量面板、当前任务清单、启动和聊天内恢复选择器、新建会话及会话分支。用 [`/changes`](../usage.md#审阅本轮修改和命令) 审阅本轮工具调用，在 macOS 上用 [`/diff`](../usage.md#查看工作区-git-差异) 只读查看当前工作区的 Git 差异。完整的本地命令和 Skill 入口见[当前能力清单](capability-status.md#用户入口)。命令/Skill 首词补全和被动 thinking/summary 活动提示及 Ctrl+O 阅读已交付。启动推理配置、会话内 effort 与 `/context` 设置已实现。其他推理字段切换、后台任务 UI、费用面板和常驻综合状态栏仍属后续目标。
 
 交互帮助沿用首词补全目录，`/help` 分页列出实际可用的快捷键、命令和手动技能。空输入时可用 `?` 速查，继续输入即收起。浏览期间保留活动回合，问卷、Hook 信任和工具审批仍优先。帮助仅供查阅，命令执行仍从聊天输入区发起。
 

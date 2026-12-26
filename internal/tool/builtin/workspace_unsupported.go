@@ -20,7 +20,7 @@ func (unsupportedWorkspaceHandle) openPatchFile(string, workspaceHooks) (patchFi
 }
 
 func openWorkspaceHandle(string) (workspaceHandle, error) { return nil, errWorkspaceUnsupported }
-func (unsupportedWorkspaceHandle) openFile(string, workspaceHooks) (*os.File, error) {
+func (unsupportedWorkspaceHandle) openFile(string, workspaceHooks, *os.FileInfo) (*os.File, error) {
 	return nil, errWorkspaceUnsupported
 }
 func (unsupportedWorkspaceHandle) openDirectory(string, workspaceHooks) (workspaceDirectory, error) {
