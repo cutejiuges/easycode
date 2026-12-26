@@ -45,7 +45,7 @@ fi
 
 按[命名配置示例](docs/usage.md#配置多个目标)把常用设置分别放在 `profiles` 中。假设其中一项叫 `daily`，先用 `easycode doctor --profile daily` 检查，再用 `easycode --profile daily` 启动。选择顺序为 `--profile`、`EASYCODE_PROFILE`、文件中的 `default_profile`。每项只用自己的密钥。
 
-用 `/model current` 核对当前设置。空闲时用 [`/model`](docs/usage.md#在聊天中选择模型) 选择其他配置，确认新建会话后继续使用当前工作区，原对话留在原会话中。协议和模型相同、服务不同的情况下，可以单独审阅并[授权创建携带历史的分支](docs/usage.md#授权跨服务分支)。恢复会核对 API 前缀。同一前缀下更换密钥仍可续写，请自行确认账号与租户。
+用 `/model current` 核对当前设置。空闲时用 [`/model`](docs/usage.md#在聊天中选择模型) 选择其他配置，确认新建会话后继续使用当前工作区，原对话留在原会话中。协议和模型相同、服务不同的情况下，可以单独审阅并[授权创建携带历史的分支](docs/usage.md#授权跨服务分支)。在 Responses 和 Messages 之间切换时，可[审阅摘要并创建独立分支](docs/usage.md#跨协议使用摘要)。恢复会核对 API 前缀。同一前缀下更换密钥仍可续写，请自行确认账号与租户。
 
 **升级提示** 旧开发版中缺少服务标识的会话无法恢复。EasyCode 保留原日志，不自动迁移。
 

@@ -8,10 +8,12 @@ import (
 )
 
 // HistoryReader 只验证和投影存储历史，不持有连接或凭据。
-type HistoryReader struct{}
+type HistoryReader struct{ provider.ImportedSummaryReader }
 
 // NewHistoryReader 创建纯内存的离线读取策略。
-func NewHistoryReader() *HistoryReader { return &HistoryReader{} }
+func NewHistoryReader() *HistoryReader {
+	return &HistoryReader{ImportedSummaryReader: importedSummaryCodec()}
+}
 
 // ProjectStoredHistory 严格校验原生历史后返回独立语义快照。
 func (*HistoryReader) ProjectStoredHistory(ctx context.Context, source provider.HistorySource, records []provider.RestoreRecord, checkUsage provider.StoredUsageCheck) (domain.SemanticHistoryView, error) {
@@ -30,10 +32,22 @@ func nativeReplayCodec() provider.NativeReplayCodec[nativeHistoryEntry, NativeIt
 		ReadyFacts:   validateNativeReadyFacts, ToolOutputs: toolOutputsEntry,
 		ResultFacts:      validateRestoredOutputs,
 		CompactionSource: nativeCompactionSourceChecked, DecodeCheckpoint: decodeCheckpoint,
+		DecodeImported: importedSummaryCodec().DecodeImported,
 	}
 }
 
 // restoreNativeHistory 是联网恢复和离线投影共用的事务式验证步骤。
 func restoreNativeHistory(ctx context.Context, model string, commits []provider.RestoreRecord, history *nativeHistory) (provider.CheckpointReader, error) {
 	return provider.RestoreNativeHistory(ctx, model, commits, history, nativeSequenceRules(), nativeReplayCodec())
+}
+
+func importedSummaryCodec() provider.ImportedSummaryCodec[NativeItem, nativeHistoryEntry] {
+	return provider.ImportedSummaryCodec[NativeItem, nativeHistoryEntry]{
+		Family: domain.ProviderOpenAI, User: NewUserItem, Footprint: historyFootprint,
+		Text: func(item NativeItem) string { return projectItemText(item, "user", "input_text") },
+		Entry: func(item NativeItem) nativeHistoryEntry {
+			return nativeHistoryEntry{Kind: nativeHistoryUserInputs, UserInputs: []NativeItem{item}}
+		},
+		CheckRequest: checkImportedRequest,
+	}
 }

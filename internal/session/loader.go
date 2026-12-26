@@ -143,7 +143,14 @@ func loadJournalRange(ctx context.Context, source io.Reader, originalSize int64,
 		} else if record.SessionID != identity.SessionID {
 			return LoadResult{}, corrupt(fmt.Errorf("session identity changed"))
 		}
-		if record.EventKind == EventThreadForked {
+		if record.EventKind == EventThreadSummaryForked {
+			origin, err := DecodeThreadSummaryForkedPayload(record)
+			if err != nil {
+				return LoadResult{}, corrupt(err)
+			}
+			// 即使父文件不可见，也不能在后代段回到已知的父或真实根。
+			threads = map[domain.ThreadID]struct{}{record.ThreadID: {}, record.ParentThreadID: {}, origin.RootThreadID: {}}
+		} else if record.EventKind == EventThreadForked {
 			payload, err := DecodeThreadForkedPayload(record)
 			if err != nil || len(currentBatch) != 0 || len(committed) == 0 || record.ParentThreadID != identity.ThreadID ||
 				payload.SourceSHA256 != hex.EncodeToString(digest.Sum(nil)) {

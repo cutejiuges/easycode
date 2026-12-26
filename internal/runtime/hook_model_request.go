@@ -45,8 +45,16 @@ func (op *operation) beginModelAttempt(ctx context.Context, o domain.HookObserva
 }
 
 func (a *modelAttempt) enter(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
+	if err := a.admit(ctx); err != nil {
 		a.fail(ctx, "cancelled")
+		return err
+	}
+	return nil
+}
+
+// admit 只判定上层调用准入，便于分支摘要在持久结算后才派发失败观察。
+func (a *modelAttempt) admit(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if a != nil {
@@ -73,6 +81,13 @@ func (a *modelAttempt) complete(ctx context.Context, usage domain.SampleUsage) {
 }
 
 func (a *modelAttempt) fail(ctx context.Context, kind string) {
+	if kind == "cancelled" {
+		ctx = context.WithoutCancel(ctx)
+	}
+	a.observeFailure(ctx, kind)
+}
+
+func (a *modelAttempt) observeFailure(ctx context.Context, kind string) {
 	if a == nil || a.settled {
 		return
 	}
@@ -81,7 +96,6 @@ func (a *modelAttempt) fail(ctx context.Context, kind string) {
 	o.Event, o.Status, o.Duration, o.Sent, o.ErrorType = domain.HookPostModelRequest, "failed", &a.elapsed, &a.sent, kind
 	if kind == "cancelled" {
 		o.Status, o.ErrorType = "cancelled", ""
-		ctx = context.WithoutCancel(ctx)
 	}
 	a.owner.observe(ctx, o)
 	if o.Kind == "sampling" && (kind == "provider_error" || kind == "stream_error") {

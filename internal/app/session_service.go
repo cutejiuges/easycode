@@ -47,6 +47,7 @@ type assembledSession struct {
 	parentThreadID  domain.ThreadID
 	threadUsage     domain.ThreadUsage
 	compactions     []compactionTranscript
+	imported        *domain.ContextSummary
 	nativeCommits   []session.NativeCommitRecord
 	tools           []session.ToolHistoryEntry
 	identity        session.Identity
@@ -224,6 +225,16 @@ func (service *sessionService) resume(
 
 // reconcileWriter 在同一租约内按日志顺序收尾，只把未结算的异步运行交给后续装配。
 func (target *assembledSession) reconcileWriter(ctx context.Context, journal chatRuntimeJournal, plan *session.ReplayPlan, interrupted *session.InterruptedTail) error {
+	if operation, ok := plan.PendingForkSummary(); ok {
+		draft, err := session.NewInterruptedForkSummaryDraft(operation.ID)
+		if err == nil {
+			_, err = journal.AppendBatch(ctx, []session.RecordDraft{draft})
+		}
+		if err != nil {
+			return fault.Wrap(fault.CodeSessionWrite, "close interrupted fork summary failed", err)
+		}
+		target.threadUsage.UnavailableForkSummaries++
+	}
 	if operation, ok := plan.PendingCompaction(); ok {
 		if err := reconcileInterruptedCompaction(ctx, journal, operation); err != nil {
 			return fault.Wrap(fault.CodeSessionWrite, "close interrupted compaction failed", err)
@@ -328,6 +339,18 @@ func (service *sessionService) restore(
 	if err := validateCompactionUsageEvidence(ctx, binding.history, checkpoints, plan, &usage); err != nil {
 		return assembledSession{}, session.ReplayPlan{}, resumeValidationError("compaction usage is invalid", err)
 	}
+	var imported *domain.ContextSummary
+	if origin := plan.ImportedSummary; origin != nil {
+		envelope, err := importedEnvelope(origin)
+		if err != nil {
+			return assembledSession{}, session.ReplayPlan{}, resumeValidationError("summary origin is invalid", err)
+		}
+		summary, err := binding.history.ReadImportedSummary(envelope, origin.SummarySHA256)
+		if err != nil {
+			return assembledSession{}, session.ReplayPlan{}, resumeValidationError("summary transcript is invalid", err)
+		}
+		imported = &summary
+	}
 	compactions, err := restoreCompactionTranscript(ctx, checkpoints, plan)
 	if err != nil {
 		return assembledSession{}, session.ReplayPlan{}, resumeValidationError("compaction transcript is invalid", err)
@@ -343,7 +366,7 @@ func (service *sessionService) restore(
 		return assembledSession{}, session.ReplayPlan{}, fault.New(fault.CodeSessionCorruption, "task progress history is invalid")
 	}
 	return assembledSession{
-		creationCWD: metadata.CreationCWD, compactions: compactions, identity: plan.Identity, conversation: conversation,
+		creationCWD: metadata.CreationCWD, compactions: compactions, imported: imported, identity: plan.Identity, conversation: conversation,
 		parentThreadID: plan.ThreadMetadata.ParentThreadID, threadUsage: usage,
 		title:         plan.Title,
 		tools:         plan.Tools,

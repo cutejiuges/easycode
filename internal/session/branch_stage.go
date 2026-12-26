@@ -41,6 +41,7 @@ const (
 // JournalStage 由宿主的一次交接 worker 独占，直至交出目标租约或完成清理。
 type JournalStage struct {
 	root        *secureRoot
+	expected    *journalWitness
 	directory   *os.File
 	lease       *JournalLease
 	relative    string
@@ -123,6 +124,9 @@ func (repository *Repository) stageJournal(ctx context.Context, target domain.Th
 	}
 	if loaded.NeedsRepair() {
 		return nil, LoadResult{}, fmt.Errorf("staged journal is incomplete")
+	}
+	if w := stage.expected; w != nil && (w.bytes != loaded.committedBytes || w.digest != loaded.completeDigest) {
+		return nil, LoadResult{}, fmt.Errorf("staged journal does not match approved content")
 	}
 	return stage, loaded, nil
 }
@@ -221,6 +225,13 @@ func writeStagedBatch(ctx context.Context, file *os.File, id Identity, seq uint6
 	if err != nil {
 		return err
 	}
+	return writeStagedBytes(ctx, file, data)
+}
+
+func writeStagedBytes(ctx context.Context, file *os.File, data []byte) error {
+	if err := contextError(ctx); err != nil {
+		return err
+	}
 	n, err := file.Write(data)
 	if err != nil {
 		return fmt.Errorf("write staged journal: %w", err)
@@ -241,19 +252,49 @@ func checkCopyValidationFailure(ctx context.Context, source *JournalWriter, file
 		return cause
 	}
 	// 只有暂存读取出的完整字节与源复制值一致时，语法错误才归属于源。
-	info, err := file.Stat()
-	if err != nil || info.Size() != cut.bytes {
-		return fmt.Errorf("verify journal staging prefix: %w", errors.Join(cause, err))
-	}
-	digest := sha256.New()
-	count, err := io.Copy(digest, io.NewSectionReader(file, 0, cut.bytes))
-	if err != nil || count != cut.bytes || hex.EncodeToString(digest.Sum(nil)) != cut.digest {
-		return fmt.Errorf("verify journal staging prefix: %w", errors.Join(cause, err))
+	witness := journalWitness{bytes: cut.bytes, digest: cut.digest}
+	if err := witness.verify(file); err != nil {
+		return errors.Join(cause, err)
 	}
 	if err := contextError(ctx); err != nil {
 		return err
 	}
 	return source.MarkBranchSourceUnsafe(cause)
+}
+
+// journalWitness 绑定已知原始字节。路由和文件身份检查不能识别同一文件的等长改写。
+type journalWitness struct {
+	bytes  int64
+	digest string
+}
+
+func (w journalWitness) verify(file *os.File) error {
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect staged journal: %w", err)
+	}
+	if info.Size() != w.bytes {
+		return fmt.Errorf("staged journal length changed")
+	}
+	digest := sha256.New()
+	count, err := io.Copy(digest, io.NewSectionReader(file, 0, w.bytes))
+	if err != nil {
+		return fmt.Errorf("verify staged journal: %w", err)
+	}
+	if count != w.bytes || hex.EncodeToString(digest.Sum(nil)) != w.digest {
+		return fmt.Errorf("staged journal content changed")
+	}
+	return nil
+}
+
+func (stage *JournalStage) verifyPublication(name string, file *os.File) error {
+	if err := stage.root.checkJournalRoute(stage.relative, stage.directory, name, file); err != nil {
+		return err
+	}
+	if stage.expected != nil {
+		return stage.expected.verify(file)
+	}
+	return nil
 }
 
 func defaultBranchTitle(source domain.SessionTitle) domain.SessionTitle {
@@ -281,6 +322,11 @@ func (stage *JournalStage) Sync(ctx context.Context) error {
 	if err := stage.root.syncJournalFile(file); err != nil {
 		return fmt.Errorf("sync staged journal: %w", err)
 	}
+	if stage.expected != nil {
+		if err := stage.verifyPublication(stage.stagingName, file); err != nil {
+			return err
+		}
+	}
 	stage.synced = true
 	return contextError(ctx)
 }
@@ -300,7 +346,7 @@ func (stage *JournalStage) Publish() (Publication, error) {
 	}
 	defer stage.lease.endIO()
 	callSecurePathHook(stage.root.publicationHooks().beforeJournalPublish, stage.relative)
-	if err := stage.root.checkJournalRoute(stage.relative, stage.directory, stage.stagingName, file); err != nil {
+	if err := stage.verifyPublication(stage.stagingName, file); err != nil {
 		return NotPublished, err
 	}
 	if err := renameJournalNoReplace(stage.directory, stage.stagingName, stage.name); err != nil {
@@ -317,7 +363,7 @@ func (stage *JournalStage) Publish() (Publication, error) {
 	if err := stage.root.syncJournalDirectory(stage.directory); err != nil {
 		return stage.publication, fmt.Errorf("sync session journal directory: %w", err)
 	}
-	if err := stage.root.checkJournalRoute(stage.relative, stage.directory, stage.name, file); err != nil {
+	if err := stage.verifyPublication(stage.name, file); err != nil {
 		return stage.publication, err
 	}
 	stage.publication = Published

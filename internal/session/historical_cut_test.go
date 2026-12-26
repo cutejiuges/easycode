@@ -48,6 +48,9 @@ func TestHistoricalBranchKeepsExactCutAndFullSourceWitness(t *testing.T) {
 		t.Fatalf("historical child = %d records, window=%d, title=%q, branch=%v, error=%v",
 			len(child.Records), len(childPlan.Compactions), childPlan.Title, childPlan.Branch, err)
 	}
+	if checkpoint, supplement, ok := childPlan.ReusableCheckpoint(); !ok || supplement || checkpoint.ID() != childPlan.Compactions[0].Started.ID {
+		t.Fatal("inherited checkpoint was not reusable")
+	}
 	if err := stage.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -68,8 +71,13 @@ func TestHistoricalBranchKeepsExactCutAndFullSourceWitness(t *testing.T) {
 		child.committedBytes, time.Now, journalRequestCapacity)
 	t.Cleanup(func() { _ = childWriter.Close(ctx) })
 	turn, input := appendHistoricalFailedTurn(t, childWriter, 1, 2)
+	advanced, err := childWriter.ReadTransferSnapshot(ctx)
+	requireNoError(t, err)
+	if _, _, covered := replayBoth(t, advanced).ReusableCheckpoint(); covered {
+		t.Fatal("new committed input did not invalidate the inherited checkpoint")
+	}
 	appendHistoricalFailedTurn(t, childWriter, 2, 0)
-	steered := appendHistoricalSteeredTurn(t, childWriter)
+	steered := appendHistoricalFixtureTurn(t, childWriter, "stop_compound.jsonl")
 	childCuts, more := readHistoricalCuts(t, childWriter)
 	if len(childCuts) != 2 || more || childCuts[0].TurnID() != turn || childCuts[0].InputID() != input ||
 		childCuts[0].Number() != 1 || childCuts[0].sequence != 11 || !childCuts[0].HasMultipleInputs() ||
@@ -145,9 +153,9 @@ func appendHistoricalFailedTurn(t *testing.T, writer *JournalWriter, number, inp
 	return turn, first
 }
 
-func appendHistoricalSteeredTurn(t *testing.T, writer *JournalWriter) domain.TurnID {
+func appendHistoricalFixtureTurn(t *testing.T, writer *JournalWriter, name string) domain.TurnID {
 	t.Helper()
-	lines := bytes.Split(bytes.TrimSpace(readCurrentFixture(t, "stop_compound.jsonl")), []byte{'\n'})
+	lines := bytes.Split(bytes.TrimSpace(readCurrentFixture(t, name)), []byte{'\n'})
 	var turn domain.TurnID
 	var batch []RecordDraft
 	for _, line := range lines[2:] {

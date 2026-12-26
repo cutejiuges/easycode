@@ -57,9 +57,7 @@ func (r *Runtime) trustHook(ctx context.Context, emit Emitter, turn domain.TurnI
 	if err := r.requireExecution(); err != nil {
 		return domain.HookCancelled, err
 	}
-	r.hooks.mu.Lock()
-	decision := r.hooks.trust[d.Reference.Key()]
-	r.hooks.mu.Unlock()
+	decision := r.hookTrustDecision(d)
 	if decision == protocol.HookTrustSession {
 		return domain.HookOK, nil
 	}

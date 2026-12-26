@@ -37,6 +37,9 @@ const (
 	EventHookExecutionStarted     EventKind = "hook_execution_started"
 	EventHookExecutionFinished    EventKind = "hook_execution_finished"
 	EventToolHookGateDecided      EventKind = "tool_hook_gate_decided"
+	EventForkSummaryStarted       EventKind = "fork_summary_started"
+	EventForkSummaryFinished      EventKind = "fork_summary_finished"
+	EventThreadSummaryForked      EventKind = "thread_summary_forked"
 	EventCompactionStarted        EventKind = "compaction_started"
 	EventPreCompactHookStarted    EventKind = "pre_compact_hook_started"
 	EventPreCompactHookFinished   EventKind = "pre_compact_hook_finished"
@@ -350,6 +353,7 @@ type TurnFailedPayload struct {
 type recordPayload interface {
 	HookRunStarted | HookRunFinished |
 		domain.StopPlan | domain.StopDecision | domain.HookPlan | domain.HookRunIdentity | domain.HookFinished | domain.PostHookPlan | domain.PostHookTerminal | domain.HookGateDecision |
+		ForkSummaryFinishedPayload | ThreadSummaryForkedPayload |
 		CompactionStartedPayload | CompactionCompletedPayload | CompactionFailedPayload | PreCompactHookFinishedPayload | PreCompactHookDecidedPayload |
 		domain.HookRunResult | PostCompactHookClosedPayload | sessionStartPlanWire | SessionStartFinishedPayload | SessionStartClosedPayload |
 		TurnInputsPayload | promptSubmitPlanWire | PromptSubmitDecision | promptSubmitClosure |

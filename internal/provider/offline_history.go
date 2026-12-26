@@ -32,5 +32,12 @@ type StoredHistoryReader interface {
 	CompactionUsageValidator
 }
 
+// ImportedSummaryReader 仅以目标协议处理独立历史参考，不依赖源服务或任何在线资源。
+type ImportedSummaryReader interface {
+	EncodeImportedSummary(domain.ContextSummary) (NativeCommitEnvelope, error)
+	ReadImportedSummary(NativeCommitEnvelope, string) (domain.ContextSummary, error)
+	PreviewImportedSummary(HistorySource, TurnInput, domain.CachePolicy, domain.ContextSummary) (domain.ActiveContextView, domain.NativeHistoryFootprint, error)
+}
+
 // StoredUsageCheck 在离线回放前按 journal 顺序校验计量证据。
 type StoredUsageCheck func(CheckpointReader) error

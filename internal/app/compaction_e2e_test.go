@@ -37,6 +37,7 @@ type compactionFixtureRunner struct {
 	runs       int
 	blockFirst bool
 	automatic  bool
+	fork       bool
 	post       bool
 	postRuns   int
 }
@@ -67,6 +68,9 @@ func (runner *compactionFixtureRunner) Run(_ context.Context, id domain.HookRunI
 		}}
 	}
 	trigger, instructions := `"trigger":"manual"`, `"custom_instructions":"preserve unfinished tests"`
+	if runner.fork {
+		instructions = `"custom_instructions":null`
+	}
 	if runner.automatic {
 		trigger, instructions = `"trigger":"auto"`, `"custom_instructions":null`
 	}

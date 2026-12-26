@@ -15,6 +15,36 @@ func TestCompactionStreamFailuresAndUTF8(t *testing.T) {
 func TestCompactionStreamCancellation(t *testing.T) {
 	testsupport.CheckCompactionCancellation(t, compactionStreamFixture)
 }
+
+func TestForkSummaryFinalAnswer(t *testing.T) {
+	reader := NewHistoryReader()
+	plain := compactionStreamFrames("success")
+	frames := []string{plain[0], plain[1], plain[2], plain[3],
+		`{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":"","signature":"secret"}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"private"}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"content_block_start","index":2,"content_block":{"type":"redacted_thinking","data":"opaque"}}`,
+		`{"type":"content_block_stop","index":2}`,
+		`{"type":"content_block_start","index":3,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"\r\n完成 "}}`,
+		`{"type":"content_block_stop","index":3}`,
+		plain[4], plain[5],
+	}
+	testsupport.CheckForkSummary(t, compactionStreamFixture, reader, frames, "修复 Error 后继续\r\n完成 ", true, true)
+	// 后续的 end_turn 不能把明确的错误角色、工具调用或拒答变成可信摘要。
+	for _, start := range []string{
+		strings.Replace(plain[0], `"assistant"`, `"user"`, 1),
+		strings.Replace(plain[0], `"content":[]`, `"content":[{"type":"tool_use"}]`, 1),
+	} {
+		testsupport.CheckForkSummary(t, compactionStreamFixture, reader, append([]string{start}, plain[1:]...), "", false, false)
+	}
+	refusal := compactionStreamFrames("refusal")
+	testsupport.CheckForkSummary(t, compactionStreamFixture, reader, append(refusal[:5], plain[4:]...), "", false, false)
+	for _, mode := range []string{"empty", "tool", "incomplete", "disconnect"} {
+		testsupport.CheckForkSummary(t, compactionStreamFixture, reader, compactionStreamFrames(mode), "", mode == "empty", false)
+	}
+}
+
 func compactionStreamFrames(mode string) []string {
 	events := []string{
 		`{"type":"message_start","message":{"id":"summary","type":"message","role":"assistant","model":"model","content":[],"usage":{"input_tokens":100,"output_tokens":0}}}`,

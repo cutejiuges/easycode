@@ -62,9 +62,9 @@ func TestAsyncHookAdmissionAndShutdown(t *testing.T) {
 	ctx := context.Background()
 	j := &fakeJournal{}
 	r, inv, _, _ := hookRuntimeFixture(t, j, 1)
-	entered := make(chan struct{}, 4)
+	entered := make(chan error, 4)
 	runner := hookProbe(func(ctx context.Context, id domain.HookRunIdentity, input domain.HookInput, budget time.Duration) domain.HookExecution {
-		entered <- struct{}{}
+		entered <- ctx.Err()
 		<-ctx.Done()
 		return domain.HookExecution{Result: domain.HookRunResult{Identity: id, Status: domain.HookCancel, Code: domain.HookCancelled, Cancelled: true, CleanupConfirmed: true, Origin: "execution"}}
 	})
@@ -81,7 +81,7 @@ func TestAsyncHookAdmissionAndShutdown(t *testing.T) {
 	}
 	for range 4 {
 		requireNoError(t, dispatch())
-		<-entered
+		requireNoError(t, <-entered)
 	}
 	id, _ := domain.GenerateCompactionID()
 	requireNoError(t, r.dispatchCompact(ctx, id, domain.ManualCompactionScope(), "", nil))
@@ -132,6 +132,20 @@ func TestAsyncHookAdmissionAndShutdown(t *testing.T) {
 			t.Fatal("failed admission started command")
 		}
 	}
+	// 已接收启动记录，Sync 返回前取消。执行器必须得到取消信号，仍按原身份结清。
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	j = &fakeJournal{hook: func([]session.RecordDraft) { cancel() }}
+	r, _, _, _ = hookRuntimeFixture(t, j, 1)
+	installProbes(t, r, runner, probeDeclaration(t, domain.HookPreCompact, true))
+	requireNoError(t, r.dispatchCompact(ctx, id, domain.ManualCompactionScope(), "", nil))
+	if <-entered != context.Canceled {
+		t.Error("pre-compact command launched after cancellation during admission")
+	}
+	requireNoError(t, r.quiesceHookWork())
+	if r.hookWorkBusy() || countRewriteFact(t, j, session.EventHookRunFinished) != 1 {
+		t.Fatal("cancelled pre-compact command left an open run")
+	}
 }
 
 func TestUncertainHookCleanupClosesAdmission(t *testing.T) {
@@ -148,6 +162,14 @@ func TestUncertainHookCleanupClosesAdmission(t *testing.T) {
 	requireNoError(t, r.runFixtureTurn(ctx, runtimeInputs("read"), func(protocol.Event) {}))
 	if calls != 1 || requests.Load() != 1 || r.executionBlocked.Load() || countRewriteFact(t, j, session.EventTurnCompleted) != 1 {
 		t.Fatal("uncertain observer repeated a launch or changed the business outcome")
+	}
+	// 复用已有摘要不会启动生成，必须在交付许可前发现已排空的观察清理异常。
+	loop, err := NewAgentLoop(r, DefaultAgentLoopConfig())
+	requireNoError(t, err)
+	owner := newAgentLoopRunState(ctx, loop)
+	err = owner.handleResume(resumeRequest{permit: &ResumePermit{intent: HandoffBranch}})
+	if err == nil || owner.resumePermit != nil || !owner.shouldExit() || !r.executionUnavailable() {
+		t.Fatal("uncertain observer allowed the source to prepare another session")
 	}
 	// 已写入 started 的异步命令必须先落下唯一的 uncertain，再停止本实例接纳。
 	j = &fakeJournal{}

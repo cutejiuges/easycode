@@ -79,10 +79,12 @@ type ReplayPlan struct {
 	Invocations     InvocationHistory
 	Stops           []ReplayedStop
 	Compactions     []ReplayedCompaction
+	ForkSummaries   []ReplayedForkSummary
+	ImportedSummary *ThreadSummaryForkedPayload
 	Tools           []ToolHistoryEntry
 	Identity        Identity
 	SessionMetadata SessionMetaPayload
-	// ServiceID 是已逐段验证的当前服务，根服务始终保留在 SessionMetadata。
+	// ServiceID 是逐段验证的当前服务，SessionMetadata 保留本文件起点的服务。
 	ServiceID         domain.ServiceID
 	ThreadMetadata    ThreadMetaPayload
 	Branch            *BranchMetadata
@@ -96,7 +98,8 @@ type ReplayPlan struct {
 	taskProgress      replayedTaskProgress
 	hasCommittedInput bool
 	historical        *historicalCutCollector
-	transfer          snapshotTip
+	transfer          TransferTip
+	checkpointCovered bool
 }
 
 // TurnRecovery 在完整回放成功后返回普通中断、工具组或 Stop 的值。空值表示没有活动回合。
@@ -124,6 +127,9 @@ type replayAccumulator struct {
 
 func (plan *replayAccumulator) recordNative(record NativeCommitRecord) {
 	plan.nativeRevision++
+	if record.SessionStart == nil || record.SessionStart.Target.Source != domain.SessionStartCompact {
+		plan.checkpointCovered = false
+	}
 	plan.hasCommittedInput = plan.hasCommittedInput || record.Role == domain.NativeCommitUserInputs
 	if plan.projectHistory {
 		record.Commit.Payload = append([]byte(nil), record.Commit.Payload...)
@@ -193,7 +199,7 @@ func replay(ctx context.Context, loaded LoadResult, projectHistory bool) (Replay
 	if err := contextError(ctx); err != nil {
 		return ReplayPlan{}, err
 	}
-	if len(loaded.Records) < 2 {
+	if len(loaded.Records) == 0 {
 		return ReplayPlan{}, replayCorrupt("initial metadata batch is missing")
 	}
 	batches, err := replayBatches(ctx, loaded.Records)
@@ -233,22 +239,7 @@ type replayCursor struct {
 }
 
 func startReplay(first []Record, loaded LoadResult, projectHistory bool) (*replayCursor, error) {
-	if err := validateInitialBatch(first); err != nil {
-		return nil, err
-	}
-	sessionMetadata, err := DecodeSessionMetaPayload(first[0])
-	if err != nil {
-		return nil, replayCorrupt("session metadata payload is invalid: " + err.Error())
-	}
-	threadMetadata, err := DecodeThreadMetaPayload(first[1])
-	if err != nil {
-		return nil, replayCorrupt("thread metadata payload is invalid")
-	}
 	identity := Identity{SessionID: first[0].SessionID, ThreadID: first[0].ThreadID}
-	if err := validateMetadata(identity, sessionMetadata, threadMetadata, first); err != nil {
-		return nil, err
-	}
-
 	cursor := &replayCursor{
 		artifacts:       newArtifactReplay(identity.ThreadID),
 		compaction:      compactionReplay{seen: make(map[domain.CompactionID]struct{})},
@@ -258,8 +249,11 @@ func startReplay(first []Record, loaded LoadResult, projectHistory bool) (*repla
 	plan := &cursor.plan
 	plan.projectHistory = projectHistory
 	plan.runs = newHookRunLedger()
-	plan.Identity, plan.SessionMetadata, plan.ThreadMetadata = identity, sessionMetadata, threadMetadata
-	plan.ServiceID = sessionMetadata.ServiceID
+	plan.Identity = identity
+	if err := plan.beginJournal(first); err != nil {
+		return nil, err
+	}
+	plan.ServiceID = plan.SessionMetadata.ServiceID
 	plan.NextSequence, plan.Repair = loaded.NextSequence, loaded.Repair
 	if projectHistory {
 		plan.NativeCommits = make([]NativeCommitRecord, 0)
@@ -267,12 +261,45 @@ func startReplay(first []Record, loaded LoadResult, projectHistory bool) (*repla
 		plan.Turns = make([]ReplayedTurn, 0)
 		plan.taskProgress.state = domain.NewNoTaskProgress()
 		if loaded.historical != nil && loaded.historical.turnStarts == nil {
-			plan.transfer = loaded.historical.tip
+			plan.transfer.snapshotTip = loaded.historical.tip
 		} else if loaded.historical != nil {
 			plan.historical = &historicalCutCollector{snapshot: loaded.historical}
 		}
 	}
 	return cursor, nil
+}
+
+func (plan *replayAccumulator) beginJournal(first []Record) error {
+	if first[0].EventKind == EventThreadSummaryForked {
+		record := first[0]
+		origin, err := DecodeThreadSummaryForkedPayload(record)
+		if err != nil {
+			return replayCorrupt("invalid summary branch origin")
+		}
+		plan.ImportedSummary = &origin
+		plan.SessionMetadata = origin.metadata(record.Timestamp)
+		plan.ThreadMetadata = ThreadMetaPayload{ParentThreadID: record.ParentThreadID}
+		// 本文件没有继承段。父日志的来源序号只用于见证，不能屏蔽本地用量。
+		plan.Branch = &BranchMetadata{ParentThreadID: record.ParentThreadID, CreatedAt: record.Timestamp}
+		plan.Title = origin.Title
+		return nil
+	}
+	if err := validateInitialBatch(first); err != nil {
+		return err
+	}
+	sessionMetadata, err := DecodeSessionMetaPayload(first[0])
+	if err != nil {
+		return replayCorrupt("session metadata payload is invalid: " + err.Error())
+	}
+	threadMetadata, err := DecodeThreadMetaPayload(first[1])
+	if err != nil {
+		return replayCorrupt("thread metadata payload is invalid")
+	}
+	if err := validateMetadata(plan.Identity, sessionMetadata, threadMetadata, first); err != nil {
+		return err
+	}
+	plan.SessionMetadata, plan.ThreadMetadata = sessionMetadata, threadMetadata
+	return nil
 }
 
 func (c *replayCursor) finish(ctx context.Context, loaded LoadResult) (ReplayPlan, error) {
@@ -296,6 +323,15 @@ func (c *replayCursor) finish(ctx context.Context, loaded LoadResult) (ReplayPla
 		return ReplayPlan{}, c.artifacts.err
 	}
 	if plan.projectHistory {
+		if plan.transfer.source != nil {
+			plan.transfer.window = c.compaction.window(plan)
+			plan.transfer.root = plan.SessionMetadata.RootThreadID
+			plan.transfer.cwd = plan.SessionMetadata.CreationCWD
+			if plan.checkpointCovered {
+				plan.transfer.origin = SummaryFromCheckpoint
+				plan.transfer.operation = c.compaction.previous
+			}
+		}
 		plan.recovery = recovery
 		plan.Invocations = InvocationHistory{ready: c.seenInvocations}
 		if active != nil && active.position.phase == checkingStop {

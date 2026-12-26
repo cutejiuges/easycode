@@ -20,25 +20,27 @@ type NativeHistory[E nativeClone[E]] struct {
 
 // 回放在私有状态中构建条目与分界，成功后一次移交，读者只捕获已发布的状态。
 type nativeHistoryState[E nativeClone[E]] struct {
-	entries    []E
-	revision   uint64
-	checkpoint *NativeCheckpoint
-	offset     int
-	count      uint64
-	summary    domain.ContextSummary
-	native     E
+	entries        []E
+	revision       uint64
+	checkpoint     *NativeCheckpoint
+	offset         int
+	count          uint64
+	importedSHA256 string
+	summary        domain.ContextSummary
+	native         E
 }
 
 // NativeWindow 是可独立使用的原生历史及 checkpoint 快照。
 type NativeWindow[E nativeClone[E]] struct {
-	Entries    []E
-	Revision   uint64
-	Checkpoint *CheckpointEnvelope
-	Offset     int
-	Count      uint64
-	Summary    domain.ContextSummary
-	boundary   *NativeCheckpoint
-	native     E
+	Entries        []E
+	Revision       uint64
+	Checkpoint     *CheckpointEnvelope
+	Offset         int
+	Count          uint64
+	importedSHA256 string
+	Summary        domain.ContextSummary
+	boundary       *NativeCheckpoint
+	native         E
 }
 
 // Entries 返回已提交历史中的独立条目。
@@ -86,7 +88,7 @@ func (h *NativeHistory[E]) capture() nativeHistoryState[E] {
 func (h nativeHistoryState[E]) window() NativeWindow[E] {
 	window := NativeWindow[E]{
 		Entries: h.entries, Revision: h.revision, Offset: h.offset,
-		Count: h.count, Summary: h.summary, native: h.native,
+		Count: h.count, importedSHA256: h.importedSHA256, Summary: h.summary, native: h.native,
 	}
 	if h.checkpoint != nil {
 		checkpoint := h.checkpoint.envelope
@@ -139,7 +141,7 @@ func (h *nativeHistoryState[E]) setCheckpoint(checkpoint NativeCheckpoint, nativ
 
 // RequestEntries 返回带原生摘要的有效请求条目。
 func (w NativeWindow[E]) RequestEntries() []E {
-	if w.Checkpoint == nil {
+	if w.Checkpoint == nil && w.importedSHA256 == "" {
 		return w.Entries
 	}
 	if w.Offset < 0 || w.Offset > len(w.Entries) {
@@ -153,10 +155,11 @@ func (w NativeWindow[E]) RequestEntries() []E {
 
 // ProjectNativeWindow 投影已发布窗口的正文；摘要仅作为独立的展示值。
 func ProjectNativeWindow[E nativeClone[E]](w NativeWindow[E], project func([]E) domain.SemanticHistoryView) (domain.ActiveContextView, error) {
-	if !w.validBoundary() || w.Revision > math.MaxUint64-w.Count {
+	revision, err := w.ContextRevision()
+	if err != nil || !w.validBoundary() {
 		return domain.ActiveContextView{}, fmt.Errorf("context window boundary is invalid")
 	}
-	return domain.NewActiveContextView(project(w.Entries[w.Offset:]), w.Summary, w.Revision+w.Count)
+	return domain.NewActiveContextView(project(w.Entries[w.Offset:]), w.Summary, revision)
 }
 
 // ProjectContextWindow 从同一原生窗口派生语义视图、体量和修订号。

@@ -260,6 +260,10 @@ func (r *Runtime) launchHookJob(ctx context.Context, j *hookJob) error {
 			return skip(domain.HookStartFailed, err)
 		}
 		j.sequence = sequence
+		// 启动记录已接收，Sync 期间的取消仍须阻止创建进程，由原执行器给出取消结果。
+		if ctx.Err() != nil {
+			cancel()
+		}
 	}
 	if err := r.requireExecution(); err != nil {
 		cancel()

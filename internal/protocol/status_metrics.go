@@ -76,26 +76,30 @@ func newStatusUsageGroup(acc domain.UsageAccumulator) StatusUsageGroup {
 	return StatusUsageGroup{Count: acc.Count(), State: StatusUsageObserved, Usage: &usage}
 }
 
-// ThreadUsagePayload 独立列出压缩失败且没有可信观测的次数。
+// ThreadUsagePayload 分组列出已观测用量及未取得可信观测的次数。
 type ThreadUsagePayload struct {
-	Samples                StatusUsageGroup `json:"samples"`
-	Compactions            StatusUsageGroup `json:"compactions"`
-	FailedCompactions      StatusUsageGroup `json:"failed_compactions"`
-	UnavailableCompactions uint64           `json:"unavailable_compactions"`
+	Samples                  StatusUsageGroup `json:"samples"`
+	Compactions              StatusUsageGroup `json:"compactions"`
+	FailedCompactions        StatusUsageGroup `json:"failed_compactions"`
+	UnavailableCompactions   uint64           `json:"unavailable_compactions"`
+	ForkSummaries            StatusUsageGroup `json:"fork_summaries"`
+	UnavailableForkSummaries uint64           `json:"unavailable_fork_summaries"`
 }
 
 // NewThreadUsagePayload 将本线程的计量分组转换为查询时刻的独立观测。
 func NewThreadUsagePayload(usage domain.ThreadUsage) ThreadUsagePayload {
 	return ThreadUsagePayload{
-		Samples:                newStatusUsageGroup(usage.Samples),
-		Compactions:            newStatusUsageGroup(usage.Compactions),
-		FailedCompactions:      newStatusUsageGroup(usage.FailedCompactions),
-		UnavailableCompactions: usage.UnavailableCompactions,
+		Samples:                  newStatusUsageGroup(usage.Samples),
+		Compactions:              newStatusUsageGroup(usage.Compactions),
+		FailedCompactions:        newStatusUsageGroup(usage.FailedCompactions),
+		UnavailableCompactions:   usage.UnavailableCompactions,
+		ForkSummaries:            newStatusUsageGroup(usage.ForkSummaries),
+		UnavailableForkSummaries: usage.UnavailableForkSummaries,
 	}
 }
 
 func (p ThreadUsagePayload) validate() error {
-	for _, group := range [...]StatusUsageGroup{p.Samples, p.Compactions, p.FailedCompactions} {
+	for _, group := range [...]StatusUsageGroup{p.Samples, p.Compactions, p.FailedCompactions, p.ForkSummaries} {
 		switch {
 		case group.State == StatusUsageEmpty && group.Count == 0 && group.Usage == nil,
 			group.State == StatusUsageOverflow && group.Count > 0 && group.Usage == nil:

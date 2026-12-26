@@ -81,7 +81,7 @@ func validMainPage(page protocol.TranscriptListPage, through uint64) bool {
 			return false
 		}
 		switch item.Kind {
-		case domain.TranscriptCompaction, domain.TranscriptAssistant, domain.TranscriptCall, domain.TranscriptUser, domain.TranscriptHook:
+		case domain.TranscriptImportedSummary, domain.TranscriptCompaction, domain.TranscriptAssistant, domain.TranscriptCall, domain.TranscriptUser, domain.TranscriptHook:
 		default:
 			return false
 		}
@@ -159,6 +159,8 @@ func (model transcriptState) applyMainTranscript(page protocol.TranscriptListPag
 		item := page.Items[i]
 		message := transcriptMessage{text: item.Text, cursor: item.Cursor, more: item.More}
 		switch item.Kind {
+		case domain.TranscriptImportedSummary:
+			message.role = "Summary"
 		case domain.TranscriptCompaction:
 			// 查询最新页可能同时带回后续样本。只有实际 checkpoint 能截断旧提交。
 			model.main.checkpoint = item.Cursor.Sequence

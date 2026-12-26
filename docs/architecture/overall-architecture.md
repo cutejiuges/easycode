@@ -344,7 +344,7 @@ Anthropic 从最终 message_delta 的 output_tokens_details.thinking_tokens 归�
 
 [目录](../../internal/config/profiles.go)保留在宿主。TUI 接收受限展示行，按名称请求准备。交接 worker 为每个候选冻结一份目标配置，Provider、上下文窗口、推理、缓存和传输从同一目标装配。只有激活才替换当前目标。后续新建、恢复、普通分支、回溯及 effort 重置使用该实例的设置。配置名和来源仅进入本地界面，不加入原生历史或缓存前缀。
 
-[服务标识](../../internal/config/config.go)取实际 HTTP API 前缀去除字面尾斜杠后的 SHA-256，保留端口和转义路径，在 WebSocket 协议转换前计算。该摘要允许同址改名或轮换密钥，无法区分共用前缀的账号或租户。恢复还要求 family、wire、模型和当前线程段的服务标识精确匹配。相同协议和模型换址只能经独立授权生成新分支。不同模型或协议可开启空白会话。跨 Provider 压缩分支留给 F09，禁止转换 Anthropic signature 或 OpenAI encrypted reasoning。
+[服务标识](../../internal/config/config.go)取实际 HTTP API 前缀去除字面尾斜杠后的 SHA-256，保留端口和转义路径，在 WebSocket 协议转换前计算。该摘要允许同址改名或轮换密钥，无法区分共用前缀的账号或租户。恢复还要求 family、wire、模型和当前线程段的服务标识精确匹配。选择其他命名配置始终可以新建空白会话。同协议、同模型换址可另行授权复制原生历史。Responses 与 Messages 之间只提供[跨协议摘要分支](#跨协议摘要分支)，即使共用 API 前缀也须授权。相同协议下更换模型不能携带历史。
 
 ### 5.5 HistoryProjector 与语义视图
 
@@ -376,7 +376,9 @@ RequestCompiler、NativeHistory、Session 事实源和 Provider resume 使用 na
 
 OpenAI 当前 native payload 保存用户 Responses item、有序 output items 和原始 usage。Anthropic 当前 native payload 保存 user/assistant message、最终 metadata 和原始 usage。两者都显式保留 known/unknown 状态，归一化结果由独立 `sample_usage` 保存。在线恢复和离线预览均在校验 Session 关联与 Provider 身份后，将相邻的普通 sample 计量交给绑定的原生 reader 对账。五项指标的状态和值必须一致，任一矛盾都在 repair、writer 接管与本地补偿之前拒绝。独立摘要按其来源证据校验。共享回放按原顺序把 commit 交给对应原生 decoder，通过增量历史时序状态复用已验证前缀，在现有检查点报告首错。恢复整体通过后才安装历史，包括 checkpoint 覆盖的旧提交。
 
-每次恢复或预览只解码一次各 checkpoint 的原生证据。回放安装替换条目，计量与摘要详情复用同一份结果。Session 按成功工具结果的真实序号归约任务状态，在摘要开始处捕获来源，在线与离线各自保持原有错误阶段。调用方的取消信号贯通原生记录和计量校验，在记录之间停止恢复并释放 lease。
+每次恢复或预览按 checkpoint 复用已校验的原生证据。回放安装替换条目，计量与摘要详情复用同一份结果。Session 按成功工具结果的真实序号归约任务状态，在摘要开始处捕获来源，在线与离线各自保持原有错误阶段。调用方的取消信号贯通原生记录和计量校验，在记录之间停止恢复并释放 lease。
+
+跨协议时，[Responses](../../internal/provider/openai/compaction.go) 和 [Messages](../../internal/provider/anthropic/compaction.go) 各自从可信终态或已核验包装的原生生成中选文。Responses 要求创建和完成的响应身份一致、输出项闭合且完成元数据无矛盾。排除 reasoning、commentary 和 partial_answer 后，只接受一条 final_answer 或唯一一条无 phase 的助手消息，按序拼接其 output_text。Messages 要求 end_turn，只按序拼接 text。两者都保留原始空白。目标用[独立摘要编解码器](../../internal/provider/imported_summary.go)创建一条 `WrapContextSummary` 历史参考，校验时逐字节核对规范包装及正文 SHA-256，继续使用原存储对象。源的任务包装、自动续写指示和私有推理均留在源线程。
 
 ### 5.7 独立文本探测
 
@@ -466,21 +468,24 @@ Runtime 在实际采样前冻结同一 ContextPlan 的有界元数据，收据�
 
 Anthropic input_tokens 是 uncached 输入；OpenAI total 包含 cached 子集，只有二者 known 才相减。使用统一 input_uncached/cache_read/cache_write/output/reasoning_output 的 known、unknown、not_applicable。所有适用输入分量已知、和无溢出且大于零才计算 cache_read_ratio；N/A 不贡献数值，unknown 不作零。cache_read>0 才表示观察到读取；相同指纹不证明命中。无已解释客户端变化的读取降低只显示 unexplained_cache_read_drop，不确定推断 TTL 或驱逐。费用、累计遥测和实际远端收益未验证。
 
+独立生成使用源协议的摘要缓存策略。Responses 会结束现有瞬态续写，摘要走独立完整请求，后续普通请求重新发送完整窗口。两家都保留源普通采样和已安装摘要的成功观测。本地复用不重置连接。目标首次请求按自身策略选择缓存断点、TTL 或线程缓存键，后续增量只引用目标已确认的响应。
+
 #### 当前线程用量
 
-`/usage` 使用 [ThreadUsage](../../internal/domain/usage.go) 按组累计五项归一化指标。普通回答、工具调用、Stop 和异步 Hook 续轮共用[采样批次与计量逻辑](../../internal/runtime/sample_commit.go)，在原生历史安装成功后更新线程用量与缓存观测。累计用量、`/cache` 的近期观测和 `/context` 的当前窗口估算各自独立。计数沿用已有 [Session 记录](../../internal/session/types.go)，不新增 JSONL、checkpoint 或 Catalog 字段。
+`/usage` 使用 [ThreadUsage](../../internal/domain/usage.go) 按组累计五项归一化指标。普通回答、工具调用、Stop 和异步 Hook 续轮共用[采样批次与计量逻辑](../../internal/runtime/sample_commit.go)，在原生历史安装成功后更新线程用量与缓存观测。累计用量、`/cache` 的近期观测和 `/context` 的当前窗口估算各自独立。计量证据以 [Session 记录](../../internal/session/types.go)为准，Catalog 不保存统计。
 
 | 已保存的记录 | 运行时计入时点 | 归属 |
 | --- | --- | --- |
 | `sample_usage` | 与原生采样同批 Sync 并完成 finalize | 普通采样，包括工具调用、Stop 和异步 Hook 续轮。后续失败或取消保留已提交部分，`turn_completed` 不重复计量 |
 | `compaction_completed` | checkpoint 同步并安装新窗口 | 成功压缩。手动和自动压缩共用该组，普通采样累计值保留 |
 | `compaction_failed` | 失败记录确认写入 | 有用量时计入失败压缩组，即使所有指标未知。无用量时只增加无观测次数 |
+| `fork_summary_finished` | 独立生成终态确认写入 | 只计入源线程的 Fork summaries。无可信计量时只增加无观测次数。取消审阅或放弃创建保留已确认计量 |
 
 [异步 Hook 续轮](../../internal/runtime/async_delivery.go)将采样、用量和异步上下文同批写入。写入接纳前取消不计量，接纳并同步成功后即使收到取消，也要安装联合候选并计入这次采样。工具输出后单独交付的异步上下文本身不增加采样次数。
 
 各组以固定空间累计。某项指标只要出现过未知值，累计结果即为未知，即使已知部分溢出。所有记录中均不适用的指标仍标为不适用。溢出只影响所在组。缓存读取比例由组内累计值计算。例如未缓存输入 400、缓存读取 1,600、缓存写入 0 时为 80.0%，写入量未知时比例不可用。推理输出已计入输出。
 
-恢复时逐条核验[采样](../../internal/app/sample_usage_restore.go)与[压缩](../../internal/app/compaction_restore.go)的原生证据，包括继承的历史。核验期间只在局部变量中累计已确认的本线程用量，完整回放通过后才交给运行时。预览只做核验。根线程从头累计，分支只取最后一次 [`thread_forked`](../../internal/session/thread_fork.go) 的 `source_seq` 之后的采样和压缩终态。中断压缩补写失败记录成功后才计数。Sync 成功但本地安装失败时，当前实例停止写入，恢复按已验证记录计入一次。
+恢复时逐条核验[采样](../../internal/app/sample_usage_restore.go)与[压缩](../../internal/app/compaction_restore.go)的原生证据，包括继承的历史。核验期间只在局部变量中累计已确认的本线程用量，完整回放通过后才交给运行时。预览只做核验。根线程和独立摘要起点从本地首批开始累计。存在原生分支记录时，只计最后一次 [`thread_forked`](../../internal/session/thread_fork.go) 的 `source_seq` 之后的采样、压缩及分支摘要终态。`thread_summary_forked` 的父线程序号仅用于核验来源。本地复用和导入不产生用量。补偿终态确认写入后才计数。Sync 成功但本地安装失败时，当前实例停止写入，恢复按已验证记录计入一次。
 
 ### 6.8 缓存测试门槛
 
@@ -658,7 +663,7 @@ P3 当前已实现 Read、Glob、Grep、Anthropic structured Edit/OpenAI custom 
 
 ## 9. Context 与 Compaction
 
-本章同时描述当前 P2 基线和 P4 目标。当前已实现包含 Tool Catalog 的确定性 ContextPlanner、可选项目指令、本地 token estimate、Provider-private HistoryFootprint、可选显式 token budget 和请求前超限守卫；手动 compaction、有效窗口查询与 durable checkpoint 已实现；阈值自动压缩已实现；本地 Skill catalog 与双 Provider cache policy 已实现；动态 Plugin/MCP 来源和跨 Provider fork 尚未实现。
+ContextPlanner 结合工具目录、项目指令、Skill 目录、有效历史与 Provider 原生体量做本地估算及预算预检。两家 Provider 都支持手动和阈值自动压缩、持久 checkpoint、跨协议摘要分支以及各自的缓存策略。动态 Plugin/MCP 来源仍待接入。
 
 ### 9.1 上下文来源
 
@@ -705,7 +710,7 @@ AgentLoop 只允许空闲且队列为空时接收手动压缩。预检通过才�
 
 恢复按 seq 验证全部原生记录、来源 digest、模型、前驱与 checkpoint 包装，再修复物理尾部。未完成的压缩仅追加本地 interrupted 终态。恢复保持已有检查事实，不联网、不重跑脚本或工具，也不读取旧 artifact 内容。摘要不恢复审批 grant、文件观察或 artifact 授权。新进程重新发现当前项目指令。详见 [ADR-0008](adr/0008-durable-context-checkpoints.md)。
 
-TUI 提供 `/context`、`/compact [instructions]`、定向取消及 Ctrl+O 完整历史；headless stream v1 提供 `context.query/compact/cancel`。如匹配 PostCompact，同一 worker 会在新窗口保存后等待检查关闭，再发布公共成功终态。完成后等待显式输入，已有队列则清理完成后继续；压缩失败返还 auto，保留 strict-next。MCP、跨 Provider fork 与自动文件 rehydrate 仍是后续能力。
+TUI 提供 `/context`、`/compact [instructions]`、定向取消及 Ctrl+O 完整历史；headless stream v1 提供 `context.query/compact/cancel`。如匹配 PostCompact，同一 worker 会在新窗口保存后等待检查关闭，再发布公共成功终态。完成后等待显式输入，已有队列则清理完成后继续；压缩失败返还 auto，保留 strict-next。MCP 与自动文件 rehydrate 仍是后续能力。
 
 ## 10. Session 与存储
 
@@ -713,7 +718,7 @@ TUI 提供 `/context`、`/compact [instructions]`、定向取消及 Ctrl+O 完�
 
 - `session`：一个逻辑会话和持久化命名空间，拥有一棵线程树，不等同于单条消息历史。
 - `root thread`：Session 创建时的根线程，承载默认用户交互历史。
-- `thread`：Session 内一条线性的 turn/native history；交互分支创建同 Session 的 child thread，Subagent 与跨 Provider fork 属于后续目标。手动与自动压缩始终留在原 thread。
+- `thread`：Session 内一条线性的 turn/native history；原生分支和摘要分支都在同一 Session 创建子线程。Subagent 属于后续目标。手动与自动压缩始终留在原 thread。
 - `turn`：Thread 内一次用户输入到模型停止/工具循环结束的完整生命周期。
 
 `session_id` 用于定位逻辑会话，`thread_id` 用于定位具体执行链；EventEnvelope 同时携带二者，不能只用其中一个替代另一个。线程树决策见 [ADR-0003](adr/0003-session-thread-tree.md)。
@@ -754,11 +759,12 @@ EventEnvelope
 
 当前记录词汇按用途列出。每条路径只要求适用的记录。
 
-- 会话元数据与标题使用 `session_meta`、`thread_meta` 和 `session_title_updated`，分支创建使用 `thread_forked`。
+- 会话元数据与标题使用 `session_meta`、`thread_meta` 和 `session_title_updated`，复制原生前缀时使用 `thread_forked`，跨协议的独立首批使用 `thread_summary_forked`。
 - Turn 使用 `turn_started`、`turn_inputs_committed`、`turn_completed` 和 `turn_failed`。每条 `turn_started` 必须带 `activation_id`，用于核对后台任务所属的激活实例。
 - Provider 原生提交与用量使用 `provider_native_commit` 和 `sample_usage`。
 - 工具调用使用 `tool_call_ready`、`tool_approval_decided`、`tool_execution_started` 和 `tool_call_result`。
 - 压缩使用 `compaction_started`、`compaction_completed` 和 `compaction_failed`。
+- 分支摘要生成使用 `fork_summary_started` 和 `fork_summary_finished`，与安装压缩共用 PreCompact 检查记录。
 - 工具与回合 Hook 使用 `tool_hook_gate_planned`、`tool_hook_gate_decided`、`tool_post_hook_planned`、`tool_post_hook_completed`、`turn_stop_hook_planned`、`turn_stop_hook_decided`、`hook_execution_started` 和 `hook_execution_finished`。
 - 压缩前 Hook 使用 `pre_compact_hook_started`、`pre_compact_hook_finished` 和 `pre_compact_hook_decided`。
 - 压缩后计划保存在 `compaction_completed.post_compact`。后置执行使用 `post_compact_hook_started`、`post_compact_hook_finished` 和 `post_compact_hook_closed`。
@@ -834,12 +840,12 @@ Catalog 关闭后，app 按所选 thread ID 重新取得 journal lease。`sessio
 - 文件使用用户私有权限，Unix 下目标为文件 `0600`、目录 `0700`。
 - Loader 严格校验 canonical UUIDv7、UTC 时间、checksum、ID 归属、序号和 batch 完整性；只读返回完整 committed 前缀及待修复凭据。显式 Repair 绑定 lease、原始大小与 digest，只允许在完整语义/Provider 校验后截去 EOF 尾部半行或未完成尾批次；截断接收后必须等待 Sync 确定结果，失败 poison lease，不允许跳过中段损坏。
 - `sessionService.restore` 只验证并还原数据。预览和分支不取得补偿权限，回退还须检查独立运行、压缩、激活及切点。正式恢复重读事实，先确认主结论，再按条件确认持久性、修复和接管 writer。
-- `sessionService.resume` 依次结算压缩与后置检查、SessionStart、PromptSubmit 和独立同步审批。普通中断在这里追加 `turn_failed`。只有工具或 Stop 交给已装配的 Runtime 分派一次，成功后刷新历史。独立异步运行的草稿最后逐条提交。任一必需提交失败立即停止，重开按实际持久化前缀继续，不自动采样或重跑工具、Hook。
+- `sessionService.resume` 先补齐必要的压缩或独立摘要终态，再按实际前缀结算后置检查、SessionStart、PromptSubmit 和独立同步审批。普通中断在这里追加 `turn_failed`。只有工具或 Stop 交给已装配的 Runtime 分派一次，成功后刷新历史。独立异步运行的草稿最后逐条提交。任一必需提交失败立即停止，重开按实际持久化前缀继续，不自动采样或重跑工具、Hook。
 - 当前 `--resume <thread-id>` 通过日期编码的 UUIDv7 定位文件，恢复 native history 和只读语义视图；不恢复旧 API key、base URL、cwd 或其他动态 world state。
 - 仓库已建立不可变的当前文本与 Tool Loop fixture，用于验证 Loader/ReplayPlanner 的读取、续写 prefix 不变、账本顺序和双 Provider 恢复等价性；项目没有线上历史格式，因此开发期旧 fixture 与旧 reader 已删除。未经用户明确要求和新 OpenSpec，不引入历史 reader、迁移器或兼容窗口；不得在 resume 原地改写既有 records。
 - exclusive lease 是协作进程间的 advisory lock，不能阻止旧版 EasyCode 或非协作进程绕过锁直接写文件；混合版本运行前必须确保目标 thread 没有其他 owner，绕过锁产生的损坏继续由 checksum、seq 和完整回放校验发现。
 - Catalog 快照、`--continue`、离线 `sessions list` 与启动 `resume` picker 已实现；worktree/project catalog、tag、全文搜索、实时索引和全工具 artifact 尚未实现。内部格式继续保持唯一当前契约，不预设未来兼容授权。
-- 手动与阈值自动 compaction 追加独立 checkpoint，保留原始 JSONL；跨 Provider fork 与 Subagent 创建元数据仍为后续目标。摘要是可辨识的历史参考，不构成新的用户输入或授权。
+- 手动与阈值自动压缩追加独立 checkpoint，保留原始 JSONL。跨协议摘要分支只在目标保存经过授权的历史参考，摘要不构成新的用户输入或授权。
 - artifact 文件路径必须防止目录穿越。
 
 ### 会话标题事实
@@ -858,17 +864,30 @@ Catalog 从最后合法标题事实投影快照条目的 `title`，空字符串�
 
 `/branch` 与 `/fork` 从最新提交建立分支。`/rewind` 复用同一个交接 owner，从浏览到确认持有源的空闲许可。源 writer 通过租约所持描述符提供由 Sync 确认的字节范围。回放以当前线程段已收口回合的 `TurnID` 和首条已提交初始输入的 `InputID` 绑定候选。切点位于该轮 `turn_started` 前的完整批次边界，保留前缀须已有真实输入，并保留确立源归属的分支标记。确认复核浏览身份、源和整个已同步范围的 SHA-256，包括目标会舍弃的后缀。 [回合切点](../../internal/session/historical_cut.go) · [宿主浏览](../../internal/app/picker_rewind.go)
 
-[历史授权](../../internal/app/picker_models.go)分成只读准备、独立审阅和发布。浏览和准备不占用交接许可。仅同工作目录、同协议和模型、不同服务的当前会话可进入审阅。取得分支许可后，后台工作已经结清。worker 重新验证完整源记录，只保留 writer、字节边界、序号和摘要等见证，绑定本次请求、源实例、冻结目标和新线程。取消释放许可，已结清的工作不会重启。确认仅消费一次，复制前缀时再次核验见证。活动源重读与其已核实的服务绑定冲突时停写。目标恢复失败不能据此停用健康的源。
+[原生历史转移](../../internal/app/picker_models.go)分成只读准备、独立审阅和发布。浏览和准备不占用交接许可。仅同工作目录、同协议和模型、不同服务的当前会话可进入审阅。取得分支许可后，后台工作已经结清。worker 重新验证完整源记录，只保留 writer、字节边界、序号和摘要等见证，绑定本次请求、源实例、冻结目标和新线程。取消释放许可，已结清的工作不会重启。确认仅消费一次，复制前缀时再次核验见证。活动源重读与其已核实的服务绑定冲突时停写。目标恢复失败不能据此停用健康的源。
 
 [确认页输出](../../internal/tui/model_presentation.go)使用当前终端实例内的递增页号。状态更新为新选择、视口或排版分配页号，渲染只读取。写入边界剥离内部标记，将整帧成功写入终端后才登记页号。只有当前页已送达才允许继续滚动或选择肯定项。这样连续按键不能把多页披露合并成一次确认。
 
-目标 journal 原样保留到切点的字节，以单条 `thread_forked` 绑定父子身份、切点序号、前缀 SHA-256、服务转换和标题。根 `session_meta.service_id` 保持原值。完整与元数据回放按段验证 `service_id` 与 `service_transition`。普通分支和回溯必须用 `same_service` 继承有效服务，授权分支以 `authorized_transfer` 绑定不同服务。Loader 按实际行验证血缘，在最终写入归属与文件名相符后才允许生成修复凭据。
+原生分支的目标 journal 原样保留到切点的字节，以单条 `thread_forked` 绑定父子身份、切点序号、前缀 SHA-256、服务转换和标题。起点 `session_meta` 或 `thread_summary_forked` 中的 `service_id` 保持原值。完整与元数据回放按段验证 `service_id` 与 `service_transition`。普通分支和回溯必须用 `same_service` 继承有效服务，授权分支以 `authorized_transfer` 绑定不同服务。Loader 按实际行验证血缘，在最终写入归属与文件名相符后才允许生成修复凭据。
 
-私有暂存通过完整回放和原生验证、文件 Sync、排他发布、目录 Sync 与规范路径复核后确认创建。目标 lease 从暂存持续到活动 writer 关闭。接受交接后，等待源所有者实际关闭才激活分支。发布状态和目标 ID 独立于界面结果保存，终端退出时由既有 CLI 输出安全诊断。分支继续使用有效原生窗口和任务状态，权限与连接状态由新实例建立。 [分支规格](../../openspec/specs/session/branch/spec.md)
+私有暂存通过完整回放和原生验证、文件 Sync、排他发布、目录 Sync 与规范路径复核后确认创建。目标 lease 从暂存持续到活动 writer 关闭。接受交接后，等待源所有者实际关闭才激活分支。发布状态和目标 ID 独立于界面结果保存，终端退出时由既有 CLI 输出安全诊断。复制前缀的分支继续使用该切点的有效原生窗口和任务状态，权限与连接状态由新实例建立。 [分支规格](../../openspec/specs/session/branch/spec.md)
+
+### 跨协议摘要分支
+
+交互式 `/model` 在当前目录匹配、源线程已有真实提交输入时提供 `Continue with a summary`。[宿主](../../internal/app/picker_summary.go)在分支交接许可内结清原有后台工作并复核源日志，冻结当前激活实例、提交范围及完整目标。浏览目录不取得许可。只允许从当前最新切点创建，不能从历史回合、离线预览或 headless 发起。
+
+1. **选择来源**。[回放](../../internal/session/fork_summary.go)确认最近一次已安装 checkpoint 是否覆盖所有对话增量。仅有切窗补充时仍可本地复用，界面明确补充留在源端。正文歧义会停止本次转移。没有覆盖时，用户先确认源端请求、可能的计费和检查。
+2. **按需生成**。[源端 worker](../../internal/runtime/fork_summary.go)在许可内复用手动摘要的预算预检、PreCompact 门禁和禁用工具的请求流程。独立操作由 CompactionID 绑定，网络阶段最多 120 秒。接收帧时判定期限，可信终态先冻结计量再校验正文。后续排空期间到期不改写结论。终态和必要的异步结算完成后才交付候选。该路径不要求缩减，不建立 checkpoint，不触发 PostCompact 或 SessionStart(compact)。源端只保存检查、操作和计量事实，`generated` 另存正文摘要值。`failed` 或 `cancelled` 按实际证据记账，恢复补记的 `interrupted` 只能是 `unavailable`。
+3. **预检和审阅**。正文必须是至多 256 KiB 的非空白 UTF-8。目标按首批大小、实际配置、工具与扩展目录、工作区指令和普通输出预留预检。仅在内存中编译带最短输入 `x` 的完整请求并计算原生体量，不生成输入身份。配置了窗口时须确认容量足够，未配置时提示容量未知。经[审阅页](../../internal/tui/model_summary.go)展示双方配置、服务、保存影响和完整正文，逐页确认终端已输出后才能授权。取消后释放正文，保留已发生的源端结算。
+4. **保存和接管**。授权限本次源提交范围、操作、正文与目标。复核源后，[私有暂存](../../internal/session/summary_stage.go)只写一条 [`thread_summary_forked`](../../internal/session/summary_origin.go)，批次和序号从 1 开始。记录绑定原 Session 和根、直接父、新线程、工作目录、目标服务与模型、父前缀见证、操作来源和正文摘要值。`native_summary` 只存一份目标原生包装。授权字节与暂存回读一致且完整回放通过后才可同步并排他发布。已保存和已接管分别确认，接管取消后仍可按目标 ID 恢复。
+
+目标从默认模式和独立状态开始，标题初始为 `Summary branch`。任务、授权、草稿、检查信任、缓存和计量不从父线程复制。`Ctrl+O` 通过独立的 `imported_summary` 条目查看摘要，引用首批序号，不占回合、输入或原生序号。只有初始摘要时不能采样、再次压缩或派生。首次真实输入沿用目标的 resume 上下文及普通预算。准备、保存、接管与恢复均不请求目标服务。
+
+显式恢复、离线预览和后续派生验证目标自己的起点与后续事实，无需父日志或父服务配置。预览只展示真实消息。`--continue` 的目录协调仍受其他日志的占用与索引状态影响。回放在修复前验证所有摘要来源、计量和包装。未改变的窗口只计算一次实际来源，逐个比对每次声明，普通增量或成功安装使该次回放中的缓存失效。
 
 ### 10.5 自动压缩与活动回合
 
-两家适配器的[活动窗口](../../internal/provider/native_window.go)在同一次读取中取得最近一次已确认的摘要、修订和原生后缀。普通采样、输入与续轮、单项工具预检和整组提交各自从真实前驱继续检查。归档内的输入、回合与异步交付身份只读共享，本次候选单独记账。摘要在交给请求编译器时复制，补充上下文不替代真实前驱。原生序号只计普通提交，上下文修订另计已安装的 checkpoint。投影与序列校验共用分界规则。压缩预检可以投影保留绝对偏移的完整窗口，活动序列只接收相对偏移为零的后缀。
+两家适配器的[活动窗口](../../internal/provider/native_window.go)在同一次读取中取得最近一次已确认的摘要、修订和原生后缀。普通采样、输入与续轮、单项工具预检和整组提交各自从真实前驱继续检查。归档内的输入、回合与异步交付身份只读共享，本次候选单独记账。摘要在交给请求编译器时复制，补充上下文不替代真实前驱。原生序号只计普通提交。上下文修订为 `N+C+I`，分别计入普通提交、已安装的 checkpoint 和唯一的初始导入。首个本地 checkpoint 覆盖初始摘要后，`I` 仍计为 1。来源前驱在空白起点使用 `root: true`，摘要起点使用 `root: false` 和 `imported_sha256`，安装后使用 `root: false` 和最近的 `checkpoint_id`。投影与序列校验共用分界规则。压缩预检可以投影保留绝对偏移的完整窗口，活动序列只接收相对偏移为零的后缀。
 
 [压缩预检和实际运行](../../internal/provider/compaction_workflow.go)仍分别重验完整序列，仅实际运行保留校验结果，完成记录确认后与对应摘要一次发布。[恢复](../../internal/provider/native_replay.go)从起点按原顺序核对来源、配对及任务证据，只在成功 checkpoint 处合入新身份。回放使用私有状态，末尾时序及取消检查通过后才一次发布条目、修订、摘要和分界。校验状态不持久化，完整历史、历史样本和转录查询保留原范围。
 
@@ -970,6 +989,8 @@ continued 决定只保存最终反馈字节和来源、bytes/digest，尚未推�
 #### 12.1.4 压缩前的 PreCompact
 
 手动与自动压缩共用 `runCompactionOwned`。只读基础预检先于计划保存。`compaction_started.pre_compact` 使用 `none`、`invalid`、`planned` 的必需封闭联合，按 CompactionID、scope、来源与匹配指纹关联后续检查。全部声明通过审查后，逐项 Sync 准入、串行运行并保存结果。通过决定在组合重点的最终预算预检后 Sync，网络准入前再次观察取消。清理或写入不确定时停止接纳。
+
+分支摘要的 `fork_summary_started.pre_compact` 复用同一计划，匹配手动范围。这里只使用源端已有的信任决定，缺少授权时停止并引导回源会话审阅。生成前后的请求观察按源端实际调用与已确认终态收口。
 
 检查原文与合并重点不进入检查记录。Session 在完整行解码时检查单记录 batch，回放验证匹配、连续序位、授权披露长度及终态配对。恢复仅补压缩终态，再处理原有 Stop 待交付反馈或 turn 收口。TUI 只接收绑定当前压缩的本地信任和阶段通知，外部 v1 沿用压缩终态。两家 Provider 继续从同一冻结输入编译摘要请求，正常的 OpenAI 握手回退沿用原检查决定。
 
@@ -1088,7 +1109,7 @@ Bubble Tea 根循环消费有序的 `ControlItem`。模型只保存操作身份�
 
 ### 13.2 当前视图与剩余目标
 
-当前提供只读帮助与快捷键速查、用户/assistant 流式 Markdown、代码/表格/原文阅读、紧凑工具主线、前台 Shell 进度、完整 Patch/Write/Exec 批准、结构化问卷、Hook 浏览/信任、上下文与缓存面板、会话状态与用量面板、压缩边界、Ctrl+O 分页详情、会话命名、启动和聊天内恢复选择器，以及历史回合分支。视图保持无 I/O，按需查询由宿主处理并用身份/generation 拒绝迟到响应。
+当前提供只读帮助与快捷键速查、用户/assistant 流式 Markdown、代码/表格/原文阅读、紧凑工具主线、前台 Shell 进度、完整 Patch/Write/Exec 批准、结构化问卷、Hook 浏览/信任、上下文与缓存面板、会话状态与用量面板、压缩边界、Ctrl+O 分页详情、会话命名、启动和聊天内恢复选择器、历史回合分支，以及命名配置之间的原生历史转移和跨协议摘要分支。视图保持无 I/O，按需查询由宿主处理并用身份/generation 拒绝迟到响应。
 
 启动 thinking/display/summary 与普通输出配置已经实现，effort 由 thread owner 为每次操作捕获，`/context` 展示来源与当前捕获；其余运行中推理切换、后台任务、MCP elicitation、Subagent/task 与跨祖先段或回合内切点尚未实现。测试中使用真实 PTY 验收界面，不表示模型命令工具支持 PTY。
 

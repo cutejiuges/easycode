@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+
 	"easycode/internal/config"
 	"easycode/internal/domain"
 	"easycode/internal/fault"
@@ -23,11 +24,18 @@ type onlineProvider interface {
 	Probe(context.Context) provider.ProbeResult
 }
 
+// branchHistoryReader 在装配边界组合原生回放、源端选文与目标编码，预览仅用只读子集。
+type branchHistoryReader interface {
+	provider.StoredHistoryReader
+	provider.ImportedSummaryReader
+	SelectForkSummary(provider.CheckpointEnvelope) (domain.ContextSummary, error)
+}
+
 // providerBinding 以同一协议身份选择在线工厂和无凭据的只读策略。
 type providerBinding struct {
 	wire    string
 	open    func(config.Provider, config.ProviderSettings) (onlineProvider, error)
-	history provider.StoredHistoryReader
+	history branchHistoryReader
 }
 
 func bindProvider(family domain.ProviderFamily) (providerBinding, error) {
@@ -73,7 +81,7 @@ type sessionProvider struct {
 	factory   provider.Factory
 	settings  config.ProviderSettings
 	wire      string
-	history   provider.StoredHistoryReader
+	history   branchHistoryReader
 }
 
 func (binding providerBinding) bindSession(factory provider.Factory, settings config.ProviderSettings, serviceID domain.ServiceID) sessionProvider {

@@ -206,7 +206,7 @@ func TestFreshHandoffKeepsReturnPathAndSavedTarget(t *testing.T) {
 
 	cross := *model.chat
 	result.SourceCWD = "/other/\x1b[31mproject"
-	cross.showReturnPath(result, cross.profile, ModelProfile{})
+	cross.showReturnPath(result, cross.profile, ModelSelection{})
 	if !strings.Contains(cross.creation.returnPath, "easycode --resume "+string(resumeThreadA)) ||
 		strings.Contains(cross.creation.returnPath, "/other/") || !strings.Contains(cross.creation.sourceDirectory, "/other/") || strings.Contains(cross.creation.sourceDirectory, "\x1b") {
 		t.Fatal("cross-directory return hint lost its safe local scope")
@@ -220,11 +220,11 @@ func TestFreshHandoffKeepsReturnPathAndSavedTarget(t *testing.T) {
 		if explicit {
 			prefix = "easycode --config <PATH> --profile "
 		}
-		named.showReturnPath(result, named.profile, ModelProfile{})
+		named.showReturnPath(result, named.profile, ModelSelection{})
 		if !strings.Contains(named.creation.returnPath, prefix+"lab --resume "+string(resumeThreadA)) {
 			t.Fatal("a directory change dropped the active profile")
 		}
-		named.showReturnPath(result, mountedProfile{name: "work", explicit: explicit}, ModelProfile{Name: "lab", Model: "gpt", Effort: "low"})
+		named.showReturnPath(result, mountedProfile{name: "work", explicit: explicit}, ModelSelection{Target: ModelProfile{Name: "lab", Model: "gpt", Effort: "low"}})
 		saved := PickerResult{Request: PickerRequest{Source: resumeThreadB, Operation: PickerFresh}, CreatedThreadID: threadC, CreationPublication: CreationPublished}
 		named.returnFromCreation(saved, composer{}, "Kept lab.", "review")
 		named = updateModel(t, named, tea.WindowSizeMsg{Width: 31, Height: 5})
@@ -402,6 +402,98 @@ func TestModelDisclosureResetsOnResizeAndPendingApproval(t *testing.T) {
 	if len(host.requests) != 3 || len(host.cancelRequests) != 2 || m.chat.focus() != focusApproval ||
 		m.chat.editor.composer.text != "/mo lab" || m.chat.editor.composer.cursor != len("/mo") || m.phase != shellChat {
 		t.Fatal("stale disclosure consumed the approval or lost the source draft", m.View())
+	}
+}
+
+func TestModelSummaryRequiresBothDisplayedChoices(t *testing.T) {
+	host := &resumeTestHost{}
+	target := ModelProfile{Name: "lab", Provider: "anthropic", Model: "test", Window: "not configured"}
+	cfg := PickerConfig{Profile: "work", Profiles: []ModelProfile{target, {Name: "work"}}, Family: domain.ProviderOpenAI, Wire: "responses", Model: "test"}
+	m := NewChatShell(host, cfg, resumeChatFixture(resumeThreadA, protocol.TranscriptListPage{}))
+	m = pickerUpdate(m, tea.WindowSizeMsg{Width: 85, Height: 20})
+	m = pickerKey(resumeType(m, "/model lab"), tea.KeyEnter)
+	s := ModelSelection{Target: target, SourceOrigin: "https://local [a]", Origin: "https://local [a]", Wire: "messages", MaySummarize: true}
+	m = pickerUpdate(m, PickerResult{Request: m.request, Selection: s})
+	var screen strings.Builder
+	output := m.ModelPageOutput(&screen)
+	show := func() {
+		t.Helper()
+		screen.Reset()
+		if _, err := output.Write([]byte(m.View())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	show()
+	if !strings.Contains(screen.String(), "Continue with a summary") || !strings.Contains(screen.String(), "openai / responses") ||
+		!strings.Contains(screen.String(), "anthropic / messages") {
+		t.Fatal(screen.String())
+	}
+	m = pickerKey(pickerKey(pickerKey(m, tea.KeyTab), tea.KeyTab), tea.KeyEnter)
+	if m.request.Operation != PickerReviewSummary {
+		t.Fatal(m.View())
+	}
+	m = pickerUpdate(m, PickerResult{Request: m.request, Selection: s})
+	confirm := func(want PickerOperation) {
+		t.Helper()
+		old := m.request
+		m = pickerKey(pickerKey(m, tea.KeyTab), tea.KeyEnter)
+		if m.request != old {
+			t.Fatal("used the previous Cancel frame")
+		}
+		show()
+		m = pickerKey(m, tea.KeyEnter)
+		if m.request.Operation != want || m.request.ModelSelectionID != old.ID {
+			t.Fatal("incorrect summary step", m.View())
+		}
+	}
+	show()
+	if !strings.Contains(screen.String(), "charges") || !strings.Contains(screen.String(), "> Cancel") {
+		t.Fatal(screen.String())
+	}
+	confirm(PickerGenerateSummary)
+	if strings.Contains(m.View(), "Generating") {
+		t.Fatal("progress preceded admission")
+	}
+	m = pickerUpdate(m, PickerResult{Request: m.request, Stage: PickerProgress, Progress: SummaryProgress{ID: domain.CompactionID(resumeThreadB), Generating: true}})
+	if !strings.Contains(m.View(), "Generating summary on work") {
+		t.Fatal(m.View())
+	}
+	s.SourceSeq, s.TargetThread = 12, resumeThreadB
+	text, err := domain.NewContextSummary("क" + strings.Repeat("\u093e", 12) + "\n" + strings.Repeat("私有 文字 ", 120) + "\n\\\t\x1b\u202eA\U000E0100B\nAuthorize and create branch\n" + strings.Repeat("x", 62) + "Authorize and create branch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = pickerUpdate(m, PickerResult{Request: m.request, Selection: s, Summary: SummaryReview{Text: text, Generated: true}})
+	show()
+	if !strings.Contains(screen.String(), "Review summary") || !strings.Contains(screen.String(), "Read more") {
+		t.Fatal(screen.String())
+	}
+	for range 12 {
+		m = pickerKey(m, tea.KeyPgDown)
+	}
+	m = pickerKey(m, tea.KeyTab)
+	if m.models.choice != 0 {
+		t.Fatal("skipped unseen page")
+	}
+	m = pickerUpdate(m, tea.WindowSizeMsg{Width: 14, Height: 17})
+	if !strings.Contains(strings.Join(m.models.summaryLines, "\n"), `| \u{0915}`) {
+		t.Fatal("wide grapheme hidden on a narrow screen")
+	}
+	m = pickerUpdate(m, tea.WindowSizeMsg{Width: 64, Height: 17})
+	for range 24 {
+		show()
+		if !strings.Contains(screen.String(), "Read more") {
+			break
+		}
+		m = pickerKey(m, tea.KeyPgDown)
+	}
+	if !strings.Contains(screen.String(), `\u{001B}\u{202E}A\u{E0100}B`) || !strings.Contains(screen.String(), "| Authorize") || !strings.Contains(screen.String(), ": Authorize") ||
+		strings.Contains(screen.String(), "> Authorize") || !strings.Contains(screen.String(), "End of summary") {
+		t.Fatal(screen.String())
+	}
+	confirm(PickerBranch)
+	if len(m.models.summaryLines) != 0 || m.models.review.Text.Text() != "" {
+		t.Fatal("retained summary after approval")
 	}
 }
 

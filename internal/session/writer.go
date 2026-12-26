@@ -162,7 +162,7 @@ func (writer *JournalWriter) AppendBatch(ctx context.Context, drafts []RecordDra
 	}
 	prepared := make([]RecordDraft, 0, len(drafts))
 	for _, draft := range drafts {
-		if draft.EventKind() == EventThreadForked {
+		if draft.EventKind() == EventThreadForked || draft.EventKind() == EventThreadSummaryForked {
 			return nil, fmt.Errorf("thread fork record requires staged journal publication")
 		}
 		if draft.EventKind() == EventSessionTitleUpdated && len(drafts) != 1 {
@@ -319,6 +319,10 @@ func encodeJournalBatch(identity Identity, nextSequence uint64, drafts []RecordD
 	var buffer bytes.Buffer
 	records := make([]Record, 0, len(drafts))
 	for index, draft := range drafts {
+		if (draft.EventKind() == EventSessionMeta || draft.EventKind() == EventThreadMeta) &&
+			(nextSequence != 1 || len(drafts) != 2 || drafts[0].EventKind() != EventSessionMeta || drafts[1].EventKind() != EventThreadMeta) {
+			return nil, nil, fmt.Errorf("root metadata requires the initial journal batch")
+		}
 		record := Record{
 			Sequence:  nextSequence + uint64(index),
 			Timestamp: clock().UTC(), SessionID: identity.SessionID,
@@ -365,26 +369,33 @@ func (writer *JournalWriter) copyBranchPrefix(ctx context.Context, destination i
 		return branchCut{}, err
 	}
 	prefixBytes, prefixSequence := writer.committedBytes, nextSequence-1
+	witnessBytes := writer.committedBytes
+	advanced := selection.tip.source != nil && selection.tip.sequence < prefixSequence
 	var wholeDigest hash.Hash
 	prefixDigest := sha256.New()
 	if selection.tip.source != nil {
-		if selection.tip.source != writer || selection.tip.sequence != prefixSequence {
+		if selection.tip.source != writer || selection.tip.sequence > prefixSequence {
 			return branchCut{}, errHistoricalCutStale
 		}
-		if selection.tip.bytes != writer.committedBytes {
+		witnessBytes = selection.tip.bytes
+		if advanced {
+			// 合法推进只会令选择过期。仍需核对已审阅的旧字节，且不能复制到目标。
+			destination, prefixBytes = io.Discard, witnessBytes
+		} else if witnessBytes != writer.committedBytes {
 			return branchCut{}, writer.MarkBranchSourceUnsafe(fmt.Errorf("historical session snapshot length has changed"))
+		} else {
+			prefixBytes, prefixSequence = selection.bytes, selection.sequence
 		}
-		prefixBytes, prefixSequence = selection.bytes, selection.sequence
-		if prefixBytes < writer.committedBytes {
+		if prefixBytes < witnessBytes {
 			wholeDigest = sha256.New()
 		}
 	}
 	var buffer [64 << 10]byte
-	for offset := int64(0); offset < writer.committedBytes; {
+	for offset := int64(0); offset < witnessBytes; {
 		if err := contextError(ctx); err != nil {
 			return branchCut{}, err
 		}
-		chunk := buffer[:min(int64(len(buffer)), writer.committedBytes-offset)]
+		chunk := buffer[:min(int64(len(buffer)), witnessBytes-offset)]
 		if count, err := file.ReadAt(chunk, offset); err != nil || count != len(chunk) {
 			return branchCut{}, writer.MarkBranchSourceUnsafe(errors.Join(io.ErrUnexpectedEOF, err))
 		}
@@ -413,6 +424,9 @@ func (writer *JournalWriter) copyBranchPrefix(ctx context.Context, destination i
 	}
 	if selection.tip.source != nil && selection.tip.digest != witness {
 		return branchCut{}, writer.MarkBranchSourceUnsafe(fmt.Errorf("historical session source bytes have changed"))
+	}
+	if advanced {
+		return branchCut{}, errHistoricalCutStale
 	}
 	return branchCut{
 		identity: writer.identity, lastSequence: prefixSequence, bytes: prefixBytes, digest: digest,

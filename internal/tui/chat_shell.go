@@ -116,6 +116,7 @@ func (m StartupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.presentation.page++
 		}
 		m.width, m.height = max(1, v.Width), max(1, v.Height)
+		m.layoutSummary()
 		if m.picker.preview != nil && m.picker.width != m.width {
 			m.picker.preview = wrapPicker(m.picker.previewText, m.width)
 		}
@@ -188,6 +189,7 @@ func (m StartupModel) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *StartupModel) cancelResume() {
 	if m.phase != shellCancelling {
 		m.phase = shellCancelling
+		m.models.clearSummary()
 		m.host.(InteractivePickerHost).CancelResume(m.request)
 	}
 }
@@ -226,6 +228,12 @@ func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
 		}
 		if m.models.page != modelClosed {
 			notice = m.modelNotice(notice)
+			if result.SummaryObserved {
+				notice += " Summary usage is recorded in /usage."
+			}
+			if result.CreationPublication == CreationPublicationUncertain {
+				notice = ""
+			}
 		}
 		if result.DirectoryMismatch && result.Request.ThreadID.Valid() {
 			notice += " " + m.config.mounted().profileRecovery(result.Request.ThreadID, false)
@@ -269,7 +277,7 @@ func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
 		}
 		resumed := m.chat != nil && result.Request.Operation != PickerFresh
 		candidate := *result.Chat
-		if err := candidate.applyHandoff(result, m.config.mounted(), m.models.selection.Target); err != nil {
+		if err := candidate.applyHandoff(result, m.config.mounted(), m.models.selection); err != nil {
 			return m.stop(1, "The historical draft could not be opened")
 		}
 		if result.ActivatedConfig != nil {
@@ -281,12 +289,20 @@ func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
 		}
 		activate := m.activateChat()
 		return m, tea.Batch(waitPicker(m.host), activate)
+	case PickerProgress:
+		if m.awaiting && result.Progress.ID.Valid() {
+			if m.phase == shellOpening && m.request.Operation == PickerGenerateSummary &&
+				(!m.models.progress.ID.Valid() || m.models.progress.ID == result.Progress.ID && !m.models.progress.Generating) {
+				m.models.progress = result.Progress
+			}
+			break
+		}
 	case PickerCompleted:
 		if !m.awaiting || m.phase == shellCancelling || m.phase == shellRetiring {
 			break
 		}
 		m.awaiting = false
-		if result.Request.Operation == PickerSelectModel || result.Request.Operation == PickerReviewTransfer {
+		if result.Request.Operation.ModelStep() {
 			if m.phase == shellOpening {
 				m.acceptModelSelection(result)
 			}
@@ -369,6 +385,7 @@ func (m *StartupModel) finishHandoff() {
 func (m StartupModel) stop(code int, notice string) (tea.Model, tea.Cmd) {
 	m.exitCode, m.finalNotice, m.closing = code, notice, true
 	m.picker = pickerModel{}
+	m.models = modelPicker{}
 	m.request = PickerRequest{ID: m.request.ID, Operation: m.request.Operation}
 	m.awaiting = false
 	if code == 0 && m.chat != nil {

@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"time"
 
 	"easycode/internal/codec"
 	"easycode/internal/context/estimate"
@@ -11,11 +12,12 @@ import (
 
 // CompactionStream 绑定摘要请求的清理、原生归并及 checkpoint 准备。
 type CompactionStream struct {
-	Messages   <-chan transport.SSEMessage
-	Cancel     context.CancelFunc
-	Cleanup    func()
-	Reduce     func(transport.SSEEvent) (bool, error)
-	Checkpoint func(domain.CompactionID, VerifiedCompactionSource) (*PreparedCompaction, error)
+	Messages    <-chan transport.SSEMessage
+	Cancel      context.CancelFunc
+	Cleanup     func()
+	Reduce      func(transport.SSEEvent) (bool, error)
+	Checkpoint  func(domain.CompactionID, VerifiedCompactionSource) (*PreparedCompaction, error)
+	ForkSummary func(CompactionSource) (ForkSummaryResult, error)
 }
 
 // PreflightCompaction 以当前已提交窗口编译并估算摘要请求。
@@ -52,23 +54,69 @@ func PreflightCompaction[E nativeClone[E]](
 	}, nil
 }
 
-// RunCompaction 只消费摘要流，并在排空及释放传输资源后归还拥有权。
-func RunCompaction[E nativeClone[E]](ctx context.Context, id domain.CompactionID, preview CompactionPreview, operations *ConversationOperations, snapshot func() NativeWindow[E], sourceFor func(NativeWindow[E]) (VerifiedCompactionSource, error), open func(context.Context, NativeWindow[E], CompactionInput) (CompactionStream, error)) (*PreparedCompaction, error) {
+// SummaryExecution 由适配器提供相同的独占操作、窗口读取、来源校验和传输策略。
+type SummaryExecution[E nativeClone[E]] struct {
+	Operations   *ConversationOperations
+	Snapshot     func() NativeWindow[E]
+	VerifySource func(NativeWindow[E]) (VerifiedCompactionSource, error)
+	OpenStream   func(context.Context, NativeWindow[E], CompactionInput) (CompactionStream, error)
+}
+
+// RunCompaction 从已验证的完整前缀准备可安装的 checkpoint。
+func (execution SummaryExecution[E]) RunCompaction(ctx context.Context, id domain.CompactionID, preview CompactionPreview) (*PreparedCompaction, error) {
+	return runSummary(ctx, id, preview, execution, func(stream CompactionStream, source VerifiedCompactionSource) (*PreparedCompaction, error) {
+		if ctx.Err() != nil {
+			return nil, CompactionNetworkError(ctx)
+		}
+		return stream.Checkpoint(id, source)
+	})
+}
+
+// ForkSummaryGenerator 只生成一次供审阅的摘要，没有安装或提交能力。
+type ForkSummaryGenerator interface {
+	ForkSummarySource() (CompactionSource, error)
+	RunForkSummary(context.Context, domain.CompactionID, CompactionPreview) (ForkSummaryResult, error)
+}
+
+// ForkSummaryResult 在正文不可用时仍保留可信计量，不携带原生响应或安装权。
+type ForkSummaryResult struct {
+	Source     CompactionSource
+	Summary    domain.ContextSummary
+	Observed   bool
+	Usage      domain.SampleUsage
+	Provenance NativeCommitEnvelope
+}
+
+// RunForkSummary 复用输入冻结和单一传输所有者，成功终态接纳后的网络期限不再改变结果。
+func (execution SummaryExecution[E]) RunForkSummary(ctx context.Context, id domain.CompactionID, preview CompactionPreview) (ForkSummaryResult, error) {
+	if preview.Input().Scope() != domain.ManualCompactionScope() {
+		return ForkSummaryResult{}, NewCompactionError(CompactionInvalidResponse)
+	}
+	return runSummary(ctx, id, preview, execution, func(stream CompactionStream, source VerifiedCompactionSource) (ForkSummaryResult, error) {
+		return stream.ForkSummary(source.Source())
+	})
+}
+
+// 终态归并、正文选择与清理都属于同一操作，接收帧时一次性裁决网络期限。
+func runSummary[E nativeClone[E], R any](ctx context.Context, id domain.CompactionID, preview CompactionPreview, execution SummaryExecution[E],
+	finish func(CompactionStream, VerifiedCompactionSource) (R, error),
+) (R, error) {
+	var zero R
 	if !id.Valid() || preview.Validate() != nil {
-		return nil, NewCompactionError(CompactionInvalidResponse)
+		return zero, NewCompactionError(CompactionInvalidResponse)
 	}
-	if operations.Begin() != ConversationIdle {
-		return nil, NewCompactionError(CompactionBusy)
+	if execution.Operations.Begin() != ConversationIdle {
+		return zero, NewCompactionError(CompactionBusy)
 	}
-	defer operations.End()
-	window := snapshot()
-	source, err := sourceFor(window)
+	defer execution.Operations.End()
+	window := execution.Snapshot()
+	source, err := execution.VerifySource(window)
 	if err != nil || source.Source() != preview.Source() {
-		return nil, NewCompactionError(CompactionSourceChanged)
+		return zero, NewCompactionError(CompactionSourceChanged)
 	}
-	stream, err := open(ctx, window, preview.Input())
+	stream, err := execution.OpenStream(ctx, window, preview.Input())
 	if err != nil {
-		return nil, err
+		return zero, err
 	}
 	defer stream.Cancel()
 	if stream.Cleanup != nil {
@@ -76,26 +124,55 @@ func RunCompaction[E nativeClone[E]](ctx context.Context, id domain.CompactionID
 	}
 	defer stopAndDrain(stream.Cancel, stream.Messages)
 
+	deadline, bounded := ctx.Deadline()
 	for message := range stream.Messages {
+		if bounded && !time.Now().Before(deadline) {
+			return zero, NewCompactionError(CompactionTimedOut)
+		}
 		if message.Err != nil {
-			return nil, CompactionNetworkError(ctx)
+			return zero, CompactionNetworkError(ctx)
 		}
 		if message.Event == nil {
 			continue
 		}
 		complete, err := stream.Reduce(*message.Event)
 		if err != nil {
-			return nil, err
+			return zero, err
 		}
 		if !complete {
 			continue
 		}
-		if ctx.Err() != nil {
-			return nil, CompactionNetworkError(ctx)
-		}
-		return stream.Checkpoint(id, source)
+		return finish(stream, source)
 	}
-	return nil, CompactionNetworkError(ctx)
+	return zero, CompactionNetworkError(ctx)
+}
+
+// CompleteForkSummary 在可信终态先冻结独立计量，再选择不可安装的正文。
+func CompleteForkSummary(
+	source CompactionSource,
+	usage func() (domain.SampleUsage, error),
+	encodeUsage func() ([]byte, error),
+	selectText func() (domain.ContextSummary, error),
+) (ForkSummaryResult, error) {
+	normalized, err := usage()
+	if err != nil {
+		return ForkSummaryResult{}, NewCompactionError(CompactionInvalidResponse)
+	}
+	raw, err := encodeUsage()
+	if err != nil || len(raw) > domain.MaxCompactionUsageProvenanceBytes {
+		return ForkSummaryResult{}, NewCompactionError(CompactionInvalidResponse)
+	}
+	provenance, err := NewNativeCommitEnvelope(source.Family(), source.Wire(), raw)
+	if err != nil {
+		return ForkSummaryResult{}, NewCompactionError(CompactionInvalidResponse)
+	}
+	result := ForkSummaryResult{Source: source, Usage: normalized, Provenance: provenance, Observed: true}
+	summary, err := selectText()
+	if err != nil {
+		return result, NewCompactionError(CompactionInvalidResponse)
+	}
+	result.Summary = summary
+	return result, nil
 }
 
 // CompactionNetworkError 按调用方的上下文分类摘要请求的传输失败。

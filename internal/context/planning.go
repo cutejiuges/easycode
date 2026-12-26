@@ -245,6 +245,19 @@ func NewPlanningInput(
 	return input, nil
 }
 
+// NewWindowPlanningInput 共用实际采样和离线预检的窗口规划，调用方只提供所属实例的快照。
+func NewWindowPlanningInput(profile ProviderProfile, tools tool.CatalogSnapshot, project domain.ProjectInstructionsSnapshot, skills domain.SkillCatalog, tasks domain.TaskProgressState, view domain.ActiveContextView, footprint domain.NativeHistoryFootprint, budget Budget) (PlanningInput, error) {
+	input, err := NewPlanningInput(profile, tools, project, view, footprint, NewSamplingInput(), budget)
+	if err != nil {
+		return PlanningInput{}, err
+	}
+	input, err = input.WithSkillCatalog(skills)
+	if err != nil {
+		return PlanningInput{}, err
+	}
+	return input.WithTaskProgress(tasks)
+}
+
 // Validate 校验来源之间的 Provider 和估算方法不变量。
 func (input PlanningInput) Validate() error {
 	if err := input.taskProgress.Validate(); err != nil {

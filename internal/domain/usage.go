@@ -196,12 +196,14 @@ func (usage SampleUsage) Validate() error {
 	return nil
 }
 
-// ThreadUsage 分别累计当前线程内已经保存的采样与压缩，不含继承历史。
+// ThreadUsage 分别累计当前线程内已经保存的采样、压缩与分支摘要，不含继承历史。
 type ThreadUsage struct {
-	Samples                UsageAccumulator
-	Compactions            UsageAccumulator
-	FailedCompactions      UsageAccumulator
-	UnavailableCompactions uint64
+	Samples                  UsageAccumulator
+	Compactions              UsageAccumulator
+	FailedCompactions        UsageAccumulator
+	UnavailableCompactions   uint64
+	ForkSummaries            UsageAccumulator
+	UnavailableForkSummaries uint64
 }
 
 // UsageAccumulator 以值保存一组归一化用量。零值表示尚未观测。

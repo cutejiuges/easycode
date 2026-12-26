@@ -277,11 +277,11 @@ func TestResumePermitOwnerCancellationAndFinishing(t *testing.T) {
 	if err := <-released; err != nil {
 		t.Fatal(err)
 	}
-	if result.permit.held.Load() || source.resumePermit != nil {
+	if result.permit.phase.Load() != permitUnheld || source.resumePermit != nil {
 		t.Fatal("acknowledged release left the source reserved")
 	}
 	permit := &ResumePermit{source: source, intent: hookAdministration}
-	if err := owner.handleResume(resumeRequest{permit: permit}); !errors.Is(err, context.Canceled) || permit.held.Load() {
+	if err := owner.handleResume(resumeRequest{permit: permit}); !errors.Is(err, context.Canceled) || permit.phase.Load() != permitUnheld {
 		t.Fatal("closed host admitted hook administration")
 	}
 }

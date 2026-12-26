@@ -11,6 +11,7 @@ import (
 )
 
 type activeLoopCompaction struct {
+	fork              *forkSummaryWork
 	profile           contextplan.ProviderProfile
 	selectionRevision uint64
 	started           bool
@@ -144,6 +145,13 @@ func (state *agentLoopRunState) handleCompactionEvent(publication runtimePublica
 	event := publication.event
 	if !open {
 		state.compaction.worker.events = nil
+		return
+	}
+	if state.compaction.fork != nil {
+		state.compaction.started = true
+		state.compaction.terminalSeen = publication.forkFinished
+		state.threadUsage = publication.threadUsage
+		state.status.dirty = true
 		return
 	}
 	if publication.cacheOnly {
@@ -341,6 +349,10 @@ func (state *agentLoopRunState) handleCompactionFinished(workerErr error, open b
 	if !state.compaction.worker.finish(open) {
 		return
 	}
+	if state.compaction.fork != nil {
+		state.finishForkSummary()
+		return
+	}
 	if !state.compaction.terminalSeen || state.loop.runtime.executionUnavailable() {
 		state.runErr = fault.New(fault.CodeSessionWrite, "session cannot continue after compaction")
 		state.mode = loopModeClosing
@@ -359,6 +371,7 @@ func (state *agentLoopRunState) handleCompactionFinished(workerErr error, open b
 
 // runtimePublication 将同一提交边界的事件与只读快照一起交给控制 owner。
 type runtimePublication struct {
+	forkFinished  bool
 	cacheOnly     bool
 	cacheSnapshot protocol.CacheSnapshotPayload
 	threadUsage   *domain.ThreadUsage

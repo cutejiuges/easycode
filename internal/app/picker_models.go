@@ -24,7 +24,19 @@ type modelPreparation struct {
 	serviceID domain.ServiceID
 	view      tui.ModelSelection
 	transfer  *historyTransfer
+	stage     modelPreparationStage
+	summary   *summaryTransfer
+	observed  bool
 }
+
+type modelPreparationStage uint8
+
+const (
+	modelSelected modelPreparationStage = iota + 1
+	modelAwaitingCost
+	modelReviewing
+	modelConsumed
+)
 
 type historyTransfer struct {
 	tip    session.TransferTip
@@ -113,10 +125,11 @@ func (s *pickerRun) selectModel(request tui.PickerRequest) (*modelPreparation, e
 	}
 	row := modelRow(config.ProfileEntry{Name: target.ProfileName, Family: p.Family, Model: p.Model,
 		Effort: string(inference.Effort()), Window: target.ContextBudget.Window(), Transport: target.CachePolicy().Transport()})
-	view := tui.ModelSelection{Target: row, Origin: origin, SourceOrigin: sourceOrigin, Wire: p.Family.Wire(),
+	hasHistory := source.creationCWD == s.owner.cwd && source.transcriptQueries.hasCommittedInput()
+	view := tui.ModelSelection{MaySummarize: hasHistory && current.Family != p.Family, Target: row, Origin: origin, SourceOrigin: sourceOrigin, Wire: p.Family.Wire(),
 		MayTransfer: from != to && current.Family == p.Family && source.binding.wire == p.Family.Wire() && current.Model == p.Model &&
-			source.creationCWD == s.owner.cwd && source.transcriptQueries.hasCommittedInput()}
-	return &modelPreparation{id: request.ID, source: source, target: &target, serviceID: to, view: view}, nil
+			hasHistory}
+	return &modelPreparation{stage: modelSelected, id: request.ID, source: source, target: &target, serviceID: to, view: view}, nil
 }
 
 func (q *transcriptQueries) hasCommittedInput() bool {
@@ -139,6 +152,7 @@ func (s *pickerRun) reviewTransfer(ctx context.Context, request tui.PickerReques
 	if err != nil {
 		return fault.New(fault.CodeSessionWrite, "session identity could not be generated")
 	}
+	s.model.stage = modelReviewing
 	s.model.transfer = &historyTransfer{tip: tip, thread: thread}
 	s.model.id = request.ID
 	s.model.view.SourceSeq = tip.Sequence()
@@ -148,10 +162,22 @@ func (s *pickerRun) reviewTransfer(ctx context.Context, request tui.PickerReques
 
 func (s *pickerRun) presentModel(ctx, operation context.Context, generation uint64, request tui.PickerRequest) bool {
 	var err error
-	if request.Operation == tui.PickerSelectModel {
+	var review tui.SummaryReview
+	switch request.Operation {
+	case tui.PickerSelectModel:
 		s.model, err = s.selectModel(request)
-	} else {
+	case tui.PickerReviewTransfer:
 		err = s.reviewTransfer(operation, request)
+	case tui.PickerReviewSummary:
+		review, err = s.reviewSummary(operation, request)
+	case tui.PickerGenerateSummary:
+		review, err = s.generateSummary(ctx, operation, request)
+		if ctx.Err() != nil || errors.Is(err, errSummaryShutdown) {
+			if ctx.Err() == nil {
+				s.owner.finalErr = err
+			}
+			return false
+		}
 	}
 	if err != nil {
 		result := tui.PickerResult{Request: request, Error: pickerFailure(err)}
@@ -167,24 +193,26 @@ func (s *pickerRun) presentModel(ctx, operation context.Context, generation uint
 	o.mu.Lock()
 	valid := o.currentOperation(generation)
 	if valid {
-		o.modelReady = true
+		o.modelStage = s.model.stage
 	}
 	o.mu.Unlock()
 	if valid {
-		s.publish(operation, tui.PickerResult{Request: request, Selection: s.model.view})
+		s.publish(operation, tui.PickerResult{Request: request, Selection: s.model.view, Summary: review})
 	}
 	return true
 }
 
 // modelStepLocked 只接受最新一次已准备页面允许的后继。提交后立即撤销上一步资格。
 func (o *pickerOwner) modelStepLocked(r tui.PickerRequest) bool {
-	if !o.modelReady || o.latest.ID != r.ModelSelectionID || o.latest.Source != r.Source {
+	if o.modelStage == 0 || o.latest.ID != r.ModelSelectionID || o.latest.Source != r.Source {
 		return false
 	}
-	switch o.latest.Operation {
-	case tui.PickerSelectModel:
-		return r.Operation == tui.PickerFresh || r.Operation == tui.PickerReviewTransfer
-	case tui.PickerReviewTransfer:
+	switch o.modelStage {
+	case modelSelected:
+		return r.Operation == tui.PickerFresh || r.Operation == tui.PickerReviewTransfer || r.Operation == tui.PickerReviewSummary
+	case modelAwaitingCost:
+		return r.Operation == tui.PickerGenerateSummary
+	case modelReviewing:
 		return r.Operation == tui.PickerBranch
 	}
 	return false
@@ -198,10 +226,10 @@ func validModelRequest(r tui.PickerRequest) bool {
 		return false
 	}
 	if r.ModelSelectionID == 0 {
-		return r.Operation != tui.PickerReviewTransfer
+		return !r.Operation.ModelStep()
 	}
 	return r.Source.Valid() && r.Title == "" && r.BrowseID == 0 &&
-		(r.Operation == tui.PickerReviewTransfer || r.Operation.CreatesJournal())
+		(r.Operation.ModelStep() || r.Operation.CreatesJournal())
 }
 
 func (s *pickerRun) validModelStep(r tui.PickerRequest) bool {
@@ -211,10 +239,19 @@ func (s *pickerRun) validModelStep(r tui.PickerRequest) bool {
 	}
 	switch r.Operation {
 	case tui.PickerFresh:
-		return m.transfer == nil
-	case tui.PickerReviewTransfer:
-		return m.transfer == nil && m.view.MayTransfer && s.current.creationCWD == s.owner.cwd && s.current.transcriptQueries.hasCommittedInput()
+		return m.stage == modelSelected
+	case tui.PickerReviewTransfer, tui.PickerReviewSummary:
+		eligible := r.Operation == tui.PickerReviewTransfer && m.view.MayTransfer || r.Operation == tui.PickerReviewSummary && m.view.MaySummarize
+		return m.stage == modelSelected && eligible && s.current.creationCWD == s.owner.cwd && s.current.transcriptQueries.hasCommittedInput()
+	case tui.PickerGenerateSummary:
+		return m.stage == modelAwaitingCost && m.summary != nil
 	case tui.PickerBranch:
+		if m.stage != modelReviewing {
+			return false
+		}
+		if m.summary != nil {
+			return m.summary.thread == m.view.TargetThread && m.summary.fork.Tip.Sequence() == m.view.SourceSeq
+		}
 		return m.transfer != nil && m.transfer.thread == m.view.TargetThread && m.transfer.tip.Sequence() == m.view.SourceSeq
 	}
 	return false

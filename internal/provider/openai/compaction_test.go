@@ -15,6 +15,68 @@ import (
 	"easycode/internal/tool"
 )
 
+func TestImportedSummaryWindow(t *testing.T) {
+	policy := testCachePolicy(t, domain.OpenAICacheThread, domain.OpenAIWebSocketAuto)
+	instance, err := New(Config{CachePolicy: policy, BaseURL: "https://example.invalid", APIKey: secret.New("fixture-key"), Model: "model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.Close()
+	testsupport.CheckImportedSummary(t, testConversation(t, instance), NewHistoryReader(), testsupport.DefaultSamplingInput(t, instance.config.Inference), policy, `{"type":"message","role":"user","content":[{"type":"input_text","text":"BODY"}]}`)
+}
+
+func TestSummaryPreflightChecksWebSocketEnvelope(t *testing.T) {
+	c, input := compactionStreamFixture(t, "https://example.invalid")
+	source := c.(*Conversation)
+	window := source.history.Snapshot()
+	body, err := source.compileCompactionRequest(window, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// HTTP 正好到达上限，发送同一完整窗口的 response.create 则超限。
+	window.Entries[0].UserInputs[0].Content[0].Text += strings.Repeat("x", maxResponsesRequestBytes-body.Len())
+	source.provider.config.CachePolicy = testCachePolicy(t, domain.OpenAICacheOmit, domain.OpenAIWebSocketAuto)
+	if logical, err := source.compileCompactionRequest(window, input); err == nil || logical.Len() != maxResponsesRequestBytes {
+		t.Fatal("WebSocket summary limit did not distinguish the logical request from the frame")
+	}
+}
+
+func TestForkSourceReplayVerifiesEachClaimOncePerWindow(t *testing.T) {
+	c, _ := compactionStreamFixture(t, "https://example.invalid")
+	live := testConversation(t, c.(*Conversation).provider)
+	adapter := nativeReplayCodec()
+	var checks int
+	adapter.CompactionSource = func(w nativeWindowSnapshot, model string, validate func() error) (provider.CompactionSource, error) {
+		checks++
+		return nativeCompactionSourceChecked(w, model, validate)
+	}
+	var records []provider.RestoreRecord
+	for _, text := range []string{"first", "second"} {
+		records = append(records, live.TestAppendInput(t, text))
+		source, err := live.ForkSummarySource()
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempt, err := provider.NewCompactionSourceRestoreRecord(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, attempt, attempt)
+	}
+	var restored nativeHistory
+	restore := func() error {
+		_, err := provider.RestoreNativeHistory(t.Context(), "model", records, &restored, nativeSequenceRules(), adapter)
+		return err
+	}
+	if err := restore(); err != nil || checks != 2 {
+		t.Fatal("unchanged window recomputed or new window skipped", checks, err)
+	}
+	records[len(records)-1] = records[1]
+	if restore() == nil || checks != 4 {
+		t.Fatal("stale source accepted or cache escaped replay")
+	}
+}
+
 func TestCheckpointWindowAndRestoredRequest(t *testing.T) {
 	auto := testsupport.AutoCompactionScope(t, "01900000-0000-7000-8000-000000000099", 1)
 	for _, scope := range []domain.CompactionScope{domain.ManualCompactionScope(), auto} {

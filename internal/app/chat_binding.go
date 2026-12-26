@@ -7,6 +7,7 @@ import (
 	"easycode/internal/extension/plugin"
 	"easycode/internal/extension/skill"
 	"easycode/internal/fault"
+	"easycode/internal/protocol"
 	chatRuntime "easycode/internal/runtime"
 	"easycode/internal/tool"
 	"easycode/internal/tool/builtin"
@@ -87,6 +88,11 @@ func bindChatTools(roots *chatRoots, tools workspaceTools, reader artifactRangeR
 func bindChatQueries(assembled *assembledSession, reader artifactRangeReader, catalog tool.CatalogSnapshot, cleanup *resourceCleanup) (*transcriptQueries, error) {
 	queries := newTranscriptQueries(assembled.identity.ThreadID, reader)
 	queries.changes.turn = assembled.latestLocalTurn
+	if assembled.imported != nil {
+		cursor := protocol.NewImportedSummaryTranscriptListItem().Cursor
+		queries.nodes.restored = []transcriptNode{{cursor: cursor, imported: assembled.imported}}
+		queries.lastSequence = cursor.Sequence
+	}
 	cleanup.add(queries.Close)
 	for _, state := range assembled.stops {
 		if err := queries.StopHooksCommitted(state); err != nil {

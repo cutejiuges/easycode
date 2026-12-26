@@ -47,6 +47,14 @@ func BindConversation(c provider.Conversation, cache domain.CachePolicy, auto co
 	return BoundConversation{conversation: c, operations: ops, cache: cache, auto: auto}, nil
 }
 
+// ForkSummarySource 仅读取已装配的原生来源，用于核对交接前的持久窗口。
+func (bound BoundConversation) ForkSummarySource() (provider.CompactionSource, error) {
+	if bound.operations.forkSummary == nil {
+		return provider.CompactionSource{}, fault.New(fault.CodeProviderUnavailable, "summary generation is unavailable")
+	}
+	return bound.operations.forkSummary.ForkSummarySource()
+}
+
 // CheckStopRecovery 仅核对已冻结且尚未交付的反馈，不依赖新会话的 Hook 配置。
 func (bound BoundConversation) CheckStopRecovery(plan session.StopRecoveryPlan) error {
 	return bound.operations.checkStopRecovery(plan.State())
@@ -69,6 +77,7 @@ type providerOperations struct {
 	stop          provider.StopContinuationPreparer
 	sessionStart  provider.SessionStartPreparer
 	compaction    provider.CompactionKernel
+	forkSummary   provider.ForkSummaryGenerator
 	continuation  provider.ContinuationResetter
 	planProposal  provider.PlanProposalProjector
 }
@@ -83,6 +92,7 @@ func bindProviderOperations(conversation provider.Conversation) providerOperatio
 	operations.stop, _ = conversation.(provider.StopContinuationPreparer)
 	operations.sessionStart, _ = conversation.(provider.SessionStartPreparer)
 	operations.compaction, _ = conversation.(provider.CompactionKernel)
+	operations.forkSummary, _ = conversation.(provider.ForkSummaryGenerator)
 	operations.continuation, _ = conversation.(provider.ContinuationResetter)
 	operations.planProposal, _ = conversation.(provider.PlanProposalProjector)
 	return operations

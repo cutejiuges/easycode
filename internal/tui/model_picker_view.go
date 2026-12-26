@@ -29,7 +29,11 @@ func (m StartupModel) modelListLayout() (int, []string) {
 func (m StartupModel) modelView() string {
 	p := m.models
 	if p.page != modelList {
-		return m.presentation.stamp() + m.modelDialog().view(p.choice, p.scroll, m.width, m.height)
+		dialog := m.modelDialog()
+		if p.page == modelTarget && p.selection.MaySummarize && p.choice == 2 {
+			dialog.hint = "Enter checks history · Esc back"
+		}
+		return m.presentation.stamp() + dialog.view(p.choice, p.scroll, m.width, m.height)
 	}
 	rows, details := m.modelListLayout()
 	if rows == 0 {
@@ -38,7 +42,7 @@ func (m StartupModel) modelView() string {
 	profiles := m.config.Profiles
 	lines := []string{
 		fmt.Sprintf("Select model   %d of %d", p.index+1, len(profiles)),
-		"Opens a new session. File defaults stay unchanged.",
+		"Choose a profile and review how to continue.",
 	}
 	start := min(max(0, p.index-rows/2), max(0, len(profiles)-rows))
 	for i := start; i < min(len(profiles), start+rows); i++ {
@@ -60,11 +64,14 @@ func (m StartupModel) modelView() string {
 	return fitPickerLines(append(lines, "↑↓ select · Enter review · PgUp/PgDn page · Esc back"), m.width)
 }
 
-func (p modelPicker) dialog(current string, source domain.ThreadID, width, height int) modelDialog {
-	s := p.selection
+func (p modelPicker) dialog(config PickerConfig, source domain.ThreadID, width, height int) modelDialog {
+	s, current := p.selection, config.Profile
 	target := s.Target
 	from := "From   " + current + "   " + s.SourceOrigin
 	to := "To     " + target.Name + "   " + s.Origin
+	if s.MaySummarize {
+		from, to = s.summaryEndpoints(config)
+	}
 	model := target.Provider + " / " + s.Wire + " / " + target.Model
 	actions := []string{"Cancel", "Start new session"}
 	lines := []string{
@@ -92,8 +99,16 @@ func (p modelPicker) dialog(current string, source domain.ThreadID, width, heigh
 		}
 	} else if s.MayTransfer {
 		actions = append(actions, "Review history transfer")
+	} else if s.MaySummarize {
+		actions = append(actions, "Continue with a summary")
+		lines = append(lines, "Continue with a summary lets you review the text before saving a separate branch.")
+		lines = append(lines, "Generating a new summary requires separate approval.")
 	}
 	body := wrapPicker(ansi.Wordwrap(strings.Join(lines, "\n"), max(1, width), ""), width)
+	return layoutModelDialog(body, actions, width, height)
+}
+
+func layoutModelDialog(body, actions []string, width, height int) modelDialog {
 	rows := height - 1
 	for _, action := range actions {
 		rows -= len(wrapPicker("  "+action, width))
@@ -117,6 +132,9 @@ func (d modelDialog) view(choice, scroll, width, height int) string {
 		lines = append(lines, wrapPicker(prefix+action, width)...)
 	}
 	hint := "Tab choose · Enter confirm · Esc cancel"
+	if d.hint != "" {
+		hint = d.hint
+	}
 	if !d.complete(scroll) {
 		hint = "↓ Read more · PgDn scroll · Esc cancel"
 	}

@@ -150,7 +150,7 @@ func TestStatusOneSnapshotForBothPagesAndResize(t *testing.T) {
 	m = updateModel(t, m, item)
 	taskViewBounds(t, m.View(), 80, 24)
 	usage := strings.Join(strings.Fields(m.View()), " ")
-	for _, want := range []string{"[Usage]", "This thread only", "1,200", "Cache write unknown 0 -", "Cache read ratio unavailable 80.0% -", "- No observations"} {
+	for _, want := range []string{"[Usage]", "This thread only", "Fork summaries", "Missing usage", "1,200", "Cache write unknown 0 -", "Cache read ratio unavailable 80.0% -", "- No observations"} {
 		if !strings.Contains(usage, want) {
 			t.Fatal(want, m.View())
 		}

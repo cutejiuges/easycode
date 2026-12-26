@@ -52,15 +52,16 @@ type AgentLoop struct {
 	interactiveStopped <-chan struct{}
 	hostLifetimeDone   <-chan struct{}
 
-	claims      chan inputClaimRequest
-	resolutions chan inputResolution
-	requests    chan loopCommandRequest
-	lifecycle   chan loopLifecycleRequest
-	resume      chan resumeRequest
-	outputs     chan protocol.ControlItem
-	ready       chan struct{}
-	done        chan struct{}
-	state       atomic.Uint32
+	claims        chan inputClaimRequest
+	resolutions   chan inputResolution
+	requests      chan loopCommandRequest
+	lifecycle     chan loopLifecycleRequest
+	resume        chan resumeRequest
+	forkSummaries chan forkSummaryAdmission
+	outputs       chan protocol.ControlItem
+	ready         chan struct{}
+	done          chan struct{}
+	state         atomic.Uint32
 }
 
 // NewAgentLoop 只在内存中构造控制器；调用方必须显式调用 Run。
@@ -75,7 +76,7 @@ func NewAgentLoop(runtime *Runtime, config AgentLoopConfig) (*AgentLoop, error) 
 		runtime: runtime, config: config, effortSnapshot: protocol.NewEffortSnapshot,
 		claims: make(chan inputClaimRequest), resolutions: make(chan inputResolution),
 		requests: make(chan loopCommandRequest), lifecycle: make(chan loopLifecycleRequest),
-		resume:  make(chan resumeRequest),
+		resume: make(chan resumeRequest), forkSummaries: make(chan forkSummaryAdmission),
 		outputs: make(chan protocol.ControlItem, agentLoopOutputBuffer), ready: make(chan struct{}), done: make(chan struct{}),
 	}, nil
 }
@@ -344,6 +345,9 @@ func (state *agentLoopRunState) handleLifecycle(lifecycle loopLifecycleRequest) 
 	state.clearResumePermit()
 	switch lifecycle.kind {
 	case loopLifecycleDrain:
+		if state.compaction != nil && state.compaction.fork != nil {
+			state.cancelActive()
+		}
 		if state.mode == loopModeAccepting {
 			state.mode = loopModeDraining
 		}
@@ -471,6 +475,15 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 
 		case lifecycle := <-loop.lifecycle:
 			state.handleLifecycle(lifecycle)
+		case request := <-loop.forkSummaries:
+			run, err := state.startForkSummary(ctx, request)
+			request.reply <- forkSummaryReply{run, err}
+		case <-state.forkSummaryCancellation():
+			if work := state.compaction.fork; signalClosed(work.hostDone) {
+				work.stop()
+			}
+			state.compaction.worker.requestCancel()
+			state.status.dirty = true
 		case request := <-loop.resume:
 			request.result <- state.handleResume(request)
 
