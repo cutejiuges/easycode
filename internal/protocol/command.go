@@ -32,6 +32,7 @@ const (
 	CommandQueryEffort               CommandKind = "query_effort"
 	CommandQueryTasks                CommandKind = "query_tasks"
 	CommandQueryStatus               CommandKind = "query_status"
+	CommandWatchStatus               CommandKind = "watch_status"
 	CommandSetEffort                 CommandKind = "set_effort"
 	CommandSetWorkMode               CommandKind = "set_work_mode"
 	CommandApprovePlan               CommandKind = "approve_plan"
@@ -242,7 +243,7 @@ func (command Command) Validate() error {
 		if !command.expectedTurnID.Valid() || command.questionResponse.Validate() != nil || command.text != "" || command.approvalRequestID != "" || command.invocationID != "" || command.fingerprint != "" || command.decision != "" || command.feedback != "" {
 			return fmt.Errorf("invalid question command payload")
 		}
-	case CommandQueryCache, CommandQueryContext, CommandQueryEffort, CommandQueryTasks, CommandQueryStatus, CommandSetEffort, CommandCompactContext, CommandCancelCompaction:
+	case CommandQueryCache, CommandQueryContext, CommandQueryEffort, CommandQueryTasks, CommandQueryStatus, CommandWatchStatus, CommandSetEffort, CommandCompactContext, CommandCancelCompaction:
 		if command.text != "" || command.expectedTurnID != "" || command.approvalRequestID != "" || command.invocationID != "" || command.fingerprint != "" || command.decision != "" || command.feedback != "" {
 			return fmt.Errorf("context command contains unrelated payload")
 		}

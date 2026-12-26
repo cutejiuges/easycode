@@ -194,12 +194,38 @@ func (model *Model) projectEffortResult(result protocol.CommandResult) bool {
 	return v.feedback != nil && v.feedback.requestID == id
 }
 
+func shortEffort(value protocol.EffortValuePayload) string {
+	if value.State == "omitted" {
+		return "omitted"
+	}
+	return string(value.Value)
+}
+
 func effortValueText(value protocol.EffortValuePayload) string {
 	if value.State == "omitted" {
 		return "omitted (server default unknown)"
 	}
 	return string(value.Value)
 }
+
+// effortNotice 只描述命令生效时的捕获和选择，实时状态由常驻行负责。
+func effortNotice(kind protocol.CommandKind, p protocol.EffortSnapshotPayload) []string {
+	when := "At query"
+	if kind == protocol.CommandSetEffort {
+		when = "At selection"
+	}
+	// 紧凑布局可能只给一行，选择值和来源须与时点一起保留。
+	first := when + " · next " + shortEffort(p.Selected) + " · " + p.Source
+	second := "Next operation · process only"
+	if p.Active != nil {
+		second = "Captured: " + shortEffort(p.Active.Effort()) + " · process only"
+	}
+	if p.Pending {
+		second += " · pending"
+	}
+	return []string{first, second}
+}
+
 func effortSummary(payload protocol.EffortSnapshotPayload) []string {
 	first := fmt.Sprintf("Effort: %s · %s · revision %d", effortValueText(payload.Selected), payload.Source, payload.SelectionRevision)
 	if payload.Active == nil {
@@ -216,20 +242,21 @@ func effortSummary(payload protocol.EffortSnapshotPayload) []string {
 	return []string{first, second}
 }
 
-// observe 分离权威选择水位和局部反馈，迟到快照不能恢复活动状态或焦点。
-func (model *effortView) observe(payload protocol.EffortSnapshotPayload, local bool) bool {
-	if previous := model.selection; previous != nil {
-		if payload.SelectionRevision < previous.revision {
-			return false
-		}
-		if payload.SelectionRevision == previous.revision && (payload.Selected != previous.selected || payload.Source != previous.source) {
-			return false
-		}
+func (v effortView) acceptsSelection(payload protocol.EffortSnapshotPayload) bool {
+	previous := v.selection
+	return previous == nil || payload.SelectionRevision > previous.revision ||
+		payload.SelectionRevision == previous.revision && payload.Selected == previous.selected && payload.Source == previous.source
+}
+
+// recordSelection 只推进选择水位，不恢复局部反馈或焦点。
+func (model *effortView) recordSelection(payload protocol.EffortSnapshotPayload) bool {
+	if !model.acceptsSelection(payload) {
+		return false
 	}
-	if local || model.selection == nil || payload.SelectionRevision > model.selection.revision {
+	if model.selection == nil || payload.SelectionRevision > model.selection.revision {
 		model.selection = &effortSelectionObservation{selected: payload.Selected, source: payload.Source, revision: payload.SelectionRevision}
 	}
-	return local
+	return true
 }
 
 func (model *Model) projectEffortEvent(requestID protocol.RequestID, event protocol.Event) bool {
@@ -239,13 +266,14 @@ func (model *Model) projectEffortEvent(requestID protocol.RequestID, event proto
 		return false
 	}
 	var feedback *effortFeedback
-	if model.effort.pending[requestID].accepted {
+	request := model.effort.pending[requestID]
+	if request.accepted {
 		feedback = model.effort.finish(requestID)
 	}
-	if model.effort.observe(payload, feedback != nil) {
+	if model.effort.recordSelection(payload) && feedback != nil {
 		model.editor.composer.history.add(feedback.draft.text)
 		model.editor.composer.clear()
-		model.effort.notice = effortSummary(payload)
+		model.effort.notice = effortNotice(request.kind, payload)
 	}
 	return feedback != nil
 }

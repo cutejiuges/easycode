@@ -40,16 +40,21 @@ func (model Model) composerChatRows() int {
 	if model.editor.composer.showsHint() {
 		rows++
 	}
-	if rows < model.heightOrDefault() && model.workModeLine(false) != "" {
+	if rows < model.heightOrDefault() && model.workModeLabel() != "" {
 		rows++
 	}
 	return rows
 }
 
-// chatSpace 优先预留输入、队列、固定标题和分隔，剩余空间由正文及短通知使用。
+// chatSpace 先保留输入和一行标题，再分配队列、固定状态、分隔与正文。
 func (model Model) chatSpace() (inputLayout, int) {
-	space := max(0, model.heightOrDefault()-model.composerChatRows()-model.nonEffortStatusRows()-3)
-	return model.queue.layoutInputs(space, model.chatComposerEditable())
+	available := model.heightOrDefault() - model.composerChatRows() - 1
+	inputs, space := model.queue.layoutInputs(max(0, available-model.nonEffortStatusRows()-2), model.chatComposerEditable())
+	// 长草稿或恢复提示占满余量时保留队首，fitChatView 优先裁去空行和超高的前缀。
+	if available > 0 && inputs.visible == 0 && len(model.queue.inputs) > 0 {
+		inputs.visible = 1
+	}
+	return inputs, space
 }
 
 // candidateRows 统一计入互斥的命令与文件候选，避免任务区重复占用其行。
@@ -102,7 +107,7 @@ func (model Model) chatFooter(layout chatAuxiliaryLayout) string {
 	footer.WriteString(model.editor.completion.view)
 	footer.WriteString(model.editor.files.view)
 	if !layout.shortcutHint {
-		return footer.String() + model.composerWorkModeView(model.editor.composer.view(model.chatComposerEditable()))
+		return footer.String() + model.composerStatusView(model.editor.composer.view(model.chatComposerEditable()), len(layout.taskLines) > 0)
 	}
 	hint := "? for shortcuts"
 	if layout.shortcutRows > 0 {
@@ -116,7 +121,7 @@ func (model Model) chatFooter(layout chatAuxiliaryLayout) string {
 	} else if layout.shortcutRows == 0 {
 		hint = "? help | Ctrl+J newline"
 	}
-	return footer.String() + model.composerWorkModeView(model.editor.composer.inputView(true)+hint+"\n")
+	return footer.String() + model.composerStatusView(model.editor.composer.inputView(true)+hint+"\n", len(layout.taskLines) > 0)
 }
 
 // fitChatView 在极端状态组合下裁去空行和较后的主线内容，始终保留已预算的输入区。
@@ -124,7 +129,7 @@ func (model Model) fitChatView(prefix, footer string) string {
 	height, width := max(1, model.heightOrDefault()), max(1, model.widthOrDefault())
 	footerRows := renderedChatRows(footer)
 	if footerRows > height {
-		return model.composerWorkModeView(model.editor.composer.view(model.chatComposerEditable()))
+		return model.composerStatusView(model.editor.composer.view(model.chatComposerEditable()), false)
 	}
 	lines := strings.Split(strings.TrimSuffix(prefix, "\n"), "\n")
 	capacity := height - footerRows

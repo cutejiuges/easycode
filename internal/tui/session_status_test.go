@@ -18,6 +18,87 @@ func (s *fakeChatSession) QueryStatus(_ context.Context, id protocol.RequestID) 
 	return result, err
 }
 
+type watchingSession struct {
+	workModeFixture
+	watches int
+}
+
+func (s *watchingSession) WatchStatus(_ context.Context, id protocol.RequestID) (protocol.CommandResult, error) {
+	s.watches++
+	command, _ := protocol.NewWatchStatusCommand(id)
+	result, err := protocol.NewAcceptedCommandResult(command, protocol.CommandDispositionWatching)
+	item, _ := protocol.NewCommandResultItem(result)
+	s.outputs <- item
+	return result, err
+}
+
+func statusUpdate(t *testing.T, m Model, effort protocol.EffortSnapshotPayload, window *protocol.StatusWindowPayload) protocol.ControlItem {
+	t.Helper()
+	item, err := protocol.NewStatusUpdateItem(m.statusLine.id, m.scope.sessionID, m.scope.threadID, protocol.StatusUpdatePayload{
+		Model: "demo", WorkMode: m.workMode.mode, Effort: effort, Window: window,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+func TestStatusWatchDoesNotRefreshQueriesOrConsumeInput(t *testing.T) {
+	s := &watchingSession{}
+	m := NewModel(testOperations{context.Background()}, "test", s).WithTaskProgressScope(taskTestSession, taskTestThread)
+	id := m.statusLine.id
+	first := statusUpdate(t, m, testEffortSnapshot("idle"), nil)
+	m = updateModel(t, m, first)
+	failed := updateModel(t, m, statusWatchFailed{id})
+	failed = updateModel(t, failed, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("draft")})
+	if !strings.Contains(m.View(), "Ctx …") || !strings.Contains(failed.View(), "Ctx unavailable") || failed.editor.composer.text != "draft" {
+		t.Fatal("early observation or registration failure changed editor", m.View(), failed.View())
+	}
+	m = updateModel(t, m, testAdmissionMessage(m, m.initialStatusWatch()))
+	watch, _ := protocol.NewWatchStatusCommand(id)
+	rejected, _ := protocol.NewRejectedCommandResult(watch, protocol.ControlErrorDuplicateRequest)
+	duplicate, _ := protocol.NewCommandResultItem(rejected)
+	m = updateModel(t, m, duplicate)
+	m = updateModel(t, m, statusWatchFailed{id})
+	m = updateModel(t, m, first)
+	if !strings.Contains(m.View(), "next omitted") || m.errorSummary != "" {
+		t.Fatal("late rejection revoked the accepted observation", m.View())
+	}
+	m.restoreComposer(composerWithText(t, "/usage"))
+	m, cmd := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = updateModel(t, m, testAdmissionMessage(m, cmd))
+	m = updateModel(t, m, statusObservation(t, m.panelQuery.id, taskTestThread))
+	frozen := m.View()
+	p := testEffortSnapshot("idle")
+	p.Selected, p.SelectionRevision, p.Source = protocol.EffortValuePayload{State: "explicit", Value: "none"}, 1, "runtime"
+	m, wait := updateModelWithCommand(t, m, statusUpdate(t, m, p, nil))
+	s.outputs <- first
+	if m.View() != frozen || !strings.Contains(frozen, "[Usage]") || wait == nil {
+		t.Fatal("observation changed the frozen panel or stopped consumption")
+	}
+	if old, ok := wait().(protocol.ControlItem); !ok || old.RequestID() != id {
+		t.Fatal("observation triggered extra work")
+	} else {
+		m = updateModel(t, m, old)
+	}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	if !strings.Contains(m.View(), "next none") || s.watches != 1 || m.panelQuery.id != "" || len(s.submits) != 0 || len(m.effort.notice) != 0 {
+		t.Fatal("stale selection or repeated watch", m.View())
+	}
+	bad, _ := first.ContextEvent()
+	bad.Payload = []byte(`{"secret":"private"}`)
+	unrelated, _ := protocol.NewCorrelatedContextItem("unrelated", bad)
+	m = updateModel(t, m, unrelated)
+	if m.errorSummary != "" || m.statusLine.current == nil {
+		t.Fatal("unrelated invalid observation displaced valid status")
+	}
+	invalid, _ := protocol.NewCorrelatedContextItem(id, bad)
+	m = updateModel(t, m, invalid)
+	if m.statusLine.current != nil || !strings.Contains(m.View(), "stream_protocol_error") || strings.Contains(m.View(), "private") {
+		t.Fatal("invalid matching observation was not isolated", m.View())
+	}
+}
+
 func statusObservation(t *testing.T, id protocol.RequestID, thread domain.ThreadID) protocol.ControlItem {
 	t.Helper()
 	known, unknown := domain.KnownUsageMetric, domain.UnknownUsageMetric()
@@ -77,7 +158,7 @@ func TestStatusOneSnapshotForBothPagesAndResize(t *testing.T) {
 	if strings.ContainsAny(m.View(), "\x1b\u202e") || strings.Contains(m.View(), "private") {
 		t.Fatal("unsafe title or raw model", m.View())
 	}
-	for _, want := range []string{"[Status]", "Snapshot at open", "Captured    high", "low (runtime)", "cancellation requested", "95,000 / 100,000", "over limit", "8,000 output", "2,000 safety"} {
+	for _, want := range []string{"[Status]", "Snapshot at open", "Captured    high", "low (runtime)", "cancellation requested", "95,000 / 100,000", "Input limit 90,000 tokens · over limit", "8,000 output", "2,000 safety"} {
 		if !strings.Contains(m.View(), want) {
 			t.Fatal(want, m.View())
 		}

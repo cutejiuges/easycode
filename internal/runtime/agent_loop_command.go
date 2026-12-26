@@ -61,6 +61,12 @@ func (state *agentLoopRunState) emitResult(request loopCommandRequest, result pr
 		request.result <- loopCommandResponse{err: fault.New(fault.CodeTurnFailed, "command result is invalid")}
 		return
 	}
+	state.emitResultItem(request, item)
+}
+
+// emitResultItem 复用接纳前已校验的回执，先进入控制流再结束提交调用。
+func (state *agentLoopRunState) emitResultItem(request loopCommandRequest, item protocol.ControlItem) {
+	result, _ := item.CommandResult()
 	state.loop.outputs <- item
 	request.result <- loopCommandResponse{result: result}
 }
@@ -130,6 +136,8 @@ func (state *agentLoopRunState) handleCommand(ctx context.Context, request loopC
 		state.queryTasks(request)
 	case protocol.CommandQueryStatus:
 		state.queryStatus(request)
+	case protocol.CommandWatchStatus:
+		state.watchStatus(request)
 	case protocol.CommandQueryEffort, protocol.CommandSetEffort:
 		state.controlEffort(request)
 	case protocol.CommandQueryCache:

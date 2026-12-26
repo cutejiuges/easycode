@@ -1,5 +1,7 @@
 # EasyCode 产品与工程 Roadmap
 
+2026-12-26 归档 [F05a 常驻状态与上下文压力](feature-development-plan.md)。输入区显示当前操作和下一次的推理设置，窗口估算按有效输入上限显示已用比例。[使用说明](../usage.md#查看会话状态和用量) · [刷新与布局](../architecture/overall-architecture.md#输入区常驻状态) · [双协议验收](../../openspec/changes/archive/2026-12-26-add-context-status-line/verification.md)
+
 [近期功能开发计划](feature-development-plan.md)第一迭代已实现 F01a 启动错误与帮助、F01b 离线配置诊断、F03 运行中回合审阅。三个变更已于 2026-12-25 完成[联合验收](../../openspec/changes/archive/2026-12-25-add-turn-change-review/tasks.md#归档前联合验收)并分别归档，当前范围见[能力清单](capability-status.md)。
 
 **2026-12-20 结束集中架构治理，正式恢复新功能开发。** [全仓复审](architecture-governance.md#本次全仓复审)未发现新增 P1 故障，[G28 单人仓库主线保护](../testing.md#g28-单人仓库主线保护方案)已启用并核验。按[恢复开发决定](architecture-governance.md#恢复开发决定)继续以独立功能切片走 OpenSpec 和 PR。[剩余治理](architecture-governance.md#后续治理顺序)优先安排 G29，G30–G33、G34 其余维护和 G28 静态检查补强随实际变化推进。
@@ -461,7 +463,7 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 
 - cache plan 诊断和每 turn cache metrics。
 - manual/auto compaction。
-- `/context` 与 `/status` 展示当前窗口估算和预算，`/usage` 独立累计普通采样与压缩用量。
+- 常驻行、`/context` 与 `/status` 共用普通窗口估算和有效输入上限，`/usage` 独立累计普通采样与压缩用量。
 - 跨 provider fork 命令或内部能力。
 
 ### 8.5 验收标准
@@ -492,9 +494,9 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 
 ## 9. P5：Claude 风格 TUI
 
-### 9.0 当前进度（2026-12-16）
+### 9.0 当前进度（2026-12-26）
 
-已实现多行/字素输入、同轮追加与返还、流式 Markdown 与代码/表格/原文阅读、紧凑工具主线及 Ctrl+O 分页详情、完整 Patch/Write/Exec 审批、结构化问卷、Hook 信任、上下文与缓存面板、会话状态与用量面板、当前任务清单、启动和聊天内恢复选择器、新建会话及会话分支。当前本地命令为 `/help`、`/status`、`/usage`、`/cache`、`/context`、`/compact`、`/effort`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename`、`/resume`、`/clear`、`/new`、`/branch`、`/fork`、`/rewind`、`/plan`、`/plan off`、`/plan review`，以及 Skill 显式入口。命令/Skill 首词补全和被动 thinking/summary 活动提示及 Ctrl+O 阅读已交付。启动推理配置、会话内 effort 与 `/context` 设置已实现。其他推理字段切换、后台任务 UI、费用面板和常驻综合状态栏仍属后续目标。
+已实现多行/字素输入、同轮追加与返还、流式 Markdown 与代码/表格/原文阅读、紧凑工具主线及 Ctrl+O 分页详情、完整 Patch/Write/Exec 审批、结构化问卷、Hook 信任、上下文与缓存面板、输入区常驻状态、会话状态与用量面板、本轮修改审阅、当前任务清单、启动和聊天内恢复选择器、新建会话及会话分支。当前本地命令为 `/help`、`/status`、`/usage`、`/cache`、`/context`、`/compact`、`/effort`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/changes`、`/rename`、`/resume`、`/clear`、`/new`、`/branch`、`/fork`、`/rewind`、`/plan`、`/plan off`、`/plan review`，以及 Skill 显式入口。命令/Skill 首词补全和被动 thinking/summary 活动提示及 Ctrl+O 阅读已交付。启动推理配置、会话内 effort 与 `/context` 设置已实现。其他推理字段切换、后台任务 UI、费用面板和缓存诊断的常驻展示仍属后续目标。
 
 交互帮助沿用首词补全目录，`/help` 分页列出实际可用的快捷键、命令和手动技能。空输入时可用 `?` 速查，继续输入即收起。浏览期间保留活动回合，问卷、Hook 信任和工具审批仍优先。帮助仅供查阅，命令执行仍从聊天输入区发起。
 
@@ -523,7 +525,7 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 - Edit/apply_patch 渐进 diff 和最终结果。
 - permission 与 AskUser overlay 已交付独立切片；MCP elicitation overlay 留待独立设计。
 - Ctrl+C、Esc、Ctrl+D 和终端恢复。
-- 后续规划常驻状态栏，整合模型、Provider、上下文、缓存、成本与任务信息。
+- [输入区常驻行](../usage.md#查看会话状态和用量)已显示模式、Provider、模型、当前与下次 effort 及上下文压力。任务区因布局隐藏时可补位显示模型报告的进度。缓存详情仍通过 `/cache` 查询，费用展示另行规划。
 - session resume/fork picker。
 - terminal resize、窄屏、无色终端和 alternate-screen 策略。
 

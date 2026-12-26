@@ -1,8 +1,8 @@
 # EasyCode 近期功能开发计划
 
-**2026-12-26 第二迭代 F02 与 F04 归档 · 规划基线 `main@2d16fd25`**。集中治理已结束。第一迭代让用户能独立检查首次配置、核对本轮操作。第二迭代已交付显式服务探测和会话元数据检索，接下来优先考虑长会话上下文管理、工作区审阅和模型选择。当前默认面向 macOS 日常开发和自定义模型服务。按单人维护估算，三个迭代共约 4–6 周，每轮结束按验收结果重新排序。
+**2026-12-26 第二迭代 F02、F04 与 F05a 已归档 · 规划基线 `main@2d16fd25`**。集中治理已结束。第一迭代让用户能独立检查首次配置、核对本轮操作。第二迭代已交付显式服务探测和会话元数据检索，输入区已支持持续查看长会话上下文压力。当前默认面向 macOS 日常开发和自定义模型服务。按单人维护估算，三个迭代共约 4–6 周，每轮结束按验收结果重新排序。
 
-[产品路线图](product-roadmap.md)定义 P0–P8 的长期目标和退出条件，[能力清单](capability-status.md)记录已交付行为。[治理计划](architecture-governance.md#后续治理顺序)继续使用 G 编号。下文 F 编号只标识功能，表内顺序表示建议排期。第一迭代的三项功能已通过联合验收并分别归档。第二迭代的 F02 与 F04 已验收归档，其余未标注交付的功能仍为候选。
+[产品路线图](product-roadmap.md)定义 P0–P8 的长期目标和退出条件，[能力清单](capability-status.md)记录已交付行为。[治理计划](architecture-governance.md#后续治理顺序)继续使用 G 编号。下文 F 编号只标识功能，表内顺序表示建议排期。第一迭代的三项功能已通过联合验收并分别归档。第二迭代的 F02、F04 与 F05a 已验收归档，其余未标注交付的功能仍为候选。
 
 ## 现状与取舍
 
@@ -11,7 +11,7 @@
 | P0–P1 工程与双 Provider | 严格 JSON 配置、逐字段环境覆盖，Responses 与 Messages 原生请求、流式响应和恢复 | 空 HOME 下能区分命令错误和配置缺失。离线检查和显式联网探测分别验证配置与最小生成 |
 | P2 会话 | JSONL、独占租约、可重建 Catalog、命名、预览、恢复和同 Provider 分支 | 选择器与离线列表已支持全范围元数据检索，完整 ID 可直达。首次打开、刷新和离线续页仍需全存储协调 |
 | P3 编程工具 | 十项工具、完整候选审批、有序结果、受控输出和 Darwin 前台命令 | `/changes` 按调用展示本轮结果。工作区差异和生成中的候选预览分别留给 F06、F07 |
-| P4–P5 上下文与 TUI | 原生历史、压缩、缓存诊断、交互帮助、计划审阅、任务进度及状态面板 | 复用已有模式与任务行，补充上下文压力、实际模型和设置。跨服务续接要单独定义数据披露和恢复边界 |
+| P4–P5 上下文与 TUI | 原生历史、压缩、缓存诊断、交互帮助、计划审阅、任务进度、状态面板与常驻行 | 常驻行复用模式行与任务投影，显示上下文压力、模型和设置。跨服务续接要单独定义数据披露和恢复边界 |
 | P6–P8 扩展、子代理与发布 | 本地 Skill、Plugin、15 种命令 Hook 及工程质量门 | MCP、Subagent 尚无真实执行。Linux 命令和 Hook 仍拒绝执行，Windows 还有存储与配置限制。平台发布前需要原生验证 |
 
 ## 第一迭代 · 从首次启动到本轮审阅
@@ -32,16 +32,20 @@
 
 ## 第二迭代 · 服务接入与长会话
 
-F02 已通过[本机双协议联合验收和 DeepSeek 端到端验证](../../openspec/changes/archive/2026-12-26-add-provider-probe/verification.md)，[命令行为](../../openspec/specs/cli/provider-probe/spec.md)与[探测契约](../../openspec/specs/provider/connectivity-probe/spec.md)已同步至主规格。探测成功仅代表当次最小文本生成，不能推断工具、推理或缓存兼容性。G29 仍单独排期，F05a 按长会话实测成本安排。
+F02 已通过[本机双协议联合验收和 DeepSeek 端到端验证](../../openspec/changes/archive/2026-12-26-add-provider-probe/verification.md)，[命令行为](../../openspec/specs/cli/provider-probe/spec.md)与[探测契约](../../openspec/specs/provider/connectivity-probe/spec.md)已同步至主规格。探测成功仅代表当次最小文本生成，不能推断工具、推理或缓存兼容性。G29 仍单独排期。
 
 | 顺序 | 功能 | 优先级 / 成本 | 范围与验收 |
 |---|---|---|---|
 | 4 | G29 产物配额扫描 | 高 / 中 | Glob、Grep 和前台命令已触发预留。先测锁等待、持锁时间、峰值内存和取消，再做分批遍历与线程内取消。保留实占、归属、租约和损坏判据，按证据决定是否需要索引 |
 | 5 | [F02 Provider 主动探测](../usage.md#在线验证基础文本生成) | 已实现 | `easycode provider probe [--config PATH]` 先提示可能计费和实际限额。最小生成隔离项目、工具、Hook 和历史。已用本机服务验证两家协议、升级与回退、失败分类、取消和发送后不重放。DeepSeek 的 Messages 和 Responses 均取得完整正文，后者实际经升级 405 回退到 HTTP/SSE |
 | 6 | F04 会话元数据检索与分页 | 已实现 | [交互与命令用法](../usage.md#查找更早的会话)。启动和聊天内选择器均可定位第 201 条，按 ThreadID 保留选择。搜索和翻页只读内存。离线列表用游标校验续页，恢复独立核验日志 |
-| 7 | F05a 常驻状态与上下文压力 | 高 / 中 | 整合模型、模式、当前捕获与下次 effort、任务和窗口估算。明确有效输入上限及未知状态，窄屏优先保留输入、操作和模式。按事实变化更新，避免轮询和 render I/O |
+| 7 | [F05a 常驻状态与上下文压力](../usage.md#查看会话状态和用量) | 已实现 | 模式行按已发布的状态展示模型、活动捕获与下次 effort、任务补位和普通窗口估算。Status 和 Context 显示有效输入上限。窄屏优先保留操作与上限警告 |
 
 **F04 验收**　[提案](../../openspec/changes/archive/2026-12-26-search-and-page-session-metadata/proposal.md)、[设计](../../openspec/changes/archive/2026-12-26-search-and-page-session-metadata/design.md)、[任务](../../openspec/changes/archive/2026-12-26-search-and-page-session-metadata/tasks.md)和[验收记录](../../openspec/changes/archive/2026-12-26-search-and-page-session-metadata/verification.md)已归档。主规格见 [Catalog](../../openspec/specs/session/catalog/spec.md)、[离线列表](../../openspec/specs/session/list-command/spec.md)和[选择器](../../openspec/specs/tui/session-picker/spec.md)。真实双协议续写验证了第 201 条定位，性能分开记录首次协调、输入筛选和翻页。暂不建设正文索引。
+
+**F05a 验收**　`add-context-status-line` 的[提案](../../openspec/changes/archive/2026-12-26-add-context-status-line/proposal.md)、[设计](../../openspec/changes/archive/2026-12-26-add-context-status-line/design.md)、[任务](../../openspec/changes/archive/2026-12-26-add-context-status-line/tasks.md)和[验收记录](../../openspec/changes/archive/2026-12-26-add-context-status-line/verification.md)已归档。主规格覆盖 [Runtime 状态观察](../../openspec/specs/runtime/session-status/spec.md)、[输入区与面板](../../openspec/specs/tui/session-status/spec.md)、[上下文与推理设置](../../openspec/specs/tui/context-commands/spec.md)、[模式操作](../../openspec/specs/tui/plan-mode/spec.md)和[任务补位](../../openspec/specs/tui/task-progress/spec.md)。
+
+常驻行复用[交互宿主和控制循环](../architecture/overall-architecture.md#输入区常驻状态)，双协议本机恢复对照保持原生续写请求和缓存指纹等价。DeepSeek 的 Messages 和 Responses 兼容端点均完成切换 effort、冻结面板、恢复、压缩和取消验收。1 轮及 256 轮历史下，4,096 字节响应拆为 1、64 或 1,024 个增量时，历史投影与规划次数均保持不变。等待清理后的空闲值再退出时，各组均构造 6 份状态，额外待发峰值 1 份。项目指令来源查看仍属 F05b。
 
 ## 第三迭代 · 工作区审阅与模型选择
 

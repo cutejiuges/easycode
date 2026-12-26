@@ -105,7 +105,7 @@ def run_case(binary, root, no_color):
         key(b"\t", "tab", "Up/Down: select")
         key(b"\t", "tab", "> /context |")
         key(b"\r", "enter")
-        await_ack(lambda m: m["kind"] == "control" and "Context" in m["view"])
+        await_ack(lambda m: m["kind"] == "control" and "Context · committed snapshot" in m["view"])
         assert not server.requests
         key(b"\x1b", "esc")
         # 清空可能保留的本地命令草稿；每个退格都由确认消息同步。

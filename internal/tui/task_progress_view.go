@@ -19,29 +19,50 @@ func taskStatusMark(status domain.TaskStatus) string {
 	}
 }
 
-func (model taskProgressView) taskInlineLines(space, completionRows, screenWidth, screenHeight int) []string {
-	view := model
-	if !view.enabled || space < 1 || screenHeight <= maxCompactChatHeight {
-		return nil
-	}
-	width := max(1, screenWidth)
-	line := func(text string) string { return ansi.Truncate(text, width, "…") }
-	if view.snapshot == nil {
-		if view.hydration == taskHydrationFailed {
-			return []string{line("Tasks: unavailable · /tasks to retry")}
-		}
-		return []string{line("Tasks: loading")}
+// taskSummary 在清单和常驻行间共享同一份模型报告及刷新失败标记。
+func (view taskProgressView) taskSummary() string {
+	if !view.enabled {
+		return ""
 	}
 	p := view.snapshot
-	if p.Counts.Total == 0 {
+	if p == nil || p.Counts.Total == 0 {
 		if view.hydration == taskHydrationFailed {
-			return []string{line("Tasks: unavailable · /tasks to retry")}
+			return "Tasks: unavailable · /tasks to retry"
 		}
-		return nil
+		if p == nil {
+			return "Tasks: loading"
+		}
+		return ""
 	}
 	title := fmt.Sprintf("Tasks: %d/%d done · model report", p.Counts.Completed, p.Counts.Total)
 	if view.hydration == taskHydrationFailed {
 		title += " · unavailable"
+	}
+	return title
+}
+
+func (view taskProgressView) taskInlineLines(space, completionRows, screenWidth, screenHeight int) []string {
+	if space < 1 || screenHeight <= maxCompactChatHeight {
+		return nil
+	}
+	title := view.taskSummary()
+	if title == "" {
+		return nil
+	}
+	width := max(1, screenWidth)
+	line := func(text string) string { return ansi.Truncate(text, width, "…") }
+	// 不能把刷新失败标记裁掉后继续展示旧计数和清单。
+	if view.hydration == taskHydrationFailed && ansi.StringWidth(title) > width {
+		for _, hint := range []string{"Tasks: unavailable", "Tasks: N/A"} {
+			if len(hint) <= width {
+				return []string{hint}
+			}
+		}
+		return nil
+	}
+	p := view.snapshot
+	if p == nil || p.Counts.Total == 0 {
+		return []string{line(title)}
 	}
 	if width >= 64 {
 		title += " · Ctrl+T"

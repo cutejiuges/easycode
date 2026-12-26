@@ -17,22 +17,21 @@ func statusNumber(value uint64) string {
 	return text
 }
 
-func (panel *sessionStatusPanel) sessionStatusLines(version string, scope chatScope) []string {
+func statusProvider(family domain.ProviderFamily) string {
+	if family == domain.ProviderAnthropic {
+		return "Anthropic"
+	}
+	return "OpenAI"
+}
 
+func (panel *sessionStatusPanel) sessionStatusLines(version string, scope chatScope) []string {
 	p := panel.snapshot
-	provider, mode := "OpenAI", "Default"
-	if p.Effort.Family == domain.ProviderAnthropic {
-		provider = "Anthropic"
-	}
-	if p.WorkMode == domain.WorkModePlan {
-		mode = "Plan"
-	}
 	title := panel.title
 	if title == "" {
 		title = "Untitled · /rename to add a name"
 	}
 	lines := []string{
-		"EasyCode " + version + "    " + provider + " / " + p.Model, "",
+		"EasyCode " + version + "    " + statusProvider(p.Effort.Family) + " / " + p.Model, "",
 		"Title       " + title,
 		"Session     " + string(scope.sessionID),
 		"Thread      " + string(scope.threadID),
@@ -40,7 +39,7 @@ func (panel *sessionStatusPanel) sessionStatusLines(version string, scope chatSc
 	if p.ParentThreadID != "" {
 		lines = append(lines, "Parent      "+string(p.ParentThreadID))
 	}
-	lines = append(lines, "", "Chat mode   "+mode)
+	lines = append(lines, "", "Chat mode   "+modeName(p.WorkMode))
 	if active := p.Effort.Active; active != nil {
 		kind := "Turn"
 		if active.Kind() == "manual_compaction" {
@@ -74,8 +73,9 @@ func statusWindowLines(window *protocol.StatusWindowPayload) []string {
 	}
 	budget := strings.ReplaceAll(window.BudgetState, "_", " ")
 	return []string{
-		"Context     " + estimate + " / " + statusNumber(window.Window) + " tokens · committed · " + budget,
+		"Window      " + estimate + " / " + statusNumber(window.Window) + " tokens · committed · " + budget,
 		"Reserved    " + statusNumber(window.ReservedOutput) + " output · " + statusNumber(window.SafetyMargin) + " safety",
+		panelInputLimit(*window),
 	}
 }
 
