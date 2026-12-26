@@ -7,10 +7,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"easycode/internal/codec"
+	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/provider"
 	"easycode/internal/secret"
@@ -223,5 +227,71 @@ func runCompletedTurn(t *testing.T, conversation provider.Conversation, text str
 	}
 	if concrete, ok := conversation.(*Conversation); ok && concrete.operations.Busy() {
 		t.Fatalf("turn %q channel closed before conversation became inactive", text)
+	}
+}
+
+func TestResponsesProbe(t *testing.T) {
+	const (
+		created    = `{"type":"response.created","response":{"id":"r"}}`
+		answer     = `{"type":"response.output_item.done","item":{"type":"message","id":"m","role":"assistant","content":[{"type":"output_text","text":"已收到"}]}}`
+		completed  = `{"type":"response.completed","response":{"id":"r"}}`
+		incomplete = `{"type":"response.incomplete","response":{"id":"r","incomplete_details":{"reason":"max_output_tokens"}}}`
+	)
+	for _, test := range []struct {
+		name   string
+		events []string
+		want   provider.ProbeOutcome
+		reason provider.ProbeReason
+	}{
+		{"held-open", []string{created, answer, completed}, provider.ProbeOK, 0},
+		{"delta", []string{created, `{"type":"response.output_text.delta","delta":"ok"}`, completed}, provider.ProbeIncomplete, 0},
+		{"progress", []string{created, strings.Replace(answer, `"role"`, `"phase":"commentary","role"`, 1), completed}, provider.ProbeIncomplete, 0},
+		{"empty-phase", []string{created, strings.Replace(answer, `"role"`, `"phase":"","role"`, 1), completed}, provider.ProbeIncomplete, 0},
+		{"conflict", []string{created, strings.Replace(answer, `"role"`, `"status":"in_progress","Status":"completed","role"`, 1), completed}, provider.ProbeProtocol, 0},
+		{"limit", []string{created, answer, incomplete}, provider.ProbeIncomplete, provider.ProbeOutputLimit},
+		{"filtered", []string{created, strings.Replace(incomplete, "max_output_tokens", "content_filter", 1)}, provider.ProbeIncomplete, provider.ProbeRestricted},
+		{"unknown", []string{created, strings.Replace(incomplete, "max_output_tokens", "private", 1)}, provider.ProbeIncomplete, 0},
+		{"identity", []string{created, strings.Replace(incomplete, `"r"`, `"other"`, 1)}, provider.ProbeProtocol, 0},
+		{"service", []string{created, strings.Replace(completed, "completed", "failed", 1), completed}, provider.ProbeProviderError, 0},
+		{"early-error", []string{`{"type":"error"}`}, provider.ProbeProviderError, 0},
+		{"error-in-success", []string{created, answer, `{"type":"response.completed","response":{"id":"r","error":{}}}`}, provider.ProbeProtocol, 0},
+		{"tool", []string{created, `{"type":"response.output_item.done","item":{"type":"function_call","id":"f","name":"Shell","call_id":"call","arguments":"{}"}}`, completed}, provider.ProbeProtocol, 0},
+		{"tail", []string{created, answer, completed, answer}, provider.ProbeProtocol, 0},
+		{"tail-without-text", []string{created, completed, answer}, provider.ProbeProtocol, 0},
+		{"start-usage", []string{`{"type":"response.created","response":{"id":"r","usage":{"output_tokens":-1}}}`, answer, completed}, provider.ProbeProtocol, 0},
+		{"usage", []string{created, strings.Replace(incomplete, `"id":"r"`, `"id":"r","usage":{"input_tokens":1,"input_tokens_details":{"cached_tokens":2}}`, 1)}, provider.ProbeProtocol, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var posts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				posts.Add(1)
+				body, err := io.ReadAll(r.Body)
+				if err != nil || r.Method != "POST" || r.URL.Path != "/prefix/responses" || r.Header.Get("Authorization") != "Bearer test-key" || string(body) != `{"model":"Case","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Reply with OK."}]}],"max_output_tokens":8,"store":false,"stream":true}` {
+					t.Error("invalid HTTP probe request")
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: "+strings.Join(test.events, "\n\ndata: ")+"\n\n")
+				if test.name == "held-open" {
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+				}
+			}))
+			defer server.Close()
+			inference, err := domain.NewOpenAIInference("high", "auto", 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			instance, err := New(Config{BaseURL: server.URL + "/prefix", APIKey: secret.New("test-key"), Model: "Case", Inference: inference, CachePolicy: testCachePolicy(t, domain.OpenAICacheThread, domain.OpenAIHTTPSSE)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			result := instance.Probe(ctx)
+			wantStart := test.name != "start-usage" && test.name != "early-error"
+			if instance.Close() != nil || result.Started != wantStart || result.Outcome != test.want || result.Reason != test.reason || posts.Load() != 1 {
+				t.Fatalf("unexpected probe: %+v", result)
+			}
+		})
 	}
 }

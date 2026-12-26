@@ -15,6 +15,7 @@ import (
 	"resty.dev/v3"
 
 	"easycode/internal/codec"
+	"easycode/internal/secret"
 )
 
 const (
@@ -54,6 +55,8 @@ type StreamOptions struct {
 	IdleTimeout   time.Duration
 	// SealAfter 标记候选结束帧，只交付已读入缓冲区的完整尾帧。
 	SealAfter func(SSEEvent) bool
+	// Probe 非空时收集独立探测证据，禁止重建请求正文。
+	Probe *HTTPProbe
 }
 
 // NewClient 创建 Resty v3 客户端并校验 base URL。
@@ -63,6 +66,7 @@ func NewClient(baseURL string) (*Client, error) {
 		return nil, err
 	}
 	httpClient := resty.New().SetRetryCount(0).SetRedirectPolicy(resty.RedirectNoPolicy())
+	httpClient.SetTransport(probeTransport{httpClient.Transport()})
 	return &Client{
 		baseURL:   parsedBaseURL,
 		http:      httpClient,
@@ -102,6 +106,11 @@ func (client *Client) StreamSSE(
 		SetRetryCount(0).
 		SetBody(bytes.NewReader(body))
 
+	if options.Probe != nil {
+		life.probe = options.Probe
+		restyRequest.SetContext(context.WithValue(requestContext, probeKey{}, options.Probe)).SetLogger(secret.DiscardLogger{})
+	}
+
 	headerNames := make([]string, 0, len(request.Headers))
 	for name := range request.Headers {
 		headerNames = append(headerNames, name)
@@ -128,6 +137,9 @@ func (client *Client) StreamSSE(
 		client.work.Done()
 		return nil, err
 	}
+	if options.Probe != nil {
+		response.Body = probeDecodedBody{response.Body}
+	}
 	return superviseSSE(streamCtx, response.Body, normalizeOptions(options), cancelRequest, life), nil
 }
 
@@ -140,11 +152,9 @@ func parseBaseURL(rawURL string) (*url.URL, error) {
 	if parsedURL.Scheme != "http" && parsedURL.Scheme != "https" {
 		return nil, fmt.Errorf("base URL scheme must be http or https")
 	}
-	if parsedURL.User != nil || parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
+	if parsedURL.User != nil || strings.ContainsAny(trimmed, "?#") {
 		return nil, fmt.Errorf("base URL must not include user info, query, or fragment")
 	}
-	parsedURL.Path = strings.TrimRight(parsedURL.Path, "/")
-	parsedURL.RawPath = strings.TrimRight(parsedURL.RawPath, "/")
 	return parsedURL, nil
 }
 
@@ -154,19 +164,20 @@ func (client *Client) resolveURL(endpoint string) (string, error) {
 	if err != nil || parsedEndpoint.IsAbs() || parsedEndpoint.Host != "" {
 		return "", fmt.Errorf("request endpoint must be a relative path")
 	}
-	if parsedEndpoint.RawQuery != "" || parsedEndpoint.Fragment != "" {
+	if strings.ContainsAny(trimmedEndpoint, "?#") {
 		return "", fmt.Errorf("request endpoint must not include query or fragment")
 	}
-	endpointPath := strings.Trim(parsedEndpoint.Path, "/")
+	endpointPath := strings.Trim(parsedEndpoint.EscapedPath(), "/")
 	if endpointPath == "" {
 		return "", fmt.Errorf("request endpoint is required")
 	}
 
-	resolved := *client.baseURL
-	basePath := strings.TrimRight(resolved.Path, "/")
-	resolved.Path = basePath + "/" + endpointPath
-	resolved.RawPath = ""
-	return resolved.String(), nil
+	return appendEndpoint(client.baseURL, endpointPath), nil
+}
+
+// 只去掉路径分隔符。解码后再拼接会把租户前缀中的 %2F 变成新的路径层级。
+func appendEndpoint(base *url.URL, escapedPath string) string {
+	return strings.TrimRight(base.String(), "/") + "/" + escapedPath
 }
 
 func normalizeOptions(options StreamOptions) StreamOptions {

@@ -8,6 +8,8 @@
 
 ### Requirement: Compile a deterministic text-only Messages request
 
+本要求关于原生历史、工具、推理、缓存和模式的编译规则 SHALL 适用于会话操作。独立主动探测的固定输入与最小字段由 `provider/connectivity-probe` 单独约束，MUST NOT 用于会话、续写或摘要。
+
 系统 SHALL向解析后的相对`messages` endpoint发送Anthropic Messages请求并保留`base_url`路径前缀。请求 SHALL使用既有鉴权/version/JSON/SSE headers；正文 MUST包含model、正整数`max_tokens`、可选临时项目指令、按原顺序排列的Anthropic native history、`stream=true`和当前操作冻结的已声明 Tool Catalog 编译出的稳定 tools 数组。所有真实用户输入 SHALL 已独立提交到 native history，编译仅按原生顺序回放，不额外追加当前正文、合成 user 或空消息。
 
 存在项目指令时，其user context message SHALL位于已提交history和真实当前输入之前，并保持独立且不进入native history。当前冻结目录中已声明的 Read、Glob、Grep、Write、ReadArtifact、Skill、AskUserQuestion 与 structured `Edit`、`Bash`、`TodoWrite` facade SHALL 编译为稳定名称、description 和 strict JSON input schema。tools 顺序与 schema bytes MUST 来自本次不可变 catalog snapshot。请求不得声明 custom/freeform tool、后台进程或 write_stdin。普通请求 SHALL 按 provider/reasoning-control 编译显式冻结的 thinking（含合法 display）、output_config.effort 及输出上限；新字段省略时维持原请求 bytes。启用缓存的请求副本 MUST 保留这些字段，不能因 cache marker 编译丢失。禁用缓存时 MUST 省略 cache_control；启用时 SHALL 按 provider/prompt-caching 在最终请求副本上添加合法、确定性断点及冻结 TTL，不修改原生历史。secret、项目指令正文、workspace绝对路径、candidate fingerprint、实际环境和动态调用/approval identity MUST NOT进入错误、日志或普通fixture。
@@ -81,6 +83,11 @@ Plan Mode 的普通采样 SHALL 将本机固定的规划指令原样编译为 Me
 #### Scenario: Preserve the default request encoding
 - **WHEN** 固定同一原生历史、模型、缓存策略和其他实际输入，编译普通模式请求
 - **THEN** 省略 `system`，保留完整目录和既有 canonical bytes
+
+#### Scenario: Keep diagnostic Messages independent of conversation policies
+
+- **WHEN** 在启用显式缓存断点和 thinking 的合法配置下先探测再开始对话
+- **THEN** 探测用固定用户输入，`max_tokens` 默认取探测上限，存在更低的显式普通限额时从低，沿用 Messages 版本及鉴权。正式请求仍应用完整目录、thinking 和缓存策略，保留原有字节且不含探测输入
 
 ### Requirement: Reduce Anthropic content blocks with an indexed state machine
 

@@ -24,6 +24,7 @@ import (
 	"easycode/internal/codec"
 	"easycode/internal/fault"
 	"easycode/internal/headless"
+	"easycode/internal/provider"
 )
 
 const cliHeadlessHelperEnv = "EASYCODE_TEST_CLI_HEADLESS_HELPER"
@@ -39,7 +40,7 @@ func TestOfflineHelpAndCommandRouting(t *testing.T) {
 			t.Fatalf("offline %s: %d %q %q", arg, code, &out, &diag)
 		}
 		if arg == "--help" || arg == "resume -h" {
-			if out.Len() != 0 || !strings.Contains(diag.String(), "restricted Hook") || (arg == "--help" && !strings.Contains(diag.String(), "sessions list")) {
+			if out.Len() != 0 || !strings.Contains(diag.String(), "restricted Hook") || (arg == "--help" && (!strings.Contains(diag.String(), "sessions list") || !strings.Contains(diag.String(), "provider probe"))) {
 				t.Fatal(&diag)
 			}
 		}
@@ -60,6 +61,7 @@ func TestCLIUsageBeforeStartup(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	for _, args := range [][]string{
 		{"sesions", "private"},
+		{"--config", "private", "provider", "probe"},
 		{"--config", "private", "resume"},
 		{"--private\x1b"},
 		{"--print=private"},
@@ -131,7 +133,7 @@ func TestDoctorOfflineReport(t *testing.T) {
 		check(strings.Fields(arg), 2, "Usage")
 	}
 	check([]string{"--help"}, 0, "offline")
-	check(nil, 0, "default file missing", "openai / responses", "Output limit     not sent", "window_not_configured")
+	check(nil, 0, "default file missing", "openai / responses", "Output limit     not sent", "window_not_configured", "easycode provider probe", "same --config")
 	t.Setenv("EASYCODE_BASE_URL", "private")
 	check(nil, 1, "openai / responses", "failed (environment)", "not checked (environment)", "invalid_configuration")
 	t.Setenv("EASYCODE_BASE_URL", server.URL)
@@ -389,6 +391,9 @@ func TestCLIHeadlessHelperProcess(t *testing.T) {
 	arguments := []string{"--json", "--config", os.Getenv("EASYCODE_TEST_CLI_HEADLESS_CONFIG"), "hello"}
 	input := io.Reader(strings.NewReader(""))
 	stdinIsTerminal := true
+	if mode == "probe" || mode == "pipe-probe" {
+		arguments = []string{"provider", "probe", "--config", os.Getenv("EASYCODE_TEST_CLI_HEADLESS_CONFIG")}
+	}
 	if strings.HasPrefix(mode, "pipe-") {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		notify := os.NewFile(3, "ready-returned")
@@ -438,4 +443,147 @@ func writeCLIAnswer(writer http.ResponseWriter, answer string, complete bool) {
 	}
 	_, _ = fmt.Fprintf(writer, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"id\":\"msg-1\",\"role\":\"assistant\",\"phase\":\"final\",\"content\":[{\"type\":\"output_text\",\"text\":%q}]}}\n\n", answer)
 	_, _ = io.WriteString(writer, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-1\",\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":2},\"cache_write_tokens\":0,\"output_tokens\":5,\"output_tokens_details\":{\"reasoning_tokens\":0}}}}\n\n")
+}
+
+func TestProbeRoutingAndDelivery(t *testing.T) {
+	t.Setenv("HOME", "")
+	in, hold := io.Pipe()
+	defer in.Close()
+	defer hold.Close()
+	var out, diag bytes.Buffer
+	for _, args := range [][]string{{"provider", "--help"}, {"provider", "probe", "-h"}} {
+		out.Reset()
+		if run(t.Context(), args, in, &out, &diag, false) != 0 || diag.Len() != 0 || !strings.Contains(out.String(), "charges") || !strings.Contains(out.String(), "64 tokens for both OpenAI Responses and Anthropic Messages") {
+			t.Fatal("probe help requires startup")
+		}
+	}
+	for _, args := range [][]string{{}, {"private"}, {"probe", "--config", "--help"}, {"probe", "--config= "}, {"probe", "--config=private", "--config", "private"}, {"probe", "--json"}, {"probe", "--help", "private"}} {
+		out.Reset()
+		diag.Reset()
+		if run(t.Context(), append([]string{"provider"}, args...), in, &out, &diag, false) != 2 || out.Len() != 0 || diag.String() != probeUsage {
+			t.Fatal("unsafe probe usage")
+		}
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method == http.MethodGet {
+			w.WriteHeader(400)
+			return
+		}
+		w.WriteHeader(401)
+		_, _ = io.WriteString(w, "private")
+	}))
+	defer server.Close()
+	for _, key := range []string{"PROVIDER", "BASE_URL", "API_KEY", "MODEL"} {
+		t.Setenv("EASYCODE_"+key, "")
+	}
+	args := []string{"provider", "probe", "--config=" + writeCLIConfig(t, server.URL)}
+	out.Reset()
+	diag.Reset()
+	if run(t.Context(), args, in, &out, &diag, false) != 1 || calls.Load() != 1 || !strings.Contains(out.String(), "401") || !strings.Contains(diag.String(), "key source") || strings.Contains(out.String()+diag.String(), "private") {
+		t.Fatal("wrong channels on rejection")
+	}
+	short := &shortCLIWriter{}
+	diag.Reset()
+	if run(t.Context(), args, in, short, &diag, false) != 1 || short.calls != 1 || calls.Load() != 2 || strings.Contains(diag.String(), "key source") {
+		t.Fatal("report short write was retried")
+	}
+	path := strings.TrimPrefix(args[2], "--config=")
+	body := `{"provider":"openai","base_url":"` + server.URL + `","api_key":"test","model":"test","openai_transport":"websocket_auto"}`
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	short = &shortCLIWriter{}
+	if run(t.Context(), args, in, &out, short, false) != 1 || short.calls != 1 || calls.Load() != 2 {
+		t.Fatal("connected before delivering notice")
+	}
+	out.Reset()
+	diag.Reset()
+	if run(t.Context(), args, in, &out, &diag, false) != 1 || calls.Load() != 3 || !strings.Contains(out.String(), "Generation not started") || !strings.Contains(diag.String(), "WebSocket") || strings.Contains(diag.String(), "model") {
+		t.Fatal("upgrade rejection suggested changing an unsent model or retried")
+	}
+	t.Setenv("EASYCODE_PROVIDER", "anthropic")
+	out.Reset()
+	diag.Reset()
+	if run(t.Context(), args, in, &out, &diag, false) != 1 || out.Len() != 0 || calls.Load() != 3 || !strings.Contains(diag.String(), "invalid_configuration") || !strings.Contains(diag.String(), "doctor") || strings.Contains(diag.String(), "charges") {
+		t.Fatal("invalid configuration admitted")
+	}
+	for _, result := range []provider.ProbeOutcome{provider.ProbeOK, provider.ProbeDenied} {
+		out.Reset()
+		diag.Reset()
+		report := app.ProbeReport{CleanupFailed: true, Result: provider.ProbeResult{Outcome: result}}
+		if deliverProbe(t.Context(), report, &out, &diag) != 1 || !strings.Contains(out.String(), "cleanup failed") || strings.Contains(out.String(), "completed") != (result == provider.ProbeOK) || strings.Contains(diag.String(), "permissions") != (result == provider.ProbeDenied) {
+			t.Fatal("cleanup replaced generation outcome")
+		}
+	}
+}
+
+func TestProbeReasoningAtOutputLimit(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"type":"message_start","message":{"id":"a","model":"test"}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"private"}}
+
+data: {"type":"content_block_stop","index":0}
+
+data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}
+
+data: {"type":"message_stop"}
+
+`)
+	}))
+	defer server.Close()
+	t.Setenv("EASYCODE_PROVIDER", "")
+	t.Setenv("EASYCODE_BASE_URL", server.URL)
+	t.Setenv("EASYCODE_MODEL", "test")
+	t.Setenv("EASYCODE_API_KEY", "test")
+	path := filepath.Join(t.TempDir(), "config.json")
+	for i, tc := range []struct{ config, limit, hint string }{
+		{`{"provider":"anthropic"}`, "64", "capped at 64"},
+		{`{"provider":"anthropic","max_output_tokens":8}`, "8", "max_output_tokens"},
+	} {
+		if err := os.WriteFile(path, []byte(tc.config), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out, diag bytes.Buffer
+		code := run(t.Context(), []string{"provider", "probe", "--config", path}, nil, &out, &diag, false)
+		if code != 1 || calls.Load() != int32(i+1) || !strings.Contains(out.String(), "output limit ("+tc.limit+" tokens)") ||
+			!strings.Contains(diag.String(), "up to "+tc.limit+" output tokens") || !strings.Contains(diag.String(), tc.hint) || strings.Contains(out.String()+diag.String(), "private") {
+			t.Fatal("incorrect limit, disclosure or replay after reasoning-only response")
+		}
+	}
+}
+
+func TestProbeProcessRejectsUnknownEncoding(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Encoding", "private-encoding")
+		w.WriteHeader(200)
+	}))
+	defer server.Close()
+	home := t.TempDir()
+	cmd := headlessProcess(t.Context(), home, "probe", writeCLIConfig(t, server.URL))
+	cmd.Dir = t.TempDir()
+	var diag bytes.Buffer
+	cmd.Stderr = &diag
+	output, err := cmd.Output()
+	if err == nil || cmd.ProcessState.ExitCode() != 1 || calls.Load() != 1 || !bytes.Contains(output, []byte("Invalid protocol")) {
+		t.Fatal("encoding rejection missing")
+	}
+	for _, value := range []string{"private-encoding", "RESTY", "process-secret", server.URL, "gpt-test", "config.json"} {
+		if strings.Contains(diag.String(), value) || bytes.Contains(output, []byte(value)) {
+			t.Fatal("private probe data reached process output")
+		}
+	}
+	if files, err := os.ReadDir(home); err != nil || len(files) != 0 {
+		t.Fatal("probe created local data")
+	}
 }

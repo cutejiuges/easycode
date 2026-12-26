@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -42,6 +43,7 @@ func (body *blockedBody) Close() error {
 type fixedRoundTripper struct {
 	body     io.ReadCloser
 	encoding string
+	check    func(*http.Request)
 	calls    atomic.Int32
 	idle     atomic.Int32
 }
@@ -50,6 +52,9 @@ func (transport *fixedRoundTripper) CloseIdleConnections() { transport.idle.Add(
 
 func (transport *fixedRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
 	transport.calls.Add(1)
+	if transport.check != nil {
+		transport.check(request)
+	}
 	headers := make(http.Header)
 	if transport.encoding != "" {
 		headers.Set("Content-Encoding", transport.encoding)
@@ -146,6 +151,70 @@ func TestStreamSSEClosesBodyOnGzipDecoderError(t *testing.T) {
 	}
 	if closer.closes.Load() != 1 {
 		t.Fatal("expected exactly one body close after decoder failure")
+	}
+}
+
+func TestProbeGzipErrorsAndRetiredCloseFailure(t *testing.T) {
+	var payload bytes.Buffer
+	zw := gzip.NewWriter(&payload)
+	_, _ = io.WriteString(zw, "data: ok\n\n")
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// 终态和损坏的校验和可以在同一次 Read 到达。此时封帧不能隐藏协议错误。
+	t.Run("checksum", func(t *testing.T) {
+		client := newTestClient(t, "https://example.invalid")
+		data := bytes.Clone(payload.Bytes())
+		data[len(data)-8] ^= 1
+		inner := &fixedRoundTripper{encoding: "gzip", body: io.NopCloser(bytes.NewReader(data))}
+		client.http.SetTransport(probeTransport{inner})
+		stream, err := client.StreamSSE(t.Context(), SSERequest{Path: "responses", Body: mustCanonical(t, struct{}{}, 1024)}, StreamOptions{Probe: &HTTPProbe{}, SealAfter: func(SSEEvent) bool { return true }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if message := <-stream; message.Event != nil || InspectFailure(message.Err).Kind != FailureProtocol {
+			t.Fatal("corrupt terminal frame accepted")
+		}
+	})
+	for _, encoding := range []string{"unknown", "gzip"} {
+		client, err := NewClient("https://example.invalid")
+		if err != nil {
+			t.Fatal(err)
+		}
+		closer := &blockedBody{closed: make(chan struct{}), release: make(chan struct{})}
+		close(closer.release)
+		inner := &fixedRoundTripper{encoding: encoding, body: struct {
+			io.Reader
+			io.Closer
+		}{bytes.NewReader(payload.Bytes()), closer}}
+		inner.check = func(r *http.Request) {
+			data, err := io.ReadAll(r.Body)
+			_ = r.Body.Close()
+			if err != nil || string(data) != "{}" || r.ContentLength != 2 || r.GetBody != nil {
+				t.Fatal("probe body changed or remained replayable")
+			}
+		}
+		client.http.SetTransport(probeTransport{inner})
+		messages, err := client.StreamSSE(t.Context(), SSERequest{Path: "responses", Body: mustCanonical(t, struct{}{}, 1024)}, StreamOptions{Probe: &HTTPProbe{}})
+		if encoding == "gzip" {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m := <-messages; m.Event == nil || m.Event.Data != "ok" {
+				t.Fatal("valid gzip stream rejected")
+			}
+			for range messages {
+			}
+		} else if !errors.Is(err, errProbeResponse) || messages != nil {
+			t.Fatal("unknown encoding passed")
+		}
+		if closer.closes.Load() != 1 || inner.calls.Load() != 1 {
+			t.Fatal("body not retired exactly once")
+		}
+		failure := client.Close()
+		if failure == nil || strings.Contains(failure.Error(), "private") || client.Close() != failure || inner.idle.Load() != 1 {
+			t.Fatal("lost close failure or idle connection ownership")
+		}
 	}
 }
 

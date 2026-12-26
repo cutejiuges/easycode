@@ -23,9 +23,10 @@ const rootHelp = `Usage:
 
 Commands:
   easycode doctor [--config PATH]              check configuration offline
+  easycode provider probe [--config PATH]      test text online (may incur charges)
   easycode resume [--all]                      select a session interactively
   easycode sessions list [--all] [--limit N]   list local sessions offline
-  Use easycode resume --help or easycode sessions list --help for details.
+  Use easycode provider probe --help, easycode resume --help or easycode sessions list --help for details.
 
 Options:`
 
@@ -108,4 +109,19 @@ func writeText(writer io.Writer, body string, code int) int {
 		return 1
 	}
 	return code
+}
+
+func diagnosticPath(args []string) (string, bool) {
+	var path string
+	switch {
+	case len(args) == 0:
+		return "", true
+	case len(args) == 1 && strings.HasPrefix(args[0], "--config="):
+		path = strings.TrimPrefix(args[0], "--config=")
+	case len(args) == 2 && args[0] == "--config" && !strings.HasPrefix(args[1], "-"):
+		path = args[1]
+	default:
+		return "", false
+	}
+	return path, strings.TrimSpace(path) != ""
 }

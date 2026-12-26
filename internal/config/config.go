@@ -78,6 +78,12 @@ func Load(path string) (Config, error) {
 	return loaded, err
 }
 
+// LoadProvider 在一次完整启动校验中同时取得有效目标和无凭据的检查结论。
+func LoadProvider(path string) (Provider, Inspection, error) {
+	loaded, report, err := loadConfig(path, platformConfigFileOpener{}, os.Getenv)
+	return loaded.Provider, report, err
+}
+
 func loadConfig(path string, opener configFileOpener, getenv func(string) string) (Config, Inspection, error) {
 	resolved, explicit, err := resolvePath(path)
 	report := Inspection{Explicit: explicit, Stage: CheckFile}

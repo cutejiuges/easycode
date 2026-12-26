@@ -59,7 +59,7 @@ func TestWSClientFramesLimitsAndClose(t *testing.T) {
 					return
 				}
 				if test.name == "peer-close" {
-					_ = conn.Close(websocket.StatusNormalClosure, "")
+					_ = conn.Close(websocket.StatusNormalClosure, "private")
 				} else if test.fragment {
 					writer, err := conn.Writer(r.Context(), test.kind)
 					if err == nil {
@@ -102,6 +102,12 @@ func TestWSClientFramesLimitsAndClose(t *testing.T) {
 			}
 			if !test.valid && (failure == nil || !conn.Closed()) {
 				t.Fatal("invalid frame was accepted")
+			}
+			if !test.valid {
+				f := InspectFailure(failure)
+				if f.Write || (f.Kind == FailureProtocol) != (test.name != "peer-close") || strings.Contains(failure.Error(), "private") {
+					t.Fatal("invalid read evidence")
+				}
 			}
 			if first := conn.Close(); first != nil || conn.Close() != first || client.Close() != nil {
 				t.Fatal("normal retirement reported a cleanup failure")
@@ -219,6 +225,85 @@ func TestWSClientDeadlinesAreInjected(t *testing.T) {
 	}
 }
 
+func TestWSUpgradeAndWriteFailures(t *testing.T) {
+	expire := func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		return context.WithDeadline(ctx, time.Unix(0, 0))
+	}
+	rejected := make(chan struct{})
+	firstClosed := sync.OnceFunc(func() { close(rejected) })
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/responses":
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		case "/redirect/responses":
+			w.Header().Set("Location", "/private%")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			return
+		}
+		// 只返回状态，缺失升级头。立即结束响应，避免依赖等待诊断正文。
+		w.Header().Set("Connection", "close")
+		w.WriteHeader(http.StatusSwitchingProtocols)
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			firstClosed()
+		}
+	}
+	server.Start()
+	defer server.Close()
+	refused, _ := NewWSClient(server.URL)
+	if _, err := refused.Open(t.Context(), nil); InspectFailure(err).UpgradeStatus != 401 || refused.Close() != nil {
+		t.Fatal("lost rejection")
+	}
+	select {
+	case <-rejected:
+	case <-time.After(3 * time.Second):
+		t.Fatal("rejected upgrade left an idle connection")
+	}
+
+	redirect, _ := NewWSClient(server.URL + "/redirect")
+	if _, err := redirect.Open(t.Context(), nil); InspectFailure(err).UpgradeStatus != 307 || redirect.Close() != nil {
+		t.Fatal("malformed redirect obscured the upgrade status")
+	}
+
+	client, _ := NewWSClient(server.URL + "/private")
+	_, err := client.Open(t.Context(), nil)
+	if InspectFailure(err) != (Failure{Kind: FailureProtocol, UpgradeStatus: 101}) || strings.Contains(err.Error(), "private") {
+		t.Fatal("invalid handshake accepted")
+	}
+	client.deadline = expire
+	_, err = client.Open(t.Context(), nil)
+	if InspectFailure(err).Kind != FailureTimeout || client.Close() != nil || len(client.entries) != 0 {
+		t.Fatal("upgrade timeout lost")
+	}
+
+	client, _ = NewWSClient("https://example.invalid")
+	body := &blockedUpgrade{entered: make(chan struct{}), closed: make(chan struct{})}
+	client.httpClient.Transport = upgradeRoundTrip{body}
+	conn, err := client.Open(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.deadline = expire
+	stream, err := conn.Stream(t.Context(), wsTestBody(t), time.Minute, wsTestClassifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := InspectFailure((<-stream).Err); f != (Failure{Kind: FailureTimeout, Write: true}) {
+		t.Fatal("write timeout lost")
+	}
+	// 替身即使收到已过期的上下文也返回有效 101，交接点必须自行拒绝。
+	late := &blockedUpgrade{closed: make(chan struct{})}
+	client.httpClient.Transport = upgradeRoundTrip{late}
+	if conn, err := client.Open(t.Context(), nil); conn != nil || InspectFailure(err) != (Failure{Kind: FailureTimeout, UpgradeStatus: 101}) {
+		t.Fatal("late upgrade handed off to writer")
+	}
+	if client.Close() != nil || len(client.entries) != 0 || body.closes != 1 || late.closes != 1 {
+		t.Fatal("upgrade not retired")
+	}
+}
+
 type blockedUpgrade struct {
 	entered   chan struct{}
 	closed    chan struct{}
@@ -252,15 +337,32 @@ func (r upgradeRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 func TestWSClientRetiredCloseFailure(t *testing.T) {
 	client, _ := NewWSClient("https://example.invalid")
-	for _, failure := range []error{errors.New("private"), nil} {
-		body := &blockedUpgrade{closed: make(chan struct{}), failure: failure}
+	for _, mode := range []string{"cancel-write", "idle-failure", "idle-success"} {
+		body := &blockedUpgrade{closed: make(chan struct{}), entered: make(chan struct{})}
+		if mode != "idle-success" {
+			body.failure = errors.New("private")
+		}
 		client.httpClient = &http.Client{Transport: upgradeRoundTrip{body}}
 		conn, err := client.Open(t.Context(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
+		if mode == "cancel-write" {
+			ctx, cancel := context.WithCancel(t.Context())
+			stream, err := conn.Stream(ctx, wsTestBody(t), time.Minute, wsTestClassifier)
+			if err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			<-body.entered
+			cancel()
+			<-conn.done
+			if !InspectFailure((<-stream).Err).Write {
+				t.Fatal("cancellation lost the blocked write")
+			}
+		}
 		err = conn.Close()
-		if (err == nil) != (failure == nil) || err != nil && err.Error() != "websocket close failed" || conn.Close() != err || body.closes != 1 {
+		if (err == nil) != (body.failure == nil) || err != nil && err.Error() != "websocket close failed" || conn.Close() != err || body.closes != 1 {
 			t.Fatal("unstable or unsafe connection close")
 		}
 	}
@@ -283,7 +385,9 @@ func TestWSClientCloseUnblocksOriginalWriteOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-body.entered
-	_ = client.Close()
+	if err := client.Close(); err != nil || len(client.entries) != 0 {
+		t.Fatal("client returned before writer retirement")
+	}
 	for range stream {
 	}
 	select {

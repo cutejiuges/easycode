@@ -235,7 +235,7 @@ func (conversation *Conversation) sampleStream(turn domain.TurnID, catalog tool.
 				}
 				conversation.nextReason = domain.ResetNone
 				conversation.planReviewTurn.Store(nil)
-				if reducer.planReviewCompleted {
+				if reducer.completionConfirmed {
 					reviewTurn := entry.TurnID
 					conversation.planReviewTurn.Store(&reviewTurn)
 				}

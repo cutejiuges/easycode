@@ -8,10 +8,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"easycode/internal/codec"
+	"easycode/internal/domain"
 	"easycode/internal/provider"
+	"easycode/internal/provider/testsupport"
 	"easycode/internal/secret"
 )
 
@@ -216,5 +219,75 @@ func TestProviderRequestErrorIsSanitizedAndNotRetried(t *testing.T) {
 		if strings.Contains(err.Error(), sensitive) {
 			t.Fatalf("provider error leaked %q: %v", sensitive, err)
 		}
+	}
+}
+
+func TestMessagesProbe(t *testing.T) {
+	const (
+		start  = `data: {"type":"message_start","message":{"id":"m","model":"Case"}}` + "\n\n"
+		block  = `data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"initial"}}` + "\n\n"
+		delta  = `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"收到"}}` + "\n\n"
+		end    = `data: {"type":"content_block_stop","index":0}` + "\n\n"
+		reason = `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}` + "\n\n"
+		stop   = `data: {"type":"message_stop"}` + "\n\n"
+		text   = start + block + delta + end
+	)
+	for _, test := range []struct {
+		name, events string
+		want         provider.ProbeOutcome
+		reason       provider.ProbeReason
+	}{
+		{"default", text + stop, provider.ProbeOK, 0},
+		{"lower", text + reason + stop, provider.ProbeOK, 0},
+		{"limit", text + reason + strings.Replace(reason, "end_turn", "max_tokens", 1) + stop, provider.ProbeIncomplete, provider.ProbeOutputLimit},
+		{"refusal", text + strings.Replace(reason, `"end_turn"`, `"refusal","Stop_Reason":"end_turn"`, 1) + stop, provider.ProbeIncomplete, provider.ProbeRestricted},
+		{"empty", text + strings.Replace(reason, "end_turn", "", 1) + stop, provider.ProbeIncomplete, 0},
+		{"initial", start + block + end + stop, provider.ProbeIncomplete, 0},
+		{"active", start + block + delta + stop, provider.ProbeProtocol, 0},
+		{"eof", text, provider.ProbeInterrupted, 0},
+		{"service", text + `data: {"type":"error"}` + "\n\n" + stop, provider.ProbeProviderError, 0},
+		{"tool", start + `data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"c","name":"Shell","input":{}}}` + "\n\n" + `data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}` + "\n\n" + end + stop, provider.ProbeProtocol, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			limit := "64"
+			inference := reasoningRestoreSettings(t)
+			if test.name == "lower" {
+				inference = testInference(t, 8)
+				limit = "8"
+			}
+			var posts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				posts.Add(1)
+				body, err := io.ReadAll(r.Body)
+				if err != nil || r.Method != "POST" || r.URL.EscapedPath() != "/prefix%2F/messages" || r.Header.Get("x-api-key") != "test-key" || r.Header.Get("anthropic-version") != "2023-06-01" || string(body) != `{"model":"Case","messages":[{"role":"user","content":[{"type":"text","text":"Reply with OK."}]}],"max_tokens":`+limit+`,"stream":true}` {
+					t.Error("invalid Messages probe request")
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, test.events)
+			}))
+			defer server.Close()
+			instance, err := New(Config{BaseURL: server.URL + "/prefix%2F/", APIKey: secret.New("test-key"), Model: "Case", Inference: inference, CachePolicy: testCachePolicy(t, domain.AnthropicCache1h)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var before []byte
+			compile := func() []byte {
+				wire, err := testConversation(t, instance).TestRequest(testsupport.DefaultSamplingInput(t, instance.config.Inference))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return wire.Bytes()
+			}
+			if test.name == "default" {
+				before = compile()
+			}
+			result := instance.Probe(t.Context())
+			if before != nil && !bytes.Equal(before, compile()) {
+				t.Fatal("probe changed conversation request")
+			}
+			if instance.Close() != nil || result.Outcome != test.want || !result.Started || result.Reason != test.reason || posts.Load() != 1 {
+				t.Fatalf("unexpected probe: %+v", result)
+			}
+		})
 	}
 }

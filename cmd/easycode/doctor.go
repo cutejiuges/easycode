@@ -23,7 +23,7 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		return writeCLIText(ctx, stdout, doctorHelp, 0)
 	}
-	path, ok := doctorPath(args)
+	path, ok := diagnosticPath(args)
 	if !ok {
 		return writeCLIText(ctx, stderr, doctorUsage, 2)
 	}
@@ -36,21 +36,6 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return writeCLIText(ctx, stderr, fmt.Sprintf("error: %s: %s\n%s\n", failure.Code, failure.Message, doctorHint(report.Configuration.Stage)), 1)
 	}
 	return 0
-}
-
-func doctorPath(args []string) (string, bool) {
-	var path string
-	switch {
-	case len(args) == 0:
-		return "", true
-	case len(args) == 1 && strings.HasPrefix(args[0], "--config="):
-		path = strings.TrimPrefix(args[0], "--config=")
-	case len(args) == 2 && args[0] == "--config" && !strings.HasPrefix(args[1], "-"):
-		path = args[1]
-	default:
-		return "", false
-	}
-	return path, strings.TrimSpace(path) != ""
 }
 
 func doctorHint(stage config.CheckStage) string {
@@ -126,6 +111,9 @@ func formatDoctor(report app.DoctorReport) string {
 	support("Workspace files", report.Workspace)
 	support("Command sandbox", report.CommandSandbox)
 	support("Hook process", report.HookProcess)
+	if r.Stage == config.ChecksPassed {
+		b.WriteString("Optional online check (may incur charges)\n  easycode provider probe [--config PATH]\nUse the same --config path if you supplied one.\n")
+	}
 	return b.String()
 }
 

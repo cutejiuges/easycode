@@ -142,7 +142,7 @@ func (r *responsesStreamReducer) reduceReasoningPart(e responsesEventEnvelope) (
 			return reducerResult{}, err
 		}
 		var wire ReasoningSummaryPart
-		if err := codec.Unmarshal(e.Part, &wire); err != nil || wire.Type != "summary_text" {
+		if err := codec.UnmarshalExactFields(e.Part, &wire); err != nil || wire.Type != "summary_text" {
 			return reducerResult{}, reasoningError()
 		}
 		text = wire.Text
@@ -302,7 +302,7 @@ func (r *responsesStreamReducer) preflightReasoningItem(raw json.RawMessage) err
 	if err := r.reasoningBudget.CheckScratch(len(raw)); err != nil {
 		return err
 	}
-	if err := codec.Unmarshal(raw, &header); err != nil {
+	if err := codec.UnmarshalExactFields(raw, &header); err != nil {
 		return err
 	}
 	if header.Type != "reasoning" {
