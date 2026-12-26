@@ -2,6 +2,16 @@
 
 > 本文按事件发生时记录事实，不作为当前功能清单。版本数字、工具数量、平台验收和当时未实现项需结合后续条目与[当前能力清单](capability-status.md)阅读；当前内部格式没有 canary/schema_version 等版本门禁。
 
+## 合并状态更新后仍需交付清理结果
+
+快速启动失败时，观察可能从空闲 A 进入启动 B，消费者恢复前又回到 A。若只同最后发出的 A 比较，B 会滞留或界面会一直等待清理。[控制循环](../../internal/runtime/status.go)按相邻状态比较，保留最后一份待发值。[输入区](../../internal/tui/status_line.go)在新操作确认时丢弃失配的旧捕获，避免下一轮结束后又显示上一轮的设置。参见[背压回归](../../internal/runtime/status_test.go)和[唯一读取链回归](../../internal/tui/model_test.go)。
+
+压缩的完成通知可能晚于后续 SessionStart 提交。常驻行只消费已安装的窗口，禁止用旧通知中的压缩后估算覆盖它。参见[压缩后取消回归](../../internal/tui/compaction_presentation_test.go)。
+
+## 终端的最后一个换行也占一行
+
+内部布局按非空尾行计数，Bubble Tea 则会保留分割后的空尾行，满屏时丢掉最上面的一行。1×1 时即使内部视图有光标，真实终端仍可能全空。[聊天宿主](../../internal/tui/session_picker_view.go)在交给渲染器前去掉拼接用的末尾换行。[边界回归](../../internal/tui/task_progress_view_test.go)同时检查可编辑和冻结状态，并用原生 PTY 验证缩放后恢复。
+
 ## 探测限额可能先被默认推理耗尽
 
 2026-12-26，DeepSeek Messages 的最小请求收到 HTTP 200，流中只有推理块，随后以 `max_tokens` 和 `message_stop` 结束。原 16 token 上限已耗尽，连接正常仍无法证明最终文本生成。两种协议现共用[上限计算](../../internal/provider/probe.go)，最多 64 个输出 token，较低的显式限额继续生效。单独复验时 Messages 取得了文本并正常结束，模型每次推理开销可能不同。达到上限时[诊断](../../cmd/easycode/provider_probe.go)区分配置限额与探测自身的上限，不加额重发。

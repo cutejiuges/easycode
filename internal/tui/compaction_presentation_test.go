@@ -121,7 +121,8 @@ func TestPostCompactPresentationKeepsInstalledWindowDuringCancellation(t *testin
 		t.Fatal(err)
 	}
 	host := &fakeHookSession{}
-	model := NewModel(testOperations{context.Background()}, "test", host)
+	model := NewModel(testOperations{context.Background()}, "test", host).WithTaskProgressScope(session, thread)
+	model.statusLine = statusLineView{enabled: true, id: "compact-watch", accepted: true}
 	model.activeTurnID = turn
 	model.refreshState()
 	model.width, model.height = 100, 24
@@ -149,6 +150,16 @@ func TestPostCompactPresentationKeepsInstalledWindowDuringCancellation(t *testin
 	thatUpdate(protocol.NewCompactionSummarizing(session, thread, id, scope))
 	installed := protocol.PostCompactInstalledPayload{Scope: scope, CheckpointSequence: 8, Revision: 2, PlanDigest: plan, Count: 1}
 	thatUpdate(protocol.NewPostCompactInstalled(session, thread, id, installed))
+	p := testEffortSnapshot("compacting")
+	active, _ := protocol.NewTurnEffortActive(turn, "running", protocol.EffortValuePayload{State: "explicit", Value: "high"}, 0, true)
+	p.Active, p.Pending, p.SelectionRevision, p.Source = &active, true, 1, "runtime"
+	p.Selected = protocol.EffortValuePayload{State: "explicit", Value: "low"}
+	tokens := uint64(22000)
+	window := &protocol.StatusWindowPayload{
+		Total:            protocol.ContextEstimatePayload{Method: "test", State: domain.TokenEstimateEstimated, Tokens: &tokens},
+		WindowConfigured: true, Window: 100000, ReservedOutput: 8000, SafetyMargin: 2000, BudgetState: "within_limit",
+	}
+	model = updateModel(t, model, statusUpdate(t, model, p, window))
 	preReview := protocol.HookTrustRequestedPayload{RequestID: "01900000-0000-7000-8000-000000000026", Target: target, PlanDigest: plan, Declaration: pre}
 	thatUpdate(protocol.NewHookTrustRequested(preReview))
 	wrongPlan := postReview
@@ -221,6 +232,10 @@ func TestPostCompactPresentationKeepsInstalledWindowDuringCancellation(t *testin
 	next, read = model.projectRuntimeEvent(late)
 	if read != nil || next.(Model).history.main.generation != beforeRefresh {
 		t.Fatal("a late commit replaced the installed compaction boundary")
+	}
+	value, _, visible := model.lineStatus()
+	if !visible || value.Window == nil || *value.Window.Total.Tokens != tokens || !value.Effort.Pending || value.Effort.Active.TurnID() != turn {
+		t.Fatal("compaction presentation replaced the installed window or parent capture")
 	}
 	if model.activeCompactionID != "" || model.hookTrust != nil || model.editor.composer.text != "draft to keep" ||
 		!strings.Contains(model.compactionMessage(), "Conversation compacted") || !strings.Contains(model.compactionMessage(), "PostCompact cancelled") {

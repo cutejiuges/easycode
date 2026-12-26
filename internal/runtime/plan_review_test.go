@@ -78,6 +78,9 @@ func TestPlanApprovalStartsOneLiteralInput(t *testing.T) {
 		}
 		return nil
 	}}
+	cancelRelease := make(chan struct{})
+	defer close(cancelRelease)
+	conversation.cancelRelease = cancelRelease
 	loop := newControlledAgentLoop(t, conversation, &fakeJournal{})
 	host := openPlanReviewFixture(t, ctx, loop.runtime)
 	text, _ := domain.NewLiteralInputDraft("Plan the work")
@@ -110,11 +113,21 @@ func TestPlanApprovalStartsOneLiteralInput(t *testing.T) {
 	if got := readThreadStatus(t, ctx, host, "review-status"); !permit.Valid() || got.WorkMode != domain.WorkModePlan || got.Usage.Samples.Count != 1 {
 		t.Fatal("query during handoff changed the permit or lost the plan")
 	}
+	_, err = host.WatchStatus(ctx, "watch")
+	requireNoError(t, err)
+	if update := readStatusUpdate(t, ctx, host); update.WorkMode != domain.WorkModePlan || !permit.Valid() {
+		t.Fatal("observation changed the plan or handoff permit")
+	}
 	if _, err := host.ApprovePlan(ctx, "during-resume", offer.Ref); fault.Project(err).Code != fault.CodeSessionBusy {
 		t.Fatalf("approval crossed resume reservation: %v", err)
 	}
 	if err := permit.Release(ctx); err != nil {
 		t.Fatal(err)
+	}
+	_, err = host.SetEffort(ctx, "auto", domain.NewAutomaticEffortChoice())
+	requireNoError(t, err)
+	if effort := readStatusUpdate(t, ctx, host).Effort; effort.Startup != effort.Selected || effort.Source != "auto" || effort.Pending {
+		t.Fatal("same request value did not publish its new source", effort)
 	}
 
 	before, cancelBefore := context.WithCancel(ctx)
@@ -190,6 +203,23 @@ func TestPlanApprovalStartsOneLiteralInput(t *testing.T) {
 	duplicate, err := host.ApprovePlan(ctx, "implement", offer.Ref)
 	requireNoError(t, err)
 	assertRejectedCode(t, duplicate, protocol.ControlErrorDuplicateRequest)
+	low, _ := domain.NewExplicitEffortChoice("low")
+	_, err = host.SetEffort(ctx, "next", low)
+	requireNoError(t, err)
+	for {
+		update := readStatusUpdate(t, ctx, host)
+		if update.Effort.Selected.Value != "low" {
+			continue
+		}
+		active := update.Effort.Active
+		if update.WorkMode != domain.WorkModeDefault || !update.Effort.Pending || active == nil || active.Effort().Value != "high" || active.Phase() != "running" {
+			t.Fatal("approval lost its captured request settings", update)
+		}
+		if active.CancelRequested() {
+			break
+		}
+		host.InterruptTurn(active.TurnID())
+	}
 }
 
 func TestPlanReviewRetiresCancelledOrSupersededSample(t *testing.T) {

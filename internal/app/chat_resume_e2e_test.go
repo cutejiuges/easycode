@@ -140,6 +140,15 @@ func TestInChatResumePreservesCanonicalProviderContinuation(t *testing.T) {
 			if activated.Request != request || activated.Stage != tui.PickerActivated || activated.Chat == nil || switched.identity != target.identity {
 				t.Fatalf("wrong candidate activated: %s", activated.Error)
 			}
+			// 只给交接目标登记，独立恢复的等价副本保持无观察，直接比较下一次原生请求。
+			if result, err := switched.session.WatchStatus(ctx, "switched-watch"); err != nil || result.Disposition() != protocol.CommandDispositionWatching {
+				t.Fatal("watch admission failed", err)
+			}
+			first := waitSwitchObservation(t, ctx, switched, protocol.EventStatusUpdated, "switched-watch")
+			current, err := protocol.DecodeStatusUpdated(first)
+			if err != nil || current.Window == nil || current.Effort.Activity != "idle" || current.Effort.Family != family || first.ThreadID != thread {
+				t.Fatal("missing restored status", err)
+			}
 			if got := switchTaskSnapshot(t, ctx, switched); !savedTasks.Equal(got) {
 				t.Fatal("switch lost the durable task state or source")
 			}

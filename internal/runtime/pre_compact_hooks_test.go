@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -186,25 +187,31 @@ func TestPreCompactRejectsBeforeNetwork(t *testing.T) {
 func TestAutoCompactionRoutingRetainsCurrentIdentityThroughPresentation(t *testing.T) {
 	scope, _ := domain.NewAutoCompactionScope(runtimeTurnID, 0)
 	id, _ := domain.GenerateCompactionID()
-	turn := &activeLoopTurn{turnID: runtimeTurnID}
 	started, _ := protocol.NewCompactionStarted(runtimeSessionID, runtimeThreadID, id, 2, scope)
 	loop := newControlledAgentLoop(t, newCompactionConversation(), &fakeJournal{})
-	state := &agentLoopRunState{loop: loop}
+	state := newAgentLoopRunState(t.Context(), loop)
+	state.refreshContextSnapshot()
+	state.status.id = "watch"
+	turn := &activeLoopTurn{turnID: runtimeTurnID, profile: state.selectedProfile, requestID: "fixture"}
+	state.active = turn
+	initial := pendingStatus(t, state)
 	wrongThread := started
 	wrongThread.ThreadID = domain.ThreadID(id)
 	if _, err := state.correlateCompactionEvent("fixture", wrongThread); err == nil {
 		t.Fatal("valid event from a different thread was accepted")
 	}
-	if err := turn.acceptCompactionEvent(runtimePublication{event: started}); err != nil {
-		t.Fatal(err)
+	state.handleTurnEvent(loop.runtime.publishContext(turn.profile, started), true)
+	if view := pendingStatus(t, state); view.Effort.Activity != "compacting" || view.Effort.Active.TurnID() != runtimeTurnID {
+		t.Fatal("automatic compaction lost its parent turn")
 	}
 	summarizing, _ := protocol.NewCompactionSummarizing(runtimeSessionID, runtimeThreadID, id, scope)
 	if err := turn.acceptCompactionEvent(runtimePublication{event: summarizing}); err != nil || turn.compactionID != id {
 		t.Fatalf("presentation changed identity: %v", err)
 	}
 	failed, _ := protocol.NewCompactionFailed(runtimeSessionID, runtimeThreadID, id, protocol.CompactionFailedPayload{Scope: scope, Code: protocol.CompactionFailureCancelled, Durable: true, UsageState: "unavailable"})
-	if err := turn.acceptCompactionEvent(runtimePublication{event: failed}); err != nil || turn.compactionID.Valid() {
-		t.Fatalf("terminal failed to retire identity: %v", err)
+	state.handleTurnEvent(loop.runtime.publishContext(turn.profile, failed), true)
+	if view := pendingStatus(t, state); turn.compactionID.Valid() || !reflect.DeepEqual(view, initial) {
+		t.Fatal("failure before installation did not restore the same ordinary turn and window")
 	}
 	if turn.acceptCompactionEvent(runtimePublication{event: summarizing}) == nil {
 		t.Fatal("stale presentation accepted")

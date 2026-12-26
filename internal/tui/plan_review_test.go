@@ -67,6 +67,16 @@ func TestPlanReviewPreservesFocusAndHandoffGeneration(t *testing.T) {
 	if model.planReview.open || model.editor.composer.text != draft.text || model.editor.composer.cursor != 2 || !strings.Contains(model.View(), "/plan review") {
 		t.Fatal("offer displaced an editable draft or did not provide the local entry point")
 	}
+	resized := model
+	resized.statusLine = statusLineView{enabled: true, current: &protocol.StatusUpdatePayload{
+		WorkMode: domain.WorkModePlan, Model: strings.Repeat("name", 90), Effort: testEffortSnapshot("idle"),
+	}}
+	for width, want := range map[int]string{88: "Plan mode · read-only · /plan review", 19: "Plan · /plan review"} {
+		resized = updateModel(t, resized, tea.WindowSizeMsg{Width: width, Height: 24})
+		if !strings.Contains(resized.View(), want) || resized.editor.composer.text != draft.text {
+			t.Fatal(resized.View())
+		}
+	}
 	model.editor.composer = composerWithText(t, "/plan review")
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyEnter})
 	if !model.planReview.open || model.editor.composer.text != "" || len(model.editor.composer.history.entries) != 0 {

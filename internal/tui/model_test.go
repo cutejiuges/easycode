@@ -441,10 +441,14 @@ func testCommitAcceptedInput(t *testing.T, model Model) Model {
 }
 
 func TestOrderedTurnScopeAndSingleSubscription(t *testing.T) {
-	session := &fakeChatSession{}
+	session := &watchingSession{}
 	ref := protocol.PlanReviewRef{SessionID: domain.SessionID(resumeThreadA), ThreadID: resumeThreadA, Sample: domain.AssistantSampleReference{TurnID: domain.TurnID(resumeThreadB)}}
 	m := NewModel(testOperations{context.Background()}, "test", session).WithTaskProgressScope(ref.SessionID, ref.ThreadID)
-	wait := m.Init()
+	init := m.Init()().(tea.BatchMsg)
+	if len(init) != 2 || init[1]() != nil {
+		t.Fatal("expected one registration alongside the ordered consumer")
+	}
+	m, wait := updateModelWithCommand(t, m, init[0]())
 	deliver := func(item protocol.ControlItem) {
 		t.Helper()
 		session.outputs <- item
@@ -462,11 +466,18 @@ func TestOrderedTurnScopeAndSingleSubscription(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.activeRequest, m.turnStop = "start", &operationHandle{}
+	p := testEffortSnapshot("turn")
+	starting, _ := protocol.NewStartingEffortActive("start", "finishing", p.Selected, 0, true)
+	p.Active = &starting
+	deliver(statusUpdate(t, m, p, nil))
 	deliver(planReviewTurnItem(t, "start", ref, failed))
-	if m.turnStop != nil || m.activeRequest != "" || !strings.Contains(m.errorSummary, "before start") {
+	if m.turnStop != nil || m.activeRequest != "" || !strings.Contains(m.errorSummary, "before start") || m.statusLine.current == nil {
 		t.Fatal("lost failure before turn start")
 	}
 	deliver(planReviewTurnItem(t, "run", ref, protocol.NewTurnStarted()))
+	if m.statusLine.current != nil {
+		t.Fatal("previous capture survived another turn")
+	}
 	first, _ := protocol.NewAssistantTextDelta("第一")
 	last, _ := protocol.NewAssistantTextDelta("段")
 	deliver(planReviewTurnItem(t, "run", ref, first))
@@ -476,6 +487,12 @@ func TestOrderedTurnScopeAndSingleSubscription(t *testing.T) {
 		t.Fatal("ordered text lost or included stale output")
 	}
 	deliver(planReviewTurnItem(t, "run", ref, mustExecApproval(t)))
+	running, _ := protocol.NewTurnEffortActive(ref.Sample.TurnID, "running", p.Selected, 0, false)
+	p.Active = &running
+	deliver(statusUpdate(t, m, p, nil))
+	if m.focus() != focusApproval || m.statusLine.current == nil {
+		t.Fatal("status lost the active capture or displaced approval")
+	}
 	generation := m.effort.operationGeneration
 	stop := &operationHandle{}
 	m.planReview.starting, m.turnStop = "old", stop
@@ -487,7 +504,7 @@ func TestOrderedTurnScopeAndSingleSubscription(t *testing.T) {
 	}
 	m.planReview.starting, m.turnStop = "", nil
 	deliver(planReviewTurnItem(t, "run", ref, mustRuntimeCompleted(t)))
-	if m.approval != nil || m.activeTurnID.Valid() {
+	if m.approval != nil || m.activeTurnID.Valid() || m.statusLine.current == nil {
 		t.Fatal("matching terminal did not release approval")
 	}
 	deliver(planReviewTurnItem(t, "next", foreign, protocol.NewTurnStarted()))
@@ -496,9 +513,12 @@ func TestOrderedTurnScopeAndSingleSubscription(t *testing.T) {
 		t.Fatal("previous text entered next turn")
 	}
 	deliver(planReviewTurnItem(t, "next", foreign, mustRuntimeCompleted(t)))
+	if m.statusLine.current != nil {
+		t.Fatal("coalesced turn resurrected an older capture")
+	}
 	close(session.outputs)
 	m, wait = updateModelWithCommand(t, m, wait())
-	if m.outputs != nil || wait != nil {
+	if m.outputs != nil || wait != nil || m.initialStatusWatch() != nil {
 		t.Fatal("resubscribed to a closed stream")
 	}
 }

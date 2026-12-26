@@ -101,9 +101,15 @@ func TestResumePermitSerializesPreparationAndDirectControls(t *testing.T) {
 	if result, err := source.QueryEffort(ctx, "query-reserved"); err != nil || result.Disposition() != protocol.CommandDispositionQueried {
 		t.Fatalf("read-only command did not pass reservation: %v / %v", result.Status(), err)
 	}
+	if result, err := source.WatchStatus(ctx, "watch"); err != nil || result.Disposition() != protocol.CommandDispositionWatching {
+		t.Fatal("read-only observation did not pass reservation", result, err)
+	}
 	if err := first.Release(ctx); err != nil {
 		t.Fatal(err)
 	}
+	result, err = source.WatchStatus(ctx, "second-watch")
+	requireNoError(t, err)
+	assertRejectedCode(t, result, protocol.ControlErrorSessionBusy)
 	fresh, err := source.ReserveHandoff(ctx, HandoffFresh)
 	requireNoError(t, err)
 	if !fresh.Matches(source, HandoffFresh) || fresh.Matches(source, HandoffBranch) {
@@ -153,6 +159,25 @@ func TestResumePermitSerializesPreparationAndDirectControls(t *testing.T) {
 		t.Fatalf("active worker did not prevent reservation: %v", err)
 	}
 	call.release <- completedProviderEvent(t)
+}
+
+func TestStatusWatchRejectsRetiredSourceBeforeShutdown(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	source := NewChatSession(newTestRuntime(t, newControlledConversation(), &fakeJournal{}))
+	requireNoError(t, source.StartInteractive(ctx))
+	defer source.Shutdown(context.Background())
+	source.runtime.ActivateHooks()
+	permit, err := source.ReserveHandoff(ctx, HandoffResume)
+	requireNoError(t, err)
+	if !permit.AcceptHandoff() {
+		t.Fatal("handoff did not retire the source")
+	}
+	// 迟到的释放不能重新开放来源。真实资源清理尚未启动。
+	requireNoError(t, permit.Release(ctx))
+	result, err := source.WatchStatus(ctx, "late-watch")
+	requireNoError(t, err)
+	assertRejectedCode(t, result, protocol.ControlErrorSessionClosing)
 }
 
 func TestResumePermitOwnerCancellationAndFinishing(t *testing.T) {
@@ -218,6 +243,12 @@ func TestResumePermitOwnerCancellationAndFinishing(t *testing.T) {
 	if result.err != nil || !result.permit.Valid() {
 		t.Fatalf("owner-installed permit was lost after caller cancellation: %v", result.err)
 	}
+	watch, _ := protocol.NewWatchStatusCommand("cancelled")
+	registration := loopCommandRequest{command: watch, hostStopped: source.stop, cancelled: request.cancelled, result: make(chan loopCommandResponse, 1)}
+	owner.handleCommand(t.Context(), registration)
+	if reply := <-registration.result; fault.Project(reply.err).Code != fault.CodeUserCancelled || len(loop.outputs) != 0 {
+		t.Fatal("cancelled registration emitted a receipt or status", reply.err)
+	}
 	// 父生命周期已结束时，子循环仍可能处于运行状态。
 	close(lifetimeDone)
 	if result.permit.Matches(source, HandoffBranch) {
@@ -227,8 +258,11 @@ func TestResumePermitOwnerCancellationAndFinishing(t *testing.T) {
 	query := loopCommandRequest{command: command, hostStopped: source.stop, result: make(chan loopCommandResponse, 1)}
 	owner.handleCommand(t.Context(), query)
 	assertRejectedCode(t, (<-query.result).result, protocol.ControlErrorSessionClosing)
-	if len(loop.outputs) != 1 {
-		t.Fatal("closing source published a status snapshot")
+	query.command, _ = protocol.NewWatchStatusCommand("closed-watch")
+	owner.handleCommand(t.Context(), query)
+	assertRejectedCode(t, (<-query.result).result, protocol.ControlErrorSessionClosing)
+	if len(loop.outputs) != 2 {
+		t.Fatal("closing source published a status")
 	}
 	releaseCtx, cancelRelease := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancelRelease()

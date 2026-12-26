@@ -19,6 +19,7 @@ type CommandDisposition string
 
 const (
 	CommandDispositionQueried      CommandDisposition = "queried"
+	CommandDispositionWatching     CommandDisposition = "watching"
 	CommandDispositionUpdated      CommandDisposition = "updated"
 	CommandDispositionCompacting   CommandDisposition = "compacting"
 	CommandDispositionCancelling   CommandDisposition = "cancelling"
@@ -318,7 +319,7 @@ func (item ControlItem) Validate() error {
 
 func isCorrelatedContextEvent(event Event) bool {
 	switch event.Kind {
-	case EventCacheSnapshot, EventContextSnapshot, EventEffortSnapshot, EventWorkModeSnapshot, EventPlanReviewOffered, EventTaskProgressSnapshot, EventStatusSnapshot,
+	case EventCacheSnapshot, EventContextSnapshot, EventEffortSnapshot, EventWorkModeSnapshot, EventPlanReviewOffered, EventTaskProgressSnapshot, EventStatusSnapshot, EventStatusUpdated,
 		EventCompactionStarted, EventCompactionCompleted, EventCompactionFailed:
 		return true
 	default:
@@ -329,7 +330,7 @@ func isCorrelatedContextEvent(event Event) bool {
 func validCommandKind(kind CommandKind) bool {
 	switch kind {
 	case CommandResolveUserQuestion, CommandResolveHookTrust, CommandManageHooks, CommandQueryEffort,
-		CommandQueryTasks, CommandQueryStatus, CommandSetEffort, CommandSetWorkMode, CommandApprovePlan, CommandRenameSession, CommandQueryCache,
+		CommandQueryTasks, CommandQueryStatus, CommandWatchStatus, CommandSetEffort, CommandSetWorkMode, CommandApprovePlan, CommandRenameSession, CommandQueryCache,
 		CommandQueryContext, CommandCompactContext, CommandCancelCompaction, CommandSubmitConversationalInput,
 		CommandRetractInputs, CommandStopTurn, CommandSubmitInput, CommandInterrupt, CommandShutdown, CommandResolveToolApproval:
 		return true
@@ -342,6 +343,8 @@ func dispositionMatches(kind CommandKind, disposition CommandDisposition) bool {
 	switch kind {
 	case CommandQueryCache, CommandQueryContext, CommandQueryEffort, CommandQueryTasks, CommandQueryStatus:
 		return disposition == CommandDispositionQueried
+	case CommandWatchStatus:
+		return disposition == CommandDispositionWatching
 	case CommandSetEffort, CommandSetWorkMode, CommandRenameSession:
 		return disposition == CommandDispositionUpdated
 	case CommandCompactContext:

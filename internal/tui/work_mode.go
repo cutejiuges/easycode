@@ -60,8 +60,12 @@ func (model Model) switchWorkMode() (tea.Model, tea.Cmd) {
 	return model.requestWorkMode(target, false)
 }
 
+func (model Model) workModeBusy() bool {
+	return model.controlBusy() || model.queue.pendingContext != "" || model.queue.hasQueuedInput()
+}
+
 func (model Model) requestWorkMode(mode domain.WorkMode, consumeDraft bool) (tea.Model, tea.Cmd) {
-	if model.hasActiveOperation() || model.queue.pendingContext != "" || model.queue.hasQueuedInput() {
+	if model.workModeBusy() {
 		model.errorSummary = "session_busy: finish the current work or handle pending inputs, then retry"
 		return model, nil
 	}
@@ -135,47 +139,43 @@ func (w *workModeView) install(event protocol.Event) bool {
 	return true
 }
 
-func (model Model) workModeLine(hint bool) string {
-	if !model.workMode.enabled {
+func modeName(mode domain.WorkMode) string {
+	if mode == domain.WorkModePlan {
+		return "Plan"
+	}
+	return "Default"
+}
+
+func (model Model) workModeLabel() string {
+	label := modeName(model.workMode.mode)
+	if !model.workMode.enabled || model.widthOrDefault() < ansi.StringWidth(label) {
 		return ""
-	}
-	width := model.widthOrDefault()
-	label := "Default"
-	if model.workMode.mode == domain.WorkModePlan {
-		label = "Plan"
-		if width >= ansi.StringWidth("Plan mode · read-only") {
-			label = "Plan mode · read-only"
-		}
-	}
-	if width < ansi.StringWidth(label) {
-		return ""
-	}
-	if hint {
-		instruction := " · Shift+Tab: switch mode"
-		if model.workMode.pending != nil {
-			instruction = " · Esc: cancel mode change"
-		}
-		if model.planReviewReady() && width >= ansi.StringWidth(label+" · /plan review") {
-			instruction = " · /plan review"
-		}
-		if width >= ansi.StringWidth(label+instruction) {
-			label += instruction
-		}
 	}
 	return label
 }
 
-func (model Model) composerWorkModeView(view string) string {
-	if renderedChatRows(view) < model.heightOrDefault() {
-		if status := model.workModeLine(true); status != "" {
-			return view + status + "\n"
-		}
+const planModeLabel = "Plan mode · read-only"
+
+// modeAction 仅提示当前焦点能执行的操作，普通切换可让位给窗口警告。
+func (model Model) modeAction() (label string, required bool) {
+	switch {
+	case model.workMode.pending != nil:
+		return "Esc: cancel mode change", true
+	case model.editor.candidateRows() > 0 || model.help.surface == helpShortcuts || !model.chatComposerEditable() || model.handoffIntent != nil:
+		return "", false
+	case model.planReviewReady():
+		return "/plan review", true
+	case model.outputs != nil && !model.workModeBusy():
+		return "Shift+Tab: switch mode", false
 	}
-	return view
+	return "", false
 }
 
 func (model Model) modalWorkModeView(view string) string {
-	if status := model.workModeLine(false); status != "" && renderedChatRows(view) < model.heightOrDefault() {
+	if status := model.workModeLabel(); status != "" && renderedChatRows(view) < model.heightOrDefault() {
+		if model.workMode.mode == domain.WorkModePlan && model.widthOrDefault() >= ansi.StringWidth(planModeLabel) {
+			status = planModeLabel
+		}
 		return strings.TrimSuffix(view, "\n") + "\n" + status
 	}
 	return view

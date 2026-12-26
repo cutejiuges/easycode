@@ -23,6 +23,7 @@ type activeLoopCompaction struct {
 }
 
 func (state *agentLoopRunState) refreshContextSnapshot() {
+	state.status.dirty = true
 	state.threadUsage = state.loop.runtime.threadUsage
 	state.contextSnapshot, state.contextSnapshotErr = state.loop.runtime.contextSnapshotFor(state.selectedProfile)
 	if state.cacheSnapshot.Scope == "" {
@@ -112,6 +113,7 @@ func (state *agentLoopRunState) compactContext(ctx context.Context, request loop
 	state.revokeNotice()
 	state.lastIdle = ""
 	state.compaction = &activeLoopCompaction{profile: state.selectedProfile, selectionRevision: state.selectionRevision, id: id, requestID: request.command.RequestID(), worker: worker}
+	state.status.dirty = true
 }
 
 func (state *agentLoopRunState) cancelCompaction(request loopCommandRequest) {
@@ -126,7 +128,9 @@ func (state *agentLoopRunState) cancelCompaction(request loopCommandRequest) {
 	result, _ := protocol.NewAcceptedCommandResult(request.command, protocol.CommandDispositionCancelling)
 	state.emitResult(request, result)
 	state.completeRequest(request.command.RequestID())
-	state.compaction.worker.requestCancel()
+	if state.compaction.worker.requestCancel() {
+		state.status.dirty = true
+	}
 }
 
 func (state *agentLoopRunState) compactionChannels() (<-chan runtimePublication, <-chan error) {
@@ -157,6 +161,7 @@ func (state *agentLoopRunState) handleCompactionEvent(publication runtimePublica
 	}
 	if event.Kind == protocol.EventCompactionStarted {
 		state.compaction.started = true
+		state.status.dirty = true
 	}
 	if event.Kind == protocol.EventCompactionCompleted || event.Kind == protocol.EventCompactionFailed {
 		state.compaction.terminalSeen = true
@@ -364,6 +369,7 @@ type runtimePublication struct {
 
 // installPublication 同时推进窗口和计量。窗口不可用时也不能回退已经提交的用量。
 func (state *agentLoopRunState) installPublication(publication runtimePublication) {
+	state.status.dirty = true
 	state.contextSnapshot, state.contextSnapshotErr = publication.snapshot, publication.snapshotErr
 	state.threadUsage = publication.threadUsage
 	state.cacheSnapshot = publication.cacheSnapshot

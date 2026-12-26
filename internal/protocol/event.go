@@ -26,6 +26,7 @@ const (
 	EventPlanReviewOffered     EventKind = "plan_review_offered"
 	EventTaskProgressSnapshot  EventKind = "task_progress_snapshot"
 	EventStatusSnapshot        EventKind = "status_snapshot"
+	EventStatusUpdated         EventKind = "status_updated"
 	EventTaskProgressUpdated   EventKind = "task_progress_updated"
 	EventCompactionStarted     EventKind = "compaction_started"
 	EventCompactionSummarizing EventKind = "compaction_summarizing"
@@ -99,6 +100,10 @@ func (event Event) Validate() error {
 	}
 	if event.Kind == EventPlanReviewOffered {
 		_, err := DecodePlanReviewOffer(event)
+		return err
+	}
+	if event.Kind == EventStatusUpdated {
+		_, err := DecodeStatusUpdated(event)
 		return err
 	}
 	if event.Kind == EventStatusSnapshot {

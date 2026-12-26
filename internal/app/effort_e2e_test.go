@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -132,6 +133,7 @@ func TestRuntimeEffortDualProviderToolsRecoveryAndRestart(t *testing.T) {
 			writeAppTestFile(t, filepath.Join(cwd, "README.md"), []byte("read exactly once"), 0600)
 			bodies := make(chan []byte, 16)
 			firstRelease := make(chan struct{})
+			release := sync.OnceFunc(func() { close(firstRelease) })
 			var count atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, _ := io.ReadAll(r.Body)
@@ -148,10 +150,16 @@ func TestRuntimeEffortDualProviderToolsRecoveryAndRestart(t *testing.T) {
 				_, _ = w.Write(activeReasoningFixture(family, n, n <= 2))
 			}))
 			defer server.Close()
+			defer release()
 			cfg := reasoningFixtureConfig(t, config.Config{Provider: config.Provider{Family: family, BaseURL: server.URL, Model: "fixture-model", APIKey: secret.New("effort-fixture")}})
 			root := filepath.Join(t.TempDir(), "sessions")
 			r := mustOpenChatResources(t, context.Background(), cfg, root, "", cwd)
 			mustStartTUIControlSession(t, context.Background(), r)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if _, err := r.session.WatchStatus(ctx, "effort-watch"); err != nil {
+				t.Fatal(err)
+			}
 			if p := appEffortSnapshot(t, r, "initial"); p.SelectionRevision != 0 || p.Selected.Value != "high" || p.Source != "startup" {
 				t.Fatal("startup selection wrong")
 			}
@@ -161,11 +169,24 @@ func TestRuntimeEffortDualProviderToolsRecoveryAndRestart(t *testing.T) {
 			first := <-bodies
 			assertAppEffort(t, family, first, "high")
 			appEffortSet(t, r, "low", appEffortChoice(t, "low"))
+			for {
+				event := waitSwitchObservation(t, ctx, r, protocol.EventStatusUpdated, "effort-watch")
+				live, err := protocol.DecodeStatusUpdated(event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if live.Effort.Pending {
+					if live.Effort.Active.Effort().Value != "high" || live.Effort.Selected.Value != "low" || live.Window == nil {
+						t.Fatal("live line mixed activity and future settings")
+					}
+					break
+				}
+			}
 			p := appEffortSnapshot(t, r, "pending")
 			if !p.Pending || p.Active == nil || p.Active.Effort().Value != "high" || p.Selected.Value != "low" {
 				t.Fatal("active request policy changed")
 			}
-			close(firstRelease)
+			release()
 			appEffortTerminal(t, r, false)
 			assertAppEffort(t, family, <-bodies, "high")
 			appEffortIdle(t, r)
@@ -199,7 +220,7 @@ func TestRuntimeEffortDualProviderToolsRecoveryAndRestart(t *testing.T) {
 				t.Fatal(pathErr)
 			}
 			before := readAppTestFile(t, journalPath)
-			if bytes.Contains(before, []byte("selection_revision")) || bytes.Contains(before, []byte("effort_snapshot")) {
+			if bytes.Contains(before, []byte("selection_revision")) || bytes.Contains(before, []byte("effort_snapshot")) || bytes.Contains(before, []byte("status_updated")) {
 				t.Fatal("process setting persisted")
 			}
 			closeAppTestResources(t, r)

@@ -130,16 +130,20 @@ func (state *agentLoopRunState) controlEffort(request loopCommandRequest) {
 		state.reject(request, protocol.ControlErrorInvalidCommand, true)
 		return
 	}
-	if _, err = protocol.NewCommandResultItem(result); err != nil {
+	receipt, err := protocol.NewCommandResultItem(result)
+	if err != nil {
 		state.reject(request, protocol.ControlErrorInvalidCommand, true)
 		return
 	}
 	// 所有可失败的设置和编码已完成；观测失败不得撤回该内存交换。
+	if revision != state.selectionRevision {
+		state.status.dirty = true
+	}
 	state.choice, state.selectedProfile, state.selectionRevision = choice, profile, revision
 	if state.active == nil && state.compaction == nil {
 		state.refreshContextSnapshot()
 	}
-	state.emitResult(request, result)
+	state.emitResultItem(request, receipt)
 	state.loop.outputs <- item
 	state.completeRequest(request.command.RequestID())
 }

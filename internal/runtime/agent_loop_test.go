@@ -103,6 +103,7 @@ func TestAgentLoopFIFOQueueCapacityDedupeAndDrain(t *testing.T) {
 	loopConfig.RecentRequests = 4
 	loop, err := NewAgentLoop(runtimeValue, loopConfig)
 	requireNoError(t, err)
+	loop.interactiveStopped = make(chan struct{})
 	runDone := make(chan error, 1)
 	go func() { runDone <- loop.Run(context.Background()) }()
 	<-loop.Ready()
@@ -115,6 +116,10 @@ func TestAgentLoopFIFOQueueCapacityDedupeAndDrain(t *testing.T) {
 		t.Fatalf("first disposition = %s", firstResult.Disposition())
 	}
 	firstCall := receiveInvocation(t, conversation.calls)
+	watch, _ := protocol.NewWatchStatusCommand("watch")
+	if result, err := loop.submit(t.Context(), watch, loop.interactiveStopped); err != nil || result.Disposition() != protocol.CommandDispositionWatching {
+		t.Fatal("active observation failed", result, err)
+	}
 	secondResult := submitLoopCommand(t, loop, "input-2", "second")
 	thirdResult := submitLoopCommand(t, loop, "input-3", "third3")
 	if secondResult.Disposition() != protocol.CommandDispositionQueued || thirdResult.Disposition() != protocol.CommandDispositionQueued {
@@ -127,6 +132,10 @@ func TestAgentLoopFIFOQueueCapacityDedupeAndDrain(t *testing.T) {
 	if err := loop.CloseInput(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	late, _ := protocol.NewWatchStatusCommand("draining")
+	rejected, err := loop.submit(t.Context(), late, loop.interactiveStopped)
+	requireNoError(t, err)
+	assertRejectedCode(t, rejected, protocol.ControlErrorSessionClosing)
 
 	firstCall.release <- completedProviderEvent(t)
 	secondCall := receiveInvocation(t, conversation.calls)
@@ -141,6 +150,13 @@ func TestAgentLoopFIFOQueueCapacityDedupeAndDrain(t *testing.T) {
 	}
 	items := <-collected
 	assertTurnOrdering(t, items, []protocol.RequestID{"input-1", "input-2", "input-3"})
+	for _, item := range items {
+		if event, ok := item.ContextEvent(); ok && event.Kind == protocol.EventStatusUpdated {
+			if update, err := protocol.DecodeStatusUpdated(event); err != nil || update.Effort.Active == nil {
+				t.Fatal("queued handoff published a spurious idle state", err)
+			}
+		}
+	}
 	if conversation.maxActive.Load() != 1 || conversation.active.Load() != 0 {
 		t.Fatalf("provider concurrency max=%d active=%d", conversation.maxActive.Load(), conversation.active.Load())
 	}
