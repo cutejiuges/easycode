@@ -3,7 +3,7 @@
 ## 使用 EasyCode
 
 - [快速开始](../README.md#快速开始) · [配置与使用](usage.md) · [当前能力与平台限制](roadmap/capability-status.md)
-- [交互与帮助](usage.md#交互与帮助) · [会话分支](usage.md#从已有对话创建分支) · [先规划再实施](usage.md#先规划再实施) · [状态与用量](usage.md#查看会话状态和用量)
+- [交互与帮助](usage.md#交互与帮助) · [查找更早的会话](usage.md#查找更早的会话) · [会话分支](usage.md#从已有对话创建分支) · [先规划再实施](usage.md#先规划再实施) · [状态与用量](usage.md#查看会话状态和用量)
 - [本地命令 Hooks](hooks.md) · [事件缺口](roadmap/capability-status.md#hook-后续缺口) · [验证入口](testing.md#命令-hook-关键回归)
 
 ## 规格与变更

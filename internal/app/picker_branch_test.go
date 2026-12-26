@@ -394,6 +394,11 @@ func TestContinueRevalidatesSelectedWorkspaceBeforeRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	replacement := append(append(append(changed, '\n'), rest...), '{')
+	env := &chatEnvironment{}
+	owner := newPickerOwner(newPickerOperations(cfg, paths, cwd, nil, env))
+	owner.Start(t.Context())
+	defer func() { owner.Stop(); requireNoError(t, owner.Wait()); requireNoError(t, env.close()) }()
+	request := selectStartupFixture(t, owner, target)
 	resources, err := openChatResourcesWithHooks(ctx, ctx, headless.ModeInteractive, cfg, paths, "", true, cwd, chatResourceHooks{
 		afterContinueSelection: func(selected domain.ThreadID) {
 			if selected != target {
@@ -409,6 +414,16 @@ func TestContinueRevalidatesSelectedWorkspaceBeforeRepair(t *testing.T) {
 	if fault.Project(err).Code != fault.CodeSessionIncompatible || !bytes.Equal(readPickerJournal(t, path), replacement) {
 		t.Fatalf("continue repaired changed journal or lost mismatch: %v", err)
 	}
+	submitPickerRequest(t, owner, request)
+	rejected := awaitPickerStage(t, t.Context(), owner, tui.PickerCompleted)
+	if rejected.Error != "Session directory changed. Refresh and select again." || !bytes.Equal(readPickerJournal(t, path), replacement) {
+		t.Fatal("startup picker repaired a changed journal", rejected.Error)
+	}
+	// 拒绝未产生副作用，原选择仍可重试。
+	writeAppTestFile(t, path, append(append(first, '\n'), rest...), 0600)
+	request.ID++
+	submitPickerRequest(t, owner, request)
+	awaitPickerStage(t, t.Context(), owner, tui.PickerPrepared)
 }
 
 func TestBranchInvalidProviderEvidenceClosesSourceWritesBeforePublication(t *testing.T) {

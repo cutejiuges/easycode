@@ -309,7 +309,7 @@ func (b *hookBrowser) confirm(key tea.KeyMsg, l hookLayout) *hookRequest {
 	case tea.KeyDown, tea.KeyRight, tea.KeyTab:
 		b.choice = (b.choice + 1) % n
 	case tea.KeyPgDown, tea.KeyPgUp:
-		b.reviewScroll = scrollHookPage(key.Type, b.reviewScroll, len(b.confirmationLines(l.width)), l.height-len(b.confirmationFooter(l.width)))
+		b.reviewScroll = scrollLines(key.Type, b.reviewScroll, len(b.confirmationLines(l.width)), l.height-len(b.confirmationFooter(l.width)))
 	case tea.KeyEnter:
 		action := b.action
 		if b.choice == 0 {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 
+	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/session"
 	"easycode/internal/session/catalog"
@@ -16,6 +17,8 @@ import (
 type SessionListOptions struct {
 	All                bool
 	Limit              int
+	Search             string
+	Cursor             string
 	SessionDataRoot    string
 	SessionCatalogPath string
 	Output             io.Writer
@@ -25,7 +28,7 @@ type SessionListOptions struct {
 type sessionListCatalog interface {
 	Open(context.Context) error
 	Reconcile(context.Context, *session.Repository) (catalog.ReconciliationReport, error)
-	List(context.Context, catalog.ListQuery) (catalog.ListResult, error)
+	Snapshot(context.Context) (catalog.DiscoverySnapshot, error)
 	Close() error
 }
 
@@ -52,7 +55,14 @@ func listSessions(ctx context.Context, options SessionListOptions, deps sessionL
 	if ctx == nil || ctx.Err() != nil {
 		return sessionListFailure("session listing was cancelled")
 	}
-	query := catalog.ListQuery{Scope: catalog.ListAllDirectories, Limit: options.Limit}
+	cursor, err := parseSessionCursor(options.Cursor)
+	if err != nil {
+		return usageFailure("invalid session cursor")
+	}
+	query := catalog.ListQuery{Scope: catalog.ListAllDirectories, Search: options.Search}
+	if err := query.Validate(); err != nil {
+		return usageFailure("session list query is invalid")
+	}
 	if !options.All {
 		cwd, err := deps.workingDirectory()
 		if err != nil {
@@ -65,14 +75,18 @@ func listSessions(ctx context.Context, options SessionListOptions, deps sessionL
 		query.Scope = catalog.ListCurrentDirectory
 		query.CreationCWD = normalized
 	}
-	if err := query.Validate(); err != nil {
-		return usageFailure("session list query is invalid")
-	}
 	paths, err := resolveDataPaths(options.SessionDataRoot, options.SessionCatalogPath)
 	if err != nil {
 		return sessionListFailure("session list data paths are unavailable")
 	}
-	result, report, err := loadSessionList(ctx, paths, query, deps)
+	matches, report, err := loadSessionList(ctx, paths, query, cursor.thread, deps)
+	if err != nil {
+		return sessionListFailure("session listing failed")
+	}
+	result, next, err := sessionListPage(ctx, matches, query, cursor, options.Limit)
+	if errors.Is(err, errSessionListChanged) {
+		return sessionListFailure("Session list changed or cursor no longer applies. Retry without --cursor.")
+	}
 	if err != nil {
 		return sessionListFailure("session listing failed")
 	}
@@ -88,7 +102,7 @@ func listSessions(ctx context.Context, options SessionListOptions, deps sessionL
 	if ctx.Err() != nil {
 		return sessionListFailure("session listing was cancelled")
 	}
-	if err := writeSessionListText(options.Output, formatSessionList(query, result)); err != nil {
+	if err := writeSessionListText(options.Output, formatSessionList(query, result, next)); err != nil {
 		return sessionListOutputFailure()
 	}
 	if ctx.Err() != nil {
@@ -97,16 +111,17 @@ func listSessions(ctx context.Context, options SessionListOptions, deps sessionL
 	return Outcome{Class: ExitSuccess}
 }
 
-func loadSessionList(ctx context.Context, paths dataPaths, query catalog.ListQuery, deps sessionListDependencies) (catalog.ListResult, catalog.ReconciliationReport, error) {
-	snapshot, err := loadSessionCatalog(ctx, paths, deps, query)
+func loadSessionList(ctx context.Context, paths dataPaths, query catalog.ListQuery, preferred domain.ThreadID, deps sessionListDependencies) (catalog.Matches, catalog.ReconciliationReport, error) {
+	snapshot, err := loadSessionCatalog(ctx, paths, deps)
 	if err != nil {
-		return catalog.ListResult{}, snapshot.report, err
+		return catalog.Matches{}, catalog.ReconciliationReport{}, err
 	}
-	return snapshot.rows[0], snapshot.report, nil
+	matches, err := snapshot.view.Match(ctx, query, preferred)
+	return matches, snapshot.report, err
 }
 
 type catalogSnapshot struct {
-	rows          []catalog.ListResult
+	view          catalog.DiscoverySnapshot
 	report        catalog.ReconciliationReport
 	cleanupFailed bool
 }
@@ -120,8 +135,8 @@ func finishSessionRead(ctx context.Context, readErr, resourceErr, repositoryErr 
 	return resourceErr != nil || repositoryErr != nil, errors.Join(readErr, resourceErr, repositoryErr)
 }
 
-// loadSessionCatalog 在一次协调所持有的快照上依次执行各范围查询。
-func loadSessionCatalog(ctx context.Context, paths dataPaths, deps sessionListDependencies, queries ...catalog.ListQuery) (snapshot catalogSnapshot, resultErr error) {
+// loadSessionCatalog 只在本次协调及所有持有资源的清理均成功后交付视图。
+func loadSessionCatalog(ctx context.Context, paths dataPaths, deps sessionListDependencies) (snapshot catalogSnapshot, resultErr error) {
 	if err := ctx.Err(); err != nil {
 		return snapshot, err
 	}
@@ -133,7 +148,7 @@ func loadSessionCatalog(ctx context.Context, paths dataPaths, deps sessionListDe
 	defer func() {
 		failed, err := finishSessionRead(ctx, resultErr, catalogCloseErr, deps.closeRepository(repository))
 		if err != nil {
-			snapshot = catalogSnapshot{cleanupFailed: failed || snapshot.cleanupFailed}
+			snapshot = catalogSnapshot{cleanupFailed: failed || catalog.IsCleanupFailure(err)}
 			resultErr = err
 		}
 	}()
@@ -156,21 +171,10 @@ func loadSessionCatalog(ctx context.Context, paths dataPaths, deps sessionListDe
 	}
 	snapshot.report, err = instance.Reconcile(ctx, repository)
 	if err != nil {
-		var closeErr *catalog.JournalCloseError
-		snapshot.cleanupFailed = errors.As(err, &closeErr)
 		return snapshot, err
 	}
-	for _, query := range queries {
-		if err := ctx.Err(); err != nil {
-			return snapshot, err
-		}
-		rows, err := instance.List(ctx, query)
-		if err != nil {
-			return snapshot, err
-		}
-		snapshot.rows = append(snapshot.rows, rows)
-	}
-	return snapshot, nil
+	snapshot.view, err = instance.Snapshot(ctx)
+	return snapshot, err
 }
 
 func defaultSessionListDependencies() sessionListDependencies {

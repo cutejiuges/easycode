@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/rivo/uniseg"
 )
 
 // pickerSafe 将不可信控制符转义为可见文本，先限制原文码点数。
@@ -104,143 +105,84 @@ func (m StartupModel) View() string {
 	}
 }
 
+func wrapPicker(text string, width int) []string {
+	return strings.Split(ansi.Hardwrap(text, max(1, width), true), "\n")
+}
+
 func pickerWrapped(text string, width, height, scroll int) string {
-	lines := strings.Split(ansi.Hardwrap(text, max(1, width), true), "\n")
-	offset := min(scroll, max(0, len(lines)-height))
-	return fitPickerLines(lines[offset:min(len(lines), offset+height)], width)
+	return fitPickerLines(visibleLines(wrapPicker(text, width), scroll, height), width)
+}
+
+const previewHeading = "Resume a session\nRead-only preview · Esc back"
+
+// 预览只在收到结果时转义一次，宽度变化时再折行，滚动不重建正文。
+func previewText(preview SessionPreview) string {
+	lines := []string{previewHeading}
+	if preview.Title != "" {
+		lines = append(lines, "Title: "+string(preview.Title))
+	}
+	if parent := preview.ParentThreadID; parent.Valid() {
+		lines = append(lines, "Branch of: "+string(parent))
+	}
+	if len(preview.Messages) == 0 {
+		lines = append(lines, "No visible text in this session")
+	}
+	if preview.Incomplete {
+		lines = append(lines, "Incomplete journal · committed prefix only")
+	}
+	if preview.Truncated {
+		lines = append(lines, "Preview truncated")
+	}
+	return strings.Join(append(lines, previewBody(preview)), "\n")
+}
+
+func (m pickerModel) panelLines() ([]string, int) {
+	if m.previewOpen {
+		if m.preview != nil {
+			return m.preview, m.height
+		}
+		status := m.failure
+		if m.busy {
+			status = "Loading preview…"
+		}
+		return wrapPicker(previewHeading+"\n"+status, m.width), m.height
+	}
+	entry, _ := m.selection()
+	if m.details {
+		return wrapPicker(m.detailsText(entry), m.width), m.height
+	}
+	text := "Session was created in another directory.\n" + pickerSafe(entry.CWD, 512) + "\nContinue using the current directory and its instructions?\n" + pickerSafe(m.config.CWD, 512) + "\n↑↓ scroll · Tab switch · Enter confirm · Esc back"
+	return wrapPicker(text, m.width), m.height - 1
 }
 
 func (m pickerModel) view() string {
-	if m.details {
-		entry, _ := m.selection()
-		return pickerWrapped(m.detailsText(entry), m.width, m.height, m.scroll)
+	if !m.previewOpen && !m.details && !m.confirm {
+		return m.listView()
 	}
-	lines := []string{"Resume a session"}
-	if m.previewOpen {
-		lines = append(lines, "Read-only preview · Esc back")
-		if m.busy {
-			lines = append(lines, "Loading preview…")
-		} else if m.preview != nil {
-			if title := m.preview.Title; title != "" {
-				lines = append(lines, strings.Split(ansi.Hardwrap("Title: "+string(title), max(1, m.width), true), "\n")...)
-			}
-			if parent := m.preview.ParentThreadID; parent.Valid() {
-				lines = append(lines, strings.Split(ansi.Hardwrap("Branch of: "+string(parent), max(1, m.width), true), "\n")...)
-			}
-			if len(m.preview.Messages) == 0 {
-				lines = append(lines, "No visible text in this session")
-			}
-			if m.preview.Incomplete {
-				lines = append(lines, "Incomplete journal · committed prefix only")
-			}
-			if m.preview.Truncated {
-				lines = append(lines, "Preview truncated")
-			}
-			body := strings.Split(ansi.Hardwrap(previewBody(*m.preview), max(1, m.width), true), "\n")
-			lines = append(lines, body...)
-			offset := min(m.scroll, max(0, len(lines)-m.height))
-			lines = lines[offset:]
-		}
-	} else if m.confirm {
-		entry, _ := m.selection()
-		text := "Session was created in another directory.\n" + pickerSafe(entry.CWD, 512) + "\nContinue using the current directory and its instructions?\n" + pickerSafe(m.config.CWD, 512) + "\n↑↓ scroll · Tab switch · Enter confirm · Esc back"
-		body := strings.Split(ansi.Hardwrap(text, max(1, m.width), true), "\n")
-		count := max(0, m.height-1)
-		offset := min(m.scroll, max(0, len(body)-count))
-		lines = append([]string{}, body[offset:min(len(body), offset+count)]...)
-		if m.confirmProceed {
-			lines = append(lines, "> Continue   Return")
-		} else {
-			lines = append(lines, "> Return     Continue")
-		}
-	} else {
-		scope := pickerScope(m.all)
-		lines = append(lines, scope+" · metadata search", "> "+pickerSafe(m.query, 256))
-		if m.busy {
-			lines = append(lines, "Loading…")
-		}
-		if !m.hasCurrentResults() && len(m.entries) > 0 {
-			lines = append(lines, "Previous results: "+pickerScope(m.entriesAll)+" · resume disabled until refreshed")
-		}
-		if m.hasMore {
-			lines = append(lines, "Latest 200 sessions only; search covers these results")
-		}
-		if m.warning != "" {
-			lines = append(lines, strings.TrimSpace(m.warning))
-		}
-		if entry, ok := m.selection(); ok {
-			identification := strings.Split(ansi.Hardwrap("ID: "+string(entry.ThreadID), max(1, m.width), true), "\n")
-			status := "compatible"
-			if !m.compatible(entry) {
-				status = "incompatible"
-			}
-			identification = append(identification, pickerSafe(string(entry.Family)+" / "+entry.Wire, 256)+" · "+pickerSafe(entry.Model, 256)+" · "+status, pickerSafe(entry.CWD, 512))
-			// 窄屏优先留出候选行，完整身份与元数据仍可在详情中查看。
-			budget := max(0, m.height-len(lines)-3)
-			lines = append(lines, identification[:min(len(identification), budget)]...)
-		}
-		rows := m.filtered()
-		count := max(1, m.height-len(lines)-3)
-		selected := 0
-		for i, e := range rows {
-			if e.ThreadID == m.selected {
-				selected = i
-			}
-		}
-		start := max(0, selected-count+1)
-		for _, entry := range rows[start:min(len(rows), start+count)] {
-			prefix := "  "
-			if entry.ThreadID == m.selected {
-				prefix = "> "
-			}
-			if entry.ParentThreadID.Valid() {
-				prefix += "Branch · "
-			}
-			updated := m.pickerTime(entry.UpdatedAt)
-			var line string
-			if entry.Title != "" {
-				metadata := updated + " " + pickerSafe(string(entry.Family)+" / "+entry.Model, 256)
-				line = prefix + ansi.Truncate(string(entry.Title)+" · "+metadata, max(0, m.width-ansi.StringWidth(prefix)), "…")
-			} else {
-				line = prefix + updated + " " + pickerSafe(entry.Model, 256) + " " + pickerSafe(entry.CWD, 512)
-			}
-			lines = append(lines, line)
-		}
-		if len(rows) == 0 && m.hasCurrentResults() {
-			if m.query == "" {
-				if m.source.Valid() {
-					lines = append(lines, "No other sessions in this scope")
-				} else {
-					lines = append(lines, "No sessions in this scope")
-				}
-			} else {
-				lines = append(lines, "No matching sessions")
-			}
-		}
-		exit := "Esc exit"
-		if m.source.Valid() {
-			exit = "Esc back"
-		}
-		lines = append(lines, "↑↓ select · Enter resume · Ctrl+V preview", "Ctrl+A scope · Ctrl+R refresh · Tab details · "+exit)
+	if m.confirm && !m.confirmFits() {
+		return pickerWrapped("Enlarge terminal · Esc back", m.width, m.height, 0)
 	}
-	failure := m.failure
-	if failure == "" {
-		failure = m.inputFailure
+	lines, height := m.panelLines()
+	body := fitPickerLines(visibleLines(lines, m.scroll, height), m.width)
+	if !m.confirm {
+		return body
 	}
-	if failure != "" {
-		lines = append(lines[:min(len(lines), max(0, m.height-1))], failure)
+	// 列表错误只能出现在列表中，不能覆盖可提交的确认选项。
+	if m.confirmProceed {
+		return body + "\n" + confirmContinue
 	}
-	if len(lines) > m.height {
-		lines = lines[:m.height]
-	}
-	return fitPickerLines(lines, m.width)
+	return body + "\n" + confirmReturn
 }
 
 func fitPickerLines(lines []string, width int) string {
+	var out strings.Builder
 	for i, line := range lines {
-		lines[i] = ansi.Truncate(line, max(1, width), "")
+		if i > 0 {
+			out.WriteByte('\n')
+		}
+		out.WriteString(ansi.Truncate(line, max(1, width), ""))
 	}
-	return strings.Join(lines, "\n")
+	return out.String()
 }
 
 func (m pickerModel) pickerTime(timestamp time.Time) string {
@@ -289,4 +231,217 @@ func pickerScope(all bool) string {
 		return "All directories"
 	}
 	return "Current directory"
+}
+
+func briefScope(all bool) string {
+	if all {
+		return "All"
+	}
+	return "Here"
+}
+
+const (
+	confirmContinue = "> Continue   Return"
+	confirmReturn   = "> Return     Continue"
+)
+
+func (m pickerModel) confirmFits() bool {
+	return m.height >= 2 && m.width >= max(len(confirmContinue), len(confirmReturn))
+}
+
+func queryEscape(r rune) bool {
+	return r != '\u200d' && (unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp))
+}
+
+// queryTail 按原文字素切分后再转义，左侧省略时保留完整转义单元和组合表情。
+func queryTail(query string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if !strings.ContainsFunc(query, queryEscape) && ansi.StringWidth(query) <= width {
+		return query
+	}
+	var units []string
+	size := 0
+	g := uniseg.NewGraphemes(query)
+	for g.Next() {
+		unit := g.Str()
+		if strings.ContainsFunc(unit, queryEscape) {
+			unit = pickerSafe(unit, 256)
+		}
+		units = append(units, unit)
+		size += ansi.StringWidth(unit)
+	}
+	if size <= width {
+		return strings.Join(units, "")
+	}
+	width--
+	start := len(units)
+	for start > 0 {
+		width -= ansi.StringWidth(units[start-1])
+		if width < 0 {
+			break
+		}
+		start--
+	}
+	return "…" + strings.Join(units[start:], "")
+}
+
+type pickerLayout struct {
+	before, after []string
+	rows          int
+}
+
+func (m pickerModel) listHeader() string {
+	const heading = "Resume a session"
+	w := m.window
+	if w.total == 0 {
+		return heading
+	}
+	position := fmt.Sprintf("%d of %d", w.index+1, w.total)
+	switch {
+	case m.width >= len(heading)+len(position)+3:
+		return heading + " · " + position
+	case m.width >= len(position):
+		return position
+	default:
+		return fmt.Sprintf("%d/%d", w.index+1, w.total)
+	}
+}
+
+func (m pickerModel) searchLines(header string) []string {
+	w := m.window
+	prefix := "> "
+	switch {
+	case m.refreshing:
+		prefix = "Refreshing… "
+	case !m.current && (m.busy || m.failure == ""):
+		prefix = "Searching… "
+	case !m.current:
+		prefix = "Search: "
+	case w.locating:
+		prefix = "Locating… "
+	}
+	if m.width < ansi.StringWidth(prefix)+4 && prefix != "> " {
+		prefix = "… "
+	}
+	scope := pickerScope(m.all) + " · metadata search"
+	if m.width < len(pickerScope(m.all)) {
+		scope = briefScope(m.all) + " · metadata"
+	}
+	lines := []string{header, scope, prefix + queryTail(m.query, m.width-ansi.StringWidth(prefix))}
+	if !m.current && w.total > 0 {
+		previous := "Previous results: " + pickerScope(w.all)
+		if len(previous) > m.width {
+			previous = "Old: " + briefScope(w.all)
+		}
+		lines = append(lines, previous)
+	}
+	for _, status := range []string{m.refreshFailure, m.inputFailure} {
+		if status != "" {
+			lines = append(lines, status)
+		}
+	}
+	if m.warning != "" {
+		warning := "All storage: results may be stale or missing"
+		if m.width >= 55 && m.height-len(lines) >= 5 {
+			warning = strings.TrimSpace(m.warning)
+		}
+		lines = append(lines, wrapPicker(warning, m.width)...)
+	}
+	return lines
+}
+
+// layout 是导航和渲染共同使用的可见行预算，不依赖已加载页的长度。
+func (m pickerModel) layout() pickerLayout {
+	w := m.window
+	header := m.listHeader()
+	lines := m.searchLines(header)
+	available := m.height - len(lines)
+	tooNarrow := m.width < 10 || w.total > 0 && ansi.StringWidth(header) > m.width
+	if tooNarrow || available < 1 || available == 1 && m.failure != "" {
+		return pickerLayout{before: []string{"Enlarge terminal", lines[2], header, m.failure}}
+	}
+	// 短窗口优先为选中项和相邻行留出位置，再补辅助提示和完整身份。
+	reserved := min(3, max(1, w.total), available)
+	hints := m.listHints()
+	if m.failure != "" {
+		hints[0] = m.failure
+		reserved = min(reserved, available-1)
+	}
+	hints = hints[:min(len(hints), available-reserved)]
+	if entry, ok := w.at(w.index); ok {
+		status := "compatible"
+		if !m.compatible(entry) {
+			status = "incompatible"
+		}
+		meta := wrapPicker("ID: "+string(entry.ThreadID), m.width)
+		meta = append(meta, pickerSafe(string(entry.Family)+" / "+entry.Wire, 256)+" · "+pickerSafe(entry.Model, 256)+" · "+status, pickerSafe(entry.CWD, 512))
+		budget := available - len(hints) - reserved
+		lines = append(lines, meta[:min(len(meta), budget)]...)
+	}
+	return pickerLayout{lines, hints, min(SessionPageSize, m.height-len(lines)-len(hints))}
+}
+
+func (m pickerModel) listHints() []string {
+	exit := "Esc exit"
+	if m.query != "" {
+		exit = "Esc clear"
+	} else if m.source.Valid() {
+		exit = "Esc back"
+	}
+	actions := "Ctrl+A scope · Ctrl+R refresh"
+	if !m.current || m.window.total == 0 {
+		return []string{"Ctrl+A scope", "Ctrl+R refresh · " + exit}
+	}
+	// 定位期间仍接收连续翻屏，切换提示不能改变本次翻屏的行数。
+	navigation := "↑↓ select · PgUp/PgDn scroll"
+	if m.window.locating {
+		return []string{navigation, actions + " · " + exit}
+	}
+	return []string{navigation + " · Tab details · Enter resume", actions + " · Ctrl+V preview · " + exit}
+}
+
+func (m pickerModel) listView() string {
+	layout := m.layout()
+	lines := layout.before
+	w := m.window
+	start, end := w.visible(layout.rows)
+	for i := start; i < end; i++ {
+		e, _ := w.at(i)
+		prefix := "  "
+		if i == w.index {
+			prefix = "> "
+			if !m.current || w.locating {
+				prefix = "· "
+			}
+		}
+		if e.ParentThreadID.Valid() {
+			if m.width < 20 {
+				prefix += "↳ "
+			} else {
+				prefix += "Branch · "
+			}
+		}
+		updated := m.pickerTime(e.UpdatedAt)
+		var text string
+		if e.Title != "" {
+			text = string(e.Title) + " · " + updated + " " + pickerSafe(string(e.Family)+" / "+e.Model, 256)
+		} else {
+			text = updated + " " + pickerSafe(e.Model, 256) + " " + pickerSafe(e.CWD, 512)
+		}
+		lines = append(lines, prefix+ansi.Truncate(text, max(0, m.width-ansi.StringWidth(prefix)), "…"))
+	}
+	if layout.rows > 0 && w.total == 0 && m.current {
+		switch {
+		case w.scopeCount > 0:
+			lines = append(lines, "No matching sessions · Esc clear · Ctrl+A scope")
+		case m.source.Valid():
+			lines = append(lines, "No other sessions in this scope")
+		default:
+			lines = append(lines, "No sessions in this scope")
+		}
+	}
+	lines = append(lines, layout.after...)
+	return fitPickerLines(lines[:min(len(lines), m.height)], m.width)
 }

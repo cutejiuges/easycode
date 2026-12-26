@@ -24,6 +24,7 @@ import (
 	"easycode/internal/codec"
 	"easycode/internal/fault"
 	"easycode/internal/headless"
+	"easycode/internal/session"
 )
 
 const cliHeadlessHelperEnv = "EASYCODE_TEST_CLI_HEADLESS_HELPER"
@@ -37,6 +38,9 @@ func TestOfflineHelpAndCommandRouting(t *testing.T) {
 		code := run(t.Context(), strings.Fields(arg), in, &out, &diag, false)
 		if code != 0 || in.Len() != 1 || (strings.HasPrefix(arg, "sessions") || arg == "--version") != (out.Len() > 0 && diag.Len() == 0) {
 			t.Fatalf("offline %s: %d %q %q", arg, code, &out, &diag)
+		}
+		if strings.HasPrefix(arg, "sessions") && (!strings.Contains(out.String(), "--search") || !strings.Contains(out.String(), "--cursor")) {
+			t.Fatal("missing session list options", &out)
 		}
 		if arg == "--help" || arg == "resume -h" {
 			if out.Len() != 0 || !strings.Contains(diag.String(), "restricted Hook") || (arg == "--help" && !strings.Contains(diag.String(), "sessions list")) {
@@ -60,6 +64,14 @@ func TestCLIUsageBeforeStartup(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	for _, args := range [][]string{
 		{"sesions", "private"},
+		{"sessions", "list", "--search", "--all"},
+		{"sessions", "list", "--search=private", "--search", "duplicate"},
+		{"sessions", "list", "--cursor"},
+		{"sessions", "list", "--cursor="},
+		{"sessions", "list", "--cursor", "private", "--cursor=duplicate"},
+		{"sessions", "list", "--cursor", "private="},
+		{"sessions", "list", "--search", "private\n"},
+		{"sessions", "list", "--search", strings.Repeat("界", 257)},
 		{"--config", "private", "resume"},
 		{"--private\x1b"},
 		{"--print=private"},
@@ -79,6 +91,23 @@ func TestCLIUsageBeforeStartup(t *testing.T) {
 			t.Fatal(args, &out, &diag)
 		}
 	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), ".easycode")); !os.IsNotExist(err) {
+		t.Fatal("usage opened storage", err)
+	}
+	var out, diag bytes.Buffer
+	in := strings.NewReader("x")
+	code := run(t.Context(), []string{"sessions", "list", "--search=-text"}, in, &out, &diag, false)
+	if session.StorageSupported {
+		if code != 0 || in.Len() != 1 || !strings.Contains(out.String(), "0 matching sessions") || diag.Len() != 0 {
+			t.Fatal(code, &out, &diag)
+		}
+		short := &shortCLIWriter{}
+		if code := run(t.Context(), []string{"sessions", "list", "--search="}, nil, short, io.Discard, false); code != 1 || short.calls != 1 {
+			t.Fatal("list output short write", code, short.calls)
+		}
+	} else if code != 1 || in.Len() != 1 || out.Len() != 0 || diag.Len() == 0 {
+		t.Fatal("unsupported storage", code, &out, &diag)
+	}
 	selected := writeCLIConfig(t, "https://private.invalid/?redact")
 	args := []string{"--config", "missing", "--config", selected}
 	for _, picker := range []bool{false, true} {
@@ -93,7 +122,7 @@ func TestCLIUsageBeforeStartup(t *testing.T) {
 			t.Fatal(code, &out, &diag)
 		}
 	}
-	for _, args := range [][]string{{"sessions", "list", "--limit", "201"}, {"--json", "a", "b"}} {
+	for _, args := range [][]string{{"sessions", "list", "--limit", "201"}, {"sessions", "list", "--cursor=private"}, {"--json", "a", "b"}} {
 		short := &shortCLIWriter{}
 		if run(t.Context(), args, nil, io.Discard, short, false) != 1 || short.calls != 1 {
 			t.Fatal("usage short write", args)

@@ -167,7 +167,7 @@ func TestCatalogRejectsReplacedSnapshotBeforePublishing(t *testing.T) {
 	}
 	assertFileContent(t, path, "foreign snapshot")
 	assertFileContent(t, previous, string(before))
-	result, err := instance.List(ctx, ListQuery{Scope: ListAllDirectories, Limit: 2})
+	result, err := catalogPage(ctx, instance, 2)
 	if err != nil || len(result.Entries) != 1 || result.Entries[0] != entry {
 		t.Fatalf("query after rejected publication = %+v, %v", result, err)
 	}
@@ -277,7 +277,7 @@ func TestCatalogSnapshotReadFailureReleasesStore(t *testing.T) {
 		t.Fatal("truncated snapshot was published or lock lost", err)
 	}
 	reader := io.MultiReader(bytes.NewReader(prefix), iotest.ErrReader(io.ErrUnexpectedEOF))
-	if err := catalog.loadSnapshot(ctx, reader); !errors.Is(err, io.ErrUnexpectedEOF) || catalog.store != nil || catalog.hasSnapshot || catalog.entries != nil {
+	if err := catalog.loadSnapshot(ctx, reader); !errors.Is(err, io.ErrUnexpectedEOF) || IsCleanupFailure(err) || catalog.store != nil || catalog.hasSnapshot || catalog.entries != nil {
 		t.Fatal("snapshot read error was lost", err)
 	}
 	if err := catalog.Open(ctx); err != nil {
@@ -285,7 +285,11 @@ func TestCatalogSnapshotReadFailureReleasesStore(t *testing.T) {
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := catalog.loadSnapshot(canceled, &data); !errors.Is(err, context.Canceled) || catalog.store != nil || catalog.hasSnapshot {
+	// 模拟 Open 内部清理失败，外层再次关闭时已没有该描述符。
+	if err := catalog.store.lockFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.loadSnapshot(canceled, &data); !errors.Is(err, context.Canceled) || !IsCleanupFailure(err) || catalog.Close() != nil || catalog.store != nil || catalog.hasSnapshot {
 		t.Fatal("canceled snapshot retained store", err)
 	}
 }

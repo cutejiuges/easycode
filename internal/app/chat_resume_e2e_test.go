@@ -111,13 +111,14 @@ func TestInChatResumePreservesCanonicalProviderContinuation(t *testing.T) {
 				t.Fatal(err)
 			}
 			appEffortSet(t, source, "source-effort", appEffortChoice(t, "low"))
-			execute := newPickerOperations(cfg, paths, workspace, nil, environment).execute
+			owner := newPickerOwner(newPickerOperations(cfg, paths, workspace, nil, environment))
+			execute := owner.execute
 			candidates := make(chan *chatResources, 1)
-			owner := newPickerOwner(func(operation, lifetime context.Context, request tui.PickerRequest) pickerExecution {
-				execution := execute(operation, lifetime, request)
+			owner.execute = func(operation, lifetime context.Context, request tui.PickerRequest, selectedCWD string) pickerExecution {
+				execution := execute(operation, lifetime, request, selectedCWD)
 				candidates <- execution.resources
 				return execution
-			})
+			}
 			owner.initial = source
 			owner.Start(ctx)
 			defer func() {
@@ -258,4 +259,58 @@ func assertSwitchCacheEqual(t *testing.T, ctx context.Context, switched, restart
 		leftCache.LastSample.NativeFingerprint != rightCache.LastSample.NativeFingerprint {
 		t.Fatal("switch changed stable, native or request cache fingerprints")
 	}
+}
+
+// 最小跨页数据集走真实协调和交接，两个协议的续写等价由上面的直接恢复用例验证。
+func TestInChatResumeFromSecondPage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	paths, cwd, cfg := pickerFixture(t)
+	thread := newPickerFixtureThread(t, ctx, paths, cwd)
+	env := &chatEnvironment{}
+	defer env.close()
+	source := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, cwd, chatResourceHooks{interactiveApprovals: true, environment: env})
+	defer closeResumeTestResources(t, source)
+	_, err := assembleChatModel(ctx, source)
+	requireNoError(t, err)
+	for range tui.SessionPageSize {
+		identity, err := session.GenerateRootIdentity()
+		requireNoError(t, err)
+		w, _, err := session.CreateRootJournal(ctx, source.service.repository, identity, session.RootJournalConfig{
+			Provider: domain.ProviderOpenAI, ProviderWire: "responses", Model: "gpt-test", CreationCWD: cwd,
+		})
+		requireNoError(t, err)
+		requireNoError(t, w.Close(ctx))
+	}
+	owner := newPickerOwner(newPickerOperations(cfg, paths, cwd, nil, env))
+	owner.initial = source
+	owner.Start(ctx)
+	defer func() { owner.Stop(); requireNoError(t, owner.Wait()) }()
+	r := tui.PickerRequest{ID: 1, Operation: tui.PickerOpen, Source: source.identity.ThreadID}
+	submitPickerRequest(t, owner, r)
+	awaitPickerStage(t, ctx, owner, tui.PickerCompleted)
+	r.ID, r.Operation, r.List.SnapshotID = 2, tui.PickerList, 1
+	submitPickerRequest(t, owner, r)
+	first := awaitPickerStage(t, ctx, owner, tui.PickerCompleted)
+	if !first.HasMore || len(first.Entries) != tui.SessionPageSize || first.Total != tui.SessionPageSize+1 {
+		t.Fatal("wrong first page", first.Total, first.Error)
+	}
+	r.ID, r.List.MatchID, r.List.Position = 3, 2, tui.SessionPageSize
+	submitPickerRequest(t, owner, r)
+	last := awaitPickerStage(t, ctx, owner, tui.PickerCompleted)
+	if last.HasMore || len(last.Entries) != 1 || last.Entries[0].ThreadID != thread {
+		t.Fatal("wrong continuation", last.Error)
+	}
+	r.ID, r.Operation, r.ThreadID = 4, tui.PickerPreview, first.Entries[0].ThreadID
+	submitPickerRequest(t, owner, r)
+	if awaitPickerStage(t, ctx, owner, tui.PickerCompleted).Error == "" {
+		t.Fatal("position accepted another target")
+	}
+	r.ID, r.Operation, r.ThreadID = 5, tui.PickerResume, thread
+	submitPickerRequest(t, owner, r)
+	awaitPickerStage(t, ctx, owner, tui.PickerPrepared)
+	if !owner.Accept(r.ID) || awaitPickerStage(t, ctx, owner, tui.PickerActivated).Request != r {
+		t.Fatal("paged selection was not activated")
+	}
+	requirePickerLeaseBusy(t, ctx, env.roots.repository, thread)
 }

@@ -53,20 +53,21 @@ func TestInChatResumeOwnerKeepsSourceUntilCandidateIsAccepted(t *testing.T) {
 	if !control.Live() {
 		t.Fatal("assembly replaced the session that owns the control loop")
 	}
-	execute := newPickerOperations(cfg, paths, cwd, nil, environment).execute
+	owner := newPickerOwner(newPickerOperations(cfg, paths, cwd, nil, environment))
+	execute := owner.execute
 	prepared := make(chan context.Context, 1)
 	adopted := make(chan *chatResources, 1)
-	owner := newPickerOwner(func(opCtx, life context.Context, request tui.PickerRequest) pickerExecution {
-		execution := execute(opCtx, life, request)
+	owner.execute = func(opCtx, life context.Context, request tui.PickerRequest, selectedCWD string) pickerExecution {
+		execution := execute(opCtx, life, request, selectedCWD)
 		if request.ID == 2 {
 			prepared <- opCtx
 			<-opCtx.Done()
 		}
-		if request.ID == 5 {
+		if request.Operation == tui.PickerResume {
 			adopted <- execution.resources
 		}
 		return execution
-	})
+	}
 	owner.initial = source
 	owner.Start(ctx)
 	defer func() {
@@ -112,12 +113,16 @@ func TestInChatResumeOwnerKeepsSourceUntilCandidateIsAccepted(t *testing.T) {
 	previous := request
 	submitPickerRequest(t, owner, tui.PickerRequest{ID: 3, Operation: tui.PickerOpen, Source: source.identity.ThreadID})
 	awaitPickerStage(t, ctx, owner, tui.PickerCompleted)
-	submitPickerRequest(t, owner, tui.PickerRequest{ID: 4, Operation: tui.PickerPreview, Source: source.identity.ThreadID, ThreadID: target})
+	submitPickerRequest(t, owner, tui.PickerRequest{ID: 4, Operation: tui.PickerList, Source: request.Source, List: tui.SessionSelection{SnapshotID: 3, Preferred: target}})
+	matched := awaitPickerStage(t, ctx, owner, tui.PickerCompleted)
+	request.List = tui.SessionSelection{SnapshotID: 3, MatchID: 4, Position: matched.Selected}
+	request.ID, request.Operation = 5, tui.PickerPreview
+	submitPickerRequest(t, owner, request)
 	preview := awaitPickerStage(t, ctx, owner, tui.PickerCompleted)
 	if preview.Error != "" || !bytes.Equal(before, readPickerJournal(t, targetPath)) || requests.Load() != 0 {
 		t.Fatal("preview did not remain read-only", preview.Error)
 	}
-	request.ID, request.Operation = 5, tui.PickerResume
+	request.ID, request.Operation = 6, tui.PickerResume
 	submitPickerRequest(t, owner, request)
 	awaitPickerStage(t, ctx, owner, tui.PickerPrepared)
 	owner.CancelResume(previous)
@@ -155,7 +160,7 @@ func TestInChatResumeOwnerKeepsSourceUntilCandidateIsAccepted(t *testing.T) {
 	}
 	waitCompactionIdle(t, current)
 	adoptedPrefix := readPickerJournal(t, targetPath)
-	submitPickerRequest(t, owner, tui.PickerRequest{ID: 6, Operation: tui.PickerOpen, Source: target, ThreadID: target})
+	submitPickerRequest(t, owner, tui.PickerRequest{ID: 7, Operation: tui.PickerOpen, Source: target, ThreadID: target})
 	same := awaitPickerStage(t, ctx, owner, tui.PickerCancelled)
 	if same.Error != "This session is already active" || !bytes.Equal(adoptedPrefix, readPickerJournal(t, targetPath)) {
 		t.Fatal("same-thread selection changed the adopted session", same.Error)
@@ -164,7 +169,9 @@ func TestInChatResumeOwnerKeepsSourceUntilCandidateIsAccepted(t *testing.T) {
 		t.Fatal("same-thread selection rearmed the consumed resume source", plans)
 	}
 	waitCompactionIdle(t, current)
-	submitPickerRequest(t, owner, tui.PickerRequest{ID: 7, Operation: tui.PickerOpen, Source: target})
+	submitPickerRequest(t, owner, tui.PickerRequest{ID: 8, Operation: tui.PickerOpen, Source: target})
+	awaitPickerStage(t, ctx, owner, tui.PickerCompleted)
+	submitPickerRequest(t, owner, tui.PickerRequest{ID: 9, Operation: tui.PickerList, Source: target, List: tui.SessionSelection{SnapshotID: 8}})
 	listed := awaitPickerStage(t, ctx, owner, tui.PickerCompleted)
 	if len(listed.Entries) != 1 || listed.Entries[0].ThreadID != source.identity.ThreadID {
 		t.Fatalf("picker did not re-discover the released source: %#v", listed)
@@ -237,7 +244,7 @@ func TestInChatResumeFreezesSourcesAndRejectsReplacementRoots(t *testing.T) {
 	writeAppTestFile(t, instructions, []byte("changed on disk"), 0600)
 	request := tui.PickerRequest{ID: 1, Operation: tui.PickerOpen, Source: source.identity.ThreadID, ThreadID: target}
 	operations := newPickerOperations(cfg, paths, cwd, nil, environment)
-	candidate := operations.execute(ctx, ctx, request)
+	candidate := operations.execute(ctx, ctx, request, "")
 	if candidate.result.Error != "" || candidate.resources == nil {
 		t.Fatalf("target did not recover with frozen sources: %q", candidate.result.Error)
 	}
@@ -254,7 +261,7 @@ func TestInChatResumeFreezesSourcesAndRejectsReplacementRoots(t *testing.T) {
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		candidate = operations.execute(ctx, ctx, request)
+		candidate = operations.execute(ctx, ctx, request, "")
 		entries, listErr := os.ReadDir(dir)
 		if candidate.resources != nil || candidate.result.Error == "" || listErr != nil || len(entries) != 0 {
 			t.Fatalf("recovery used the substituted root: %q, %v, %v", candidate.result.Error, entries, listErr)
@@ -298,7 +305,7 @@ func checkHandoffOutputFailure(t *testing.T, fresh bool) {
 	release := func() { unblock.Do(func() { close(blocked.release) }) }
 	defer release()
 	operations := newPickerOperations(cfg, paths, cwd, nil, environment)
-	owner := newPickerOwner(operations.execute)
+	owner := newPickerOwner(operations)
 	owner.initial = source
 	owner.create = operations.create
 	shell := tui.NewChatShell(owner, tui.PickerConfig{Family: domain.ProviderOpenAI, Wire: "responses", Model: "gpt-test", CWD: cwd}, chat)

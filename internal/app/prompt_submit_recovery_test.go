@@ -304,8 +304,8 @@ func TestRestoreAsyncContinuationAfterTools(t *testing.T) {
 			}
 			writeJournalPrefix(t, path, baseline, seq)
 			prefix := readAppTestFile(t, path)
-			rows, report, err := loadSessionList(ctx, dataPaths{sessionRoot: root, catalogPath: filepath.Join(filepath.Dir(root), "catalog.json")}, catalog.ListQuery{Scope: catalog.ListAllDirectories, Limit: 20}, defaultSessionListDependencies())
-			if err != nil || len(rows.Entries) != 1 || report.Invalid != 0 {
+			rows, report, err := loadSessionList(ctx, dataPaths{sessionRoot: root, catalogPath: filepath.Join(filepath.Dir(root), "catalog.json")}, catalog.ListQuery{Scope: catalog.ListAllDirectories}, "", defaultSessionListDependencies())
+			if err != nil || rows.Len() != 1 || report.Invalid != 0 {
 				t.Error("catalog missed interrupted turn", report, err)
 			}
 			preview, _, err := previewSession(ctx, root, thread, defaultPreviewDependencies())

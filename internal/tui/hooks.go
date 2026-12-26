@@ -76,7 +76,7 @@ func (o *hookTrustOverlay) choose(key tea.KeyMsg, lines, height int) bool {
 	case tea.KeyDown:
 		o.trust = false
 	case tea.KeyPgUp, tea.KeyPgDown:
-		o.scroll = scrollHookPage(key.Type, o.scroll, lines, height-3)
+		o.scroll = scrollLines(key.Type, o.scroll, lines, height-3)
 	case tea.KeyEsc:
 		o.trust = false
 		return true

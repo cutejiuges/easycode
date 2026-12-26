@@ -260,7 +260,7 @@ make verify
 
 ### 6.0 当前进度（2026-11-19）
 
-已交付 root Session 的 append-only JSONL、typed 当前 codecs、UUIDv7 日期定位、跨进程连续 lease、验证后 repair/Sync、双 Provider 原生恢复、工具补偿和不可变 fixture。Catalog 快照 可重建，仅保存 root-thread 元数据；支持 `--resume`、`--continue`、离线 `sessions list` 及启动 `resume` 元数据搜索/只读预览。手动标题由 root journal 追加事实，列表、选择器和预览提供展示。其余目标包括 child-thread 执行、全文搜索、tag、project/worktree 聚合与实时索引。
+已交付 root Session 的 append-only JSONL、typed 当前 codecs、UUIDv7 日期定位、跨进程连续 lease、验证后 repair/Sync、双 Provider 原生恢复、工具补偿和不可变 fixture。Catalog 快照可从日志重建，保存根线程与分支的元数据。支持 `--resume`、`--continue` 和离线 `sessions list` 检索与游标续页。启动 `resume` 和聊天内 `/resume` 共用全范围元数据检索、分页与只读预览。标题变更追加到所在线程的日志，列表、选择器和预览展示显式标题。其余目标包括 child-thread 执行、全文搜索、tag、project/worktree 聚合与实时索引。
 
 TUI、一次性 `--print`/`--json` 和 stream-json 共用 AgentLoop。自动输入可在完整工具 outputs 后进入同一 turn 的下一 sample，strict-next 仍是独立 turn；原子取回、停止返还、EOF drain 与 shutdown 已实现。队列只在内存，成功 Sync 的输入与原生正文才是恢复事实。API key/base URL 不保存；Session metadata 保存创建 cwd，但恢复继续使用新进程当前 cwd，不回放旧动态环境。
 
@@ -298,7 +298,7 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 
 - 已交付可 resume/continue 的一次性 headless 文本 chat 与同进程 FIFO AgentLoop；Read/Glob/Grep/Patch/Write 已交付，Darwin 前台命令已交付，同轮追加、取回与停止返还已交付。
 - 已交付 session JSONL 与可从 JSONL 重建的 `catalog.json` 快照。
-- 已交付显式 resume 与兼容性精确匹配的 `--continue`；离线 `sessions list` 已交付，启动 `resume` 选择器已交付，支持元数据搜索与显式只读预览。
+- 已交付显式 resume 与兼容性精确匹配的 `--continue`；离线 `sessions list` 支持元数据搜索与游标续页。启动 `resume` 和聊天内 `/resume` 支持全范围元数据搜索、按屏翻动和显式只读预览。
 - 已交付一次性 thread/turn/text/failure JSONL v1 与独立 streaming control v1，成功 `turn.completed` 必含 normalized usage；独立 usage 更新、reasoning 与 tool 事件尚未交付。
 - 已交付不新增 Session/RuntimeEvent vocabulary 的请求前 ContextPlan 和显式预算守卫；Provider cache marker/key、可选 WebSocket 增量、手动/阈值自动压缩与 context/cache UI 已交付；远程精确 token count 尚未实现。
 - 已交付启动时层级项目指令发现、descriptor-bound 安全读取、确定性预算截断、双 Provider 临时注入和恢复隔离；规则热重载、全局用户指令、includes 与 `.claude/rules` 尚未交付。
@@ -862,7 +862,7 @@ Turn 1 建立稳定前缀
 
 新增 `easycode resume [--all] [--config PATH]`：复用 Catalog 与连续 lease 恢复，采用 Claude Code 的搜索/范围/显式预览/分层返回交互，以及 Codex 的请求身份和过期结果隔离。选择这一能力是因为现有 Session、Catalog 和双 Provider 原生恢复已具备基础，能直接改善会话辨认与续接体验，同时避免提前扩张工具或扩展系统边界。
 
-首版 `add-interactive-session-picker` 交付最近 200 条元数据搜索、跨目录默认返回确认、128 条/32 KiB 文本预览、离线严格原生校验和唯一 owner 清理。2026-11-19 的 `add-session-titles` 补齐标题展示与匹配，`add-in-chat-session-resume` 支持空闲时在聊天内切换同目录会话。正文索引、自动模型切换、worktree 聚合与 fork 仍属后续范围。
+首版 `add-interactive-session-picker` 交付最近 200 条元数据搜索、跨目录默认返回确认、128 条/32 KiB 文本预览、离线严格原生校验和唯一 owner 清理。2026-11-19 的 `add-session-titles` 补齐标题展示与匹配，`add-in-chat-session-resume` 支持空闲时在聊天内切换同目录会话。F04 将两个选择器的元数据搜索扩展到全部已索引候选，离线列表也可搜索并用游标翻页。正文索引、自动模型切换与 worktree 聚合仍属后续范围。
 
 2026-11-04 复核补强：修复选择器父取消接收窗口、预览预算和窄屏/失败展示，补充真实 journal 追加后恢复、双 Provider 校验中取消以及无变更/补偿后失败分类的直接断言。范围仍为现有启动选择器；跟踪变更 `harden-session-picker-review`。
 

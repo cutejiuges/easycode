@@ -39,6 +39,23 @@ easycode sessions list
 easycode resume
 ```
 
+### 查找更早的会话
+
+运行 `easycode resume`，或在空闲的聊天里输入 `/resume`。直接输入关键词即可查找当前目录创建的所有已索引会话，包括分支。按 Ctrl+A 切换到全部目录，按 Ctrl+R 重新扫描。选择器按最近更新时间排序，重名时可用 Tab 查看完整线程 ID 与目录。上下键逐条选择，PageUp 和 PageDown 按屏翻动，Ctrl+V 打开只读预览。按 Esc 先关闭预览或详情，再清空搜索，最后退出。清空搜索后，原线程仍在结果中就会保持选中。
+
+按 Enter 恢复所选线程。两个选择器都要求 Provider、wire 和模型相同。启动时若选中其他目录的会话，确认页默认返回列表。按 Tab 选择继续，再按 Enter 确认，恢复后使用当前工作目录和指令。聊天内会排除当前线程，只能切换到同目录会话。知道完整线程 ID 时可直接用 `/resume <thread-id>` 或 `easycode --resume <thread-id>`。
+
+离线查找无需配置模型。下例从全部目录查找 payment，把第一条命令输出中 `Next cursor` 下一行的值作为第二条命令的 TOKEN。
+
+```bash
+easycode sessions list --all --search payment --limit 20
+easycode sessions list --all --search payment --limit 10 --cursor TOKEN
+```
+
+- 两种入口都搜索显式标题、线程 ID、Provider、wire、模型和创建目录。按字面子串匹配，忽略大小写，保留空格，最多 256 个 Unicode 码点。标题独立匹配，正文和父线程 ID 不参与。搜索以短横线开头的内容可用 `--search=-text`。
+- 离线列表默认显示 20 条，每页可取 1–200 条。续页时保持目录范围和关键词相同，可调整页大小。若匹配内容或顺序变化，命令会提示去掉 `--cursor` 从头查询。末页没有游标。
+- 每次离线查询、选择器首次打开和手动刷新都会核对本地日志，可能重建索引。选择器内改词、切范围和翻页直接使用内存中的结果。存储警告覆盖所有目录，忙碌或损坏的日志可能导致信息过期或缺失。预览与恢复会独立核验目标日志。
+
 ## 单次调用与管道
 
 提示词与命令重名时可直接使用 `easycode --print resume`，以选项开头时使用 `easycode --print -- --help`。用 `--print` 只取最终文本，用 `--json` 逐行读取事件。无位置参数或显式传 `-` 时从 stdin 读取。已有提示词时，管道输入会追加到提示词末尾。合并后须为有效 UTF-8，最多 4 MiB。

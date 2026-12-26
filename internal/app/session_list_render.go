@@ -11,21 +11,29 @@ import (
 	"easycode/internal/session/catalog"
 )
 
-func formatSessionList(query catalog.ListQuery, result catalog.ListResult) string {
+func formatSessionList(query catalog.ListQuery, result catalog.ListResult, next string) string {
 	var output strings.Builder
 	if query.Scope == catalog.ListCurrentDirectory {
 		fmt.Fprintf(&output, "Sessions in current directory (most recently updated first)\nDirectory: %s\n\n", sessionListField(query.CreationCWD, 512))
 	} else {
 		output.WriteString("Sessions across all directories (most recently updated first)\n\n")
 	}
-	if len(result.Entries) == 0 {
-		if query.Scope == catalog.ListCurrentDirectory {
-			output.WriteString("No indexed sessions found in current directory.\nTry: easycode sessions list --all\n")
-		} else {
+	if result.Total == 0 {
+		switch {
+		case result.ScopeCount != 0:
+			output.WriteString("No matching sessions in this scope.\n")
+		case query.Scope == catalog.ListCurrentDirectory:
+			output.WriteString("No indexed sessions found in current directory.\n")
+		default:
 			output.WriteString("No indexed sessions found across all directories.\n")
+		}
+		output.WriteString("0 matching sessions\n")
+		if query.Scope == catalog.ListCurrentDirectory {
+			output.WriteString("Try: easycode sessions list --all\n")
 		}
 		return output.String()
 	}
+	fmt.Fprintf(&output, "Showing %d-%d of %d matching sessions\n\n", result.Start+1, result.Start+len(result.Entries), result.Total)
 	for _, entry := range result.Entries {
 		fmt.Fprintf(&output, "%s\n  Updated: %s\n  Provider: %s / %s | Model: %s\n", entry.ThreadID, entry.UpdatedAt.UTC().Format(time.RFC3339Nano), entry.ProviderFamily, sessionListField(entry.ProviderWire, 256), sessionListField(entry.Model, 256))
 		if entry.Title != "" {
@@ -40,11 +48,7 @@ func formatSessionList(query catalog.ListQuery, result catalog.ListResult) strin
 		output.WriteByte('\n')
 	}
 	if result.HasMore {
-		if query.Limit < catalog.MaximumListLimit {
-			fmt.Fprintf(&output, "More indexed sessions are available. Increase --limit (maximum %d).\n\n", catalog.MaximumListLimit)
-		} else {
-			output.WriteString("More indexed sessions are available; the current maximum is 200.\n\n")
-		}
+		fmt.Fprintf(&output, "Continue with --cursor using the same scope and search.\nNext cursor:\n%s\n\n", next)
 	}
 	output.WriteString("Resume: easycode --resume <thread-id>\nUse matching provider, wire and model settings. Resume uses your current directory.\n")
 	return output.String()

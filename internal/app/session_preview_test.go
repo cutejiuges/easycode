@@ -82,20 +82,36 @@ func TestPreviewTitleUsesJournalInsteadOfPickerSnapshot(t *testing.T) {
 	updates := readAppTestFile(t, "../session/testdata/current/session_title_updates.jsonl")
 	cut := bytes.IndexByte(updates, '\n') + 1
 	root, path, thread := installPreviewFixture(t, append(append([]byte(nil), base...), updates[:cut]...))
-	discovery := pickerDiscovery{
-		paths: dataPaths{sessionRoot: root, catalogPath: filepath.Join(filepath.Dir(root), "catalog.json")},
-		cwd:   t.TempDir(),
+	paths := dataPaths{sessionRoot: root, catalogPath: filepath.Join(filepath.Dir(root), "catalog.json")}
+	owner := newPickerOwner(nil)
+	owner.cwd = t.TempDir()
+	loads := 0
+	owner.load = func(ctx context.Context) (catalogSnapshot, error) {
+		loads++
+		return loadSessionCatalog(ctx, paths, defaultSessionListDependencies())
 	}
-	request := tui.PickerRequest{ID: 1, Operation: tui.PickerList}
-	scoped, err := discovery.list(ctx, request)
-	if err != nil || len(scoped.Entries) != 0 {
-		t.Fatalf("current directory included an unrelated named session: %+v, %v", scoped, err)
+	var discovery pickerDiscovery
+	var request tui.PickerRequest
+	list := func(op tui.PickerOperation, all bool) tui.PickerResult {
+		t.Helper()
+		request = tui.PickerRequest{ID: request.ID + 1, Operation: op, All: all}
+		if op == tui.PickerList {
+			request.List.SnapshotID = discovery.snapshotID
+		}
+		var result tui.PickerResult
+		discovery, result = owner.discover(ctx, request, discovery)
+		if result.Error != "" {
+			t.Fatal(result.Error)
+		}
+		return result
 	}
-	request.ID++
-	request.All = true
-	snapshot, err := discovery.list(ctx, request)
-	if err != nil || len(snapshot.Entries) != 1 || snapshot.Entries[0].Title != "复核 @src/parser" {
-		t.Fatalf("initial discovery = %+v, %v", snapshot, err)
+	list(tui.PickerRefresh, false)
+	if scoped := list(tui.PickerList, false); scoped.ScopeCount != 0 || len(scoped.Entries) != 0 {
+		t.Fatal("current directory included an unrelated named session")
+	}
+	snapshot := list(tui.PickerList, true)
+	if len(snapshot.Entries) != 1 || snapshot.Entries[0].Title != "复核 @src/parser" {
+		t.Fatal("initial discovery", snapshot)
 	}
 	before, _, err := previewSession(ctx, root, thread, defaultPreviewDependencies())
 	if err != nil || len(before.Messages) == 0 || before.Title != snapshot.Entries[0].Title {
@@ -112,16 +128,14 @@ func TestPreviewTitleUsesJournalInsteadOfPickerSnapshot(t *testing.T) {
 			t.Fatalf("title changed preview content: %+v", message)
 		}
 	}
-	request.ID++
-	stillStale, err := discovery.list(ctx, request)
-	if err != nil || len(stillStale.Entries) != 1 || stillStale.Entries[0].Title != "复核 @src/parser" {
-		t.Fatalf("preview changed discovery = %+v, %v", stillStale, err)
+	stillStale := list(tui.PickerList, true)
+	if loads != 1 || len(stillStale.Entries) != 1 || stillStale.Entries[0].Title != "复核 @src/parser" {
+		t.Fatal("preview changed discovery", stillStale)
 	}
-	request.ID++
-	request.Operation = tui.PickerRefresh
-	refreshed, err := discovery.list(ctx, request)
-	if err != nil || len(refreshed.Entries) != 1 || refreshed.Entries[0].ThreadID != thread || refreshed.Entries[0].Title != after.Title {
-		t.Fatalf("refreshed discovery = %+v, %v", refreshed, err)
+	list(tui.PickerRefresh, false)
+	refreshed := list(tui.PickerList, true)
+	if loads != 2 || len(refreshed.Entries) != 1 || refreshed.Entries[0].ThreadID != thread || refreshed.Entries[0].Title != after.Title {
+		t.Fatal("refreshed discovery", refreshed)
 	}
 	// 已经生成预览后，租约关闭过程中发生的取消和关闭错误也必须同时可见。
 	requestCtx, cancel := context.WithCancel(t.Context())
@@ -137,16 +151,13 @@ func TestPreviewTitleUsesJournalInsteadOfPickerSnapshot(t *testing.T) {
 	}
 	refreshCtx, cancelRefresh := context.WithCancel(t.Context())
 	defer cancelRefresh()
-	list := defaultSessionListDependencies()
-	list.closeRepository = func(repo *session.Repository) error {
+	listDeps := defaultSessionListDependencies()
+	listDeps.closeRepository = func(repo *session.Repository) error {
 		cancelRefresh()
 		return errors.Join(repo.Close(), os.ErrClosed)
 	}
-	discovery.dependencies = &list
-	previous := discovery.snapshot
-	request.ID++
-	failedRefresh, err := discovery.list(refreshCtx, request)
-	if !failedRefresh.Fatal || !errors.Is(err, os.ErrClosed) || !errors.Is(err, context.Canceled) || discovery.snapshot != previous {
+	failedRefresh, err := loadSessionCatalog(refreshCtx, paths, listDeps)
+	if !failedRefresh.cleanupFailed || !errors.Is(err, os.ErrClosed) || !errors.Is(err, context.Canceled) {
 		t.Fatal("lost failure at catalog publication", err)
 	}
 	unchanged, err := os.ReadFile(path)

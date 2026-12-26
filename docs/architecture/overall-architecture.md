@@ -792,11 +792,13 @@ Open Catalog lock
 
 目录协调在投影前核对取消，释放当次租约后才分类。取消中止协调，不计入损坏，不发布本轮候选。`catalog.JournalCloseError` 保留租约关闭失败，宿主按清理失败处理，即使同时取消也不能降级为可重试的刷新失败。预览和列表自行打开的仓库由操作关闭。借用宿主根时只结束本次使用，源 writer 仍由宿主持有。预览先完成全部临时资源清理，失败清空标题和正文。
 
-Catalog 关闭后，app 按所选 thread ID 重新取得 journal lease。`sessionService.resume` 先执行 load、ReplayPlanner、配置兼容性与 Provider-native 校验，随后才可 repair 和转移 writer 所有权。选择和恢复之间发生占用、替换、损坏或配置不兼容时直接失败。worktree/project catalog、tag、全文搜索、实时索引和 thread graph 仍属后续能力。
+Catalog 关闭后，app 按所选 thread ID 重新取得 journal lease。`sessionService.resume` 先执行 load、ReplayPlanner、配置兼容性与 Provider-native 校验，随后才可 repair 和转移 writer 所有权。目标已被占用、记录损坏、线程身份或配置不符，或创建目录与该入口要求不符时拒绝恢复。仅标题或更新时间变化不阻止同一线程通过复核。worktree/project catalog、tag、全文搜索、实时索引和 thread graph 仍属后续能力。
 
-`sessions list` 新增独立发现入口：`cmd/easycode/sessions.go -> app.ListSessions -> catalog.Reconcile/List`，不进入聊天配置、项目指令、Provider 或 Runtime 装配。`ListQuery` 明确区分规范化创建目录和全部目录，按 committed `updated_at`/thread ID 双降序、先筛选后 limit+1，返回至多 200 条及 HasMore。`updated_at` 取末条 committed seq 的 UTC 时间，墙钟回拨不影响会话有效性。查询不依赖 Provider selector，`LatestCompatible` 仍保留原四字段精确匹配。
+`cmd/easycode/sessions.go` 将独立列表路由到 `app.ListSessions`，无需聊天配置、项目指令、Provider 或 Runtime。离线查询、选择器首次打开和显式刷新复用 `loadSessionCatalog`。每次完整协调后，Catalog 通过 `Snapshot` 提供私有有序切片的只读视图。新协调另建工作切片。App 在本次 Catalog 和自有仓库成功关闭后才交付视图与全存储报告，借用仓库仍归宿主。即使协调被取消，也要独立处理关闭失败。
 
-列表沿用上述只读 journal 协调，随后先关闭 Catalog/Repository，再格式化和输出。busy/invalid 是全存储扫描报告，stderr 明确提示元数据可能未刷新或会话缺席；列表不补偿未完成 turn，也不把可见条目当作恢复事实。CLI 采用紧凑文本、完整 ID、受限并转义的字段，标题来自明确命名。limit 限制当前范围的返回条数。交互 picker 首次打开及显式刷新从同一次协调取得当前目录、全部目录的有界列表和同一报告，切范围时直接复用该结果。当前源 thread 在计算 limit 和 HasMore 前排除。同范围刷新失败且清理成功时，已有结果可继续用于选择及预览，目标 journal 仍须独立验证。
+`DiscoverySnapshot.Match` 精确匹配规范化创建目录或覆盖全部目录，先排除聊天源线程，再对显式标题和其他元数据分别做忽略大小写的字面子串匹配。其他元数据依次为 ThreadID、Provider family、wire、模型和创建目录，按单个空格连接。标题不参与拼接。结果保留范围数、匹配数、命中位置与偏好 ThreadID 的全局下标。根线程和分支沿用最后已提交记录的 UTC 时间、canonical ThreadID 双降序。墙钟回拨不影响有效性。`Matches.Page` 只复制指定区间。查询不依赖 Provider 选择条件，`LatestCompatible` 仍精确匹配目录、family、wire 和模型。
+
+离线列表默认每页 20 条，上限 200。续页重新协调后，以规范查询和有序匹配投影的流式摘要复核上页末行的纳秒时间与完整线程 ID。只有相同结果且存在后继时才从下一行输出。游标不携带原始筛选词、目录、标题或正文，不保存进程状态。stderr 的 busy/invalid 统计覆盖全部存储，列表不做修复或补偿。
 
 ### 10.4 写入与权限
 
@@ -817,7 +819,7 @@ Catalog 关闭后，app 按所选 thread ID 重新取得 journal lease。`sessio
 
 `/rename` 经 ChatSession 的 typed `rename_session` 交给 AgentLoop。owner 确认交互会话处于空闲且没有会话交接许可，并检查请求取消、关门和运行 context 信号后接纳，复用同一 lease 和 writer 追加 `session_title_updated`。单条 batch 的 `title` 为规范非空值，`turn_id` 和 `parent_thread_id` 缺省。完整行先验证成员和 batch 结构，Replay 只在活动操作已闭合的边界接受。相同标题为无写入成功。追加 Sync 确认后才更新界面，关闭仍等待最终 Sync/Close。
 
-Catalog 从最后合法标题事实投影快照条目的 `title`，空字符串代表未命名。排序时间继续取最新已提交记录。Picker 在最多 200 条已加载元数据中独立匹配标题，预览从 journal 重新验证并使用独立展示字段。标题没有 Provider 原生 item、普通输入或缓存来源。在线恢复先收口本地补偿，再装配互动标题控制。验收见 [add-session-titles](../../openspec/changes/archive/2026-11-19-add-session-titles/verification.md)。
+Catalog 从最后合法标题事实投影快照条目的 `title`，空字符串代表未命名。排序时间继续取最新已提交记录。Catalog 在分页前独立匹配标题，预览从 journal 重新验证并使用独立展示字段。标题没有 Provider 原生 item、普通输入或缓存来源。在线恢复先收口本地补偿，再装配互动标题控制。验收见 [add-session-titles](../../openspec/changes/archive/2026-11-19-add-session-titles/verification.md)。
 
 ### 新建根会话
 
@@ -1251,11 +1253,13 @@ ADR 存放在 `docs/architecture/adr/`，模板见该目录的 `README.md`，并
 
 `chatEnvironment` 持有启动配置的指令和扩展快照，以及经过实际描述符身份校验的 workspace 与私有数据根。宿主在候选和活动实例结束之后释放这些根。授权、Hook 信任、effort 覆盖和短期缓存观测按每次激活初始化。`recoveryAttempt` 独立记录此前持久化结果与最终关闭结果。接管前，候选清理确认成功且源仍健康时可恢复源输入，已完成目标修复和维护继续保留。接管后，关闭超时仍由原 owner 等最终完成。
 
-列表与独立 `sessions list` 共用 `loadSessionCatalog` 生命周期；首次和刷新协调，成功后的切范围仅查询，最多 200 条，正文不入 Catalog。列表查询可匹配已投影标题，`/resume` 的直接参数按完整 thread ID 定位。`previewSession` 在 descriptor-bound lease 下 Load/Replay、恢复顺序及压缩用量校验，关闭句柄后才发布预览；不用 resume、writer、Repair、artifact 或 Runtime。`provider.StoredHistoryReader` 是有实际消费者的单向离线接口，两家独立 reader 与正式恢复共享私有 native 校验和压缩来源计算，无连接、凭据或新增 capability。
+一次浏览的 `pickerRun` 独占已协调视图和当前匹配位置。串行 worker 在锁外生成候选，通过来源、代次和取消检查后才安装。成功协调和匹配的请求号分别标识快照和结果。协调期间编辑合并到最终筛选，刷新失败后须在原快照上重新匹配。TUI 只保留当前页与最多一张相邻页，每页 50 条。预取可提升为前台定位，按可见行数累计位移。预取、改词和换范围均不读盘。回源、交接与退出释放本次浏览状态。
 
-选择理由、参考工程版本、预算和验证方案见 [启动选择器设计](../../openspec/changes/archive/2026-11-04-add-interactive-session-picker/design.md)和[聊天内恢复设计](../../openspec/changes/archive/2026-11-19-add-in-chat-session-resume/design.md)。这是一块恢复入口的完整切片，不代表 P5 整体完成；Markdown 已由独立切片交付，被动推理阅读和命令/Skill 补全和当前会话分支已由独立切片交付。
+列表操作先按快照、匹配、全局位置及完整 ThreadID 核对行。启动恢复在目标租约下用已选行的创建目录复核，目录变化时在修复前拒绝。聊天内继续限定启动目录，`/resume` 传完整 ID 时直接定位。正文不入 Catalog。`previewSession` 在 descriptor-bound lease 下 Load/Replay、恢复顺序及压缩用量校验，关闭句柄后才发布预览；不用 resume、writer、Repair、artifact 或 Runtime。`provider.StoredHistoryReader` 是有实际消费者的单向离线接口，两家独立 reader 与正式恢复共享私有 native 校验和压缩来源计算，无连接、凭据或新增 capability。
 
-选择器接收以 owner 锁内对操作/父取消 done channel 的非阻塞检查为线性化点；此前已取消的结果不能进入 Chat。资源仍由同一 worker 持有到最终关闭，不在锁内调用 context 实现或执行关闭。预览的原文预算和安全展示预算分别裁剪，任何省略都保留可见标记；展示不会持有被截掉的大字符串 backing storage。短屏确认保留当前选项并允许滚动目录，短屏预览允许滚过状态头部。
+选择理由、参考工程版本、预算和验证方案见 [启动选择器设计](../../openspec/changes/archive/2026-11-04-add-interactive-session-picker/design.md)、[聊天内恢复设计](../../openspec/changes/archive/2026-11-19-add-in-chat-session-resume/design.md)和[元数据检索与分页设计](../../openspec/changes/archive/2026-12-26-search-and-page-session-metadata/design.md)。这是一块恢复入口的完整切片，不代表 P5 整体完成；Markdown 已由独立切片交付，被动推理阅读和命令/Skill 补全和当前会话分支已由独立切片交付。
+
+选择器接收以 owner 锁内对操作/父取消 done channel 的非阻塞检查为线性化点；此前已取消的结果不能进入 Chat。资源仍由同一 worker 持有到最终关闭，不在锁内调用 context 实现或执行关闭。预览的原文预算和安全展示预算分别裁剪，任何省略都保留可见标记；展示不会持有被截掉的大字符串 backing storage。短屏确认允许滚动目录，选项不可辨时撤销继续选择，短屏预览允许滚过状态头部。
 
 
 ### 本地 Skills 当前边界

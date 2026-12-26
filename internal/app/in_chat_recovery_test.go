@@ -70,14 +70,16 @@ func TestCancelledCandidateRetainsTargetArtifactMaintenanceAndSource(t *testing.
 	}
 	targetBytes := readAppTestFile(t, targetPath)
 
-	execute := newPickerOperations(cfg, paths, cwd, nil, environment).execute
-	owner := newPickerOwner(func(op, life context.Context, req tui.PickerRequest) pickerExecution {
-		candidate := execute(op, life, req)
+	owner := newPickerOwner(newPickerOperations(cfg, paths, cwd, nil, environment))
+
+	execute := owner.execute
+	owner.execute = func(op, life context.Context, req tui.PickerRequest, selectedCWD string) pickerExecution {
+		candidate := execute(op, life, req, selectedCWD)
 		if attempt := candidate.recovery; attempt == nil || !attempt.artifacts.Durable || !attempt.fatal() {
 			t.Error("startup could retry after changing target artifacts")
 		}
 		return candidate
-	})
+	}
 	owner.initial = source
 	owner.Start(ctx)
 	t.Cleanup(func() {
@@ -131,13 +133,15 @@ func TestInChatResumeOwnerHandlesControllerExitBeforeAccept(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	execute := newPickerOperations(cfg, paths, cwd, nil, environment).execute
+	owner := newPickerOwner(newPickerOperations(cfg, paths, cwd, nil, environment))
+
+	execute := owner.execute
 	prepared := make(chan *chatResources, 1)
-	owner := newPickerOwner(func(operation, lifetime context.Context, request tui.PickerRequest) pickerExecution {
-		execution := execute(operation, lifetime, request)
+	owner.execute = func(operation, lifetime context.Context, request tui.PickerRequest, selectedCWD string) pickerExecution {
+		execution := execute(operation, lifetime, request, selectedCWD)
 		prepared <- execution.resources
 		return execution
-	})
+	}
 	owner.initial = source
 	owner.Start(ctx)
 	defer func() { owner.Stop(); _ = owner.Wait() }()
