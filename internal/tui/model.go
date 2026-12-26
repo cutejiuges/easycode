@@ -94,6 +94,7 @@ type Model struct {
 	resumed             bool
 	handoffNotice       string
 	handoffNoticeScroll int
+	selectionNotice     string
 
 	history   transcriptState
 	editor    editorState
@@ -108,6 +109,7 @@ type Model struct {
 	hooks       hookBrowser
 	panelQuery  panelQuery
 	statusPanel sessionStatusPanel
+	profile     mountedProfile
 	statusLine  statusLineView
 	inspection  inspectionView
 	tasks       taskProgressView
@@ -169,6 +171,7 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	refresh := true
 	switch value := message.(type) {
 	case tea.KeyMsg:
+		model.selectionNotice = ""
 		key.msg = value
 		next, cmd = model.handleKey(&key)
 	case statusWatchFailed:

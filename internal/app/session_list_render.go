@@ -50,7 +50,7 @@ func formatSessionList(query catalog.ListQuery, result catalog.ListResult, next 
 	if result.HasMore {
 		fmt.Fprintf(&output, "Continue with --cursor using the same scope and search.\nNext cursor:\n%s\n\n", next)
 	}
-	output.WriteString("Resume: easycode --resume <thread-id>\nUse matching provider, wire and model settings. Resume uses your current directory.\n")
+	output.WriteString("Resume: easycode --resume <thread-id>\nNamed configuration: easycode --profile NAME --resume <thread-id>\nUse --config <PATH> for explicit files. Replace placeholders with your own values.\nMatch provider, wire, model and service. Resume uses your current directory.\n")
 	return output.String()
 }
 

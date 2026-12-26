@@ -74,14 +74,16 @@ func (h InvocationHistory) Contains(id tool.InvocationID) bool {
 // ReplayPlan 是创建 Provider Conversation 前的不可变语义恢复计划。
 type ReplayPlan struct {
 	// LatestLocalTurn 只追踪最后一个线程段已开始的回合，允许该回合没有输入。
-	LatestLocalTurn   domain.TurnID
-	independent       independentRecovery
-	Invocations       InvocationHistory
-	Stops             []ReplayedStop
-	Compactions       []ReplayedCompaction
-	Tools             []ToolHistoryEntry
-	Identity          Identity
-	SessionMetadata   SessionMetaPayload
+	LatestLocalTurn domain.TurnID
+	independent     independentRecovery
+	Invocations     InvocationHistory
+	Stops           []ReplayedStop
+	Compactions     []ReplayedCompaction
+	Tools           []ToolHistoryEntry
+	Identity        Identity
+	SessionMetadata SessionMetaPayload
+	// ServiceID 是已逐段验证的当前服务，根服务始终保留在 SessionMetadata。
+	ServiceID         domain.ServiceID
 	ThreadMetadata    ThreadMetaPayload
 	Branch            *BranchMetadata
 	Title             domain.SessionTitle
@@ -94,6 +96,7 @@ type ReplayPlan struct {
 	taskProgress      replayedTaskProgress
 	hasCommittedInput bool
 	historical        *historicalCutCollector
+	transfer          snapshotTip
 }
 
 // TurnRecovery 在完整回放成功后返回普通中断、工具组或 Stop 的值。空值表示没有活动回合。
@@ -103,6 +106,7 @@ func (plan ReplayPlan) TurnRecovery() TurnRecovery { return plan.recovery }
 type ReplayMetadata struct {
 	Identity          Identity
 	SessionMetadata   SessionMetaPayload
+	ServiceID         domain.ServiceID
 	ThreadMetadata    ThreadMetaPayload
 	Branch            *BranchMetadata
 	Title             domain.SessionTitle
@@ -181,7 +185,7 @@ func (*ReplayPlanner) PlanMetadata(ctx context.Context, loaded LoadResult) (Repl
 	}
 	return ReplayMetadata{
 		Identity: plan.Identity, SessionMetadata: plan.SessionMetadata, ThreadMetadata: plan.ThreadMetadata,
-		Branch: plan.Branch, Title: plan.Title, hasCommittedInput: plan.hasCommittedInput,
+		Branch: plan.Branch, Title: plan.Title, ServiceID: plan.ServiceID, hasCommittedInput: plan.hasCommittedInput,
 	}, nil
 }
 
@@ -255,13 +259,16 @@ func startReplay(first []Record, loaded LoadResult, projectHistory bool) (*repla
 	plan.projectHistory = projectHistory
 	plan.runs = newHookRunLedger()
 	plan.Identity, plan.SessionMetadata, plan.ThreadMetadata = identity, sessionMetadata, threadMetadata
+	plan.ServiceID = sessionMetadata.ServiceID
 	plan.NextSequence, plan.Repair = loaded.NextSequence, loaded.Repair
 	if projectHistory {
 		plan.NativeCommits = make([]NativeCommitRecord, 0)
 		plan.SampleUsages = make([]SampleUsageRecord, 0)
 		plan.Turns = make([]ReplayedTurn, 0)
 		plan.taskProgress.state = domain.NewNoTaskProgress()
-		if loaded.historical != nil {
+		if loaded.historical != nil && loaded.historical.turnStarts == nil {
+			plan.transfer = loaded.historical.tip
+		} else if loaded.historical != nil {
 			plan.historical = &historicalCutCollector{snapshot: loaded.historical}
 		}
 	}

@@ -70,10 +70,10 @@ func TestCancelledCandidateRetainsTargetArtifactMaintenanceAndSource(t *testing.
 	}
 	targetBytes := readAppTestFile(t, targetPath)
 
-	owner := newPickerOwner(newPickerOperations(cfg, paths, cwd, nil, environment))
+	owner := newPickerOwner(newPickerOperations(paths, cwd, nil, environment), &cfg)
 
 	execute := owner.execute
-	owner.execute = func(op, life context.Context, req tui.PickerRequest, selectedCWD string) pickerExecution {
+	owner.execute = func(op, life context.Context, req tui.PickerRequest, selectedCWD resumeTarget) pickerExecution {
 		candidate := execute(op, life, req, selectedCWD)
 		if attempt := candidate.recovery; attempt == nil || !attempt.artifacts.Durable || !attempt.fatal() {
 			t.Error("startup could retry after changing target artifacts")
@@ -122,7 +122,7 @@ func TestInChatResumeOwnerHandlesControllerExitBeforeAccept(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	paths, cwd, cfg := pickerFixture(t)
-	target := newPickerFixtureThread(t, ctx, paths, cwd)
+	target := newPickerFixtureThread(t, ctx, paths, cwd, cfg)
 	environment := &chatEnvironment{}
 	defer environment.close()
 	source := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, cwd, chatResourceHooks{
@@ -133,11 +133,11 @@ func TestInChatResumeOwnerHandlesControllerExitBeforeAccept(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	owner := newPickerOwner(newPickerOperations(cfg, paths, cwd, nil, environment))
+	owner := newPickerOwner(newPickerOperations(paths, cwd, nil, environment), &cfg)
 
 	execute := owner.execute
 	prepared := make(chan *chatResources, 1)
-	owner.execute = func(operation, lifetime context.Context, request tui.PickerRequest, selectedCWD string) pickerExecution {
+	owner.execute = func(operation, lifetime context.Context, request tui.PickerRequest, selectedCWD resumeTarget) pickerExecution {
 		execution := execute(operation, lifetime, request, selectedCWD)
 		prepared <- execution.resources
 		return execution

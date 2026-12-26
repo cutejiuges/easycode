@@ -55,9 +55,9 @@ func TestPickerOwnerResourceHandoffAndLateSuccess(t *testing.T) {
 			release := make(chan struct{})
 			journal := &pickerJournal{fail: mode == "cleanup_failure"}
 			paths, cwd, cfg := pickerFixture(t)
-			thread := newPickerFixtureThread(t, t.Context(), paths, cwd)
-			owner := newPickerOwner(newPickerOperations(cfg, paths, cwd, nil, &chatEnvironment{}))
-			owner.execute = func(ctx, lifetime context.Context, r tui.PickerRequest, _ string) pickerExecution {
+			thread := newPickerFixtureThread(t, t.Context(), paths, cwd, cfg)
+			owner := newPickerOwner(newPickerOperations(paths, cwd, nil, &chatEnvironment{}), &cfg)
+			owner.execute = func(ctx, lifetime context.Context, r tui.PickerRequest, _ resumeTarget) pickerExecution {
 				close(entered)
 				<-release
 				return pickerExecution{result: tui.PickerResult{Request: r, Chat: &tui.Model{}}, resources: &chatResources{writer: journal}}
@@ -95,7 +95,7 @@ func TestPickerOwnerParentCancellationWaitsForWorker(t *testing.T) {
 	entered := make(chan struct{})
 	cancelled := make(chan struct{})
 	release := make(chan struct{})
-	owner := newPickerOwner(nil)
+	owner := newPickerOwner(nil, nil)
 	owner.load = func(ctx context.Context) (catalogSnapshot, error) {
 		close(entered)
 		<-ctx.Done()
@@ -122,7 +122,7 @@ func TestPickerOwnerParentCancellationWaitsForWorker(t *testing.T) {
 
 func TestPickerStopReleasesOwnerWhenTerminalStopsReading(t *testing.T) {
 	entered := make(chan struct{})
-	owner := newPickerOwner(nil)
+	owner := newPickerOwner(nil, nil)
 	owner.load = func(ctx context.Context) (catalogSnapshot, error) {
 		close(entered)
 		<-ctx.Done()
@@ -147,12 +147,12 @@ func TestPickerStopReleasesOwnerWhenTerminalStopsReading(t *testing.T) {
 func TestEndedLifetimeRollsBackBeforeExtensionHandoff(t *testing.T) {
 	ctx := context.Background()
 	paths, cwd, cfg := pickerFixture(t)
-	id := newPickerFixtureThread(t, ctx, paths, cwd)
+	id := newPickerFixtureThread(t, ctx, paths, cwd, cfg)
 	env := &chatEnvironment{}
 	defer env.close()
 	lifetime, end := context.WithCancel(ctx)
 	defer end()
-	r, err := openChatResourcesWithHooks(ctx, lifetime, headless.ModeInteractive, cfg, paths, string(id), false, cwd, chatResourceHooks{
+	r, err := openChatResourcesWithHooks(ctx, lifetime, headless.ModeInteractive, &cfg, paths, string(id), false, cwd, chatResourceHooks{
 		environment: env, interactiveApprovals: true,
 		newHookRunner: func(*builtin.Workspace, builtin.CommandEnvironment, builtin.HookOutputParser) (chatRuntime.HookRunner, error) {
 			end()
@@ -170,7 +170,7 @@ func TestHookReloadKeepsFrozenPluginsAndPublishesOnAdoption(t *testing.T) {
 	defer cancel()
 	t.Setenv("HOME", privateAppTempDir(t))
 	paths, cwd, cfg := pickerFixture(t)
-	target := newPickerFixtureThread(t, ctx, paths, cwd)
+	target := newPickerFixtureThread(t, ctx, paths, cwd, cfg)
 	dir := privateAppTempDir(t)
 	for _, path := range []string{filepath.Join(dir, ".easycode-plugin"), filepath.Join(cwd, ".easycode")} {
 		if err := os.Mkdir(path, 0700); err != nil {
@@ -248,7 +248,7 @@ func TestHookReloadKeepsFrozenPluginsAndPublishesOnAdoption(t *testing.T) {
 	if err != nil || !slices.Equal(receipt.Sources, []string{"project"}) || after[0].State != "untrusted" || after[0].Declaration.Command != "false" || after[1].State != "trusted" {
 		t.Fatal("unexpected publication", err, receipt)
 	}
-	candidate := newPickerOperations(cfg, paths, cwd, nil, env).execute(ctx, ctx, tui.PickerRequest{ID: 1, Operation: tui.PickerOpen, ThreadID: target, Source: source.identity.ThreadID}, "")
+	candidate := newPickerOperations(paths, cwd, nil, env).execute(ctx, ctx, tui.PickerRequest{ID: 1, Operation: tui.PickerOpen, ThreadID: target, Source: source.identity.ThreadID}, resumeTarget{cfg: &cfg})
 	if candidate.resources == nil {
 		t.Fatal(candidate.result.Error)
 	}
@@ -261,7 +261,7 @@ func TestHookReloadKeepsFrozenPluginsAndPublishesOnAdoption(t *testing.T) {
 
 func TestPickerOwnerDiscardsSupersededObservation(t *testing.T) {
 	for _, fatal := range []bool{false, true} {
-		owner := newPickerOwner(nil)
+		owner := newPickerOwner(nil, nil)
 		entered, release := make(chan struct{}), make(chan struct{})
 		var loads atomic.Int32
 		owner.load = func(ctx context.Context) (catalogSnapshot, error) {

@@ -138,7 +138,8 @@ func TestContextSourcesBelongToAcceptedMount(t *testing.T) {
 	if old.reads != 0 || len(old.submits) != 0 || !sending.chatComposerEditable() || sending.editor.composer.text != "next" {
 		t.Fatal("late snapshot prevented cancellation of the new draft")
 	}
-	shell, _ := resumeTestShell(m)
+	cfg := PickerConfig{Profile: "work", Profiles: []ModelProfile{{Name: "work"}, {Name: "lab"}}}
+	shell := NewChatShell(&resumeTestHost{}, cfg, m)
 	stale := scopedChatMessage{generation: shell.generation, value: reply}
 	m, cmd = start(current)
 	m = updateModel(t, m, reply)
@@ -151,7 +152,15 @@ func TestContextSourcesBelongToAcceptedMount(t *testing.T) {
 	if entries := m.editor.composer.history.entries; len(entries) != 1 || entries[0].text != "/context " {
 		t.Fatal("local recall lost the completed command")
 	}
+	shell = pickerKey(resumeType(shell, "/model"), tea.KeyEnter)
 	shell = pickerUpdate(shell, scopedChatMessage{generation: shell.generation, value: reply})
+	if shell.models.page != modelList || current.reads != 1 {
+		t.Fatal("late context snapshot displaced model selection or failed to settle")
+	}
+	shell = pickerKey(shell, tea.KeyEsc)
+	if shell.chat.focus() != focusContext || shell.chat.editor.composer.text != "/model" {
+		t.Fatal("cancel did not restore the source panel and draft")
+	}
 	m = updateModel(t, *shell.chat, reply)
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnd})
 	if !strings.Contains(m.View(), "2 files · complete\n  1. \"AGENTS.md\"\n  2. \"lib/AGENTS.md\"") || current.reads != 1 {

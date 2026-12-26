@@ -27,7 +27,7 @@ func RunSessionPicker(ctx context.Context, options Options, all bool) Outcome {
 	if options.Input == nil || options.Output == nil {
 		return usageFailure("session picker input and output are required")
 	}
-	applicationConfig, err := config.Load(options.ConfigPath)
+	applicationConfig, profiles, err := config.LoadInteractive(config.Selection{Path: options.ConfigPath, Profile: options.Profile})
 	if err != nil {
 		return runtimeFailure(err)
 	}
@@ -43,7 +43,7 @@ func RunSessionPicker(ctx context.Context, options Options, all bool) Outcome {
 	if err != nil {
 		return runtimeFailure(err)
 	}
-	return runInteractiveProgram(ctx, options, applicationConfig, paths, cwd, true, all)
+	return runInteractiveProgram(ctx, options, applicationConfig, profiles, paths, cwd, true, all)
 }
 
 type pickerOutput struct {
@@ -67,27 +67,24 @@ func (w *pickerOutput) Write(p []byte) (int, error) {
 	return n, err
 }
 func (w *pickerOutput) hasFailed() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.failed }
-func runInteractiveProgram(ctx context.Context, options Options, cfg config.Config, paths dataPaths, cwd string, startupPicker, all bool) Outcome {
-	binding, err := bindProvider(cfg.Provider.Family)
-	if err != nil {
-		return runtimeFailure(err)
-	}
+func runInteractiveProgram(ctx context.Context, options Options, cfg config.Config, profiles config.Profiles, paths dataPaths, cwd string, startupPicker, all bool) Outcome {
 	location := time.Now().Location()
 	_, _ = time.Now().In(location).Zone()
-	pickerConfig := tui.PickerConfig{Location: location, Family: cfg.Provider.Family, Wire: binding.wire, Model: cfg.Provider.Model, CWD: cwd, All: all}
+	pickerConfig := profilePickerConfig(&cfg, tui.PickerConfig{Location: location, CWD: cwd, All: all, Profiles: modelDirectory(profiles)})
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	environment := &chatEnvironment{}
-	operations := newPickerOperations(cfg, paths, cwd, options.PluginDirs, environment)
-	owner := newPickerOwner(operations)
+	operations := newPickerOperations(paths, cwd, options.PluginDirs, environment)
+	owner := newPickerOwner(operations, &cfg)
+	owner.profiles, owner.pickerConfig = profiles, pickerConfig
 	owner.create = operations.create
-	owner.rewind = newRewindPickerExecutor(binding, cfg.Provider.Model, cwd)
+	owner.rewind = newRewindPickerExecutor(cwd)
 	var model tui.StartupModel
 	if startupPicker {
 		model = tui.NewStartupModel(owner, pickerConfig)
 	} else {
 		lifetime, closeLifetime := context.WithCancel(runCtx)
-		resources, err := openChatResourcesWithHooks(runCtx, lifetime, headless.ModeInteractive, cfg, paths, options.ResumeThreadID, options.ContinueSession, cwd, chatResourceHooks{
+		resources, err := openChatResourcesWithHooks(runCtx, lifetime, headless.ModeInteractive, &cfg, paths, options.ResumeThreadID, options.ContinueSession, cwd, chatResourceHooks{
 			interactiveApprovals: true, pluginDirs: options.PluginDirs, pluginCWD: cwd, environment: environment,
 		})
 		if err != nil {
@@ -117,7 +114,7 @@ func interactiveCleanupOutcome(outcome Outcome, cleanupErr error) Outcome {
 
 func runPickerTerminal(runCtx context.Context, cancel context.CancelFunc, options Options, owner *pickerOwner, model tui.StartupModel) (outcome Outcome) {
 	owner.Start(runCtx)
-	output := &pickerOutput{target: options.Output, cancel: cancel}
+	output := &pickerOutput{target: model.ModelPageOutput(options.Output), cancel: cancel}
 	var terminalOutput io.Writer = output
 	if file, ok := options.Output.(term.File); ok {
 		terminalOutput = &pickerTerminalOutput{pickerOutput: output, file: file}

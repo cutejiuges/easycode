@@ -43,9 +43,11 @@ func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 	plugin.Metadata.Source = plugin.Source
 	qualified := plugin
 	qualified.Name, qualified.Metadata.Name = "qa:diff", "qa:diff"
+	modelSkill := plugin
+	modelSkill.Name, modelSkill.Metadata.Name = "qa:model", "qa:model"
 	skills := []domain.SkillListEntry{
 		local, plugin, completionSkillEntry(t, "changes", "Skill"), completionSkillEntry(t, "status", "Inspect"), completionSkillEntry(t, "usage", "Usage"),
-		completionSkillEntry(t, "diff", "Local diff"), qualified,
+		completionSkillEntry(t, "diff", "Local diff"), qualified, completionSkillEntry(t, "model", "Other model"), modelSkill,
 	}
 	for len(skills) < domain.MaxSkills {
 		skills = append(skills, completionSkillEntry(t, fmt.Sprintf("other-%d", len(skills)), "Other"))
@@ -53,6 +55,7 @@ func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 	base := NewModel(testOperations{context.Background()}, "test", session).WithFileQueries(files).WithSkills(skills)
 	for prefix, expected := range map[string]string{
 		"/hel": "/help ", "$hel": "$help ", "/qa:hel": "/qa:help ", "/cha": "/changes ", "$cha": "$changes ",
+		"/mo": "/model ", "$mo": "$model ", "/qa:mo": "/qa:model ",
 		"/di": "/diff ", "$di": "$diff ", "/qa:di": "/qa:diff ", "$other-255": "$other-255 ",
 	} {
 		m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(prefix)})
@@ -74,7 +77,7 @@ func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 	m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/skills")})
 	m = updateModel(t, m, enter)
 	panel := m
-	for _, invocation := range []string{"$help ", "/qa:help ", "$changes ", "$status ", "$usage ", "$diff ", "/qa:diff "} {
+	for _, invocation := range []string{"$help ", "/qa:help ", "$changes ", "$status ", "$usage ", "$diff ", "/qa:diff ", "$model ", "/qa:model "} {
 		choice := updateModel(t, panel, enter)
 		if !strings.Contains(panel.View(), "> "+invocation) || choice.directory.skillsOpen || choice.editor.composer.text != invocation {
 			t.Fatalf("display and insertion must agree on %q: %s", invocation, panel.View())
@@ -159,6 +162,7 @@ func TestVisiblePanelChoicePrecedesHandoff(t *testing.T) {
 	}{
 		{"/resume", "/help", "[General]", "", 0},
 		{"/branch", "/usage", "[Usage]", "/branch", 1},
+		{"/clear", "/model", "[Current model]", "", 0},
 	} {
 		shell, host := resumeTestShell(resumeChatFixture(resumeThreadA, protocol.TranscriptListPage{}))
 		shell = resumeType(shell, tc.original)
@@ -257,7 +261,7 @@ func TestStatusCompletionRespectsVisibleChoiceAndLiteralText(t *testing.T) {
 	files := &fileQueryFixture{}
 	m = m.WithSkills([]domain.SkillListEntry{
 		completionSkillEntry(t, "status", "Inspect"), completionSkillEntry(t, "status-report", "Report"),
-		completionSkillEntry(t, "usage", "Inspect"),
+		completionSkillEntry(t, "usage", "Inspect"), completionSkillEntry(t, "model", "Choose"),
 	}).WithFileQueries(files)
 	m.editor.composer = composerWithText(t, "/sta")
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyDown})
@@ -281,10 +285,12 @@ func TestStatusCompletionRespectsVisibleChoiceAndLiteralText(t *testing.T) {
 	if len(files.queries) != 0 || m.editor.composer.text != "/usage @src" || !strings.HasPrefix(m.errorSummary, "invalid_command:") {
 		t.Fatal("local arguments entered file discovery or escaped validation")
 	}
-	m.restoreComposer(composerWithText(t, "$usage @src"))
-	m.prepareCompletion(true)
-	if len(files.queries) != 1 {
-		t.Fatal("explicit skill lost file references")
+	for i, draft := range []string{"$usage @src", "$model @lib"} {
+		m.restoreComposer(composerWithText(t, draft))
+		m.prepareCompletion(true)
+		if len(files.queries) != i+1 {
+			t.Fatal("explicit skill lost file references", draft)
+		}
 	}
 	m.restoreComposer(newComposer())
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/Status"), Paste: true})
@@ -292,6 +298,13 @@ func TestStatusCompletionRespectsVisibleChoiceAndLiteralText(t *testing.T) {
 	cmd()
 	if len(session.submits) != 1 || session.submits[0] != "/Status" {
 		t.Fatal("suppressed completion changed literal text")
+	}
+	for _, hide := range []tea.Msg{tea.KeyMsg{Type: tea.KeyEsc}, tea.WindowSizeMsg{Width: 16, Height: 2}} {
+		hidden := updateModel(t, completionModel(t, "/mo"), hide)
+		hidden, cmd := updateModelWithCommand(t, hidden, tea.KeyMsg{Type: tea.KeyEnter})
+		if cmd == nil || hidden.focus() == focusStatus || hidden.handoffIntent != nil || hidden.editor.completion.rows != 0 {
+			t.Fatal("a hidden model candidate captured Enter", hidden.View())
+		}
 	}
 }
 

@@ -187,7 +187,7 @@ func (catalog *Catalog) LatestCompatible(ctx context.Context, selector Selector)
 			return Entry{}, false, err
 		}
 		if entry.CreationCWD == selector.CreationCWD && entry.ProviderFamily == selector.ProviderFamily &&
-			entry.ProviderWire == selector.ProviderWire && entry.Model == selector.Model {
+			entry.ProviderWire == selector.ProviderWire && entry.Model == selector.Model && entry.ServiceID == selector.ServiceID {
 			return entry, true, nil
 		}
 	}

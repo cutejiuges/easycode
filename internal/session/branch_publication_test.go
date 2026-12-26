@@ -54,7 +54,7 @@ func TestPublicationRejectsReplacementAndDoesNotOverwrite(t *testing.T) {
 			filename, err := repo.JournalPath(id)
 			requireNoError(t, err)
 			directory = filepath.Dir(filename)
-			stage, _, err := repo.PrepareBranch(ctx, source, id, "Route check")
+			stage, _, err := repo.PrepareBranch(ctx, source, id, "Route check", branchFixtureBinding())
 			requireNoError(t, err)
 			t.Cleanup(func() { _ = stage.Close() })
 			if tc.conflict {
@@ -111,7 +111,7 @@ func TestBranchDirectorySyncFailureCanBeConfirmedOnExplicitResume(t *testing.T) 
 		return directory.Sync()
 	}})
 	source := openBranchTestSource(t, repo, readCurrentFixture(t, "root.jsonl"))
-	stage, _, err := repo.PrepareBranch(ctx, source, testBranchID, "Recoverable branch")
+	stage, _, err := repo.PrepareBranch(ctx, source, testBranchID, "Recoverable branch", branchFixtureBinding())
 	requireNoError(t, err)
 	t.Cleanup(func() { _ = stage.Close() })
 	if err := stage.Sync(ctx); err != nil {
@@ -145,7 +145,7 @@ func TestBranchDirectorySyncFailureCanBeConfirmedOnExplicitResume(t *testing.T) 
 func TestFreshRootPublishesOnlyCompleteBatches(t *testing.T) {
 	ctx := context.Background()
 	repo := openBranchTestRepository(t, securePathHooks{})
-	config := RootJournalConfig{Provider: domain.ProviderOpenAI, ProviderWire: "responses", Model: "gpt-test", CreationCWD: t.TempDir()}
+	config := RootJournalConfig{Provider: domain.ProviderOpenAI, ProviderWire: "responses", Model: "gpt-test", ServiceID: testServiceID, CreationCWD: t.TempDir()}
 	for _, title := range []domain.SessionTitle{"invalid\nname", "", "Visible @title"} {
 		id, err := GenerateRootIdentity()
 		requireNoError(t, err)
@@ -189,7 +189,7 @@ func TestBranchFailedStageSyncDoesNotPublish(t *testing.T) {
 	failure := errors.New("fixture file sync failure")
 	repo := openBranchTestRepository(t, securePathHooks{syncJournalFile: func(*os.File) error { return failure }})
 	source := openBranchTestSource(t, repo, readCurrentFixture(t, "root.jsonl"))
-	stage, _, err := repo.PrepareBranch(ctx, source, testBranchID, "")
+	stage, _, err := repo.PrepareBranch(ctx, source, testBranchID, "", branchFixtureBinding())
 	requireNoError(t, err)
 	t.Cleanup(func() { _ = stage.Close() })
 	if err := stage.Sync(ctx); !errors.Is(err, failure) {
@@ -241,7 +241,7 @@ func TestBranchPrepareReportsUnsafeSourceAndUnconfirmedStageCleanup(t *testing.T
 	}}
 	writer := startOwnedJournalWriter(underlying, loaded.Identity, loaded.NextSequence, loaded.committedBytes, time.Now, journalRequestCapacity)
 	defer writer.Close(ctx)
-	stage, _, err := repo.PrepareBranch(ctx, writer, testBranchID, "")
+	stage, _, err := repo.PrepareBranch(ctx, writer, testBranchID, "", branchFixtureBinding())
 	if stageErr != nil || stage != nil || !IsBranchSourceUnsafe(err) || !IsStageCleanupFailure(err) || !writer.Poisoned() {
 		t.Fatalf("prepare distinguishing source and cleanup error: stage=%v, error=%v, injection=%v", stage, err, stageErr)
 	}

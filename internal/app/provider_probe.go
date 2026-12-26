@@ -14,6 +14,7 @@ type ProbeNotice struct {
 	Family                           domain.ProviderFamily
 	Explicit, FileLoaded             bool
 	Provider, BaseURL, APIKey, Model config.FieldSource
+	Selection                        config.ProfileSource
 	Limit                            uint64
 }
 
@@ -25,11 +26,13 @@ type ProbeReport struct {
 	Limit         uint64
 	Result        provider.ProbeResult
 	CleanupFailed bool
+	Selection     config.ProfileSource
+	APIKey        config.FieldSource
 }
 
 // RunProviderProbe 持有专用实例。配置或构造失败时返回首错，提示完成后才启动网络期限。
-func RunProviderProbe(ctx context.Context, path string, announce func(context.Context, ProbeNotice) bool) (report ProbeReport, err error) {
-	target, inspection, err := config.LoadProvider(path)
+func RunProviderProbe(ctx context.Context, selection config.Selection, announce func(context.Context, ProbeNotice) bool) (report ProbeReport, err error) {
+	target, inspection, err := config.LoadProvider(selection)
 	if err != nil {
 		return report, err
 	}
@@ -43,6 +46,8 @@ func RunProviderProbe(ctx context.Context, path string, announce func(context.Co
 	}
 	defer func() { report.CleanupFailed = instance.Close() != nil }()
 
+	report.Selection = inspection.Selection
+	report.APIKey = inspection.APIKey
 	report.Family = target.Family
 	report.Configured = inspection.Settings.Cache.Transport()
 	report.Limit = provider.ProbeLimit(inspection.Settings.Inference)
@@ -52,7 +57,7 @@ func RunProviderProbe(ctx context.Context, path string, announce func(context.Co
 	report.Announced = announce(ctx, ProbeNotice{
 		Family: target.Family, Explicit: inspection.Explicit, FileLoaded: inspection.FileLoaded,
 		Provider: inspection.Provider, BaseURL: inspection.BaseURL, APIKey: inspection.APIKey, Model: inspection.Model,
-		Limit: report.Limit,
+		Limit: report.Limit, Selection: report.Selection,
 	})
 	if !report.Announced || ctx.Err() != nil {
 		report.Result = provider.ProbeNotStarted(ctx)

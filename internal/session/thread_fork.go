@@ -1,21 +1,28 @@
 package session
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"strings"
 	"time"
 
 	"easycode/internal/codec"
 	"easycode/internal/domain"
 )
 
-// ThreadForkedPayload 绑定源的最后提交、完整前缀和子线程的初始标题。
+// ServiceTransition 区分继承服务与本次明确授权的跨服务派生。
+type ServiceTransition string
+
+const (
+	SameService        ServiceTransition = "same_service"
+	AuthorizedTransfer ServiceTransition = "authorized_transfer"
+)
+
+// ThreadForkedPayload 绑定源提交、完整前缀、子线程初始标题与有效服务。
 type ThreadForkedPayload struct {
-	SourceSequence uint64              `json:"source_seq"`
-	SourceSHA256   string              `json:"source_sha256"`
-	Title          domain.SessionTitle `json:"title"`
+	SourceSequence    uint64              `json:"source_seq"`
+	SourceSHA256      string              `json:"source_sha256"`
+	Title             domain.SessionTitle `json:"title"`
+	ServiceID         domain.ServiceID    `json:"service_id"`
+	ServiceTransition ServiceTransition   `json:"service_transition"`
 }
 
 // BranchMetadata 描述已验证的当前线程创建事实，不读取父线程。
@@ -38,12 +45,11 @@ func NewThreadForkedDraft(parent domain.ThreadID, payload ThreadForkedPayload) (
 
 // Validate 校验切点、规范前缀摘要和初始标题。
 func (payload ThreadForkedPayload) Validate() error {
-	if payload.SourceSequence == 0 || payload.Title.Validate() != nil || len(payload.SourceSHA256) != sha256.Size*2 ||
-		strings.ToLower(payload.SourceSHA256) != payload.SourceSHA256 {
+	if payload.SourceSequence == 0 || payload.Title.Validate() != nil || !domain.ValidFingerprint(payload.SourceSHA256) {
 		return fmt.Errorf("thread fork payload is invalid")
 	}
-	if _, err := hex.DecodeString(payload.SourceSHA256); err != nil {
-		return fmt.Errorf("thread fork source digest is invalid")
+	if !payload.ServiceID.Valid() || payload.ServiceTransition != SameService && payload.ServiceTransition != AuthorizedTransfer {
+		return fmt.Errorf("thread fork service binding is invalid")
 	}
 	return nil
 }
@@ -62,7 +68,7 @@ func DecodeThreadForkedPayload(record Record) (ThreadForkedPayload, error) {
 
 func decodeThreadForkedPayload(data []byte) (ThreadForkedPayload, error) {
 	var payload ThreadForkedPayload
-	if err := codec.DecodeObject(data, &payload, "source_seq", "source_sha256", "title"); err != nil {
+	if err := codec.UnmarshalRecord(data, &payload); err != nil {
 		return ThreadForkedPayload{}, fmt.Errorf("thread fork payload is invalid")
 	}
 	return payload, payload.Validate()

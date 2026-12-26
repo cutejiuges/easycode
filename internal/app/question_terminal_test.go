@@ -56,7 +56,7 @@ func TestQuestionTerminalHelper(t *testing.T) {
 	} else {
 		ack := openTerminalAck(t, "EASYCODE_QUESTION_ACK_FD", "question-ack")
 		defer ack.Close()
-		cfg, err := config.Load(configuration)
+		cfg, err := config.Load(config.Selection{Path: configuration})
 		if err != nil {
 			t.Fatal(err)
 		}

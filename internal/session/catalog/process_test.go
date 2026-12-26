@@ -234,7 +234,7 @@ func createCatalogJournal(t *testing.T, repository *session.Repository, cwd stri
 	}
 	writer, _, err := session.CreateRootJournal(context.Background(), repository, identity, session.RootJournalConfig{
 		Provider: domain.ProviderOpenAI, ProviderWire: "responses", Model: "gpt-test",
-		CreationCWD: cwd, CreatedAt: time.Now().UTC(),
+		ServiceID: testServiceID, CreationCWD: cwd, CreatedAt: time.Now().UTC(),
 	})
 	if err != nil {
 		t.Fatal(err)

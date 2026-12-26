@@ -34,7 +34,7 @@ func (projector *Projector) Project(relativePath string, loaded session.LoadResu
 		UpdatedAt: last.Timestamp, LastSequence: last.Sequence, LastChecksum: last.Checksum,
 		CreationCWD:    plan.SessionMetadata.CreationCWD,
 		ProviderFamily: plan.SessionMetadata.Provider, ProviderWire: plan.SessionMetadata.ProviderWire,
-		Model: plan.SessionMetadata.Model, Title: plan.Title,
+		Model: plan.SessionMetadata.Model, ServiceID: plan.ServiceID, Title: plan.Title,
 	}
 	if plan.Branch != nil {
 		entry.ParentThreadID = parentThreadID(plan.Branch.ParentThreadID)

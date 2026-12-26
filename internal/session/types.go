@@ -113,6 +113,7 @@ type SessionMetaPayload struct {
 	Provider     domain.ProviderFamily `json:"provider"`
 	ProviderWire string                `json:"provider_wire"`
 	Model        string                `json:"model"`
+	ServiceID    domain.ServiceID      `json:"service_id"`
 	CreationCWD  string                `json:"creation_cwd"`
 }
 

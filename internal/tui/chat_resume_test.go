@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"io"
 	"strings"
 	"testing"
 
@@ -130,7 +131,7 @@ func TestInChatCommandsKeepPreCompactCancellationInChat(t *testing.T) {
 	chat.prepareCompaction(id, domain.ManualCompactionScope())
 	chat.compaction.stage = compactionChecking
 	model, host := resumeTestShell(chat)
-	for _, draft := range []string{"/resume " + string(resumeThreadB), "/rename New title", "/branch New branch", "/clear Another task", "/rewind"} {
+	for _, draft := range []string{"/resume " + string(resumeThreadB), "/rename New title", "/branch New branch", "/clear Another task", "/rewind", "/model lab"} {
 		model.chat.editor.composer.clear()
 		model = resumeType(model, draft)
 		updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -205,13 +206,45 @@ func TestFreshHandoffKeepsReturnPathAndSavedTarget(t *testing.T) {
 
 	cross := *model.chat
 	result.SourceCWD = "/other/\x1b[31mproject"
-	cross.showReturnPath(result)
+	cross.showReturnPath(result, cross.profile, ModelProfile{})
 	if !strings.Contains(cross.creation.returnPath, "easycode --resume "+string(resumeThreadA)) ||
 		strings.Contains(cross.creation.returnPath, "/other/") || !strings.Contains(cross.creation.sourceDirectory, "/other/") || strings.Contains(cross.creation.sourceDirectory, "\x1b") {
 		t.Fatal("cross-directory return hint lost its safe local scope")
 	}
 
 	const threadC domain.ThreadID = "01900000-0000-7000-8000-000000000003"
+	for _, explicit := range []bool{true, false} {
+		named := *model.chat
+		named.profile = mountedProfile{name: "lab", explicit: explicit}
+		prefix := "easycode --profile "
+		if explicit {
+			prefix = "easycode --config <PATH> --profile "
+		}
+		named.showReturnPath(result, named.profile, ModelProfile{})
+		if !strings.Contains(named.creation.returnPath, prefix+"lab --resume "+string(resumeThreadA)) {
+			t.Fatal("a directory change dropped the active profile")
+		}
+		named.showReturnPath(result, mountedProfile{name: "work", explicit: explicit}, ModelProfile{Name: "lab", Model: "gpt", Effort: "low"})
+		saved := PickerResult{Request: PickerRequest{Source: resumeThreadB, Operation: PickerFresh}, CreatedThreadID: threadC, CreationPublication: CreationPublished}
+		named.returnFromCreation(saved, composer{}, "Kept lab.", "review")
+		named = updateModel(t, named, tea.WindowSizeMsg{Width: 31, Height: 5})
+		named = updateModel(t, named, tea.KeyMsg{Type: tea.KeyCtrlG})
+		var details string
+		for range 8 {
+			details += strings.ReplaceAll(named.View(), "\n", "")
+			named = updateModel(t, named, tea.KeyMsg{Type: tea.KeyPgDown})
+		}
+		if !strings.Contains(details, prefix+"work --resume "+string(resumeThreadA)) ||
+			!strings.Contains(details, prefix+"review --resume "+string(threadC)) ||
+			!strings.Contains(details, "Using lab · gpt · Effort: low") {
+			t.Fatal("return and saved commands confused source and destination", details)
+		}
+		saved.CreationPublication = CreationPublicationUncertain
+		named.returnFromCreation(saved, composer{}, "", "review")
+		if !strings.Contains(named.creation.saved, string(threadC)) || strings.Contains(named.creation.saved, "--resume") {
+			t.Fatal("uncertain publication suggested a recovery command", named.creation.saved)
+		}
+	}
 	model = resumeType(model, "/cle next")
 	model.chat.editor.composer.moveTo(len("/cle"))
 	model = pickerKey(model, tea.KeyEnter)
@@ -261,6 +294,114 @@ func TestFreshHandoffKeepsReturnPathAndSavedTarget(t *testing.T) {
 		CreatedThreadID: "01900000-0000-7000-8000-000000000004", CreationPublication: CreationPublished})
 	if model.ExitCode() != 1 || model.ReportedCreationRequestID() != result.Request.ID {
 		t.Fatalf("truncated final frame suppressed the CLI recovery command: %s", model.View())
+	}
+}
+
+func TestModelDisclosureResetsOnResizeAndPendingApproval(t *testing.T) {
+	host, files := &resumeTestHost{}, &fileQueryFixture{}
+	lab := ModelProfile{Name: "lab", Default: true, Provider: "openai", Model: "gpt", Effort: "low", Window: "64000", Transport: "sse"}
+	work := lab
+	work.Name, work.Default = "work", false
+	cfg := PickerConfig{Profile: "work", Profiles: []ModelProfile{lab, work}, Wire: "responses"}
+	m := NewChatShell(host, cfg, resumeChatFixture(resumeThreadA, protocol.TranscriptListPage{}).WithFileQueries(files))
+	var screen strings.Builder
+	output := m.ModelPageOutput(&screen)
+	show := func(frame string) string {
+		t.Helper()
+		screen.Reset()
+		if n, err := output.Write([]byte(frame)); err != nil || n != len(frame) || strings.Contains(screen.String(), modelPagePrefix) {
+			t.Fatal("model display frame was not delivered cleanly", err)
+		}
+		return screen.String()
+	}
+	for _, invalid := range []string{"/model @src", "/model LAB", "/model lab work"} {
+		m = pickerKey(resumeType(m, invalid), tea.KeyEnter)
+		if m.chat.editor.composer.text != invalid || !strings.Contains(m.View(), "invalid_command") ||
+			len(files.queries) != 0 || len(host.requests) != 0 || len(m.chat.session.(*fakeChatSession).submits) != 0 {
+			t.Fatal("invalid model escaped local dispatch", m.View())
+		}
+		m.chat.editor.composer.clear()
+	}
+	m = pickerKey(resumeType(m, "/model"), tea.KeyEnter)
+	if len(host.requests) != 0 || !strings.Contains(m.View(), "> work  (current)") || !strings.Contains(m.View(), "lab  (file default)") {
+		t.Fatal("listing resolved a target or confused names", m.View())
+	}
+	m = pickerKey(pickerKey(m, tea.KeyUp), tea.KeyEnter)
+	selection := ModelSelection{Target: lab, SourceOrigin: "https://local [aaaa]", Origin: "https://local [bbbb]", Wire: "responses", MayTransfer: true}
+	m = pickerUpdate(m, PickerResult{Request: m.request, Selection: selection})
+	page := show(m.View())
+	m = pickerKey(m, tea.KeyEnter)
+	m = pickerUpdate(m, PickerResult{Request: m.request, Stage: PickerCancelled})
+	if len(host.cancelRequests) != 1 || !strings.Contains(m.View(), "Kept work") || m.chat.editor.composer.text != "/model" {
+		t.Fatal("default Enter did not cancel", m.View())
+	}
+	m.chat.editor.composer.clear()
+	m = resumeType(m, "/mo lab")
+	m.chat.editor.composer.moveTo(len("/mo"))
+	m = pickerKey(m, tea.KeyEnter)
+	selected := m.request
+	m = pickerUpdate(m, PickerResult{Request: selected, Selection: selection})
+	if selected.Profile != "lab" || show(m.View()) != page || !strings.Contains(page, "64000") || !strings.Contains(page, "stop background work") {
+		t.Fatal("direct choice differed from list", m.View())
+	}
+	m = pickerKey(pickerKey(pickerKey(m, tea.KeyTab), tea.KeyTab), tea.KeyEnter)
+	if m.request.Operation != PickerReviewTransfer || m.request.ModelSelectionID != selected.ID {
+		t.Fatal("review was not bound to the selected target")
+	}
+	selection.SourceSeq, selection.TargetThread = 14, resumeThreadB
+	review := PickerResult{Request: m.request, Selection: selection}
+	m = pickerUpdate(m, review)
+	previous := m.View()
+	m = pickerUpdate(m, tea.WindowSizeMsg{Width: 28, Height: 9})
+	show(previous)
+	m = pickerKey(pickerKey(m, tea.KeyEnd), tea.KeyTab)
+	if !strings.Contains(m.View(), "> Cancel") || !strings.Contains(m.View(), "Read more") {
+		t.Fatal("skipped disclosure accepted a choice", m.View())
+	}
+	show(m.View())
+	m = pickerKey(m, tea.KeyPgDown)
+	// 同一帧内连续按翻页键不会实际展示中间的披露内容。
+	pending := m.View()
+	reader, failed := io.Pipe()
+	_ = reader.Close()
+	_, err := m.ModelPageOutput(failed).Write([]byte(pending))
+	_ = failed.Close()
+	if err == nil {
+		t.Fatal("failed terminal write succeeded")
+	}
+	show("unrelated output")
+	for range 30 {
+		m = pickerKey(m, tea.KeyPgDown)
+	}
+	if m = pickerKey(m, tea.KeyTab); m.View() != pending {
+		t.Fatal("a burst of keys skipped an unrendered disclosure")
+	}
+	for i := 0; i < 30 && strings.Contains(show(m.View()), "Read more"); i++ {
+		m = pickerKey(m, tea.KeyPgDown)
+	}
+	m = pickerKey(m, tea.KeyTab)
+	if !strings.Contains(m.View(), "> Authorize") {
+		t.Fatal("could not review on a narrow screen", m.View())
+	}
+	m = pickerUpdate(m, tea.WindowSizeMsg{Width: 100, Height: 32})
+	show(m.View())
+	m = pickerUpdate(m, tea.KeyMsg{Type: tea.KeyTab, Paste: true})
+	if !strings.Contains(m.View(), "> Cancel") || !strings.Contains(m.View(), string(resumeThreadB)) {
+		t.Fatal("resize retained authorization or paste moved focus", m.View())
+	}
+	m = pickerKey(m, tea.KeyTab)
+	m = pickerUpdate(m, scopedChatMessage{generation: m.generation, value: RuntimeEventMsg{Event: mustApprovalRequested(t)}})
+	m = pickerKey(pickerKey(m, tea.KeyTab), tea.KeyEnter)
+	m = pickerUpdate(m, PickerResult{Request: review.Request, Stage: PickerCancelled})
+	m = pickerUpdate(m, review)
+	m = pickerKey(pickerKey(m, tea.KeyTab), tea.KeyEnter)
+	if m.chat.focus() != focusHandoffNotice || m.chat.approval.submitted {
+		t.Fatal("queued model keys reached the approval after cleanup")
+	}
+	m = pickerKey(m, tea.KeyEsc)
+	if len(host.requests) != 3 || len(host.cancelRequests) != 2 || m.chat.focus() != focusApproval ||
+		m.chat.editor.composer.text != "/mo lab" || m.chat.editor.composer.cursor != len("/mo") || m.phase != shellChat {
+		t.Fatal("stale disclosure consumed the approval or lost the source draft", m.View())
 	}
 }
 
@@ -428,9 +569,9 @@ func TestInChatDirectoryHintKeepsSourceAndModalInput(t *testing.T) {
 	model = resumeDirect(model, resumeThreadB)
 	command := "easycode --resume " + string(resumeThreadB)
 	model = pickerUpdate(model, PickerResult{Request: model.request, Stage: PickerCancelled, DirectoryMismatch: true,
-		Error: "From the session's creation directory, run " + command + " with compatible configuration",
+		Error: "Use the original directory with compatible configuration.",
 	})
-	if model.phase != shellChat || model.chat.history.browser.thread != resumeThreadA {
+	if model.phase != shellChat || model.chat.history.browser.thread != resumeThreadA || !strings.Contains(model.chat.handoffNotice, command) {
 		t.Fatal("directory mismatch replaced the active source")
 	}
 	model = pickerKey(model, tea.KeyEnter)

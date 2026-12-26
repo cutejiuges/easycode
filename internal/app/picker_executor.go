@@ -12,23 +12,27 @@ import (
 	"easycode/internal/tui"
 )
 
-// pickerOperations 由同一个交接 worker 串行使用。发现、恢复和创建共用启动时冻结的配置与目录。
+// pickerOperations 由同一个交接 worker 串行使用。仅复用工作区环境，配置由本次操作的目标决定。
 type pickerOperations struct {
-	config      config.Config
 	paths       dataPaths
 	cwd         string
 	pluginDirs  []string
 	environment *chatEnvironment
 }
 
-func newPickerOperations(cfg config.Config, paths dataPaths, cwd string, pluginDirs []string, environment *chatEnvironment) *pickerOperations {
+func newPickerOperations(paths dataPaths, cwd string, pluginDirs []string, environment *chatEnvironment) *pickerOperations {
 	return &pickerOperations{
-		config: cfg, paths: paths, cwd: cwd,
+		paths: paths, cwd: cwd,
 		pluginDirs: append([]string(nil), pluginDirs...), environment: environment,
 	}
 }
 
-func (p *pickerOperations) execute(ctx, lifetime context.Context, request tui.PickerRequest, selectedCWD string) pickerExecution {
+type resumeTarget struct {
+	cfg *config.Config
+	cwd string
+}
+
+func (p *pickerOperations) execute(ctx, lifetime context.Context, request tui.PickerRequest, target resumeTarget) pickerExecution {
 	result := tui.PickerResult{Request: request}
 	if ctx.Err() != nil {
 		result.Error = "Session picker operation cancelled"
@@ -36,7 +40,7 @@ func (p *pickerOperations) execute(ctx, lifetime context.Context, request tui.Pi
 	}
 	switch {
 	case request.Operation == tui.PickerResume || (request.Operation == tui.PickerOpen && request.ThreadID.Valid()):
-		return p.finishPickerCandidate(ctx, lifetime, pickerExecution{result: result}, nil, selectedCWD)
+		return p.finishPickerCandidate(ctx, lifetime, pickerExecution{result: result}, nil, target)
 	case request.Operation == tui.PickerPreview:
 		deps := defaultPreviewDependencies()
 		if p.environment.roots != nil {
@@ -52,15 +56,24 @@ func (p *pickerOperations) execute(ctx, lifetime context.Context, request tui.Pi
 	return pickerExecution{result: result}
 }
 
+// creationSelection 只从 worker 已确认的源、历史切点或一次性目标生成。
+type creationSelection struct {
+	target   *config.Config
+	rewind   *rewindCandidate
+	transfer *historyTransfer
+}
+
 func (p *pickerOperations) create(
 	ctx, lifetime context.Context,
 	request tui.PickerRequest,
 	source *chatResources,
-	selection *rewindCandidate,
-	admit func(session.Identity) bool,
+	selection creationSelection,
+	admit creationAdmission,
 ) pickerExecution {
 	execution := pickerExecution{result: tui.PickerResult{Request: request}}
-	creation := &journalCreation{title: request.Title, admit: admit}
+	creation := &journalCreation{title: request.Title, admit: func(identity session.Identity) bool {
+		return admit(identity, selection.target)
+	}}
 	var err error
 	if request.Operation == tui.PickerFresh {
 		creation.target, err = session.GenerateRootIdentity()
@@ -74,39 +87,46 @@ func (p *pickerOperations) create(
 			return execution
 		}
 		creation.branchSource = writer
-		if selection != nil {
-			draft, err := source.transcriptQueries.rewindDraft(ctx, request.RewindSelection, *selection)
+		if selection.rewind != nil {
+			draft, err := source.transcriptQueries.rewindDraft(ctx, request.RewindSelection, *selection.rewind)
 			if err != nil {
 				execution.result.Error = "Historical prompt is unavailable; reopen rewind"
 				return execution
 			}
 			execution.draft = draft
-			creation.historical = &selection.cut
+			creation.historical = &selection.rewind.cut
+		} else if selection.transfer == nil {
+			creation.sourceConfig = rootConfig(source.binding, source.target.Provider.Model, source.creationCWD)
 		}
 		creation.target.SessionID = source.identity.SessionID
-		creation.target.ThreadID, err = domain.GenerateThreadID()
+		if selection.transfer != nil {
+			creation.target.ThreadID = selection.transfer.thread
+			creation.transfer = &selection.transfer.tip
+		} else {
+			creation.target.ThreadID, err = domain.GenerateThreadID()
+		}
 	}
 	if err != nil {
 		execution.result.Error = "Session identity could not be generated"
 		return execution
 	}
-	return p.finishPickerCandidate(ctx, lifetime, execution, creation, "")
+	return p.finishPickerCandidate(ctx, lifetime, execution, creation, resumeTarget{cfg: selection.target})
 }
 
 // finishPickerCandidate 统一候选的资源、控制循环与首屏装配。发布事实独立于后续准备结果。
-func (p *pickerOperations) finishPickerCandidate(ctx, lifetime context.Context, execution pickerExecution, creation *journalCreation, selectedCWD string) pickerExecution {
+func (p *pickerOperations) finishPickerCandidate(ctx, lifetime context.Context, execution pickerExecution, creation *journalCreation, target resumeTarget) pickerExecution {
 	request := execution.result.Request
 	cwd := p.cwd
 	attempt := &recoveryAttempt{}
 	execution.recovery = attempt
 	hooks := chatResourceHooks{
 		interactiveApprovals: true, recovery: attempt, pluginDirs: p.pluginDirs, pluginCWD: cwd,
-		environment: p.environment, creation: creation, expectedResumeCWD: selectedCWD,
+		environment: p.environment, creation: creation, expectedResumeCWD: target.cwd,
 	}
 	if request.Source.Valid() && request.Operation != tui.PickerFresh {
 		hooks.expectedResumeCWD = cwd
 	}
-	resources, err := openChatResourcesWithHooks(ctx, lifetime, headless.ModeInteractive, p.config, p.paths, string(request.ThreadID), false, cwd, hooks)
+	resources, err := openChatResourcesWithHooks(ctx, lifetime, headless.ModeInteractive, target.cfg, p.paths, string(request.ThreadID), false, cwd, hooks)
 	if creation != nil {
 		execution.publication = creation.publication
 	}
@@ -116,8 +136,7 @@ func (p *pickerOperations) finishPickerCandidate(ctx, lifetime context.Context, 
 			execution.result.Error = "Session directory changed. Refresh and select again."
 		} else if errors.Is(err, errResumeDirectory) && creation == nil {
 			execution.result.DirectoryMismatch = true
-			execution.result.Error = "From the session's creation directory, run easycode --resume " +
-				string(request.ThreadID) + " with compatible configuration"
+			execution.result.Error = "Use the session's creation directory and compatible configuration"
 		}
 		execution.result.Fatal = attempt.cleanupErr != nil || session.IsBranchSourceUnsafe(err) || (!request.Source.Valid() && attempt.fatal())
 		return execution

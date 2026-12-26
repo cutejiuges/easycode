@@ -23,8 +23,8 @@ func NewWatchStatusCommand(requestID RequestID) (Command, error) {
 	return command, command.Validate()
 }
 
-// statusModelIdentity 仅保留常见模型名、组织前缀及标签，其他配置值一律转成摘要。
-func statusModelIdentity(model string) string {
+// StatusModelIdentity 仅保留常见模型名、组织前缀及标签，其他配置值一律转成摘要。
+func StatusModelIdentity(model string) string {
 	if model == "" {
 		return ""
 	}
@@ -82,7 +82,7 @@ type statusSnapshotWire struct {
 }
 
 func (p StatusUpdatePayload) validate(available bool) error {
-	if p.Model == "" || p.Model != statusModelIdentity(p.Model) || p.WorkMode.Validate() != nil || p.Effort.Validate() != nil {
+	if p.Model == "" || p.Model != StatusModelIdentity(p.Model) || p.WorkMode.Validate() != nil || p.Effort.Validate() != nil {
 		return fmt.Errorf("status snapshot settings are invalid")
 	}
 	if available != (p.Window != nil) || p.Window != nil && p.Window.validate() != nil {
@@ -100,7 +100,7 @@ type statusWire interface {
 func NewStatusSnapshot(sessionID domain.SessionID, threadID domain.ThreadID, payload StatusSnapshotPayload) (Event, error) {
 	wire := statusSnapshotWire{
 		StatusUpdatePayload: StatusUpdatePayload{
-			Model: statusModelIdentity(payload.Model), WorkMode: payload.WorkMode, Effort: payload.Effort, Window: payload.Window,
+			Model: StatusModelIdentity(payload.Model), WorkMode: payload.WorkMode, Effort: payload.Effort, Window: payload.Window,
 		},
 		WindowAvailable: payload.Window != nil, Usage: payload.Usage,
 	}
@@ -119,7 +119,7 @@ func NewStatusUpdateItem(requestID RequestID, sessionID domain.SessionID, thread
 	if !requestID.Valid() || !sessionID.Valid() || !threadID.Valid() {
 		return ControlItem{}, fmt.Errorf("status update scope is invalid")
 	}
-	payload.Model = statusModelIdentity(payload.Model)
+	payload.Model = StatusModelIdentity(payload.Model)
 	wire := statusUpdateWire{payload, payload.Window != nil}
 	if err := wire.validate(wire.WindowAvailable); err != nil {
 		return ControlItem{}, err

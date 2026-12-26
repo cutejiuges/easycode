@@ -18,6 +18,8 @@ import (
 	"easycode/internal/domain"
 )
 
+const testServiceID domain.ServiceID = "95bd8950c21c1294c6c0408521381453bde62be1df02df429f79791abb319f37"
+
 func TestCatalogCanceledPublicationKeepsPreviousSnapshot(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(privateTempDir(t), "catalog.json")
@@ -37,7 +39,7 @@ func TestCatalogCanceledPublicationKeepsPreviousSnapshot(t *testing.T) {
 	}
 	assertFileContent(t, path, string(before))
 	entry, found, err := instance.LatestCompatible(ctx, Selector{
-		CreationCWD: cwd, ProviderFamily: domain.ProviderOpenAI, ProviderWire: "responses", Model: "gpt-test",
+		CreationCWD: cwd, ProviderFamily: domain.ProviderOpenAI, ProviderWire: "responses", Model: "gpt-test", ServiceID: testServiceID,
 	})
 	if err != nil || !found || entry != first {
 		t.Fatalf("query after rejected publication = %+v, %v, %v", entry, found, err)
@@ -59,7 +61,7 @@ func TestCatalogSnapshotExcludesSecretsAndUsesPrivatePermissions(t *testing.T) {
 		t.Fatalf("persisted snapshot rows = %d, %v", len(rows), err)
 	}
 	fields := []string{"session_id", "thread_id", "journal_path", "created_at", "updated_at", "last_sequence",
-		"last_checksum", "creation_cwd", "provider_family", "provider_wire", "model", "title"}
+		"last_checksum", "creation_cwd", "provider_family", "provider_wire", "model", "service_id", "title"}
 	if len(rows[0]) != len(fields) {
 		t.Fatalf("persisted snapshot has %d fields, want %d", len(rows[0]), len(fields))
 	}
@@ -194,7 +196,7 @@ func catalogTestEntry(t *testing.T, cwd string, family domain.ProviderFamily, wi
 		JournalPath: catalogTestJournalPath(t, identity.ThreadID),
 		CreatedAt:   updatedAt.Add(-time.Second), UpdatedAt: updatedAt,
 		LastSequence: 2, LastChecksum: "checksum-" + string(identity.ThreadID),
-		CreationCWD: cwd, ProviderFamily: family, ProviderWire: wire, Model: model,
+		CreationCWD: cwd, ProviderFamily: family, ProviderWire: wire, Model: model, ServiceID: testServiceID,
 	}
 }
 

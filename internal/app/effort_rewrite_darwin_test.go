@@ -117,7 +117,7 @@ func TestRuntimeEffortInputRewriteKeepsCapturedPolicy(t *testing.T) {
 			appEffortIdle(t, r)
 			thread := r.identity.ThreadID
 			closeAppTestResources(t, r)
-			r, err = openChatResourcesWithHooks(context.Background(), context.Background(), headless.ModeInteractive, cfg, paths, string(thread), false, workspace, hooks)
+			r, err = openChatResourcesWithHooks(context.Background(), context.Background(), headless.ModeInteractive, &cfg, paths, string(thread), false, workspace, hooks)
 			if err != nil {
 				t.Fatal(err)
 			}

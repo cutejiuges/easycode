@@ -62,7 +62,7 @@ func TestStreamJSONMatchedPreCompactRequiresLocalTrust(t *testing.T) {
 			runner := &compactionFixtureRunner{t: t}
 			hooks := compactionFixtureHooks(t, runner, string(trigger))
 			hooks.interactiveApprovals = false
-			resources, err := openChatResourcesWithHooks(ctx, ctx, headless.ModeStreamJSON, cfg, dataPaths{sessionRoot: root}, string(thread), false, workspace, hooks)
+			resources, err := openChatResourcesWithHooks(ctx, ctx, headless.ModeStreamJSON, &cfg, dataPaths{sessionRoot: root}, string(thread), false, workspace, hooks)
 			requireNoError(t, err)
 			defer resources.close(context.Background())
 			output := &appWriteCloser{}

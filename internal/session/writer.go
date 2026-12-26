@@ -32,7 +32,7 @@ type writerRequest struct {
 type branchCopyRequest struct {
 	ctx         context.Context
 	destination io.Writer
-	historical  HistoricalCut
+	selection   branchSelection
 	response    chan branchCopyResponse
 }
 
@@ -46,6 +46,7 @@ type branchCut struct {
 	lastSequence uint64
 	bytes        int64
 	digest       string
+	matchedTip   bool
 }
 
 type journalPrefixSource interface {
@@ -268,12 +269,12 @@ func (writer *JournalWriter) run(nextSequence uint64) {
 
 func (writer *JournalWriter) handleRequest(nextSequence uint64, request writerRequest) uint64 {
 	if request.history != nil {
-		loaded, err := writer.readHistorySnapshot(request.history.ctx, nextSequence)
+		loaded, err := writer.readHistorySnapshot(request.history.ctx, nextSequence, request.history.turnStarts)
 		request.history.response <- historicalReadResponse{loaded: loaded, err: err}
 		return nextSequence
 	}
 	if request.prefix != nil {
-		cut, err := writer.copyBranchPrefix(request.prefix.ctx, request.prefix.destination, nextSequence, request.prefix.historical)
+		cut, err := writer.copyBranchPrefix(request.prefix.ctx, request.prefix.destination, nextSequence, request.prefix.selection)
 		request.prefix.response <- branchCopyResponse{cut: cut, err: err}
 		return nextSequence
 	}
@@ -340,8 +341,8 @@ func encodeJournalBatch(identity Identity, nextSequence uint64, drafts []RecordD
 	return records, buffer.Bytes(), nil
 }
 
-func (writer *JournalWriter) branchPrefix(ctx context.Context, destination io.Writer, historical HistoricalCut) (branchCut, error) {
-	request := &branchCopyRequest{ctx: ctx, destination: destination, historical: historical, response: make(chan branchCopyResponse, 1)}
+func (writer *JournalWriter) branchPrefix(ctx context.Context, destination io.Writer, selection branchSelection) (branchCut, error) {
+	request := &branchCopyRequest{ctx: ctx, destination: destination, selection: selection, response: make(chan branchCopyResponse, 1)}
 	if err := writer.enqueue(ctx, writerRequest{prefix: request}); err != nil {
 		return branchCut{}, err
 	}
@@ -349,7 +350,7 @@ func (writer *JournalWriter) branchPrefix(ctx context.Context, destination io.Wr
 	return result.cut, result.err
 }
 
-func (writer *JournalWriter) copyBranchPrefix(ctx context.Context, destination io.Writer, nextSequence uint64, historical HistoricalCut) (branchCut, error) {
+func (writer *JournalWriter) copyBranchPrefix(ctx context.Context, destination io.Writer, nextSequence uint64, selection branchSelection) (branchCut, error) {
 	if err := contextError(ctx); err != nil {
 		return branchCut{}, err
 	}
@@ -365,17 +366,19 @@ func (writer *JournalWriter) copyBranchPrefix(ctx context.Context, destination i
 	}
 	prefixBytes, prefixSequence := writer.committedBytes, nextSequence-1
 	var wholeDigest hash.Hash
-	if historical.tip.source != nil {
-		if historical.tip.source != writer || historical.tip.sequence != prefixSequence {
+	prefixDigest := sha256.New()
+	if selection.tip.source != nil {
+		if selection.tip.source != writer || selection.tip.sequence != prefixSequence {
 			return branchCut{}, errHistoricalCutStale
 		}
-		if historical.tip.bytes != writer.committedBytes {
+		if selection.tip.bytes != writer.committedBytes {
 			return branchCut{}, writer.MarkBranchSourceUnsafe(fmt.Errorf("historical session snapshot length has changed"))
 		}
-		prefixBytes, prefixSequence = historical.bytes, historical.sequence
-		wholeDigest = sha256.New()
+		prefixBytes, prefixSequence = selection.bytes, selection.sequence
+		if prefixBytes < writer.committedBytes {
+			wholeDigest = sha256.New()
+		}
 	}
-	prefixDigest := sha256.New()
 	var buffer [64 << 10]byte
 	for offset := int64(0); offset < writer.committedBytes; {
 		if err := contextError(ctx); err != nil {
@@ -403,10 +406,18 @@ func (writer *JournalWriter) copyBranchPrefix(ctx context.Context, destination i
 	if err := writer.checkBranchSourceSize(file); err != nil {
 		return branchCut{}, err
 	}
-	if wholeDigest != nil && historical.tip.digest != hex.EncodeToString(wholeDigest.Sum(nil)) {
+	digest := hex.EncodeToString(prefixDigest.Sum(nil))
+	witness := digest
+	if wholeDigest != nil {
+		witness = hex.EncodeToString(wholeDigest.Sum(nil))
+	}
+	if selection.tip.source != nil && selection.tip.digest != witness {
 		return branchCut{}, writer.MarkBranchSourceUnsafe(fmt.Errorf("historical session source bytes have changed"))
 	}
-	return branchCut{writer.identity, prefixSequence, prefixBytes, hex.EncodeToString(prefixDigest.Sum(nil))}, nil
+	return branchCut{
+		identity: writer.identity, lastSequence: prefixSequence, bytes: prefixBytes, digest: digest,
+		matchedTip: selection.tip.source != nil && prefixBytes == writer.committedBytes,
+	}, nil
 }
 
 func (writer *JournalWriter) checkBranchSourceSize(file journalPrefixSource) error {

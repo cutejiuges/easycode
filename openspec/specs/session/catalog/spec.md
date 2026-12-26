@@ -37,9 +37,11 @@ Session Catalog SHALL 将私有快照仅作为 JSONL journal 的可重建只读�
 
 ### Requirement: Catalog metadata and ordering are deterministic
 
-每个可查询根线程或分支投影 SHALL 至少包含 `session_id`、`thread_id`、journal 相对定位、`created_at`、最后 committed record 的 `updated_at`、最后 committed `seq` 与 checksum、规范化 `creation_cwd`、Provider family、wire 和 model。所有字段 MUST 从已验证 ReplayPlan 及其 committed records 派生；文件 mtime、ctime、inode、扫描时间和 快照 写入时间 MAY 仅作为重扫提示，不得成为用户可见 recency 或兼容性事实。
+每个可查询根线程或分支投影 SHALL 至少包含 `session_id`、`thread_id`、journal 相对定位、`created_at`、最后 committed record 的 `updated_at`、最后 committed `seq` 与 checksum、规范化 `creation_cwd`、Provider family、wire、model 和当前线程有效的 `service_id`。所有字段 MUST 从已验证 ReplayPlan 及其 committed records 派生；文件 mtime、ctime、inode、扫描时间和 快照 写入时间 MAY 仅作为重扫提示，不得成为用户可见 recency 或兼容性事实。
 
-Catalog SHALL 支持按规范化 `creation_cwd`、Provider family、wire 和 model 精确筛选可恢复的根线程和分支。最近排序 MUST 使用 `updated_at` 降序，并以 canonical `thread_id` 降序打破时间相同的平局，使重复查询、重建和不同进程得到相同结果。
+私有快照条目 MUST 按 `session/jsonl-store` 的规范保存服务标识。根线程取 `session_meta`，分支取逐段验证后属于本线程的 `thread_forked`。快照中标识缺失或非法时，按当前结构损坏规则从日志重建。不得从当前配置、父线程条目或配置名推断，也不得保留服务地址、配置名或转移授权。
+
+Catalog SHALL 支持按规范化 `creation_cwd`、Provider family、wire、model 和 `service_id` 精确筛选可恢复的根线程和分支。最近排序 MUST 使用 `updated_at` 降序，并以 canonical `thread_id` 降序打破时间相同的平局，使重复查询、重建和不同进程得到相同结果。
 
 根线程的创建时间和标题 SHALL 从各自已验证的初始元数据及最新标题事实取得。没有已提交标题的根线程 SHALL 投影为未命名。分支的 `created_at` 和父 ThreadID SHALL 来自定位该线程的、已完成验证的 `thread_forked`，其标题 SHALL 按本线程的创建标题及后续改名投影。父线程身份仅供血缘展示。标题事实成为 journal 最后一条 committed record 时，Catalog SHALL 以它的时间、seq 和 checksum 更新对应字段，继续用同一排序规则参与列表及最近兼容会话查询。重命名成功 SHALL 只以 journal 的持久提交为依据。Catalog 在后续协调取得 lease 并完成验证时更新标题。busy journal 的已索引标题 SHALL 与其他字段一同保留最后一次已验证的值。
 
@@ -64,8 +66,8 @@ Catalog SHALL 支持按规范化 `creation_cwd`、Provider family、wire 和 mod
 
 #### Scenario: Filter exact compatibility fields
 
-- **WHEN** 同一 `creation_cwd` 下存在不同 Provider family、wire 或 model 的根线程与分支
-- **THEN** 精确筛选只返回四个条件全部匹配的候选
+- **WHEN** 同一 `creation_cwd` 下存在不同 Provider family、wire、model 或有效服务的根线程与分支
+- **THEN** 精确筛选只返回五个条件全部匹配的候选
 
 #### Scenario: Reconcile the latest durable title and record time
 
@@ -87,6 +89,11 @@ Catalog SHALL 支持按规范化 `creation_cwd`、Provider family、wire 和 mod
 #### Scenario: Project branch metadata from its own durable records
 - **WHEN** 根线程和分支共享 SessionID，继承前缀含父线程的标题，而分支先创建后改名
 - **THEN** 两条不同 ThreadID 的条目独立投影。分支显示本线程创建时间、父 ThreadID 和已提交改名，排序和尾部证据来自分支自身最后提交的记录
+
+#### Scenario: 从分支自身重建当前服务
+
+- **WHEN** 私有快照缺少服务标识，服务 A 的根线程已移走，服务 B 上的授权分支及其普通子分支仍可独立验证
+- **THEN** 两个分支均重建为 B，按 A 查询不能选中它们。重建不读取配置、不改写日志
 
 ### Requirement: Journal discovery preserves descriptor-bound safety and ownership
 
@@ -169,9 +176,9 @@ Catalog 配置的构造只在内存中完成。持有资源的实例显式打开
 
 ### Requirement: Catalog supports bounded thread discovery independent of provider configuration
 
-Catalog SHALL 在同一份已验证的有序元数据上查询根线程与分支。当前目录按规范化绝对 creation cwd 精确相等匹配，不隐式纳入子目录、同名目录或兄弟 worktree。全部目录移除目录筛选。两种范围都 SHALL 先排除指定的源 ThreadID，再对全部合格条目匹配搜索词，最后分页。发现不要求 Provider 选择条件，同目录下不同 Provider、wire 或 model 均可见。最近兼容会话查询仍 SHALL 精确匹配目录、family、wire、model 四个条件。
+Catalog SHALL 在同一份已验证的有序元数据上查询根线程与分支。当前目录按规范化绝对 creation cwd 精确相等匹配，不隐式纳入子目录、同名目录或兄弟 worktree。全部目录移除目录筛选。两种范围都 SHALL 先排除指定的源 ThreadID，再对全部合格条目匹配搜索词，最后分页。发现不要求 Provider 选择条件，同目录下不同 Provider、wire、model 或服务均可见。最近兼容会话查询 SHALL 精确匹配目录、family、wire、model 和有效服务五个条件。服务标识仅用于内部匹配，不得向用户输出。
 
-关键词 SHALL 为有效 UTF-8，最多 256 个 Unicode 码点，不接受控制字符。空串匹配全部合格条目。非空查询对原始未截断值与关键词做相同的 Unicode 小写转换后，按字面连续子串匹配，保留空格，不解释正则。显式标题独立匹配，与按 ThreadID、Provider family、wire、model、creation cwd 顺序以单个空格连接的元数据匹配取并集。系统 MUST NOT 跨越标题边界匹配或因同一行多处命中而重复返回。父 ThreadID 仅用于血缘展示，分支类型、SessionID、内部定位、时间、校验值、预览、对话、工具及私有原生内容均不参与关键词匹配。不得为标题、正文、摘要或 opaque payload 建立额外搜索索引。
+关键词 SHALL 为有效 UTF-8，最多 256 个 Unicode 码点，不接受控制字符。空串匹配全部合格条目。非空查询对原始未截断值与关键词做相同的 Unicode 小写转换后，按字面连续子串匹配，保留空格，不解释正则。显式标题独立匹配，与按 ThreadID、Provider family、wire、model、creation cwd 顺序以单个空格连接的元数据匹配取并集。系统 MUST NOT 跨越标题边界匹配或因同一行多处命中而重复返回。父 ThreadID 仅用于血缘展示，分支类型、SessionID、服务标识、内部定位、时间、校验值、预览、对话、工具及私有原生内容均不参与关键词匹配。不得为标题、正文、摘要或 opaque payload 建立额外搜索索引。
 
 列表 MUST 保持最后 committed seq 对应的 `updated_at` 降序和 canonical `thread_id` 降序，保留原始时间精度。相同 SessionID、标题或时间的不同 ThreadID 仍各占一项。查询 SHALL 区分范围内排除源线程后的候选数和关键词匹配总数，提供页的起始位置、至多指定数量的连续项及 `has_more`。每次请求 1–200 条，搜索覆盖本次观察的全部合格项。`has_more` 仅在当前页之后仍有匹配时为 true。后续页从上页末项之后开始，完整遍历同一结果中的每个 ThreadID 恰好一次。查询 SHALL 支持按完整 ThreadID 定位在全部匹配项中的位置，未命中时不得将同名行认作原目标。
 
@@ -229,6 +236,11 @@ Catalog SHALL 在同一份已验证的有序元数据上查询根线程与分支
 
 - **WHEN** 搜索词只出现在目录展示截断处之后，或包含模型名中的字面 `.*` 和空格
 - **THEN** 按原始元数据匹配，既不匹配显示用省略号和转义文本，也不扩展通配符。一个线程同时命中标题和模型只返回一次
+
+#### Scenario: 发现与继续分开处理同名模型
+
+- **WHEN** 同一目录的两个线程仅服务不同，较新的线程使用另一服务
+- **THEN** 两者均可浏览。当前服务的最近兼容查询选择较早的匹配线程，服务标识本身不能作为关键词命中
 
 ### Requirement: Session discovery preserves reconciliation and recovery separation
 

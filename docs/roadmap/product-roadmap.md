@@ -1,5 +1,7 @@
 # EasyCode 产品与工程 Roadmap
 
+[F08 命名模型配置](feature-development-plan.md#第三迭代--工作区审阅与模型选择)已支持在启动、诊断、探测和交互新建会话时选择目标。常规恢复需要服务相同。协议和模型相同但服务改变时，用户可以通过 `/model` 审阅并单独授权创建独立分支。F09 的跨 Provider 摘要分支仍待实施。见[配置指南](../usage.md#配置多个目标)与[当前边界](capability-status.md#配置存储与平台)。
+
 2026-12-26 归档 [F05a 常驻状态与上下文压力](feature-development-plan.md)。输入区显示当前操作和下一次的推理设置，窗口估算按有效输入上限显示已用比例。[使用说明](../usage.md#查看会话状态和用量) · [刷新与布局](../architecture/overall-architecture.md#输入区常驻状态) · [双协议验收](../../openspec/changes/archive/2026-12-26-add-context-status-line/verification.md)
 
 [近期功能开发计划](feature-development-plan.md)第一迭代已实现 F01a 启动错误与帮助、F01b 离线配置诊断、F03 运行中回合审阅。三个变更已于 2026-12-25 完成[联合验收](../../openspec/changes/archive/2026-12-25-add-turn-change-review/tasks.md#归档前联合验收)并分别归档，当前范围见[能力清单](capability-status.md)。
@@ -53,7 +55,7 @@
 
 ## 当前状态总览（2026-12-16）
 
-实现与测试逐项核对见[当前能力清单](capability-status.md)。P0–P8 是并行推进的阶段目标，不以某个后期切片交付推定整个阶段完成。当前已交付十项模型工具、本地 Skills、15 种命令 Hook、单项预审和手动重载、三能力 PreToolUse 完整参数改写、结构化提问、任务清单、流式 Markdown、交互帮助与快捷键速查、命令/Skill 首词补全、正文文件引用与路径补全、会话内 effort、会话命名、按标题查找、聊天内会话恢复、同 Provider 最新及历史回合分支、会话状态与用量、Provider 缓存、手动/自动压缩、双 Provider 推理阅读及启动推理/display/输出配置。原生插件技能和 Hook 声明及受限 importer 已交付。仍缺少 effort 之外的运行中推理切换、跨 Provider fork、后台进程、插件脚本执行、MCP、Subagent 与完整发布矩阵。
+实现与测试逐项核对见[当前能力清单](capability-status.md)。P0–P8 是并行推进的阶段目标，不以某个后期切片交付推定整个阶段完成。当前已交付十项模型工具、本地 Skills、15 种命令 Hook、单项预审和手动重载、三能力 PreToolUse 完整参数改写、结构化提问、任务清单、流式 Markdown、交互帮助与快捷键速查、命令/Skill 首词补全、正文文件引用与路径补全、会话内 effort、会话命名、按标题查找、聊天内会话恢复、命名模型配置、同服务最新及历史回合分支、同协议同模型的跨服务授权分支、会话状态与用量、Provider 缓存、手动/自动压缩、双 Provider 推理阅读及启动推理/display/输出配置。原生插件技能和 Hook 声明及受限 importer 已交付。仍缺少 effort 之外的运行中推理切换、跨 Provider fork、后台进程、插件脚本执行、MCP、Subagent 与完整发布矩阵。
 
 下文“工作内容/交付物/验收标准”保留阶段的完整目标；已完成状态以本总览、各节进度和当前能力清单为准。所有迁移、历史 reader 或兼容窗口必须先有用户明确要求及新 OpenSpec，不因路线图提到未来发布而预先授权。
 
@@ -129,7 +131,7 @@ make verify
 - 定义 SessionId、ThreadId、TurnId、ItemId、CallId。
 - 定义第一版 RuntimeCommand 和 RuntimeEvent envelope。
 - 实现 cancellation token 和 shutdown 生命周期骨架。
-- 当前主配置为用户/显式 JSON 文件加 Provider 环境变量覆盖；项目级主配置合并仍是后续选择，不与项目指令或扩展来源混用。
+- 主配置使用用户默认或 `--config` 选定的 JSON 文件。单目标保留 Provider 环境变量覆盖。命名配置按 `--profile`、`EASYCODE_PROFILE`、`default_profile` 优先级选择整项，密钥只来自该项声明。项目级主配置合并仍是后续选择，不与项目指令或扩展来源混用。
 - 实现 secret/redaction 类型。
 - 建立 canonical JSON 与 cache segment fingerprint 工具。
 - 配置 gofmt、go vet、test、race、dependency/license 检查和 CI。
@@ -137,7 +139,7 @@ make verify
 
 ### 4.4 交付物
 
-- 已实现 `easycode --version` 和离线配置诊断 `easycode doctor [--config PATH]`。
+- 已实现 `easycode --version` 和离线配置诊断 `easycode doctor [--config PATH] [--profile NAME]`。
 - 可版本化的 protocol package。
 - 最小配置解析和脱敏诊断。
 - cache fingerprint 单元测试。
@@ -150,7 +152,7 @@ make verify
 - 相同 cache segment 输入重复运行 100 次得到完全相同的 canonical bytes/hash。
 - 任意 secret 在 Debug、Display、错误链和配置诊断中均被脱敏。
 - 依赖图不存在环，domain/protocol 不依赖 HTTP、数据库或 TUI。
-- `easycode doctor` 报告配置来源、首个故障和构建支持，隐藏凭据、路径、服务地址与实际模型名。会话内使用 `/context`、`/cache` 查询。
+- `easycode doctor` 报告配置来源、首个故障和构建支持，隐藏配置名、凭据、引用变量名、路径、服务地址与实际模型名。会话内使用 `/context`、`/cache` 查询。
 
 ### 4.6 已知踩坑与规避
 
@@ -260,11 +262,13 @@ make verify
 
 ## 6. P2：Session 与 Headless Agent Loop
 
-### 6.0 当前进度（2026-11-19）
+### 6.0 当前进度（2026-12-26）
 
 已交付 root Session 的 append-only JSONL、typed 当前 codecs、UUIDv7 日期定位、跨进程连续 lease、验证后 repair/Sync、双 Provider 原生恢复、工具补偿和不可变 fixture。Catalog 快照可从日志重建，保存根线程与分支的元数据。支持 `--resume`、`--continue` 和离线 `sessions list` 检索与游标续页。启动 `resume` 和聊天内 `/resume` 共用全范围元数据检索、分页与只读预览。标题变更追加到所在线程的日志，列表、选择器和预览展示显式标题。其余目标包括 child-thread 执行、全文搜索、tag、project/worktree 聚合与实时索引。
 
-TUI、一次性 `--print`/`--json` 和 stream-json 共用 AgentLoop。自动输入可在完整工具 outputs 后进入同一 turn 的下一 sample，strict-next 仍是独立 turn；原子取回、停止返还、EOF drain 与 shutdown 已实现。队列只在内存，成功 Sync 的输入与原生正文才是恢复事实。API key/base URL 不保存；Session metadata 保存创建 cwd，但恢复继续使用新进程当前 cwd，不回放旧动态环境。
+TUI、一次性 `--print`/`--json` 和 stream-json 共用 AgentLoop。自动输入可在完整工具 outputs 后进入同一 turn 的下一 sample，strict-next 仍是独立 turn；原子取回、停止返还、EOF drain 与 shutdown 已实现。队列只在内存，成功 Sync 的输入与原生正文才是恢复事实。Session 元数据保存创建目录。显式恢复继续使用新进程当前目录，不回放旧动态环境。
+
+根记录、`thread_forked` 与私有 Catalog 条目保存 `service_id`。它只标识实际 API 前缀，包含路径差异，不包含密钥或账号信息。服务地址、配置名、配置文件路径和密钥不写入这些元数据。允许同一服务更名或轮换密钥，无法区分仅凭密钥路由的租户。旧开发日志缺少服务标识时保留原文件并拒绝恢复。
 
 ContextPlanner 固定六类来源：`provider_profile -> tool_catalog -> [project_instructions] -> [skill_catalog] -> committed_history -> current_input`，使用 canonical bytes、内容 revision 与本地 `byte_heuristic_v1`。十项真实工具纳入 schema/预算；配置/trust/真实命令和环境不污染稳定前缀。层级项目指令在正式装配聊天时首次成功加载后冻结。浏览启动选择器不读指令。本地 Skill catalog 仍由宿主冻结。Provider 缓存、三态 usage、`/cache`、`/context`、手动与阈值自动压缩已在 P4 切片交付，不能继续列为 P2 未实现。
 
@@ -300,7 +304,7 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 
 - 已交付可 resume/continue 的一次性 headless 文本 chat 与同进程 FIFO AgentLoop；Read/Glob/Grep/Patch/Write 已交付，Darwin 前台命令已交付，同轮追加、取回与停止返还已交付。
 - 已交付 session JSONL 与可从 JSONL 重建的 `catalog.json` 快照。
-- 已交付显式 resume 与兼容性精确匹配的 `--continue`；离线 `sessions list` 支持元数据搜索与游标续页。启动 `resume` 和聊天内 `/resume` 支持全范围元数据搜索、按屏翻动和显式只读预览。
+- 显式恢复和 `--continue` 在独占租约下核对实际记录的 Provider、wire、模型和线程有效服务，`--continue` 还核对创建目录。离线 `sessions list` 不加载配置，支持元数据搜索与游标续页。启动 `resume` 和聊天内 `/resume` 支持全范围元数据搜索、按屏翻动和显式只读预览。
 - 已交付一次性 thread/turn/text/failure JSONL v1 与独立 streaming control v1，成功 `turn.completed` 必含 normalized usage；独立 usage 更新、reasoning 与 tool 事件尚未交付。
 - 已交付不新增 Session/RuntimeEvent vocabulary 的请求前 ContextPlan 和显式预算守卫；Provider cache marker/key、可选 WebSocket 增量、手动/阈值自动压缩与 context/cache UI 已交付；远程精确 token count 尚未实现。
 - 已交付按启动目录发现层级项目指令、descriptor-bound 安全读取、确定性预算截断、双 Provider 临时注入和恢复隔离；规则热重载、全局用户指令、includes 与 `.claude/rules` 尚未交付。
@@ -444,7 +448,7 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 - compaction 替换模型窗口但不删除原始 transcript。
 - 跨 provider 切换通过 compacted fork，而不是强行转换 thinking/reasoning。
 
-上述 compacted cross-provider fork 是 P4 计划，当前尚未实现；现有 resume 只允许同一 Provider/wire 的原生恢复。手动与阈值自动摘要共用同步 PreCompact 门禁，在新窗口保存后共用 PostCompact 检查。
+上述 compacted cross-provider fork 是 P4 计划，当前尚未实现；现有 resume 要求 Provider、wire、模型和服务均相同。F08 的同协议同模型跨服务分支保留原生历史，在另一次授权后绑定新服务。手动与阈值自动摘要共用同步 PreCompact 门禁，在新窗口保存后共用 PostCompact 检查。
 
 ### 8.3 工作内容
 
@@ -527,7 +531,8 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 - permission 与 AskUser overlay 已交付独立切片；MCP elicitation overlay 留待独立设计。
 - Ctrl+C、Esc、Ctrl+D 和终端恢复。
 - [输入区常驻行](../usage.md#查看会话状态和用量)已显示模式、Provider、模型、当前与下次 effort 及上下文压力。任务区因布局隐藏时可补位显示模型报告的进度。缓存详情仍通过 `/cache` 查询，费用展示另行规划。
-- session resume/fork picker。
+- 会话恢复与分支选择器。用 `/model current` 或 `/status` 核对当前设置。空闲时用 `/model` 或 `/model 名称` 确认新建空白会话，沿用工作区，重新建立历史、临时权限、用量及推理设置。
+- 跨服务携史需单独审阅。只查看目标不结算后台工作，进入审阅可能取消源后台工作并保存结果。一次授权只用于发布指定分支，取消进入不删除已发布分支。后续对话或压缩才可能把有效原生窗口发给目标。
 - terminal resize、窄屏、无色终端和 alternate-screen 策略。
 
 ### 9.4 交付物
@@ -863,7 +868,7 @@ Turn 1 建立稳定前缀
 
 ### 2026-11-04：启动会话选择器
 
-新增 `easycode resume [--all] [--config PATH]`：复用 Catalog 与连续 lease 恢复，采用 Claude Code 的搜索/范围/显式预览/分层返回交互，以及 Codex 的请求身份和过期结果隔离。选择这一能力是因为现有 Session、Catalog 和双 Provider 原生恢复已具备基础，能直接改善会话辨认与续接体验，同时避免提前扩张工具或扩展系统边界。
+现支持 `easycode resume [--all] [--config PATH] [--profile NAME]`：复用 Catalog 与连续 lease 恢复，采用 Claude Code 的搜索/范围/显式预览/分层返回交互，以及 Codex 的请求身份和过期结果隔离。选择这一能力是因为现有 Session、Catalog 和双 Provider 原生恢复已具备基础，能直接改善会话辨认与续接体验，同时避免提前扩张工具或扩展系统边界。
 
 首版 `add-interactive-session-picker` 交付最近 200 条元数据搜索、跨目录默认返回确认、128 条/32 KiB 文本预览、离线严格原生校验和唯一 owner 清理。2026-11-19 的 `add-session-titles` 补齐标题展示与匹配，`add-in-chat-session-resume` 支持空闲时在聊天内切换同目录会话。F04 将两个选择器的元数据搜索扩展到全部已索引候选，离线列表也可搜索并用游标翻页。正文索引、自动模型切换与 worktree 聚合仍属后续范围。
 
@@ -891,7 +896,7 @@ P5 的助手阅读切片覆盖流式消息、已提交主线和历史正文。Pg
 
 `add-runtime-effort-control` 在现有输入 owner 接入 `/effort` 与 stream-json typed 控制，支持原生档位、明确省略、恢复启动值、只读状态及当时七项内置补全。复用不可变 InferenceSettings、context 预算与小型 Provider 计划；完整操作捕获覆盖工具、Question/审批、Stop 和自动摘要，独立手动摘要在接纳时捕获。选择/序号只在内存，不改 native/Session schema，不探测或猜测模型默认，不引入 Codex configuration_update/pin 专路。
 
-Claude 风格的短通知、静态帮助和既有 `/context` 提供当前捕获与后续选择；终态后真实清理、请求序号及 UI 操作世代分别约束并发和迟到反馈。验收含双 Provider canonical 恢复、三种 Anthropic cache、OpenAI WS 属性变化/增量/失败重建、输出背压与跨进程 lease；整合 main 前的回归通过 24 组真实 PTY 和 10 组脚本化真实 CLI。47/47 项任务完成，六项主规格已同步，change 已归档；详见[实现验收](../../openspec/changes/archive/2026-11-15-add-runtime-effort-control/verification.md)。模型切换、其他推理字段热切换、远端能力发现、fork 和完整 P5 仍待独立变更。
+Claude 风格的短通知、静态帮助和既有 `/context` 提供当前捕获与后续选择；终态后真实清理、请求序号及 UI 操作世代分别约束并发和迟到反馈。验收含双 Provider canonical 恢复、三种 Anthropic cache、OpenAI WS 属性变化/增量/失败重建、输出背压与跨进程 lease；整合 main 前的回归通过 24 组真实 PTY 和 10 组脚本化真实 CLI。47/47 项任务完成，六项主规格已同步，change 已归档；详见[实现验收](../../openspec/changes/archive/2026-11-15-add-runtime-effort-control/verification.md)。后续已交付会话分支和 F08 新会话选模。同线程模型切换、其他推理字段热切换、远端能力发现和完整 P5 仍待独立变更。
 
 2026-11-15 整合 main 的 PreToolUse 参数改写后，新增双 Provider 真实组合回归：改写目标及审批使用 E，当前工具回合保持原 effort，下一操作才应用新选择；恢复同时保留原生 O 和改写结果。整合验收扩展为 26 组 Darwin PTY 与 10 组脚本化真实 CLI，当前验证见[main 同步记录](../../openspec/changes/archive/2026-11-15-add-runtime-effort-control/main-sync-2026-11-15.md)。
 

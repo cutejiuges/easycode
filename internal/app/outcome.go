@@ -54,7 +54,7 @@ func (notice CreationNotice) Message() string {
 	}
 	switch notice.publication {
 	case tui.CreationPublished:
-		return kind + " saved. Resume with easycode --resume " + id
+		return kind + " saved. Use the original configuration to resume thread " + id
 	case tui.CreationPublicationUncertain:
 		return kind + " publication durability is uncertain for " + id
 	default:

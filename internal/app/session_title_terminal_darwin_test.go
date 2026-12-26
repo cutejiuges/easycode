@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -41,7 +42,7 @@ func TestTitleTerminalHelper(t *testing.T) {
 		t.Setenv(key, "")
 	}
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		body, err := io.ReadAll(request.Body)
 		if err != nil {
 			t.Error(err)
@@ -54,6 +55,18 @@ func TestTitleTerminalHelper(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		serveWriteScenarioSample(w, family, 81, nil)
 	}))
+	// 两次 PTY 在独立进程中运行。恢复时重新绑定创建会话的本机端口，避免换址。
+	portPath := filepath.Join(root, "fixture-port")
+	if mode == "new" {
+		port := server.Listener.Addr().(*net.TCPAddr).Port
+		writeAppTestFile(t, portPath, []byte(fmt.Sprint(port)), 0600)
+	} else {
+		requireNoError(t, server.Listener.Close())
+		listener, err := net.Listen("tcp4", "127.0.0.1:"+string(readAppTestFile(t, portPath)))
+		requireNoError(t, err)
+		server.Listener = listener
+	}
+	server.Start()
 	defer server.Close()
 	options := Options{Mode: headless.ModeInteractive, ConfigPath: writeAppConfig(t, root, family, server.URL), SessionDataRoot: data, SessionCatalogPath: snapshot, Input: os.Stdin, Output: os.Stdout}
 	var outcome Outcome

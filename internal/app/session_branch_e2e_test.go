@@ -20,6 +20,7 @@ import (
 
 	"easycode/internal/config"
 	"easycode/internal/domain"
+	"easycode/internal/fault"
 	"easycode/internal/headless"
 	"easycode/internal/protocol"
 	chatRuntime "easycode/internal/runtime"
@@ -275,6 +276,141 @@ func TestSessionBranchPreservesNativeContinuation(t *testing.T) {
 	}
 }
 
+func TestAuthorizedServiceBranch(t *testing.T) {
+	for _, family := range []domain.ProviderFamily{domain.ProviderOpenAI, domain.ProviderAnthropic} {
+		t.Run(string(family), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			workspace, home := privateAppTempDir(t), privateAppTempDir(t)
+			t.Setenv("HOME", home)
+			paths := dataPaths{sessionRoot: filepath.Join(home, "sessions"), catalogPath: filepath.Join(home, "catalog.json")}
+			var from, to requestRecorder
+			var upgrades atomic.Int32
+			endpoint := func(rec *requestRecorder, key string) string {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if family == domain.ProviderOpenAI && r.Header.Get("Authorization") != "Bearer "+key ||
+						family == domain.ProviderAnthropic && r.Header.Get("x-api-key") != key {
+						t.Error("request used the wrong service credential")
+					}
+					if rec == &to && r.Header.Get("Upgrade") == "websocket" {
+						upgrades.Add(1)
+						http.Error(w, "upgrade unavailable", http.StatusNotFound)
+						return
+					}
+					index, body := rec.record(t, r)
+					if rec == &from && bytes.Contains(body, []byte(`"tool_choice":"none"`)) {
+						http.Error(w, "summary rejected", http.StatusRequestEntityTooLarge)
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					if rec == &to && index == 2 {
+						if family == domain.ProviderAnthropic {
+							http.Error(w, "history rejected", http.StatusBadRequest)
+							return
+						}
+						var stream bytes.Buffer
+						serveWriteScenarioSample(&stream, family, 3, []writeScenarioCall{taskScenarioCall(family, false)})
+						_, _ = w.Write(withReasoningFixture(family, stream.Bytes()))
+						return
+					}
+					_, _ = w.Write(activeReasoningFixture(family, index+1, false))
+				}))
+				t.Cleanup(srv.Close)
+				return srv.URL
+			}
+			policy := `"openai_prompt_cache_key":"thread","openai_transport":"websocket_auto"`
+			if family == domain.ProviderAnthropic {
+				policy = `"anthropic_prompt_cache":"ephemeral_1h"`
+			}
+			cfgPath := filepath.Join(home, "config.json")
+			writeAppTestFile(t, cfgPath, []byte(fmt.Sprintf(`{"profiles":{
+				"from":{"provider":%q,"base_url":%q,"model":"fixture-model","api_key":"fixture-from","context_window_tokens":22000},
+				"to":{"provider":%q,"base_url":%q,"model":"fixture-model","api_key":"fixture-to",%s,%s}}}`,
+				family, endpoint(&from, "fixture-from"), family, endpoint(&to, "fixture-to"), reasoningFields(family), policy)), 0600)
+			cfg, profiles, err := config.LoadInteractive(config.Selection{Path: cfgPath, Profile: "from"})
+			requireNoError(t, err)
+			owner, source, candidates := startBranchFixtureWithHooks(t, ctx, cfg, paths, workspace, chatResourceHooks{}, profiles)
+			appEffortTurn(t, source, "source evidence", false)
+			waitCompactionIdle(t, source)
+			sourcePath, err := source.service.repository.JournalPath(source.identity.ThreadID)
+			requireNoError(t, err)
+			durable := readSwitchJournal(t, sourcePath)
+			branch := activateTransferFixture(t, ctx, owner, source, candidates, 1, "to")
+			path, err := branch.service.repository.JournalPath(branch.identity.ThreadID)
+			requireNoError(t, err)
+			seed := readSwitchJournal(t, path)
+			fork, err := session.DecodeThreadForkedPayload(switchJournalRecord(t, seed, false))
+			requireNoError(t, err)
+			target, err := config.Load(config.Selection{Path: cfgPath, Profile: "to"})
+			requireNoError(t, err)
+			if !bytes.HasPrefix(seed, durable) || !bytes.Equal(durable, readSwitchJournal(t, sourcePath)) ||
+				fork.ServiceTransition != session.AuthorizedTransfer || fork.ServiceID != target.Provider.ServiceID() {
+				t.Fatal("incorrect transfer provenance")
+			}
+			copyRoot, _ := installThreadFixture(t, seed, branch.identity.ThreadID)
+			restarted := mustOpenChatResources(t, ctx, target, copyRoot, string(branch.identity.ThreadID), workspace)
+			defer closeResumeTestResources(t, restarted)
+			_, err = assembleChatModel(ctx, restarted)
+			requireNoError(t, err)
+			if !reflect.DeepEqual(branchContextFixture(t, ctx, branch).Sources, branchContextFixture(t, ctx, restarted).Sources) ||
+				len(from.snapshot()) != 1 || len(to.snapshot()) != 0 || upgrades.Load() != 0 {
+				t.Fatal("transfer or resume generated a request or changed the native footprint")
+			}
+			for _, current := range []*chatResources{branch, restarted} {
+				appEffortTurn(t, current, "destination only", false)
+				waitCompactionIdle(t, current)
+			}
+			sent := to.snapshot()
+			if len(sent) != 2 || !bytes.Equal(sent[0], sent[1]) || len(from.snapshot()) != 1 ||
+				family == domain.ProviderOpenAI && upgrades.Load() != 2 {
+				t.Fatal("different live and resumed continuation or incorrect service")
+			}
+			prompt, opaque := bytes.Index(sent[0], []byte("source evidence")), bytes.Index(sent[0], []byte("opaque-reasoning-sentinel"))
+			if prompt < 0 || opaque < prompt || opaque > bytes.Index(sent[0], []byte("destination only")) {
+				t.Fatal("transferred native history is incomplete or out of order")
+			}
+			assertReasoningRequest(t, family, sent[0], false)
+			assertRequestFingerprintEqual(t, sent[0], sent[1])
+			assertCreationCachePolicy(t, family, branch.identity.ThreadID, sent[0])
+			assertSwitchCacheEqual(t, ctx, branch, restarted)
+			if family == domain.ProviderAnthropic {
+				appEffortTurn(t, branch, "reject the continuation", true)
+				waitCompactionIdle(t, branch)
+				if sent = to.snapshot(); len(sent) != 3 || !bytes.Contains(sent[2], []byte("opaque-reasoning-sentinel")) || len(from.snapshot()) != 1 {
+					t.Fatal("rejected history was retried or sent back to the source")
+				}
+				return
+			}
+
+			// 回退与普通派生都不得退回根服务。返回较小窗口的服务需要反向独立授权。
+			rewound := activateHistoricalBranchFixture(t, ctx, owner, branch, candidates, 4, "destination only")
+			child, _ := finishCreationFixture(t, ctx, owner, tui.PickerRequest{ID: 6, Operation: tui.PickerBranch, Source: rewound.identity.ThreadID}, candidates)
+			if rewound.target.Provider.ServiceID() != fork.ServiceID || child.target.Provider.ServiceID() != fork.ServiceID {
+				t.Fatal("rewind or ordinary branch lost effective service")
+			}
+			wrong, err := openChatResources(ctx, cfg, paths.sessionRoot, string(branch.identity.ThreadID), workspace)
+			if wrong != nil || fault.Project(err).Code != fault.CodeSessionIncompatible {
+				t.Fatal("original service could resume destination history")
+			}
+			appEffortTurn(t, child, strings.Repeat("historical work ", 3500), false)
+			waitCompactionIdle(t, child)
+			back := activateTransferFixture(t, ctx, owner, child, candidates, 7, "from")
+			if len(from.snapshot()) != 1 || len(to.snapshot()) != 4 || switchTaskSnapshot(t, ctx, back).Counts.InProgress != 1 {
+				t.Fatal("return transfer sent history before a new turn")
+			}
+			submitCheckedAutoTurn(t, ctx, back, "PENDING_CORRECTION", true)
+			waitCompactionIdle(t, back)
+			got := from.snapshot()
+			if len(got) != 3 || len(to.snapshot()) != 4 || !bytes.Contains(got[1], []byte(`"tool_choice":"none"`)) ||
+				!bytes.Contains(got[1], []byte("historical work")) || !bytes.Contains(got[1], []byte("检查中文代码")) || bytes.Contains(got[1], []byte("destination only")) ||
+				bytes.Contains(got[1], []byte("PENDING_CORRECTION")) || !bytes.Contains(got[2], []byte("historical work")) ||
+				bytes.Count(got[2], []byte("PENDING_CORRECTION")) != 1 {
+				t.Fatal("first-turn compaction used the wrong window, task state, pending input or service")
+			}
+		})
+	}
+}
+
 func checkBranchHeadlessContinue(t *testing.T, ctx context.Context, workspace, root, url string, identity session.Identity) {
 	t.Helper()
 	t.Chdir(workspace)
@@ -305,7 +441,7 @@ func startBranchFixture(t *testing.T, ctx context.Context, cfg config.Config, pa
 	return startBranchFixtureWithHooks(t, ctx, cfg, paths, workspace, chatResourceHooks{})
 }
 
-func startBranchFixtureWithHooks(t *testing.T, ctx context.Context, cfg config.Config, paths dataPaths, workspace string, hooks chatResourceHooks) (*pickerOwner, *chatResources, <-chan *chatResources) {
+func startBranchFixtureWithHooks(t *testing.T, ctx context.Context, cfg config.Config, paths dataPaths, workspace string, hooks chatResourceHooks, profiles ...config.Profiles) (*pickerOwner, *chatResources, <-chan *chatResources) {
 	t.Helper()
 	environment := &chatEnvironment{}
 	t.Cleanup(func() {
@@ -319,16 +455,15 @@ func startBranchFixtureWithHooks(t *testing.T, ctx context.Context, cfg config.C
 		closeResumeTestResources(t, source)
 		t.Fatal(err)
 	}
-	operations := newPickerOperations(cfg, paths, workspace, nil, environment)
-	owner := newPickerOwner(operations)
-	binding, err := bindProvider(cfg.Provider.Family)
-	if err != nil {
-		t.Fatal(err)
+	operations := newPickerOperations(paths, workspace, nil, environment)
+	owner := newPickerOwner(operations, &cfg)
+	if len(profiles) != 0 {
+		owner.profiles = profiles[0]
 	}
-	owner.rewind = newRewindPickerExecutor(binding, cfg.Provider.Model, workspace)
+	owner.rewind = newRewindPickerExecutor(workspace)
 	executor := operations.create
 	candidates := make(chan *chatResources, 1)
-	owner.create = func(operation, lifetime context.Context, request tui.PickerRequest, source *chatResources, selection *rewindCandidate, admit func(session.Identity) bool) pickerExecution {
+	owner.create = func(operation, lifetime context.Context, request tui.PickerRequest, source *chatResources, selection creationSelection, admit creationAdmission) pickerExecution {
 		result := executor(operation, lifetime, request, source, selection, admit)
 		candidates <- result.resources
 		return result
@@ -342,6 +477,29 @@ func startBranchFixtureWithHooks(t *testing.T, ctx context.Context, cfg config.C
 		}
 	})
 	return owner, source, candidates
+}
+
+func activateTransferFixture(t *testing.T, ctx context.Context, owner *pickerOwner, source *chatResources, candidates <-chan *chatResources, id uint64, name string) *chatResources {
+	t.Helper()
+	thread := source.identity.ThreadID
+	submitPickerRequest(t, owner, tui.PickerRequest{ID: id, Source: thread, Operation: tui.PickerSelectModel, Profile: name})
+	selected := awaitPickerStage(t, ctx, owner, tui.PickerCompleted)
+	if selected.Error != "" || !selected.Selection.MayTransfer || selected.Selection.Target.Name != name {
+		t.Fatalf("transfer option missing: %s", selected.Error)
+	}
+	submitPickerRequest(t, owner, tui.PickerRequest{ID: id + 1, Source: thread, Operation: tui.PickerReviewTransfer, ModelSelectionID: id})
+	review := awaitPickerStage(t, ctx, owner, tui.PickerCompleted)
+	if review.Error != "" || review.Selection.SourceSeq == 0 || !review.Selection.TargetThread.Valid() ||
+		review.Selection.Target != selected.Selection.Target || review.Selection.Origin == review.Selection.SourceOrigin {
+		t.Fatalf("incomplete transfer review: %s", review.Error)
+	}
+	request := tui.PickerRequest{ID: id + 2, Source: thread, Operation: tui.PickerBranch, ModelSelectionID: id + 1}
+	branch, result := finishCreationFixture(t, ctx, owner, request, candidates)
+	if result.CreatedThreadID != review.Selection.TargetThread || result.CreatedSessionID != source.identity.SessionID ||
+		result.CreationPublication != tui.CreationPublished || branch.target.ProfileName != name || owner.Submit(request) {
+		t.Fatal("authorized transfer did not publish exclusively to its reviewed destination")
+	}
+	return branch
 }
 
 func activateHistoricalBranchFixture(t *testing.T, ctx context.Context, owner *pickerOwner, source *chatResources, candidates <-chan *chatResources, browseID uint64, prompt string) *chatResources {
@@ -434,12 +592,21 @@ func TestSessionBranchStartsOpenAIWebSocketWithoutSourceCursor(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	cfg := cacheFixtureConfigMode(t, config.Config{Provider: config.Provider{
-		Family: domain.ProviderOpenAI, Model: "fixture-model", BaseURL: server.URL, APIKey: secret.New("branch-websocket"),
-	}}, true, "websocket_auto")
+	var destinationConnections atomic.Int32
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		destinationConnections.Add(1)
+		server.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer destination.Close()
 	workspace, home := privateAppTempDir(t), privateAppTempDir(t)
+	t.Setenv("HOME", home)
+	const profile = `{"provider":"openai","model":"fixture-model","base_url":%q,"api_key":"branch-websocket","openai_prompt_cache_key":"thread","openai_transport":"websocket_auto"}`
+	path := filepath.Join(home, "config.json")
+	writeAppTestFile(t, path, []byte(fmt.Sprintf(`{"profiles":{"from":`+profile+`,"to":`+profile+`}}`, server.URL, destination.URL)), 0600)
+	cfg, profiles, err := config.LoadInteractive(config.Selection{Path: path, Profile: "from"})
+	requireNoError(t, err)
 	paths := dataPaths{sessionRoot: filepath.Join(home, "sessions"), catalogPath: filepath.Join(home, "catalog.json")}
-	owner, source, candidates := startBranchFixture(t, ctx, cfg, paths, workspace)
+	owner, source, candidates := startBranchFixtureWithHooks(t, ctx, cfg, paths, workspace, chatResourceHooks{}, profiles)
 	for _, prompt := range []string{"original question", "original follow-up"} {
 		appEffortTurn(t, source, prompt, false)
 		waitCompactionIdle(t, source)
@@ -468,6 +635,18 @@ func TestSessionBranchStartsOpenAIWebSocketWithoutSourceCursor(t *testing.T) {
 		bytes.Contains(body, []byte("previous_response_id")) || bytes.Contains(body, []byte("branch question")) ||
 		bytes.Contains(body, []byte("original question")) || !bytes.Contains(body, []byte("fresh question")) {
 		t.Fatal("fresh session inherited branch history or cursor")
+	}
+	waitCompactionIdle(t, fresh)
+	transferred := activateTransferFixture(t, ctx, owner, fresh, candidates, 4, "to")
+	if destinationConnections.Load() != 0 {
+		t.Fatal("authorization opened a destination socket")
+	}
+	appEffortTurn(t, transferred, "transferred question", false)
+	body = <-requests
+	assertCreationCachePolicy(t, domain.ProviderOpenAI, transferred.identity.ThreadID, body)
+	if destinationConnections.Load() != 1 || attempts.Load() != 5 || bytes.Contains(body, []byte(freshKey)) ||
+		!bytes.Contains(body, []byte("fresh question")) || !bytes.Contains(body, []byte("answer-4")) || !bytes.Contains(body, []byte("transferred question")) {
+		t.Fatal("transferred conversation omitted native history or reused its source socket")
 	}
 }
 

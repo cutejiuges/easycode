@@ -12,10 +12,11 @@ import (
 	"easycode/internal/fault"
 )
 
-const doctorUsage = "Usage: easycode doctor [--config PATH]\n"
+const doctorUsage = "Usage: easycode doctor [--config PATH] [--profile NAME]\n"
 const doctorHelp = doctorUsage + `
 Check local configuration and build support offline. No connection or authentication test.
-Omit --config to use ` + config.DefaultPathDisplay + `. Non-empty EASYCODE_* settings override file values.
+Omit --config to use ` + config.DefaultPathDisplay + `.
+` + profileHelp + `
 Exit codes: 0 valid local configuration, 1 check or output failed, 2 invalid arguments.
 `
 
@@ -23,23 +24,23 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		return writeCLIText(ctx, stdout, doctorHelp, 0)
 	}
-	path, ok := diagnosticPath(args)
+	selection, ok := diagnosticSelection(args)
 	if !ok {
 		return writeCLIText(ctx, stderr, doctorUsage, 2)
 	}
-	report, err := app.RunDoctor(path)
+	report, err := app.RunDoctor(selection)
 	if writeCLIText(ctx, stdout, formatDoctor(report), 0) != 0 {
 		return 1
 	}
 	if err != nil {
 		failure := fault.Project(err)
-		return writeCLIText(ctx, stderr, fmt.Sprintf("error: %s: %s\n%s\n", failure.Code, failure.Message, doctorHint(report.Configuration.Stage)), 1)
+		return writeCLIText(ctx, stderr, fmt.Sprintf("error: %s: %s\n%s\n", failure.Code, failure.Message, doctorHint(report.Configuration)), 1)
 	}
 	return 0
 }
 
-func doctorHint(stage config.CheckStage) string {
-	switch stage {
+func doctorHint(r config.Inspection) string {
+	switch r.Stage {
 	case config.CheckFile:
 		return "Check the file path and secure open support. Use a readable regular file."
 	case config.CheckStructure:
@@ -47,12 +48,20 @@ func doctorHint(stage config.CheckStage) string {
 	case config.CheckConstraints, config.CheckBudget:
 		return "Check file policies, output limits, context window and token reserves."
 	case config.CheckPermissions:
-		return "Restrict access to the file or supply the key through EASYCODE_API_KEY only."
+		return "Restrict access to the configuration file to your account."
+	case config.CheckSelection:
+		return "Check --profile, EASYCODE_PROFILE or default_profile against the selected file."
 	case config.CheckInference:
 		return "Check inference options and token reserves for the selected provider."
 	case config.CheckCache:
 		return "Check cache and transport options for the selected provider."
 	default:
+		if r.Selection != config.ProfileSingle {
+			if r.Stage == config.CheckAPIKey && r.APIKey == config.SourceReference {
+				return "Check the dedicated environment variable referenced by the selected profile."
+			}
+			return "Check the fields in the selected profile."
+		}
 		return "Check the selected file and non-empty environment overrides."
 	}
 }
@@ -93,6 +102,10 @@ func formatDoctor(report app.DoctorReport) string {
 		}
 		fmt.Fprintf(&b, "%-16s %s\n", label, state)
 	}
+	field("Selection", config.CheckSelection, config.FieldSource(r.Selection), "selected")
+	if r.Passed(config.CheckSelection) && r.Selection != config.ProfileSingle {
+		b.WriteString("Single-target overrides do not apply.\n")
+	}
 	field("Provider", config.CheckProvider, r.Provider, string(r.Family)+" / "+r.Family.Wire())
 	field("Base URL", config.CheckBaseURL, r.BaseURL, "configured")
 	field("API key", config.CheckAPIKey, r.APIKey, "present")
@@ -112,7 +125,7 @@ func formatDoctor(report app.DoctorReport) string {
 	support("Command sandbox", report.CommandSandbox)
 	support("Hook process", report.HookProcess)
 	if r.Stage == config.ChecksPassed {
-		b.WriteString("Optional online check (may incur charges)\n  easycode provider probe [--config PATH]\nUse the same --config path if you supplied one.\n")
+		b.WriteString("Optional online check (may incur charges)\n  easycode provider probe [--config PATH] [--profile NAME]\nUse the same --config path and profile selection.\n")
 	}
 	return b.String()
 }

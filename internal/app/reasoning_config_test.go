@@ -30,7 +30,7 @@ func reasoningFixtureConfig(t *testing.T, original config.Config) config.Config 
 	policy := original.CachePolicy()
 	path := writeAppConfig(t, t.TempDir(), original.Provider.Family, original.Provider.BaseURL)
 	fields := reasoningFields(original.Provider.Family) + fmt.Sprintf(`,"anthropic_prompt_cache":%q,"openai_prompt_cache_key":%q,"openai_transport":%q`, policy.Anthropic(), policy.Key(), policy.Transport())
-	loaded, err := config.Load(withReasoningConfig(t, path, fields))
+	loaded, err := config.Load(config.Selection{Path: withReasoningConfig(t, path, fields)})
 	requireNoError(t, err)
 	loaded.Provider = original.Provider
 	loaded.ContextBudget = original.ContextBudget

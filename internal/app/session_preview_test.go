@@ -83,7 +83,7 @@ func TestPreviewTitleUsesJournalInsteadOfPickerSnapshot(t *testing.T) {
 	cut := bytes.IndexByte(updates, '\n') + 1
 	root, path, thread := installPreviewFixture(t, append(append([]byte(nil), base...), updates[:cut]...))
 	paths := dataPaths{sessionRoot: root, catalogPath: filepath.Join(filepath.Dir(root), "catalog.json")}
-	owner := newPickerOwner(nil)
+	owner := newPickerOwner(nil, nil)
 	owner.cwd = t.TempDir()
 	loads := 0
 	owner.load = func(ctx context.Context) (catalogSnapshot, error) {

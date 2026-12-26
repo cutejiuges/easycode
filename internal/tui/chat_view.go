@@ -76,10 +76,13 @@ func (model Model) chatView() string {
 		}
 		if status == "" && model.errorSummary != "" {
 			head, _ := domain.SplitInputHead(model.editor.composer.text)
-			if head == "/"+helpCommandName || head == "/"+changesCommandName || head == "/"+diffCommandName || isStatusSlash(head) ||
+			if head == "/"+modelCommandName || head == "/"+helpCommandName || head == "/"+changesCommandName || head == "/"+diffCommandName || isStatusSlash(head) ||
 				head == "/rename" || isCreationSlash(head) || head == "/"+rewindCommandName || model.workMode.enabled {
 				status = "Error: " + model.errorSummary
 			}
+		}
+		if status == "" {
+			status = model.selectionStatus()
 		}
 		if status == "" {
 			status = model.promptHookStatus()
@@ -159,9 +162,18 @@ func (model Model) chatView() string {
 
 	if model.errorSummary != "" {
 		_, _ = fmt.Fprintf(&view, "Error: %s\n", model.errorSummary)
+	} else if model.selectionNotice != "" {
+		view.WriteString(model.selectionStatus() + "\n")
 	}
 	view.WriteString("\n")
 	return model.fitChatView(view.String(), model.chatFooter(layout))
+}
+
+func (model Model) selectionStatus() string {
+	if model.selectionNotice == "" {
+		return ""
+	}
+	return ansi.Hardwrap(model.selectionNotice, model.widthOrDefault(), true)
 }
 
 func truncateRunes(value string, width int) string {

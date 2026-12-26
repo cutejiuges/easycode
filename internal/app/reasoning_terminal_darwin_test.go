@@ -213,7 +213,7 @@ func TestReasoningTerminalHelper(t *testing.T) {
 			fields = `"anthropic_thinking":{"type":"enabled","budget_tokens":8192,"display":"omitted"},"anthropic_effort":"high","max_output_tokens":16384`
 		}
 		var err error
-		cfg, err = config.Load(withReasoningConfig(t, writeAppConfig(t, t.TempDir(), family, server.URL), fields))
+		cfg, err = config.Load(config.Selection{Path: withReasoningConfig(t, writeAppConfig(t, t.TempDir(), family, server.URL), fields)})
 		if err != nil {
 			t.Fatal(err)
 		}

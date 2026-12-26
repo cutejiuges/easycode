@@ -29,10 +29,14 @@ type fakeProviderFactory struct {
 	restored       []provider.NativeCommitEnvelope
 }
 
+func fixtureServiceID() domain.ServiceID {
+	return (config.Provider{BaseURL: "https://example.invalid"}).ServiceID()
+}
+
 func testSessionProvider(factory provider.Factory, wire string) sessionProvider {
 	binding, _ := bindProvider(factory.Family())
 	binding.wire = wire
-	return binding.bindSession(factory, config.ProviderSettings{})
+	return binding.bindSession(factory, config.ProviderSettings{}, fixtureServiceID())
 }
 
 func fixtureProvider(t *testing.T) *openai.Provider {
@@ -129,7 +133,7 @@ func TestSessionServiceOwnershipFailuresReleaseTheCurrentOwner(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := service.resume(t.Context(), binding.bindSession(factory, config.ProviderSettings{}), "gpt-test", identity.ThreadID); !errors.Is(err, &fault.Error{Code: want}) {
+		if _, err := service.resume(t.Context(), binding.bindSession(factory, config.ProviderSettings{}, fixtureServiceID()), "gpt-test", identity.ThreadID); !errors.Is(err, &fault.Error{Code: want}) {
 			t.Fatalf("resume error = %v, want %s", err, want)
 		}
 		if factory.restoreCalls.Load() != restores || factory.networkCalls.Load() != 0 {
@@ -216,6 +220,13 @@ func TestSessionServiceInChatRevalidatesBeforeRepair(t *testing.T) {
 	assertRecoveryFileBytes(t, path, torn)
 
 	service.expectedResumeCWD = plan.SessionMetadata.CreationCWD
+	other := testSessionProvider(factory, "responses")
+	other.serviceID = (config.Provider{BaseURL: "https://example.invalid/team-b"}).ServiceID()
+	if _, err := service.resume(t.Context(), other, "gpt-test", identity.ThreadID); fault.Project(err).Code != fault.CodeSessionIncompatible {
+		t.Fatal("wrong service was not rejected before repair", err)
+	}
+	assertSessionLeaseAvailable(t, service, identity.ThreadID)
+	assertRecoveryFileBytes(t, path, torn)
 	if _, err := service.resume(context.Background(), testSessionProvider(factory, "responses"), "other-model", identity.ThreadID); !errors.Is(err, &fault.Error{Code: fault.CodeSessionIncompatible}) || errors.Is(err, errResumeDirectory) {
 		t.Fatalf("wrong model = %v", err)
 	}
@@ -365,6 +376,16 @@ func testInterruptedWriteFailure(t *testing.T, failure error) {
 		t.Fatal(err)
 	}
 	factory := &fakeProviderFactory{Provider: fixtureProvider(t)}
+	path, durable, torn := installTornSessionTail(t, service, created.identity)
+	other := testSessionProvider(factory, "responses")
+	other.serviceID = (config.Provider{BaseURL: "https://example.invalid/other"}).ServiceID()
+	if _, err := service.resume(t.Context(), other, "gpt-test", created.identity.ThreadID); fault.Project(err).Code != fault.CodeSessionIncompatible || factory.restoreCalls.Load() != 0 {
+		t.Fatal("wrong service reached interrupted turn recovery", err)
+	}
+	assertRecoveryFileBytes(t, path, torn)
+	assertSessionLeaseAvailable(t, service, created.identity.ThreadID)
+	// 独立验证原有的补偿写入失败，不能把尾修的成功记到该断言里。
+	writeAppTestFile(t, path, durable, 0600)
 	assertRecoveryWriteStops(t, service, testSessionProvider(factory, "responses"), "gpt-test", created.identity.ThreadID, session.EventTurnFailed, failure)
 	if factory.networkCalls.Load() != 0 {
 		t.Fatal("failed recovery contacted the provider")
@@ -437,7 +458,7 @@ func createClosedTestSession(
 	if err != nil {
 		t.Fatal(err)
 	}
-	writer, _, err := session.CreateRootJournal(t.Context(), service.repository, identity, session.RootJournalConfig{Provider: family, ProviderWire: wire, Model: model, CreationCWD: t.TempDir(), CreatedAt: time.Now().UTC()})
+	writer, _, err := session.CreateRootJournal(t.Context(), service.repository, identity, session.RootJournalConfig{ServiceID: fixtureServiceID(), Provider: family, ProviderWire: wire, Model: model, CreationCWD: t.TempDir(), CreatedAt: time.Now().UTC()})
 	if err != nil {
 		t.Fatal(err)
 	}

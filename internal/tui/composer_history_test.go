@@ -36,7 +36,7 @@ func TestIdenticalHistoryRecallPreservesRewindDraftIntent(t *testing.T) {
 }
 
 func TestRecallPreservesCollidingFreshInput(t *testing.T) {
-	for _, head := range []string{"/new", "/diff"} {
+	for _, head := range []string{"/new", "/diff", "/model"} {
 		for _, skill := range []bool{true, false} {
 			session := &rewindInputSession{}
 			old := domain.SemanticMessage{Role: domain.SemanticUser, Text: head + " before", HasSkill: !skill}

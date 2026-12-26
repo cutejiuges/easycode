@@ -29,6 +29,9 @@ func (model Model) nonEffortStatusRows() int {
 			rows++
 		}
 	}
+	if model.errorSummary == "" {
+		rows += renderedChatRows(model.selectionStatus())
+	}
 	if status := model.compactionMessage(); status != "" {
 		rows += renderedChatRows(ansi.Hardwrap(status, model.widthOrDefault(), true))
 	}

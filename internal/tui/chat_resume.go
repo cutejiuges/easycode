@@ -20,6 +20,7 @@ const (
 type chatHandoffIntent struct {
 	source    domain.ThreadID
 	operation PickerOperation
+	profile   string
 	target    domain.ThreadID
 	title     domain.SessionTitle
 	draft     composer
@@ -107,12 +108,12 @@ func creationTitleArgument(argument string) (domain.SessionTitle, error) {
 	return domain.ParseSessionTitle(argument)
 }
 
-func (model *Model) returnFromHandoff(draft composer, notice string, directoryMismatch bool) {
+func (model *Model) returnFromHandoff(draft composer, notice string, modal bool) {
 	model.restoreComposer(draft)
 	model.editor.completion.refreshTarget(model.editor.composer)
 	model.editor.completion.suppress(completionCancelled)
 	model.errorSummary = pickerSafe(notice, 1024)
-	if directoryMismatch {
+	if modal {
 		model.handoffNotice, model.handoffNoticeScroll = model.errorSummary, 0
 		model.errorSummary = ""
 	}
@@ -172,24 +173,32 @@ func (n *creationFeedback) wrap(width int) {
 	}
 }
 
-func (model *Model) showReturnPath(result PickerResult) {
-	id, source := string(result.CreatedThreadID), string(result.Request.Source)
-	if result.Request.Operation == PickerBranch {
-		model.creation.returnPath = "Branched session " + id + "\nReturn to source: /resume " + source
-		return
+func (model *Model) showReturnPath(result PickerResult, source mountedProfile, target ModelProfile) {
+	id := result.Request.Source
+	kind, action := "Branched session ", "Return to source: "
+	if result.Request.Operation == PickerFresh {
+		model.creation.fresh = true
+		kind, action = "New session ", "Return to previous session with "
 	}
-	model.creation.fresh = true
-	model.creation.returnPath = "New session " + id
-	if result.SourceCWD == "" {
-		model.creation.returnPath += "\nReturn to previous session with /resume " + source
+	text := kind + string(result.CreatedThreadID)
+	if target.Name != "" {
+		text += "\nUsing " + target.Name + " · " + target.Model + " · Effort: " + target.Effort
+	}
+	if result.SourceCWD == "" && target.Name == "" {
+		text += "\n" + action + "/resume " + string(id)
 	} else {
 		model.creation.sourceDirectory = pickerSafe(result.SourceCWD, 512)
-		model.creation.returnPath += "\nOpen the original directory with a compatible configuration (Ctrl+G for details).\nRun easycode --resume " + source
+		text += "\nReturn in the original directory with the original configuration"
+		if model.creation.sourceDirectory != "" {
+			text += " (Ctrl+G for details)"
+		}
+		text += ".\n" + source.profileRecovery(id, true)
 	}
+	model.creation.returnPath = text
 }
 
 // creationStatus 仅在结果能定位到本次目标时允许持久展示并确认交付。
-func (r PickerResult) creationStatus() (string, bool) {
+func (r PickerResult) creationStatus(target mountedProfile) (string, bool) {
 	kind := "Branch"
 	if r.Request.Operation == PickerFresh {
 		kind = "New session"
@@ -200,6 +209,9 @@ func (r PickerResult) creationStatus() (string, bool) {
 	if r.CreatedThreadID.Valid() && r.CreatedThreadID != r.Request.Source {
 		switch r.CreationPublication {
 		case CreationPublished:
+			if target.name != "" {
+				return kind + " saved. Open in its creation directory with the original configuration.\n" + target.profileRecovery(r.CreatedThreadID, true), true
+			}
 			return kind + " created. Open it with /resume " + string(r.CreatedThreadID), true
 		case CreationPublicationUncertain:
 			return kind + " publication is uncertain. Target thread: " + string(r.CreatedThreadID), true
@@ -248,14 +260,14 @@ func (m Model) readyForActivation(request PickerRequest, created chatScope, sour
 	return source.Valid() && m.scope == created && source != m.scope.sessionID && m.title.value == request.Title && len(m.history.main.items) == 0 && len(m.history.transcript) == 0
 }
 
-func (m *Model) applyHandoff(result PickerResult) error {
+func (m *Model) applyHandoff(result PickerResult, source mountedProfile, target ModelProfile) error {
 	if result.Request.BrowseID != 0 {
 		if err := m.editor.installRewindDraft(result.RewindDraft); err != nil {
 			return err
 		}
 	}
 	if result.Request.Operation.CreatesJournal() {
-		m.showReturnPath(result)
+		m.showReturnPath(result, source, target)
 	}
 	return nil
 }
@@ -270,8 +282,8 @@ func (m Model) updateMounted(message tea.Msg, active bool) (Model, *chatHandoffI
 	return chat, intent, cmd
 }
 
-func (model *Model) returnFromCreation(result PickerResult, draft composer, notice string) bool {
-	summary, located := result.creationStatus()
+func (model *Model) returnFromCreation(result PickerResult, draft composer, notice string, profile string) bool {
+	summary, located := result.creationStatus(mountedProfile{name: profile, explicit: model.profile.explicit})
 	if located {
 		if notice != "" {
 			summary += "\n" + pickerSafe(notice, 1024)

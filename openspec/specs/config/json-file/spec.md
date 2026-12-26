@@ -30,22 +30,34 @@
 
 ### Requirement: Merge configuration with explicit precedence
 
-系统 SHALL 先读取 JSON 文件，再使用非空环境变量覆盖对应字段，最后执行现有 Provider 校验。字段覆盖 SHALL 按字段独立处理；空环境变量不得覆盖 JSON 中已有值。`--config` 只选择文件路径，不得改变 provider wire 或隐式补全字段。
+`--config` 只选择文件路径。用法和文件检查通过后，启动 SHALL 依次采用显式 `--profile`、非空 `EASYCODE_PROFILE`、文件 `default_profile` 中首个提供的选择。环境选择仅在空串或纯空白时视为省略，其余按原文精确匹配。生效的环境选择非法或找不到对应项时 MUST 返回 `invalid_configuration`，不得回退。命名文件无选择时即使只有一项也须拒绝，单目标文件或默认文件缺失时不得接受命名选择。
+
+命名目标 SHALL 整项生效，不读取 `EASYCODE_PROVIDER`、`EASYCODE_BASE_URL`、`EASYCODE_API_KEY`、`EASYCODE_MODEL`。无命名选择的单目标文件及默认文件缺失时，仍按字段独立应用这四个非空环境变量，再执行 Provider 校验。空环境变量不得覆盖文件值，不隐式补全字段。
 
 #### Scenario: Environment variables override JSON fields
 
-- **WHEN** JSON 文件包含完整配置且 `EASYCODE_MODEL` 设置为另一个非空模型名
+- **WHEN** 单目标 JSON 文件包含完整配置且 `EASYCODE_MODEL` 设置为另一个非空模型名
 - **THEN** 合并后的 model SHALL 使用环境变量值
 - **THEN** 未被环境变量覆盖的 provider、base URL 和 API key SHALL 保留 JSON 值
 
 #### Scenario: Empty environment variables do not erase file values
 
-- **WHEN** JSON 文件包含完整配置且某个环境变量未设置或为空字符串
+- **WHEN** 单目标 JSON 文件包含完整配置且某个环境变量未设置或为空字符串
 - **THEN** 合并后的对应字段 SHALL 继续使用 JSON 值
+
+#### Scenario: Choose a whole target without global overrides
+
+- **WHEN** 命令行、环境和文件默认分别选择三个已有项，且四个单目标环境变量均已设置
+- **THEN** 采用命令行指定项的全部配置，省略命令行选择时采用环境项，环境选择仅含空白时采用文件默认项。三次均不取四个单目标环境变量
+
+#### Scenario: Do not guess a target
+
+- **WHEN** 命名文件只有一项却没有选择，或生效的环境选择含首尾空格，或显式选择不存在的名称
+- **THEN** 启动、诊断和探测均报告选择错误，不尝试其他项或单目标启动
 
 ### Requirement: Reject invalid or unsafe configuration files
 
-配置文件内容 MUST 是 JSON object；未知顶层字段、重复或类型错误字段、malformed JSON、缺少必填 Provider 字段和非法 `base_url` MUST 返回稳定英文配置错误。错误文本、配置摘要和 CLI 输出 MUST NOT 包含 API key、Authorization、文件中的 secret 或完整敏感 URL 凭据。
+配置文件 MUST 是 JSON 对象。任一层的未知字段、重复或类型错误字段、非法 JSON、缺少必填声明、选中目标缺少必填值或其 `base_url` 非法 MUST 返回稳定英文配置错误。错误文本、配置摘要和 CLI 输出 MUST NOT 包含 API key、Authorization、文件中的 secret 或完整敏感 URL 凭据。
 
 #### Scenario: Reject malformed JSON before starting TUI
 
@@ -61,13 +73,13 @@
 
 #### Scenario: Reject insecure base URL values from JSON
 
-- **WHEN** JSON 中的 `base_url` 包含 userinfo、query、fragment、无效 host 或非 HTTP(S) scheme
+- **WHEN** 选中目标的有效 `base_url` 来自 JSON，包含 userinfo、query、fragment、无效 host 或非 HTTP(S) scheme
 - **THEN** 应用返回 `invalid_configuration`
 - **THEN** 错误不回显 URL 中的密码、token 或 API key
 
 ### Requirement: Protect local configuration secrets
 
-包含非空 `api_key` 的配置文件 SHALL 在 Unix 文件系统上使用用户私有权限（不得允许 group/other 读取或写入）；应用创建配置目录或文件时 MUST 使用用户私有权限。读取已有权限过宽的文件 MUST 返回明确英文配置错误，而不是继续启动。
+包含非空 `api_key` 的单目标文件及所有命名配置文件 SHALL 在 Unix 文件系统上使用用户私有权限，同一已打开句柄的 group/other 权限位必须全为零。命名目录、准备结果及包含它们的对象 MUST NOT 通过调试格式化、序列化、错误或诊断输出目标原值、引用变量名、密钥或未选项正文。仅允许按消费场景投影已批准字段。应用创建配置目录或文件时 MUST 使用用户私有权限。读取权限过宽的文件 MUST 返回明确英文配置错误并停止启动。
 
 #### Scenario: Accept a private configuration file
 
@@ -81,9 +93,14 @@
 - **THEN** 应用返回 `invalid_configuration`
 - **THEN** 应用不发起 Provider 请求
 
+#### Scenario: Protect references even without inline keys
+
+- **WHEN** 命名文件中所有项只含密钥引用，文件权限为 `0644`
+- **THEN** 在读取引用前报告权限失败。未含密钥的普通单目标文件仍可在此权限下通过文件检查
+
 ### Requirement: Expose configuration selection through the CLI
 
-CLI SHALL 提供 `--config <path>` 帮助文本，默认行为和显式路径行为必须可从 `--help` 识别。已有 `--version` 行为 SHALL 保持不变；本变更不实现或扩展 `--print`、JSON event、resume 或其他 headless 能力。
+CLI SHALL 通过 `--help` 区分 `--config PATH` 的文件选择、默认路径与 `--profile NAME` 的命名选择。已有 `--version` 行为和 headless 输出契约 SHALL 保持不变。
 
 #### Scenario: Show config flag in help
 
@@ -269,7 +286,7 @@ JSON SHALL 接受可选整数 `max_output_tokens`，范围 1..65536；该范围�
 
 ### Requirement: Freeze and validate reasoning after Provider environment overrides
 
-既有 Provider 环境变量合并后，非 Anthropic family MUST 拒绝任何显式 Anthropic 推理字段，非 OpenAI family MUST 拒绝任何显式 OpenAI 推理字段，即使其语义类似缺省或关闭。校验 SHALL 在 Provider 网络、Session 创建及后台任务前完成，错误不得回显密钥、完整 URL、配置正文或非法值。合法设置 SHALL 在启动时冻结；配置文件后续变化不影响活动进程。resume/continue SHALL 使用本次启动的显式配置，不从旧 journal 猜测或恢复未保存的设置。
+单目标环境合并或命名目标选定后，非 Anthropic family MUST 拒绝任何显式 Anthropic 推理字段，非 OpenAI family MUST 拒绝任何显式 OpenAI 推理字段，即使其语义类似缺省或关闭。校验 SHALL 在 Provider 网络、Session 创建及后台任务前完成，错误不得回显密钥、完整 URL、配置正文或非法值。合法设置 SHALL 在对应目标准备完成时冻结，配置文件后续变化不影响活动进程。满足恢复匹配条件的 resume/continue SHALL 使用本次选定目标的设置，不从旧 journal 猜测或恢复未保存的设置。
 
 #### Scenario: Reject a family overridden by the environment
 - **WHEN** JSON 配置 Anthropic thinking，环境变量把最终 family 改为 OpenAI
@@ -280,12 +297,12 @@ JSON SHALL 接受可选整数 `max_output_tokens`，范围 1..65536；该范围�
 - **THEN** 活动进程后续请求维持冻结设置，render/getter 不重读文件
 
 #### Scenario: Resume with current startup settings
-- **WHEN** 同一 family/model 的会话用不同合法推理配置重新启动
+- **WHEN** 同一服务、协议及模型的会话用不同合法推理配置重新启动
 - **THEN** 新请求使用当前设置，旧 append-only records 保持逐字节不变，不自动请求或重跑工具
 
 ### Requirement: Startup identifies the first actionable configuration failure
 
-系统 SHALL 依次完成路径选择、同一打开句柄的类型与大小检查、严格结构解码、文件内独立约束、含密钥文件的权限检查，再用非空环境变量逐字段覆盖。独立约束包含显式输出上限、窗口与预留的合法性、显式自动压缩对窗口的要求及摘要预算。合并值 SHALL 依次检查 `provider`、`base_url`、`api_key`、`model`，再检查依赖最终 Provider 的推理、缓存、传输及预算关系。首个失败 SHALL 返回 `invalid_configuration` 与安全英文原因，基础字段错误指明应修复的字段及可用配置入口。失败 MUST NOT 包含传入值、路径、URL、密钥或底层错误原文，亦不得改变 headless 协议。
+系统 SHALL 依次完成路径选择、同一打开句柄的类型与大小检查、全文件严格结构解码、全文件独立约束、适用的权限检查，再执行目标选择或单目标环境合并。所有项的声明和引用名须在选择前完成校验，任一项结构失败优先于所有独立约束失败。独立约束包含单目标已有的 thinking 内部组合、显式空推理选项、缓存和传输枚举、显式输出上限、窗口与预留的合法性、显式自动压缩对窗口的要求及摘要预算。对选定的有效目标 SHALL 依次检查 `provider`、`base_url`、`api_key`、`model`，再检查依赖最终 Provider 的推理、缓存、传输及预算关系。首个失败 SHALL 返回 `invalid_configuration` 与安全英文原因，基础字段错误指明应修复的字段及可用配置入口。失败 MUST NOT 包含传入值、路径、URL、密钥或底层错误原文，亦不得改变 headless 协议。
 
 #### Scenario: Report the first missing field
 
@@ -322,11 +339,21 @@ JSON SHALL 接受可选整数 `max_output_tokens`，范围 1..65536；该范围�
 - **WHEN** 一次性 `--json` 合法提交 prompt，环境覆盖使基础字段齐全，但与文件的 Provider 专属策略冲突
 - **THEN** 退出 1，stdout 可写时仅产生一个既有 `error` 事件，携带安全配置错误，无附加提示行或伪造的线程和回合事件
 
+#### Scenario: Preserve stage ordering across profiles
+
+- **WHEN** 一项的输出上限为零，另一项的模型类型错误，且文件权限过宽
+- **THEN** 先报告结构错误，修复后依次暴露独立约束和权限错误。均不推导生效字段或解析引用
+
+#### Scenario: Validate only the prepared target against its provider
+
+- **WHEN** 未选项结构与独立约束合法，但最终 Provider 与其推理策略冲突
+- **THEN** 其他合法项可单独启动。准备冲突项时先校验四个基础字段，再报告策略冲突，不创建会话或联网
+
 ### Requirement: Configuration inspection shares the startup decision and reports safe provenance
 
-诊断与普通加载 SHALL 对同一文件选择和环境使用相同的安全打开、严格解码、独立约束、权限、覆盖及校验次序，并给出一致的首个失败类别。单次诊断 MUST 从一次加载取得结论和来源，不为报告重新打开文件或重读环境。文件来源 SHALL 区分默认和显式，区分已加载、默认缺失和检查失败。合并成功后四个基础字段 SHALL 分别标明来自文件、非空环境变量或缺失，并标明环境是否替代已有非空文件值。来源已知不代表校验通过。遇到首个失败时 MUST 保留此前已核实的结果，标出失败类别与安全修复方向，其他未核实项标为 `not checked`。文件被拒绝时 MUST NOT 从文件或环境推导本次生效字段。
+诊断与普通加载 SHALL 对同一文件、目标选择和环境使用相同的安全打开、严格解码、独立约束、权限、选择、适用的覆盖及校验次序，并给出一致的首个失败类别。单次诊断 MUST 从一次加载取得结论和来源，不为报告重新打开文件或重读环境。文件来源 SHALL 区分默认和显式，区分已加载、默认缺失和检查失败。报告 SHALL 区分单目标和命名选择，命名选择只标明命令行、环境、文件默认或缺失。完成选择后，四个基础字段分别标明文件、环境、环境覆盖、专用环境引用或缺失。来源可从声明得知，未读取引用时值状态必须为 `not checked`，不得宣称凭据存在或缺失。命名项须标明单目标环境覆盖不适用。来源已知不代表校验通过。遇到首个失败时 MUST 保留此前已核实的结果，标出失败类别与安全修复方向，其他未核实项标为 `not checked`。文件被拒绝时 MUST NOT 从文件或环境推导本次生效字段。
 
-报告、错误与提示 MUST NOT 输出实际路径、文件正文、模型原文、URL、未知字段名、环境原值、密钥片段、长度、摘要、底层错误或控制字符。API key 只允许存在状态及来源。可显示的配置值限于已验证的封闭枚举、策略开关和预算数字。
+报告、错误与提示 MUST NOT 输出实际路径、文件正文、模型原文、URL、未知字段名、配置名、引用变量名、环境原值、密钥片段、长度、摘要、底层错误或控制字符。API key 只允许存在状态及来源。可显示的配置值限于已验证的封闭枚举、策略开关和预算数字。
 
 #### Scenario: Identify the winning source even for equal values
 
@@ -368,6 +395,11 @@ JSON SHALL 接受可选整数 `max_output_tokens`，范围 1..65536；该范围�
 - **WHEN** 环境变量将文件中的合法 `base_url` 覆盖为带空查询或空片段的地址
 - **THEN** 离线检查 SHALL 指明环境覆盖与 URL 失败，保留已核实的 Provider，后续字段标为未检查。普通启动和离线检查均不得披露地址原值
 
+#### Scenario: Separate selection from credential failure
+
+- **WHEN** 显式选择未知项，或已选项的 Provider 和地址合法但引用变量为空白
+- **THEN** 前者保留文件检查和命令行来源，基础字段未检查。后者保留已核实的协议和地址结论，标明专用引用与凭据失败，后续检查未执行。两者均不泄露名称或原值
+
 ### Requirement: A configuration FIFO must not wait for a writer
 
 Darwin 和 Linux 上，普通启动与离线诊断遇到命名管道时 MUST 无需写端接入即可拒绝，按非普通文件报告 `invalid_configuration`，不得读取其内容、回退到环境或尝试其他文件。类型与权限检查 MUST 仍绑定实际打开的同一句柄。
@@ -376,3 +408,45 @@ Darwin 和 Linux 上，普通启动与离线诊断遇到命名管道时 MUST 无
 
 - **WHEN** 默认或显式配置路径指向没有写端的 FIFO，即使环境已提供全部基础字段
 - **THEN** 两种入口均能在无写端时返回 1，未启动聊天或产生会话。诊断只报告文件检查失败、修复方向和独立的平台说明，生效字段与策略均未检查
+
+### Requirement: Named profiles declare complete independent targets
+
+命名配置 SHALL 只含必填的 `profiles` 对象和可选的 `default_profile` 字符串。`profiles` SHALL 含 1 至 64 个命名项。名称按原文区分大小写，须匹配 `^[A-Za-z][A-Za-z0-9_-]{0,63}$`，保留小写 `current`。声明的默认项 MUST 精确指向已有项，即使启动时另有选择。禁止与顶层单目标字段混用。
+
+只使用默认文件或用户通过 `--config` 显式指定的文件。工作区、项目指令、扩展、Hook 结果、历史记录或 Catalog MUST NOT 隐式提供、覆盖或选择配置项。文件私有权限不能证明目标可信。
+
+每项 SHALL 是独立的严格对象，须声明字符串 `provider`、`base_url`、`model`，以及 `api_key`、`api_key_env` 两个字符串字段中的恰好一个。每项可使用单目标的推理、缓存、传输、上下文和压缩字段，沿用其类型、约束与省略语义。项间 MUST NOT 继承或拼接，不允许嵌套配置目录。`api_key_env` 仅限命名项，值须匹配 `^EASYCODE_KEY_[A-Z0-9_]{1,64}$`。
+
+#### Scenario: Separate targets with identical model names
+
+- **WHEN** `Work` 和 `work` 指向同一模型名但使用不同前缀、凭据和输出策略
+- **THEN** 两项都能独立选中，省略的策略使用自身默认值，模型名大小写不变
+
+#### Scenario: Reject an ambiguous profile catalog
+
+- **WHEN** 目录为空、超过 64 项、含重复名、非法名或 `current`，或默认项不存在，或命名配置同时包含顶层 `model`
+- **THEN** 整份配置失败，即使显式指定了其中一个合法目标也不启动
+
+#### Scenario: Check declarations across the entire file
+
+- **WHEN** 未选项缺少必填字段、同时声明两种凭据、引用 `EASYCODE_API_KEY`、含未知或重复成员，或单目标使用 `api_key_env`
+- **THEN** 文件被拒绝，尚未查询任何密钥引用
+
+### Requirement: Resolve only the selected credential and freeze the prepared target
+
+启动 SHALL 冻结已检查的命名配置清单，浏览和定位其他项不读取其凭据环境变量。准备选定目标 SHALL 沿用单目标对 provider、地址和模型的规范化规则。只有 provider 与有效地址均通过本地检查后才允许读取该项引用，每次准备至多读取一次。引用值和内联值同样去掉首尾空白，缺失或为空 MUST 在凭据校验时失败，不得使用其他密钥。名称和引用变量名仍按原文精确校验。准备成功的目标 SHALL 冻结有效策略、服务、模型和凭据，后续文件或环境变化不得影响该目标。选择与浏览 MUST NOT 联网或写回配置。
+
+#### Scenario: Validate the selected route before looking up its credential
+
+- **WHEN** 选中项声明合法引用，先使用未知 Provider，再用合法 Provider 与含 query 的地址，最后修正地址
+- **THEN** 前两次分别停在协议和地址校验，均未查询密钥变量。最后一次只读该项一次，与相同内容的内联值按相同规则去首尾空白
+
+#### Scenario: Leave unselected credentials unresolved
+
+- **WHEN** 已选目标有效，另一项引用的合法变量没有设置，且全局密钥可用
+- **THEN** 启动和浏览不受影响，准备另一项时报告缺少凭据，零请求且已激活的目标不变
+
+#### Scenario: Retain the prepared credential
+
+- **WHEN** 目标准备完成后修改其密钥变量和文件中的服务地址
+- **THEN** 已准备目标仍使用原来的服务与凭据，显示或请求均不重新加载

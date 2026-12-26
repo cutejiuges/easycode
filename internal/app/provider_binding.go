@@ -69,14 +69,15 @@ func openOpenAI(target config.Provider, settings config.ProviderSettings) (onlin
 
 // sessionProvider 仅持有创建与恢复会话需要的工厂和原生证据接口。
 type sessionProvider struct {
-	factory  provider.Factory
-	settings config.ProviderSettings
-	wire     string
-	history  provider.StoredHistoryReader
+	serviceID domain.ServiceID
+	factory   provider.Factory
+	settings  config.ProviderSettings
+	wire      string
+	history   provider.StoredHistoryReader
 }
 
-func (binding providerBinding) bindSession(factory provider.Factory, settings config.ProviderSettings) sessionProvider {
-	return sessionProvider{factory: factory, settings: settings, wire: binding.wire, history: binding.history}
+func (binding providerBinding) bindSession(factory provider.Factory, settings config.ProviderSettings, serviceID domain.ServiceID) sessionProvider {
+	return sessionProvider{serviceID: serviceID, factory: factory, settings: settings, wire: binding.wire, history: binding.history}
 }
 
 func bindTranscriptProjector(conversation provider.Conversation) provider.TranscriptProjector {

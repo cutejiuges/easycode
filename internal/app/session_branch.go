@@ -12,9 +12,11 @@ import (
 // journalCreation 由交接 worker 持有，保留发布与后续装配各自的结果。
 type journalCreation struct {
 	branchSource *session.JournalWriter
+	sourceConfig session.RootJournalConfig
 	target       session.Identity
 	title        domain.SessionTitle
 	historical   *session.HistoricalCut
+	transfer     *session.TransferTip
 	admit        func(session.Identity) bool
 	publication  session.Publication
 }
@@ -32,8 +34,10 @@ func (service *sessionService) createStaged(
 	if creation.branchSource == nil {
 		config := rootConfig(binding, model, creationCWD)
 		stage, loaded, err = service.repository.PrepareRoot(ctx, creation.target, config, creation.title)
+	} else if creation.transfer != nil {
+		stage, loaded, err = service.repository.PrepareTransfer(ctx, creation.branchSource, creation.target.ThreadID, *creation.transfer, binding.serviceID)
 	} else if creation.historical == nil {
-		stage, loaded, err = service.repository.PrepareBranch(ctx, creation.branchSource, creation.target.ThreadID, creation.title)
+		stage, loaded, err = service.repository.PrepareBranch(ctx, creation.branchSource, creation.target.ThreadID, creation.title, creation.sourceConfig)
 	} else {
 		stage, loaded, err = service.repository.PrepareHistoricalBranch(ctx, creation.branchSource, creation.target.ThreadID, creation.title, *creation.historical)
 	}
@@ -68,7 +72,8 @@ func (service *sessionService) createStaged(
 		validated.title = creation.title
 	} else {
 		validated, _, err = service.restore(ctx, binding, model, creation.target.ThreadID, loaded)
-		if err != nil && fault.Project(err).Code == fault.CodeSessionCorruption {
+		// 跨服务分支已经独立验证源和复制见证，目标自身的恢复错误不应停用源。
+		if creation.transfer == nil && err != nil && fault.Project(err).Code == fault.CodeSessionCorruption {
 			return assembledSession{}, fault.Wrap(fault.CodeSessionCorruption, "source session committed history is invalid", creation.branchSource.MarkBranchSourceUnsafe(err))
 		}
 	}

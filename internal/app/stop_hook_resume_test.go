@@ -39,7 +39,9 @@ func testStopRecoveryWindows(t *testing.T, cfg config.Config, root, workspace, p
 				_, _, torn := installTornSessionTail(t, s, loaded.Identity)
 				s.recovery = &recoveryAttempt{}
 				factory := &fakeProviderFactory{Provider: fixtureProvider(t)}
-				_, err := s.resume(t.Context(), testSessionProvider(factory, "responses"), cfg.Provider.Model, thread)
+				binding := testSessionProvider(factory, "responses")
+				binding.serviceID = cfg.Provider.ServiceID()
+				_, err := s.resume(t.Context(), binding, cfg.Provider.Model, thread)
 				if err == nil || fault.Project(err).Code != fault.CodeInvalidConfiguration || s.recovery.fatal() || factory.networkCalls.Load() != 0 || factory.restoreCalls.Load() != 1 {
 					t.Fatal("pending feedback did not block takeover", err)
 				}

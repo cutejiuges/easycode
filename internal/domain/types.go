@@ -4,6 +4,12 @@ package domain
 // SessionID 标识一棵完整会话线程树。
 type SessionID string
 
+// ServiceID 标识实际请求使用的服务前缀，不代表凭据或账户。
+type ServiceID string
+
+// Valid 只接受完整的小写 SHA-256 表示。
+func (id ServiceID) Valid() bool { return ValidFingerprint(string(id)) }
+
 // ThreadID 标识根线程或 Subagent 线程。
 type ThreadID string
 

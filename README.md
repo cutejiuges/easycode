@@ -29,7 +29,9 @@ if [ ! -e "$config" ]; then
 fi
 ```
 
-在 `~/.config/easycode/config.json` 中填入模型名 `model`。密钥可以写入 `api_key`，也可以通过环境变量 `EASYCODE_API_KEY` 提供。使用其他服务时，按[配置指南](docs/usage.md#连接模型服务)调整 `provider` 和 `base_url`。请勿把密钥提交到仓库。运行 `easycode doctor` 可以[离线检查配置](docs/usage.md#离线检查配置)，不会请求模型。需要验证基础文本生成时，另行运行 [`easycode provider probe`](docs/usage.md#在线验证基础文本生成)。这一步会联网，可能产生费用。
+在 `~/.config/easycode/config.json` 中填入模型名 `model`。单目标配置的密钥可以写入 `api_key`，也可以通过环境变量 `EASYCODE_API_KEY` 提供。使用其他服务时，按[配置指南](docs/usage.md#连接模型服务)调整 `provider` 和 `base_url`。请勿把密钥提交到仓库。
+
+运行 `easycode doctor` 可以[离线检查配置](docs/usage.md#离线检查配置)，不会请求模型。需要验证基础文本生成时，另行运行 [`easycode provider probe`](docs/usage.md#在线验证基础文本生成)。这一步会联网，可能产生费用。
 
 ## 试着读懂这个仓库
 
@@ -38,6 +40,14 @@ fi
 > 从 `cmd/easycode/main.go` 开始，追踪一次 `easycode --print` 调用。请求失败时，哪里决定进程的退出码？请列出关键文件和函数。
 
 换到自己的项目目录也可以这样开始。输入 `/help` 查看交互帮助，工作时用 `/changes` [审阅本轮修改和命令](docs/usage.md#审阅本轮修改和命令)。在 macOS 上用 `/diff` [查看工作区 Git 差异](docs/usage.md#查看工作区-git-差异)。下次回到同一目录，运行 `easycode --continue` 继续最近的兼容会话。要[查找更早的会话](docs/usage.md#查找更早的会话)，运行 `easycode resume` 后直接输入标题、模型或目录中的关键词。
+
+## 使用多个模型服务
+
+按[命名配置示例](docs/usage.md#配置多个目标)把常用设置分别放在 `profiles` 中。假设其中一项叫 `daily`，先用 `easycode doctor --profile daily` 检查，再用 `easycode --profile daily` 启动。选择顺序为 `--profile`、`EASYCODE_PROFILE`、文件中的 `default_profile`。每项只用自己的密钥。
+
+用 `/model current` 核对当前设置。空闲时用 [`/model`](docs/usage.md#在聊天中选择模型) 选择其他配置，确认新建会话后继续使用当前工作区，原对话留在原会话中。协议和模型相同、服务不同的情况下，可以单独审阅并[授权创建携带历史的分支](docs/usage.md#授权跨服务分支)。恢复会核对 API 前缀。同一前缀下更换密钥仍可续写，请自行确认账号与租户。
+
+**升级提示** 旧开发版中缺少服务标识的会话无法恢复。EasyCode 保留原日志，不自动迁移。
 
 ## 参与贡献
 

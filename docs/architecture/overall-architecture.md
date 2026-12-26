@@ -305,7 +305,7 @@ OpenAI 回退后的增量能力按实际会话状态查询。缓存诊断使用�
 
 ### 5.2.1 启动约束与操作捕获的推理控制
 
-`internal/domain/inference_settings.go` 提供私有字段的不可变 thinking 联合和双 Provider InferenceSettings。config 只在真实 JSON 边界严格解码五个新顶层字段，环境覆盖 family 后验证，再由 app 将同一值装配给 Provider、profile 和 TUI；没有配置热读、额外 goroutine 或可执行空策略。普通输出上限与窗口预留、独立摘要上限分别校验。Anthropic 原先的独立输出配置已替换，不保留双真源。
+`internal/domain/inference_settings.go` 提供私有字段的不可变 thinking 联合和双 Provider InferenceSettings。config 在单目标或各命名项的 JSON 边界严格解码推理字段，确定有效 family 后验证，再由 app 将同一值装配给 Provider、profile 和 TUI；没有配置热读、额外 goroutine 或可执行空策略。普通输出上限与窗口预留、独立摘要上限分别校验。Anthropic 原先的独立输出配置已替换，不保留双真源。
 
 Anthropic 编译 thinking/type/budget/display 及独立 output_config.effort，display 仅支持 adaptive/enabled 的 summarized/omitted；OpenAI 编译独立可省略的 reasoning.effort/summary。默认不发送推理字段；普通 Anthropic 缺省上限 4096，OpenAI 缺省不发上限。ReasoningSummary 只在显式 OpenAI summary 的本地完整路径启用时为 true，Anthropic 和 RawReasoning 仍为 false，不代表已探测 endpoint。
 
@@ -338,14 +338,13 @@ Anthropic 从最终 message_delta 的 output_tokens_details.thinking_tokens 归�
 
 首版不支持 `wire = "chat_completions"`。因此，只有 Chat Completions 的国产生态、本地模型和第三方兼容网关在 v1 中不可用；`base_url + api_key` 只表示连接方式，不代表 endpoint 支持任意 OpenAI wire。未来增加 Chat Completions 时必须拥有独立 RequestCompiler、StreamReducer、NativeHistory、ToolWireCodec、UsageParser、HistoryProjector 和 fixture，不得由 Responses adapter 隐式降级。详见 [ADR-0004](adr/0004-openai-responses-first-wire-scope.md)。
 
-### 5.4 跨 Provider 恢复
+### 5.4 命名配置与恢复边界
 
-- 相同 provider/wire：原生恢复。
-- 同 family 切换模型：通过 capability 和 compaction compatibility 检查后恢复。
-- Anthropic 与 OpenAI 互切：创建新 fork，将旧上下文压缩为中立摘要，再由新 provider 建立原生历史。
-- 禁止伪造 Anthropic signature 或 OpenAI encrypted reasoning。
+[配置加载](../../internal/config/config.go)只打开选定的文件。单目标按原有四项环境变量逐字段覆盖。命名文件先验证全目录结构、独立约束和文件权限，再按 `--profile`、`EASYCODE_PROFILE`、`default_profile` 的顺序选中完整声明。选定项无效即失败。协议和地址通过后才解析本项的专用凭据引用。启动、离线诊断和显式探测复用该流程，探测提示与实际请求共享本次结果。
 
-当前只实现第一项。模型兼容性检查与 compacted cross-provider fork 均属于 P4 计划，现阶段不得自动切换或把 opaque reasoning 转换到另一协议。
+[目录](../../internal/config/profiles.go)保留在宿主。TUI 接收受限展示行，按名称请求准备。交接 worker 为每个候选冻结一份目标配置，Provider、上下文窗口、推理、缓存和传输从同一目标装配。只有激活才替换当前目标。后续新建、恢复、普通分支、回溯及 effort 重置使用该实例的设置。配置名和来源仅进入本地界面，不加入原生历史或缓存前缀。
+
+[服务标识](../../internal/config/config.go)取实际 HTTP API 前缀去除字面尾斜杠后的 SHA-256，保留端口和转义路径，在 WebSocket 协议转换前计算。该摘要允许同址改名或轮换密钥，无法区分共用前缀的账号或租户。恢复还要求 family、wire、模型和当前线程段的服务标识精确匹配。相同协议和模型换址只能经独立授权生成新分支。不同模型或协议可开启空白会话。跨 Provider 压缩分支留给 F09，禁止转换 Anthropic signature 或 OpenAI encrypted reasoning。
 
 ### 5.5 HistoryProjector 与语义视图
 
@@ -519,7 +518,7 @@ Anthropic input_tokens 是 uncached 输入；OpenAI total 包含 cached 子集�
 
 当 App 检出单次成功结果已交付而清理失败，[报告状态](../../internal/app/outcome.go)为 `ReportDiagnosticOnly`，进程以 `1` 退出，只向可用的独立 stderr 报告。已报告失败、已损坏输出、端点归还错误均不会重开机器流。流式正常 EOF 可能尚未报告清理失败，仍可走原有 `ReportPending` 路径。
 
-一次性 headless prompt 在应用装配前解析：无位置参数或显式 `-` 时读取 stdin；显式 prompt 与非终端 stdin 同时存在时使用稳定 `<stdin>` 边界追加；组合内容必须是合法 UTF-8、非空且不超过 4 MiB。流式模式只由 `--json --input-format stream-json` 显式启用，要求可关闭的非终端 stdin/stdout transport，以不超过 32 MiB 的单行 NDJSON 接收严格 `input.submit`、自动 `input.append`、按 InputID 原子 `input.retract`、定向 `turn.stop`/`turn.interrupt` 、`cache.query`、`effort.query`、`effort.set`、`tasks.query`、`context.query/compact/cancel` 和 `session.shutdown`。`--continue` 会在当前 cwd、Provider family/wire 和 model 完全匹配时恢复最近 root Session，并与 `--resume` 互斥。当前仍不支持独立 usage 更新或 reasoning/tool 事件。
+一次性 headless prompt 在应用装配前解析：无位置参数或显式 `-` 时读取 stdin；显式 prompt 与非终端 stdin 同时存在时使用稳定 `<stdin>` 边界追加；组合内容必须是合法 UTF-8、非空且不超过 4 MiB。流式模式只由 `--json --input-format stream-json` 显式启用，要求可关闭的非终端 stdin/stdout transport，以不超过 32 MiB 的单行 NDJSON 接收严格 `input.submit`、自动 `input.append`、按 InputID 原子 `input.retract`、定向 `turn.stop`/`turn.interrupt` 、`cache.query`、`effort.query`、`effort.set`、`tasks.query`、`context.query/compact/cancel` 和 `session.shutdown`。`--continue` 按当前工作目录、Provider family、wire、模型和有效服务标识恢复最近匹配的线程，候选包含根线程和分支，并与 `--resume` 互斥。当前仍不支持独立 usage 更新或 reasoning/tool 事件。
 
 流式命令的外部 v1 名称和内部类型由同一份映射绑定。编码 control.response 前核对该命令允许的 disposition、关联身份和稳定错误文案。已解码输入的可预期准备失败沿同一 owner 返回关联的 `rejected/invalid_input`，后续命令仍可处理。坏帧与 transport 读取失败按各自的流终态收口。流式 transport owner 保持到末帧写入结束。macOS/Linux 的 CLI 用可取消的描述符承接继承的管道，取消时解除阻塞写入，等待 Runtime、journal writer 和 lease 清理。一次输出失败停止重试终态。EOF drain、显式 shutdown 和一次性 JSON 继续遵循既有顺序。
 
@@ -776,7 +775,7 @@ Headless JSONL v1 是 stdout 外部协议，不是 Session record：不得写入
 
 ### 10.3 Catalog 快照
 
-`internal/session/catalog` 是 JSONL 事实源之上的可重建投影边界。当前快照是按已提交记录时间和 thread ID 双降序排列的强类型 JSON 数组。条目保存根线程或分支的 session/thread identity、journal 相对定位、创建 cwd、Provider family/wire、model、标题及分支的父线程身份，以及最后一条已提交记录的 timestamp/seq/checksum。prompt、response、native payload、tag、worktree 和全文搜索内容均在投影范围之外。
+`internal/session/catalog` 是 JSONL 事实源之上的可重建投影边界。当前快照是按已提交记录时间和 thread ID 双降序排列的强类型 JSON 数组。条目保存根线程或分支的 session/thread identity、journal 相对定位、创建 cwd、Provider family/wire、model、有效服务标识 `service_id`、标题及分支的父线程身份，以及最后一条已提交记录的 timestamp/seq/checksum。prompt、response、native payload、tag、worktree 和全文搜索内容均在投影范围之外。
 
 Catalog 在 `--continue` 路径按以下顺序工作：
 
@@ -787,10 +786,12 @@ Open Catalog lock
   -> Loader / ReplayPlanner / Projector
   -> 释放该 lease
   -> 按需原子发布完整元数据快照
-  -> latest-compatible 精确选择
+  -> 按工作目录、family、wire、模型和服务标识选择最近的匹配线程
   -> Close Catalog
   -> 使用选中的 thread ID 进入既有 sessionService.resume
 ```
+
+Catalog 条目投影最后一个线程段的 `service_id`。缺字段的快照从合法 journal 重建。选择器只接收服务是否匹配的结论，不匹配项仍可离线查看。取得目标独占租约后，[恢复入口](../../internal/app/session_service.go)再次核对实录与本次目标，错配时不修尾、不补偿、不联网，也不回退到其他线程。缺少必需服务字段的旧开发日志拒绝恢复，不原地改写。
 
 全部 journal 文件 I/O 在快照发布前完成；协调过程不启动后台 goroutine，也不会同时持有多个 journal lease。busy 的已索引行保持原值，未索引 busy thread 会阻止自动选择，避免静默跳到更旧会话。真正缺失或无效 journal 的旧行会删除；Catalog 不修复尾部；resume 完整验证 replay、Provider 兼容及原生内容后，才在同一 exclusive lease 下显式 Repair、truncate 并 `Sync`。
 
@@ -818,7 +819,7 @@ Catalog 关闭后，app 按所选 thread ID 重新取得 journal lease。`sessio
 
 `cmd/easycode/sessions.go` 将独立列表路由到 `app.ListSessions`，无需聊天配置、项目指令、Provider 或 Runtime。离线查询、选择器首次打开和显式刷新复用 `loadSessionCatalog`。每次完整协调后，Catalog 通过 `Snapshot` 提供私有有序切片的只读视图。新协调另建工作切片。App 在本次 Catalog 和自有仓库成功关闭后才交付视图与全存储报告，借用仓库仍归宿主。即使协调被取消，也要独立处理关闭失败。
 
-`DiscoverySnapshot.Match` 精确匹配规范化创建目录或覆盖全部目录，先排除聊天源线程，再对显式标题和其他元数据分别做忽略大小写的字面子串匹配。其他元数据依次为 ThreadID、Provider family、wire、模型和创建目录，按单个空格连接。标题不参与拼接。结果保留范围数、匹配数、命中位置与偏好 ThreadID 的全局下标。根线程和分支沿用最后已提交记录的 UTC 时间、canonical ThreadID 双降序。墙钟回拨不影响有效性。`Matches.Page` 只复制指定区间。查询不依赖 Provider 选择条件，`LatestCompatible` 仍精确匹配目录、family、wire 和模型。
+`DiscoverySnapshot.Match` 精确匹配规范化创建目录或覆盖全部目录，先排除聊天源线程，再对显式标题和其他元数据分别做忽略大小写的字面子串匹配。其他元数据依次为 ThreadID、Provider family、wire、模型和创建目录，按单个空格连接。标题不参与拼接。结果保留范围数、匹配数、命中位置与偏好 ThreadID 的全局下标。根线程和分支沿用最后已提交记录的 UTC 时间、canonical ThreadID 双降序。墙钟回拨不影响有效性。`Matches.Page` 只复制指定区间。查询不依赖 Provider 选择条件，`LatestCompatible` 精确匹配创建目录、family、wire、模型和有效服务标识。
 
 离线列表默认每页 20 条，上限 200。续页重新协调后，以规范查询和有序匹配投影的流式摘要复核上页末行的纳秒时间与完整线程 ID。只有相同结果且存在后继时才从下一行输出。游标不携带原始筛选词、目录、标题或正文，不保存进程状态。stderr 的 busy/invalid 统计覆盖全部存储，列表不做修复或补偿。
 
@@ -845,7 +846,7 @@ Catalog 从最后合法标题事实投影快照条目的 `title`，空字符串�
 
 ### 新建根会话
 
-`/clear` 与 `/new` 通过聊天宿主的同一条交接路径创建独立根。TUI 只提交意图和可选标题。源控制循环收口已接纳的后台工作，持有空闲许可时阻止输入、改名及其他交接。宿主绑定请求、源实例和新生成的 SessionID、ThreadID。首次发布前再核对许可、工作区与目录身份。会话服务复用普通启动的 `session_meta` 与根 `thread_meta`，可选的 `session_title_updated` 单独成批。两批在同一个私有文件内回放校验，共用分支的独占租约和排他发布。可写恢复识别相同形态的初始根，修复尾部之前先重验文件和目录持久性。
+`/clear`、`/new` 和 `/model` 的空白会话选择通过聊天宿主的同一条交接路径创建独立根。TUI 只提交意图和可选标题。源控制循环收口已接纳的后台工作，持有空闲许可时阻止输入、改名及其他交接。宿主绑定请求、源实例和新生成的 SessionID、ThreadID。首次发布前再核对许可、工作区与目录身份。会话服务复用普通启动的 `session_meta` 与根 `thread_meta`，可选的 `session_title_updated` 单独成批。两批在同一个私有文件内回放校验，共用分支的独占租约和排他发布。可写恢复识别相同形态的初始根，修复尾部之前先重验文件和目录持久性。
 
 宿主分别保存发布结果与候选。已保存的根即使未接管，也能在租约释放后通过索引重建发现。发布不确定时保留目标 ID，不激活或自动重试。接受前复核源和候选仍有效，且新根身份、标题与空首屏匹配。接受时一并登记源 `SessionEnd` 原因 `clear`，源成功关闭后才激活目标。目标借用宿主冻结的配置、工作区、项目指令、技能与插件来源，使用最近成功发布的 Hook 声明。会话状态、工具授权、连接和缓存诊断从新实例开始。直接进入时首次真实对话触发 `SessionStart` 的 `startup`，单独重开则为 `resume`。[新会话规格](../../openspec/specs/session/fresh-session/spec.md)
 
@@ -853,7 +854,11 @@ Catalog 从最后合法标题事实投影快照条目的 `title`，空字符串�
 
 `/branch` 与 `/fork` 从最新提交建立分支。`/rewind` 复用同一个交接 owner，从浏览到确认持有源的空闲许可。源 writer 通过租约所持描述符提供由 Sync 确认的字节范围。回放以当前线程段已收口回合的 `TurnID` 和首条已提交初始输入的 `InputID` 绑定候选。切点位于该轮 `turn_started` 前的完整批次边界，保留前缀须已有真实输入，并保留确立源归属的分支标记。确认复核浏览身份、源和整个已同步范围的 SHA-256，包括目标会舍弃的后缀。 [回合切点](../../internal/session/historical_cut.go) · [宿主浏览](../../internal/app/picker_rewind.go)
 
-目标 journal 原样保留到切点的字节，以单条 `thread_forked` 绑定父子身份、切点序号、前缀 SHA-256 和标题。Loader 按实际行验证血缘，在最终写入归属与文件名相符后才允许生成修复凭据。
+[历史授权](../../internal/app/picker_models.go)分成只读准备、独立审阅和发布。浏览和准备不占用交接许可。仅同工作目录、同协议和模型、不同服务的当前会话可进入审阅。取得分支许可后，后台工作已经结清。worker 重新验证完整源记录，只保留 writer、字节边界、序号和摘要等见证，绑定本次请求、源实例、冻结目标和新线程。取消释放许可，已结清的工作不会重启。确认仅消费一次，复制前缀时再次核验见证。活动源重读与其已核实的服务绑定冲突时停写。目标恢复失败不能据此停用健康的源。
+
+[确认页输出](../../internal/tui/model_presentation.go)使用当前终端实例内的递增页号。状态更新为新选择、视口或排版分配页号，渲染只读取。写入边界剥离内部标记，将整帧成功写入终端后才登记页号。只有当前页已送达才允许继续滚动或选择肯定项。这样连续按键不能把多页披露合并成一次确认。
+
+目标 journal 原样保留到切点的字节，以单条 `thread_forked` 绑定父子身份、切点序号、前缀 SHA-256、服务转换和标题。根 `session_meta.service_id` 保持原值。完整与元数据回放按段验证 `service_id` 与 `service_transition`。普通分支和回溯必须用 `same_service` 继承有效服务，授权分支以 `authorized_transfer` 绑定不同服务。Loader 按实际行验证血缘，在最终写入归属与文件名相符后才允许生成修复凭据。
 
 私有暂存通过完整回放和原生验证、文件 Sync、排他发布、目录 Sync 与规范路径复核后确认创建。目标 lease 从暂存持续到活动 writer 关闭。接受交接后，等待源所有者实际关闭才激活分支。发布状态和目标 ID 独立于界面结果保存，终端退出时由既有 CLI 输出安全诊断。分支继续使用有效原生窗口和任务状态，权限与连接状态由新实例建立。 [分支规格](../../openspec/specs/session/branch/spec.md)
 
@@ -1134,7 +1139,7 @@ Provider 当前 native kind 封闭为 `user_inputs`/`sample`/`tool_outputs`/`hoo
 input-only 崩溃尾部先在本地 durable 收口；工具安全点的 steering 尾部复用现有工具补偿路径，不重跑工具或自动联网。内存队列与 returned tray 不持久化，重启不猜测未保存输入。外部 headless JSONL 仍为 v1，自动 admission 增加 entry_id，input.status 不含正文；一次性 text/JSON 过滤新增内部输入事件。
 
 
-已实现多行、字素编辑、显式粘贴与有界历史。粘贴识别以 Bubble Tea 解码后的事件为准。原始终端缓冲和 RuneError 的限制见[踩坑记录](../roadmap/pitfall-log.md)。当前本地命令为 `/help`、`/changes`、`/diff`、`/status`、`/usage`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level|auto|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/clear [标题]`、`/new [标题]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan [off|review]`，显式 Skill 使用 `/<name>` / `$name`。已支持命令和显式 Skill 的首词补全。尚无 `/model`、`/provider`、`/permissions`、`/mcp`、`/agents`、`/cost`、`/doctor`。`easycode resume` 是独立 CLI 入口。
+已实现多行、字素编辑、显式粘贴与有界历史。粘贴识别以 Bubble Tea 解码后的事件为准。原始终端缓冲和 RuneError 的限制见[踩坑记录](../roadmap/pitfall-log.md)。当前本地命令为 `/help`、`/changes`、`/diff`、`/model [current|名称]`、`/status`、`/usage`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level|auto|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/clear [标题]`、`/new [标题]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan [off|review]`，显式 Skill 使用 `/<name>` / `$name`。已支持命令和显式 Skill 的首词补全。尚无 `/provider`、`/permissions`、`/mcp`、`/agents`、`/cost`、`/doctor`。`easycode resume` 是独立 CLI 入口。
 
 `/rewind` 只向终端投影有界摘要和回合编号。确认先创建分支，源 owner 完成关闭并激活目标后，才将原始用户正文作为临时草稿放入编辑框。未编辑时普通提交键只打开默认返回的发送确认。实际编辑或主动选择原样发送后，强类型输入草稿依据原首词是否保留，选择普通分派、正文或显式 Skill 解释。新输入按当前工作区和权限准备附件，冷恢复使用普通空编辑框。 [终端选择器](../../internal/tui/rewind_picker.go) · [草稿回填](../../internal/tui/rewind_draft.go) · [输入契约](../../internal/domain/file_mentions.go)
 

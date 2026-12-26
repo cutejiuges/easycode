@@ -124,7 +124,7 @@ func replayBoth(t *testing.T, loaded LoadResult) ReplayPlan {
 	requireNoError(t, err)
 	meta, err := planner.PlanMetadata(t.Context(), loaded)
 	requireNoError(t, err)
-	if meta.Identity != plan.Identity || meta.hasCommittedInput != plan.hasCommittedInput || meta.Title != plan.Title {
+	if meta.Identity != plan.Identity || meta.ServiceID != plan.ServiceID || meta.hasCommittedInput != plan.hasCommittedInput || meta.Title != plan.Title {
 		t.Fatal("metadata disagrees with replay")
 	}
 	return plan
@@ -241,7 +241,7 @@ func (fixture *replayFixture) sessionMetadata() SessionMetaPayload {
 	return SessionMetaPayload{
 		RootThreadID: testThreadID, CreatedAt: time.Unix(0, 0).UTC(),
 		Provider: domain.ProviderOpenAI, ProviderWire: "responses", Model: "fixture-model",
-		CreationCWD: fixture.cwd,
+		ServiceID: testServiceID, CreationCWD: fixture.cwd,
 	}
 }
 

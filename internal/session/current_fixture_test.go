@@ -13,6 +13,8 @@ import (
 	"easycode/internal/tool"
 )
 
+const testServiceID domain.ServiceID = "95bd8950c21c1294c6c0408521381453bde62be1df02df429f79791abb319f37"
+
 func TestCurrentFixtureCanonicalBytesStayStable(t *testing.T) {
 	fixture := bytes.TrimSuffix(readCurrentFixture(t, "root.jsonl"), []byte{'\n'})
 	lines := bytes.Split(fixture, []byte{'\n'})

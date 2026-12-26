@@ -61,6 +61,7 @@ func run(
 	resume := selectionFlag(flags, "resume", "resume an existing root thread or branch by UUIDv7 `ID`")
 	continueSession := flags.Bool("continue", false, "continue the latest compatible root thread or branch in the current directory")
 	path := configFlag(flags)
+	profile := profileFlag(flags)
 	help, problem := parseChatFlags(flags, pluginDirs, arguments)
 	if help {
 		return writeChatHelp(ctx, flags, errorOutput, rootHelp)
@@ -82,6 +83,9 @@ func run(
 			app.Run(ctx, app.Options{ShowVersion: true, Output: output}),
 			headless.ModeInteractive, output, errorOutput,
 		)
+	}
+	if profile.invalidProfile() {
+		return usage("--profile requires one valid profile name")
 	}
 	if path.blank {
 		return usage("--config requires a non-empty path")
@@ -123,6 +127,7 @@ func run(
 		ShowVersion:     *showVersion,
 		Mode:            mode,
 		ConfigPath:      path.value,
+		Profile:         profile.value,
 		PluginDirs:      pluginDirs.Values(),
 		ResumeThreadID:  resume.value,
 		ContinueSession: *continueSession,

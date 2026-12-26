@@ -26,7 +26,7 @@ func TestRootJournalDoesNotPersistConnectionSecrets(t *testing.T) {
 		Identity{SessionID: testSessionID, ThreadID: testThreadID},
 		RootJournalConfig{
 			Provider: domain.ProviderAnthropic, ProviderWire: "messages", Model: "fixture-model",
-			CreationCWD: t.TempDir(), CreatedAt: time.Unix(1, 0).UTC(),
+			ServiceID: domain.ServiceID(domain.ContentFingerprint([]byte(baseURL))), CreationCWD: t.TempDir(), CreatedAt: time.Unix(1, 0).UTC(),
 		},
 	)
 	requireNoError(t, err)

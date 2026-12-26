@@ -13,6 +13,7 @@ import (
 type pickerDiscovery struct {
 	source              domain.ThreadID
 	snapshotID, matchID uint64
+	serviceID           domain.ServiceID
 	snapshot            catalog.DiscoverySnapshot
 	matches             catalog.Matches
 }
@@ -66,7 +67,7 @@ func (o *pickerOwner) discover(ctx context.Context, r tui.PickerRequest, d picke
 			return d, result
 		}
 		result.Warning = formatSessionListWarning(snapshot.report)
-		return pickerDiscovery{source: r.Source, snapshotID: r.ID, snapshot: snapshot.view}, result
+		return pickerDiscovery{source: r.Source, snapshotID: r.ID, snapshot: snapshot.view, serviceID: d.serviceID}, result
 	}
 	q := r.List
 	if d.source != r.Source || d.snapshotID != q.SnapshotID || (q.MatchID != 0 && q.MatchID != d.matchID) {
@@ -98,7 +99,7 @@ func (o *pickerOwner) discover(ctx context.Context, r tui.PickerRequest, d picke
 	result.Entries = make([]tui.SessionEntry, len(page.Entries))
 	for i, e := range page.Entries {
 		result.Entries[i] = tui.SessionEntry{
-			ThreadID: e.ThreadID, ParentThreadID: domain.ThreadID(e.ParentThreadID), UpdatedAt: e.UpdatedAt, Title: e.Title,
+			ServiceMatched: e.ServiceID == d.serviceID, ThreadID: e.ThreadID, ParentThreadID: domain.ThreadID(e.ParentThreadID), UpdatedAt: e.UpdatedAt, Title: e.Title,
 			Family: e.ProviderFamily, Wire: e.ProviderWire, Model: e.Model, CWD: e.CreationCWD,
 		}
 	}
@@ -107,6 +108,9 @@ func (o *pickerOwner) discover(ctx context.Context, r tui.PickerRequest, d picke
 
 func (s *pickerRun) browseSessions(ctx, operation context.Context, generation uint64, r tui.PickerRequest) bool {
 	o := s.owner
+	if cfg := s.activeTarget(); r.Operation != tui.PickerList && cfg != nil {
+		s.discovery.serviceID = cfg.Provider.ServiceID()
+	}
 	next, result := o.discover(operation, r, s.discovery)
 	if result.Fatal {
 		o.finalErr = errors.New("session discovery cleanup failed")

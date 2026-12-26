@@ -132,6 +132,7 @@ func statusObservation(t *testing.T, id protocol.RequestID, thread domain.Thread
 func TestStatusOneSnapshotForBothPagesAndResize(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	m := NewModel(testOperations{context.Background()}, "test", &fakeChatSession{}).WithTaskProgressScope(taskTestSession, taskTestThread).WithSessionTitle("分支\x1b[2J")
+	m.profile = mountedProfile{name: "work", source: "command line", wire: "responses"}
 	m.editor.composer = composerWithText(t, "/sta")
 	m.history.reading.detached = true
 	m.history.reading.anchor = transcriptAnchor{key: markdownViewKey{local: 8}, source: 4}
@@ -158,7 +159,7 @@ func TestStatusOneSnapshotForBothPagesAndResize(t *testing.T) {
 	if strings.ContainsAny(m.View(), "\x1b\u202e") || strings.Contains(m.View(), "private") {
 		t.Fatal("unsafe title or raw model", m.View())
 	}
-	for _, want := range []string{"[Status]", "Snapshot at open", "Captured    high", "low (runtime)", "cancellation requested", "95,000 / 100,000", "Input limit 90,000 tokens · over limit", "8,000 output", "2,000 safety"} {
+	for _, want := range []string{"[Status]", "work (command line)", "Snapshot at open", "Captured    high", "low (runtime)", "cancellation requested", "95,000 / 100,000", "Input limit 90,000 tokens · over limit", "8,000 output", "2,000 safety"} {
 		if !strings.Contains(m.View(), want) {
 			t.Fatal(want, m.View())
 		}
@@ -206,6 +207,17 @@ func TestStatusOneSnapshotForBothPagesAndResize(t *testing.T) {
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
 	if m.editor.composer.text != "/sta" || m.editor.composer.cursor != 4 || m.editor.completion.rows != 0 || len(m.editor.composer.history.entries) != 0 || m.history.reading.anchor.key.local != 8 {
 		t.Fatal("panel lost the prefix, reading position or completion suppression")
+	}
+	m.restoreComposer(composerWithText(t, "/model current"))
+	m, cmd = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = updateModel(t, m, testAdmissionMessage(m, cmd))
+	m = updateModel(t, m, statusObservation(t, m.panelQuery.id, taskTestThread))
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	view := m.View()
+	if !strings.Contains(view, "work (command line)") || !strings.Contains(view, "responses") ||
+		!strings.Contains(view, "Captured    high") || !strings.Contains(view, "low (runtime)") ||
+		strings.Contains(view, "private") || strings.Contains(view, "Usage") || m.editor.composer.text != "" {
+		t.Fatal("current model disagrees with status", view)
 	}
 }
 
@@ -280,7 +292,7 @@ func TestStatusCloseReopenAndRemountIgnoreEarlierQueries(t *testing.T) {
 	shell = pickerKey(resumeType(shell, "/status"), tea.KeyEnter)
 	id, generation := shell.chat.panelQuery.id, shell.generation
 	shell.mount(fresh, true)
-	shell = pickerKey(resumeType(shell, "/status"), tea.KeyEnter)
+	shell = pickerKey(resumeType(shell, "/model"), tea.KeyEnter)
 	shell = pickerUpdate(shell, scopedChatMessage{generation: generation, value: panelQueryFailedMsg{id: id}})
 	if id != shell.chat.panelQuery.id || !strings.Contains(shell.View(), "Loading") {
 		t.Fatal("old mount changed a new query with the same identity")

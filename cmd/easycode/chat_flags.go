@@ -12,6 +12,12 @@ import (
 	"easycode/internal/config"
 )
 
+const profileHelp = `Use only a trusted file. --profile NAME selects an entire profile, before EASYCODE_PROFILE
+and default_profile. Repeat --config PATH if you used an explicit file.
+Non-empty EASYCODE_PROVIDER, EASYCODE_BASE_URL, EASYCODE_API_KEY and EASYCODE_MODEL
+override single-target settings only. Rotating keys keeps the same API prefix compatible.
+Accounts sharing an API prefix cannot be distinguished.`
+
 const rootHelp = `Usage:
   easycode [options]                           start interactive chat
   easycode --resume ID                         resume a specific thread
@@ -22,18 +28,21 @@ const rootHelp = `Usage:
   easycode --version                           print the version
 
 Commands:
-  easycode doctor [--config PATH]              check configuration offline
-  easycode provider probe [--config PATH]      test text online (may incur charges)
-  easycode resume [--all]                      select a session interactively
+  easycode doctor [--config PATH] [--profile NAME]  check configuration offline
+  easycode provider probe [--config PATH] [--profile NAME]  test text online (may incur charges)
+  easycode resume [--all] [--config PATH] [--profile NAME]  select a session interactively
   ` + sessionsUsage + `
                                                search and page local sessions offline
   Use easycode provider probe --help, easycode resume --help or easycode sessions list --help for details.
 
+` + profileHelp + `
+
 Options:`
 
 type textSelection struct {
-	value string
-	blank bool
+	value    string
+	blank    bool
+	repeated bool
 }
 
 // flag.Bool 会在解析失败时覆盖旧值。诊断隔离只认最后一次成功选择的模式。
@@ -49,6 +58,14 @@ func modeFlag(flags *flag.FlagSet, name, usage string) *bool {
 	return &selected
 }
 
+func profileFlag(flags *flag.FlagSet) *textSelection {
+	return selectionFlag(flags, "profile", "select one named configuration `NAME`")
+}
+
+func (s textSelection) invalidProfile() bool {
+	return s.blank || s.repeated || s.value != "" && !config.ValidProfileName(s.value)
+}
+
 func configFlag(flags *flag.FlagSet) *textSelection {
 	return selectionFlag(flags, "config", "configuration file `PATH` (default: "+config.DefaultPathDisplay+")")
 }
@@ -57,6 +74,7 @@ func configFlag(flags *flag.FlagSet) *textSelection {
 func selectionFlag(flags *flag.FlagSet, name, usage string) *textSelection {
 	s := &textSelection{}
 	flags.Func(name, usage, func(value string) error {
+		s.repeated = s.repeated || s.value != ""
 		s.blank = s.blank || strings.TrimSpace(value) == ""
 		s.value = value
 		return nil
@@ -112,17 +130,26 @@ func writeText(writer io.Writer, body string, code int) int {
 	return code
 }
 
-func diagnosticPath(args []string) (string, bool) {
-	var path string
-	switch {
-	case len(args) == 0:
-		return "", true
-	case len(args) == 1 && strings.HasPrefix(args[0], "--config="):
-		path = strings.TrimPrefix(args[0], "--config=")
-	case len(args) == 2 && args[0] == "--config" && !strings.HasPrefix(args[1], "-"):
-		path = args[1]
-	default:
-		return "", false
+// 诊断子命令共享严格语法，不接受聊天参数、短选项或位置参数。
+func diagnosticSelection(args []string) (config.Selection, bool) {
+	var result config.Selection
+	for len(args) > 0 {
+		name, value, joined := strings.Cut(args[0], "=")
+		args = args[1:]
+		if !joined {
+			if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+				return config.Selection{}, false
+			}
+			value, args = args[0], args[1:]
+		}
+		switch {
+		case name == "--config" && result.Path == "" && strings.TrimSpace(value) != "":
+			result.Path = value
+		case name == "--profile" && result.Profile == "" && config.ValidProfileName(value):
+			result.Profile = value
+		default:
+			return config.Selection{}, false
+		}
 	}
-	return path, strings.TrimSpace(path) != ""
+	return result, true
 }

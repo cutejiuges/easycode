@@ -192,6 +192,8 @@ func TestRewindLocalCommandsRetainOriginalIntent(t *testing.T) {
 		{"/usage", " ", domain.InputSkillRequired},
 		{"/diff", " ", domain.InputSkillLiteral},
 		{"/diff", " arg", domain.InputSkillRequired},
+		{"/model", " current", domain.InputSkillLiteral},
+		{"/model", " work", domain.InputSkillRequired},
 	} {
 		s := &rewindInputSession{}
 		m := NewModel(testOperations{context.Background()}, "test", s).WithTaskProgressScope(taskTestSession, taskTestThread)
@@ -212,18 +214,23 @@ func TestRewindLocalCommandsRetainOriginalIntent(t *testing.T) {
 }
 
 func TestRewindReturnedInputRetainsFirstWordIntent(t *testing.T) {
+	checkReturnedIntent(t, "/compact @src/x", domain.InputSkillLiteral)
+	checkReturnedIntent(t, "/model lab", domain.InputSkillRequired)
+}
+
+func checkReturnedIntent(t *testing.T, text string, intent domain.InputSkillIntent) {
+	t.Helper()
 	s := &rewindInputSession{}
 	m := NewModel(testOperations{context.Background()}, "test", s)
-	const text = "/compact @src/x"
-	if err := m.editor.installRewindDraft(RewindDraft{Text: text}); err != nil {
+	if err := m.editor.installRewindDraft(RewindDraft{Text: text, HasSkill: intent == domain.InputSkillRequired}); err != nil {
 		t.Fatal(err)
 	}
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyDown})
 	m, submit := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	m = updateModel(t, m, testAdmissionMessage(m, submit))
-	if len(m.queue.inputs) != 1 || s.last.SkillIntent() != domain.InputSkillLiteral {
-		t.Fatal("historical literal prompt was not admitted as conversation input")
+	if len(m.queue.inputs) != 1 || s.last.SkillIntent() != intent {
+		t.Fatal("historical prompt was not admitted as conversation input")
 	}
 	status, err := protocol.NewInputStatus("ui-input", m.queue.inputs[0].id, protocol.InputReturned, "", protocol.InputReasonPreflight)
 	if err != nil {
@@ -236,15 +243,15 @@ func TestRewindReturnedInputRetainsFirstWordIntent(t *testing.T) {
 	m = updateModel(t, m, item)
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("follow-up notes")})
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyCtrlR})
-	const retried = text + "\nfollow-up notes"
-	if m.editor.composer.text != retried || m.editor.composer.rewind.intent != domain.InputSkillLiteral || m.editor.composer.rewind.unedited {
-		t.Fatalf("returned historical input lost its literal draft: %q (intent %v)", m.editor.composer.text, m.editor.composer.rewind.intent)
+	retried := text + "\nfollow-up notes"
+	if m.editor.composer.text != retried || m.editor.composer.rewind.intent != intent || m.editor.composer.rewind.unedited {
+		t.Fatalf("returned historical input lost its draft intent: %q (intent %v)", m.editor.composer.text, m.editor.composer.rewind.intent)
 	}
 
 	m, submit = updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	_ = testAdmissionMessage(m, submit)
-	if len(s.submits) != 2 || s.last.Text() != retried || s.last.SkillIntent() != domain.InputSkillLiteral || len(s.last.FileReferences()) != 0 {
-		t.Fatal("retry did not send the historical literal as conversation input")
+	if len(s.submits) != 2 || s.last.Text() != retried || s.last.SkillIntent() != intent || len(s.last.FileReferences()) != 0 {
+		t.Fatal("retry did not send the historical input with the original intent")
 	}
 }
 

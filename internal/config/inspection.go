@@ -13,6 +13,7 @@ const (
 	SourceEnvironment FieldSource = "environment"
 	SourceOverride    FieldSource = "environment override"
 	SourceMissing     FieldSource = "missing"
+	SourceReference   FieldSource = "dedicated environment reference"
 )
 
 // CheckStage 按实际校验顺序排列。失败时只有此前的阶段通过。
@@ -23,6 +24,7 @@ const (
 	CheckStructure
 	CheckConstraints
 	CheckPermissions
+	CheckSelection
 	CheckProvider
 	CheckBaseURL
 	CheckAPIKey
@@ -36,6 +38,7 @@ const (
 // Inspection 只保留允许公开的选择、来源、校验进度和已确认策略。
 type Inspection struct {
 	Explicit, FileLoaded             bool
+	Selection                        ProfileSource
 	Stage                            CheckStage
 	Provider, BaseURL, APIKey, Model FieldSource
 	Family                           domain.ProviderFamily
@@ -45,8 +48,8 @@ type Inspection struct {
 }
 
 // Inspect 与普通启动共用一次加载，遇错保留已完成的脱敏结论。
-func Inspect(path string) (Inspection, error) {
-	_, report, err := LoadProvider(path)
+func Inspect(selection Selection) (Inspection, error) {
+	_, report, err := LoadProvider(selection)
 	return report, err
 }
 

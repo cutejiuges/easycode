@@ -29,6 +29,7 @@ type Options struct {
 	Mode               headless.Mode
 	Prompt             string
 	ConfigPath         string
+	Profile            string
 	ResumeThreadID     string
 	ContinueSession    bool
 	SessionDataRoot    string
@@ -82,7 +83,15 @@ func Run(ctx context.Context, options Options) Outcome {
 			return usageFailure("stream-json output must be closable")
 		}
 	}
-	applicationConfig, err := config.Load(options.ConfigPath)
+	selection := config.Selection{Path: options.ConfigPath, Profile: options.Profile}
+	var applicationConfig config.Config
+	var profiles config.Profiles
+	var err error
+	if options.Mode == headless.ModeInteractive {
+		applicationConfig, profiles, err = config.LoadInteractive(selection)
+	} else {
+		applicationConfig, err = config.Load(selection)
+	}
 	if err != nil {
 		return runtimeFailure(err)
 	}
@@ -99,10 +108,10 @@ func Run(ctx context.Context, options Options) Outcome {
 		if err != nil {
 			return runtimeFailure(fault.New(fault.CodeSessionWrite, "current working directory is invalid"))
 		}
-		return runInteractiveProgram(ctx, options, applicationConfig, paths, cwd, false, false)
+		return runInteractiveProgram(ctx, options, applicationConfig, profiles, paths, cwd, false, false)
 	}
 	resources, err := openChatResourcesWithHooks(
-		ctx, ctx, options.Mode, applicationConfig, paths, options.ResumeThreadID, options.ContinueSession, creationCWD,
+		ctx, ctx, options.Mode, &applicationConfig, paths, options.ResumeThreadID, options.ContinueSession, creationCWD,
 		chatResourceHooks{pluginDirs: options.PluginDirs, pluginCWD: creationCWD},
 	)
 	if err != nil {

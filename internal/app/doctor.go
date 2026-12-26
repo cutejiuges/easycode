@@ -13,8 +13,8 @@ type DoctorReport struct {
 }
 
 // RunDoctor 不启动聊天或探测运行环境，即使配置无效仍提供平台说明。
-func RunDoctor(path string) (DoctorReport, error) {
-	report, err := config.Inspect(path)
+func RunDoctor(selection config.Selection) (DoctorReport, error) {
+	report, err := config.Inspect(selection)
 	return DoctorReport{
 		Configuration: report, SecureOpen: config.SecureOpenSupported,
 		SessionStorage: session.StorageSupported, Workspace: builtin.WorkspaceSupported,

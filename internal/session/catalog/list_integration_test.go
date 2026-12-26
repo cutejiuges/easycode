@@ -52,7 +52,7 @@ func TestDiscoveryMatchesBeforePaging(t *testing.T) {
 	if err != nil || single.Total != 1 || single.ScopeCount != 202 || single.HasMore || single.Entries[0] != rows[202] {
 		t.Fatal("deep title not found", err)
 	}
-	for _, term := range []string{string(rows[2].ThreadID), "Payment " + string(rows[202].ThreadID), "gpt-.+"} {
+	for _, term := range []string{string(rows[2].ThreadID), string(testServiceID), "Payment " + string(rows[202].ThreadID), "gpt-.+"} {
 		query.Search = term
 		set, err := view.Match(t.Context(), query, rows[202].ThreadID)
 		if err != nil || set.Preferred() != -1 {
@@ -169,7 +169,7 @@ func TestCatalogTitleSnapshotUpdatesListAndLatestCompatible(t *testing.T) {
 	older := createCatalogJournal(t, repository, dir)
 	observed := appendCatalogTitle(t, repository, older, "Observed title")
 	newer := createCatalogJournal(t, repository, dir)
-	selector := Selector{CreationCWD: dir, ProviderFamily: domain.ProviderOpenAI, ProviderWire: "responses", Model: "gpt-test"}
+	selector := Selector{CreationCWD: dir, ProviderFamily: domain.ProviderOpenAI, ProviderWire: "responses", Model: "gpt-test", ServiceID: testServiceID}
 	if _, err := instance.Reconcile(ctx, repository); err != nil {
 		t.Fatal(err)
 	}
@@ -253,10 +253,11 @@ func TestCatalogRebuildsUnusableSnapshot(t *testing.T) {
 	}
 	valid := readCatalogFixture(t, snapshotPath)
 	for _, scenario := range []struct {
-		name, title       string
-		missing, trailing bool
+		name, title, missingField string
+		missing, trailing         bool
 	}{
-		{name: "missing title field"},
+		{name: "missing title field", missingField: "title"},
+		{name: "missing service binding", missingField: "service_id"},
 		{name: "wrong title type", title: "0"},
 		{name: "null title", title: "null"},
 		{name: "missing snapshot", missing: true},
@@ -279,8 +280,8 @@ func TestCatalogRebuildsUnusableSnapshot(t *testing.T) {
 				if err := json.Unmarshal(valid, &rows); err != nil || len(rows) != 2 {
 					t.Fatalf("source snapshot rows = %d, %v", len(rows), err)
 				}
-				if scenario.title == "" {
-					delete(rows[0], "title")
+				if scenario.missingField != "" {
+					delete(rows[0], scenario.missingField)
 				} else {
 					rows[0]["title"] = json.RawMessage(scenario.title)
 				}
@@ -323,6 +324,45 @@ func TestCatalogRebuildsUnusableSnapshot(t *testing.T) {
 		got, err := os.ReadFile(path)
 		if err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("catalog rebuild changed journal: %v", err)
+		}
+	}
+}
+
+func TestCatalogSelectsEffectiveServiceAfterTransfer(t *testing.T) {
+	dir := privateTempDir(t)
+	repo, err := session.OpenOrCreateRepository(filepath.Join(dir, "sessions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	for _, name := range []string{"root", "branch_lineage"} {
+		data := readCatalogFixture(t, "../testdata/current/"+name+".jsonl")
+		lines := bytes.Split(bytes.TrimSpace(data), []byte{'\n'})
+		last, err := session.DecodeRecord(lines[len(lines)-1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		path, err := repo.JournalPath(last.ThreadID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	instance := openTestCatalog(t, filepath.Join(dir, "catalog.json"))
+	if _, err := instance.Reconcile(t.Context(), repo); err != nil {
+		t.Fatal(err)
+	}
+	selector := Selector{CreationCWD: "/workspace/easycode", ProviderFamily: domain.ProviderOpenAI, ProviderWire: "responses", Model: "fixture-model"}
+	for _, id := range []domain.ServiceID{testServiceID, domain.ServiceID(domain.ContentFingerprint([]byte("https://other.invalid")))} {
+		selector.ServiceID = id
+		entry, found, err := instance.LatestCompatible(t.Context(), selector)
+		if err != nil || !found || (entry.ParentThreadID == "") != (id == testServiceID) {
+			t.Fatalf("wrong effective service for branch or root: %v", err)
 		}
 	}
 }

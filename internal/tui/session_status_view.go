@@ -30,8 +30,18 @@ func (panel *sessionStatusPanel) sessionStatusLines(version string, scope chatSc
 	if title == "" {
 		title = "Untitled · /rename to add a name"
 	}
+	model := statusProvider(p.Effort.Family) + " / " + p.Model
+	profile := "Profile     " + panel.profile.label()
+	if panel.modelOnly {
+		lines := []string{model, profile, "Protocol    " + panel.profile.wire}
+		lines = append(lines, statusEffortLines(p.Effort)...)
+		if panel.profile.name == "" {
+			lines = append(lines, "Define profiles and default_profile in the configuration file to choose another model.")
+		}
+		return lines
+	}
 	lines := []string{
-		"EasyCode " + version + "    " + statusProvider(p.Effort.Family) + " / " + p.Model, "",
+		"EasyCode " + version + "    " + model, profile, "",
 		"Title       " + title,
 		"Session     " + string(scope.sessionID),
 		"Thread      " + string(scope.threadID),
@@ -40,11 +50,18 @@ func (panel *sessionStatusPanel) sessionStatusLines(version string, scope chatSc
 		lines = append(lines, "Parent      "+string(p.ParentThreadID))
 	}
 	lines = append(lines, "", "Chat mode   "+modeName(p.WorkMode))
-	if active := p.Effort.Active; active != nil {
+	lines = append(lines, statusEffortLines(p.Effort)...)
+	lines = append(lines, statusWindowLines(p.Window)...)
+	return append(lines, "Details     /context   /cache")
+}
+
+func statusEffortLines(effort protocol.EffortSnapshotPayload) []string {
+	var lines []string
+	if active := effort.Active; active != nil {
 		kind := "Turn"
 		if active.Kind() == "manual_compaction" {
 			kind = "Manual compaction"
-		} else if p.Effort.Activity == "compacting" {
+		} else if effort.Activity == "compacting" {
 			kind = "Auto compaction"
 		}
 		activity := kind + " " + active.Phase()
@@ -55,9 +72,7 @@ func (panel *sessionStatusPanel) sessionStatusLines(version string, scope chatSc
 	} else {
 		lines = append(lines, "Activity    Idle")
 	}
-	lines = append(lines, "Next effort "+effortValueText(p.Effort.Selected)+" ("+p.Effort.Source+")", "")
-	lines = append(lines, statusWindowLines(p.Window)...)
-	return append(lines, "Details     /context   /cache")
+	return append(lines, "Next effort "+effortValueText(effort.Selected)+" ("+effort.Source+")", "")
 }
 
 func statusWindowLines(window *protocol.StatusWindowPayload) []string {
@@ -86,7 +101,10 @@ func (panel *sessionStatusPanel) resize(version string, scope chatScope, width, 
 		return
 	}
 
-	lines := [statusPageCount][]string{panel.sessionStatusLines(version, scope), threadUsageLines(panel.snapshot.Usage, width)}
+	lines := [statusPageCount][]string{panel.sessionStatusLines(version, scope)}
+	if !panel.modelOnly {
+		lines[usagePage] = threadUsageLines(panel.snapshot.Usage, width)
+	}
 	for page, source := range lines {
 		var rows []string
 		for _, line := range source {
@@ -131,6 +149,12 @@ func (model Model) statusFooter() string {
 		short += " · Ctrl+C Stop"
 		compact += "  Ctrl+C Stop"
 	}
+	if model.statusPanel.modelOnly {
+		if ansi.StringWidth("↑↓ Scroll · "+short) <= width {
+			return "↑↓ Scroll · " + short
+		}
+		return ansi.Truncate(compact, width, "")
+	}
 	for _, hint := range []string{
 		"Tab / ← →  Switch    ↑ ↓  Scroll    " + action,
 		"Tab Switch · ↑↓ Scroll · " + short,
@@ -151,6 +175,9 @@ func (model Model) renderStatusPanel() string {
 	}
 	p := &model.statusPanel
 	header := statusHeader(p.page, width)
+	if p.modelOnly {
+		header = ansi.Truncate("[Current model]", width, "")
+	}
 	if model.heightOrDefault() == 2 {
 		return header + "\n" + footer
 	}

@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"sync/atomic"
+
 	"easycode/internal/domain"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -23,6 +25,8 @@ type StartupModel struct {
 	chat                      *Model
 	picker                    pickerModel
 	rewind                    rewindPicker
+	models                    modelPicker
+	presentation              modelPresentation
 	phase                     pickerPhase
 	request                   PickerRequest
 	awaiting                  bool
@@ -40,7 +44,8 @@ type StartupModel struct {
 // NewStartupModel 只构造内存状态，启动选择器由 Init 发起。
 func NewStartupModel(host PickerHost, config PickerConfig) StartupModel {
 	return StartupModel{
-		host: host, config: config, phase: shellBrowsing, width: 80, height: 24,
+		presentation: modelPresentation{shown: new(atomic.Uint64)},
+		host:         host, config: config, phase: shellBrowsing, width: 80, height: 24,
 		picker: pickerModel{config: config, all: config.All, width: 80, height: 24},
 	}
 }
@@ -106,6 +111,10 @@ func (m StartupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case PickerResult:
 		return m.receivePicker(v)
 	case tea.WindowSizeMsg:
+		if m.width != v.Width || m.height != v.Height {
+			m.models.resetDecision()
+			m.presentation.page++
+		}
 		m.width, m.height = max(1, v.Width), max(1, v.Height)
 		if m.picker.preview != nil && m.picker.width != m.width {
 			m.picker.preview = wrapPicker(m.picker.previewText, m.width)
@@ -135,6 +144,10 @@ func (m StartupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 func (m StartupModel) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.phase == shellChat {
 		return m.updateChat(key)
+	}
+	if m.phase == shellBrowsing && m.models.page != modelClosed {
+		cmd := m.handleModelKey(key)
+		return m, cmd
 	}
 	if !key.Paste && key.Type == tea.KeyCtrlC {
 		if m.chat == nil || m.phase == shellRetiring {
@@ -182,7 +195,7 @@ func (m *StartupModel) cancelResume() {
 func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
 	stale := result.Request != m.request || m.phase == shellChat
 	if result.Fatal {
-		if stale && (result.Request.Operation.CreatesJournal() || result.Request.Operation == PickerRewind) {
+		if stale && result.Request.Operation.PreparesJournal() {
 			return m, waitPicker(m.host)
 		}
 		// 退出画面不能滚动，发布结论留给宿主在清理后完整报告。
@@ -211,6 +224,12 @@ func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
 				notice = m.cancelNotice
 			}
 		}
+		if m.models.page != modelClosed {
+			notice = m.modelNotice(notice)
+		}
+		if result.DirectoryMismatch && result.Request.ThreadID.Valid() {
+			notice += " " + m.config.mounted().profileRecovery(result.Request.ThreadID, false)
+		}
 		if result.Request.Operation.CreatesJournal() {
 			m.returnFromCreation(result, notice)
 		} else {
@@ -220,7 +239,7 @@ func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
 		if m.phase != shellRecovering {
 			break
 		}
-		if result.Request.Operation == PickerFresh && m.chat != nil && m.chat.handoffBusy() {
+		if m.chat != nil && (result.Request.Operation == PickerFresh && m.chat.handoffBusy() || m.modelBlocked()) {
 			m.cancelNotice = "Session busy. Handle pending inputs before switching."
 			m.cancelResume()
 			return m, waitPicker(m.host)
@@ -236,7 +255,7 @@ func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
 		if m.host.Accept(result.Request.ID) {
 			m.phase = shellRetiring
 			m.creationTarget = result.createdScope()
-		} else if result.Request.BrowseID != 0 || result.Request.Operation == PickerFresh {
+		} else if result.Request.BrowseID != 0 || result.Request.Operation == PickerFresh || result.Request.ModelSelectionID != 0 {
 			m.cancelResume()
 		} else {
 			m.phase = shellCancelling
@@ -250,8 +269,11 @@ func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
 		}
 		resumed := m.chat != nil && result.Request.Operation != PickerFresh
 		candidate := *result.Chat
-		if err := candidate.applyHandoff(result); err != nil {
+		if err := candidate.applyHandoff(result, m.config.mounted(), m.models.selection.Target); err != nil {
 			return m.stop(1, "The historical draft could not be opened")
+		}
+		if result.ActivatedConfig != nil {
+			m.config = *result.ActivatedConfig
 		}
 		m.mount(candidate, resumed)
 		if result.Request.Operation.CreatesJournal() {
@@ -264,6 +286,12 @@ func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
 			break
 		}
 		m.awaiting = false
+		if result.Request.Operation == PickerSelectModel || result.Request.Operation == PickerReviewTransfer {
+			if m.phase == shellOpening {
+				m.acceptModelSelection(result)
+			}
+			break
+		}
 		if result.Request.Operation == PickerRewind {
 			if m.phase == shellOpening {
 				m.loadRewindPicker(result)
@@ -280,7 +308,7 @@ func (r PickerResult) createdScope() chatScope {
 }
 
 func (m StartupModel) validPickerCandidate(result PickerResult) bool {
-	if result.Chat == nil {
+	if result.Chat == nil || !m.models.targetMatches(result) {
 		return false
 	}
 	if result.Request.Operation.CreatesJournal() && (result.CreationPublication != CreationPublished || !result.CreatedThreadID.Valid() || result.CreatedThreadID == result.Request.Source || m.phase == shellRetiring && result.createdScope() != m.creationTarget) {
@@ -294,7 +322,7 @@ func (m StartupModel) validPickerCandidate(result PickerResult) bool {
 
 }
 
-func (m *StartupModel) returnToChat(notice string, directoryMismatch bool) {
+func (m *StartupModel) returnToChat(notice string, modal bool) {
 	if notice == "" {
 		if m.request.Operation == PickerRewind {
 			notice = "Rewind cancelled"
@@ -302,13 +330,27 @@ func (m *StartupModel) returnToChat(notice string, directoryMismatch bool) {
 			notice = "Resume cancelled"
 		}
 	}
-	m.chat.returnFromHandoff(m.draft, notice, directoryMismatch)
+	// 回执抢占后先用 Esc 交还焦点，避免清理完成时尚在队列里的 Tab 或 Enter 回答审批。
+	if m.modelBlocked() {
+		modal = true
+	} else if m.models.page != modelClosed && (m.phase == shellCancelling || m.models.page == modelList) {
+		m.chat.selectionNotice, notice = pickerSafe(notice, 1024), ""
+	}
+	m.chat.returnFromHandoff(m.draft, notice, modal)
 	m.finishHandoff()
 }
 
 func (m *StartupModel) returnFromCreation(result PickerResult, notice string) {
-	if m.chat.returnFromCreation(result, m.draft, notice) {
+	saved := m.chat.returnFromCreation(result, m.draft, notice, m.models.selection.Target.Name)
+	if saved {
 		m.reportedCreationRequestID = result.Request.ID
+	}
+	if m.modelBlocked() {
+		m.chat.handoffNotice, m.chat.errorSummary = m.chat.errorSummary, ""
+		if saved {
+			m.chat.handoffNotice = m.chat.creation.saved
+		}
+		m.chat.handoffNoticeScroll = 0
 	}
 	m.finishHandoff()
 }
@@ -320,6 +362,7 @@ func (m *StartupModel) finishHandoff() {
 	m.creationTarget = chatScope{}
 	m.picker = pickerModel{}
 	m.rewind = rewindPicker{}
+	m.models = modelPicker{}
 	m.draft = composer{}
 }
 
@@ -340,12 +383,14 @@ func (m *StartupModel) mount(chat Model, resumed bool) {
 		chat.handoffEnabled = true
 		chat.rebuildCompletion()
 	}
+	chat.profile = m.config.mounted()
 	chat.resumed = resumed
 	m.generation++
 	m.chat, m.phase = &chat, shellChat
 	m.request, m.awaiting = PickerRequest{ID: m.request.ID}, false
 	m.picker, m.draft = pickerModel{}, composer{}
 	m.rewind = rewindPicker{}
+	m.models = modelPicker{}
 	m.creationTarget = chatScope{}
 }
 
@@ -362,9 +407,17 @@ func (m StartupModel) updateChat(message tea.Msg) (tea.Model, tea.Cmd) {
 	if chat.quitRequested {
 		return m.stop(0, "")
 	}
+	if m.phase != shellRetiring && m.phase != shellCancelling && m.modelBlocked() {
+		m.cancelNotice = "Session needs attention. Reopen /model after handling pending work."
+		m.cancelModel()
+	}
 	if intent != nil {
 		m.draft = intent.draft
 		m.picker = pickerModel{config: m.config, source: intent.source, width: m.width, height: m.height}
+		if intent.operation == PickerSelectModel {
+			m.openModelPicker(*intent)
+			return m, scopeChatCommand(m.generation, cmd)
+		}
 		m.phase = shellOpening
 		if intent.operation.CreatesJournal() || intent.target.Valid() {
 			m.phase = shellRecovering

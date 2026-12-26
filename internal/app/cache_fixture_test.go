@@ -34,7 +34,7 @@ func cacheFixtureConfigMode(t *testing.T, original config.Config, enabled bool, 
 	requireNoError(t, err)
 	path := filepath.Join(t.TempDir(), "config.json")
 	writeAppTestFile(t, path, body, 0600)
-	loaded, err := config.Load(path)
+	loaded, err := config.Load(config.Selection{Path: path})
 	requireNoError(t, err)
 	// 缓存配置走真实 loader，但本地模拟服务地址和假凭据不允许被宿主环境覆盖。
 	loaded.Provider = original.Provider

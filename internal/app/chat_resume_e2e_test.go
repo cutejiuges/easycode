@@ -112,10 +112,10 @@ func TestInChatResumePreservesCanonicalProviderContinuation(t *testing.T) {
 				t.Fatal(err)
 			}
 			appEffortSet(t, source, "source-effort", appEffortChoice(t, "low"))
-			owner := newPickerOwner(newPickerOperations(cfg, paths, workspace, nil, environment))
+			owner := newPickerOwner(newPickerOperations(paths, workspace, nil, environment), &cfg)
 			execute := owner.execute
 			candidates := make(chan *chatResources, 1)
-			owner.execute = func(operation, lifetime context.Context, request tui.PickerRequest, selectedCWD string) pickerExecution {
+			owner.execute = func(operation, lifetime context.Context, request tui.PickerRequest, selectedCWD resumeTarget) pickerExecution {
 				execution := execute(operation, lifetime, request, selectedCWD)
 				candidates <- execution.resources
 				return execution
@@ -290,7 +290,7 @@ func TestInChatResumeFromSecondPage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	paths, cwd, cfg := pickerFixture(t)
-	thread := newPickerFixtureThread(t, ctx, paths, cwd)
+	thread := newPickerFixtureThread(t, ctx, paths, cwd, cfg)
 	env := &chatEnvironment{}
 	defer env.close()
 	source := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, cwd, chatResourceHooks{interactiveApprovals: true, environment: env})
@@ -300,13 +300,13 @@ func TestInChatResumeFromSecondPage(t *testing.T) {
 	for range tui.SessionPageSize {
 		identity, err := session.GenerateRootIdentity()
 		requireNoError(t, err)
-		w, _, err := session.CreateRootJournal(ctx, source.service.repository, identity, session.RootJournalConfig{
+		w, _, err := session.CreateRootJournal(ctx, source.service.repository, identity, session.RootJournalConfig{ServiceID: cfg.Provider.ServiceID(),
 			Provider: domain.ProviderOpenAI, ProviderWire: "responses", Model: "gpt-test", CreationCWD: cwd,
 		})
 		requireNoError(t, err)
 		requireNoError(t, w.Close(ctx))
 	}
-	owner := newPickerOwner(newPickerOperations(cfg, paths, cwd, nil, env))
+	owner := newPickerOwner(newPickerOperations(paths, cwd, nil, env), &cfg)
 	owner.initial = source
 	owner.Start(ctx)
 	defer func() { owner.Stop(); requireNoError(t, owner.Wait()) }()

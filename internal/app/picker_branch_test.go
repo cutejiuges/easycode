@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"easycode/internal/config"
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/headless"
@@ -46,18 +47,18 @@ func TestBranchPublicationRejectsSourceLossAtAdmission(t *testing.T) {
 	sourceCtx, stopSource := context.WithCancel(ctx)
 	defer stopSource()
 	source, _, _ := startBranchGateSource(t, sourceCtx)
-	owner := newPickerOwner(nil)
+	owner := newPickerOwner(nil, nil)
 	owner.initial = source
 	entered := make(chan struct{})
 	admitted := make(chan bool, 1)
 	const target domain.ThreadID = "01900000-0000-7000-8000-000000000101"
-	owner.create = func(ctx, _ context.Context, request tui.PickerRequest, _ *chatResources, _ *rewindCandidate, admit func(session.Identity) bool) pickerExecution {
+	owner.create = func(ctx, _ context.Context, request tui.PickerRequest, _ *chatResources, selection creationSelection, admit creationAdmission) pickerExecution {
 		close(entered)
 		select {
 		case <-sourceCtx.Done():
 		case <-ctx.Done():
 		}
-		admitted <- admit(session.Identity{SessionID: source.identity.SessionID, ThreadID: target})
+		admitted <- admit(session.Identity{SessionID: source.identity.SessionID, ThreadID: target}, selection.target)
 		return pickerExecution{result: tui.PickerResult{Request: request, Error: "branch source lost"}}
 	}
 	owner.Start(ctx)
@@ -89,8 +90,7 @@ func TestRewindPickerTransfersOrReleasesItsSourcePermit(t *testing.T) {
 	ctx, stop := context.WithTimeout(context.Background(), 8*time.Second)
 	defer stop()
 	source, _, cwd := startBranchGateSource(t, ctx)
-	binding, _ := bindProvider(domain.ProviderOpenAI)
-	rewind := newRewindPickerExecutor(binding, "gpt-test", cwd)
+	rewind := newRewindPickerExecutor(cwd)
 	replay := source.service.plan
 	source.service.plan = expireReplay
 	expired, _ := rewind(ctx, tui.PickerRequest{Operation: tui.PickerRewind, Source: source.identity.ThreadID}, source)
@@ -98,7 +98,7 @@ func TestRewindPickerTransfersOrReleasesItsSourcePermit(t *testing.T) {
 	if expired.Fatal || expired.Error != pickerFailure(context.DeadlineExceeded) || source.writer.Poisoned() {
 		t.Fatal("rewind timeout poisoned source", expired.Error)
 	}
-	owner := newPickerOwner(nil)
+	owner := newPickerOwner(nil, nil)
 	owner.initial = source
 	selected := tui.RewindSelection{
 		TurnID: "01900000-0000-7000-8000-000000000102", InputID: "01900000-0000-7000-8000-000000000103",
@@ -115,9 +115,9 @@ func TestRewindPickerTransfersOrReleasesItsSourcePermit(t *testing.T) {
 			Request: request, RewindEntries: []tui.RewindEntry{{RewindSelection: selected, Number: 2, Summary: "prompt"}},
 		}, map[tui.RewindSelection]rewindCandidate{selected: {}}
 	}
-	owner.create = func(ctx, _ context.Context, request tui.PickerRequest, _ *chatResources, candidate *rewindCandidate, _ func(session.Identity) bool) pickerExecution {
+	owner.create = func(ctx, _ context.Context, request tui.PickerRequest, _ *chatResources, candidate creationSelection, _ creationAdmission) pickerExecution {
 		if request.BrowseID != 0 {
-			confirmEntered <- candidate != nil
+			confirmEntered <- candidate.rewind != nil
 			select {
 			case <-ctx.Done():
 			case <-confirmRelease:
@@ -254,7 +254,7 @@ func TestBranchTerminalCancellationPreservesAdmittedOutcome(t *testing.T) {
 		publication session.Publication
 		message     string
 	}{
-		{"published", "/branch Trial", session.Published, "Resume with easycode --resume "},
+		{"published", "/branch Trial", session.Published, "Use the original configuration to resume thread "},
 		{"uncertain", "/branch Trial", session.PublicationUncertain, "publication durability is uncertain for "},
 		{"fresh", "/new Trial", session.PublicationUncertain, "New session publication durability is uncertain for "},
 	} {
@@ -262,16 +262,16 @@ func TestBranchTerminalCancellationPreservesAdmittedOutcome(t *testing.T) {
 			ctx, stop := context.WithTimeout(context.Background(), 8*time.Second)
 			defer stop()
 			source, chat, cwd := startBranchGateSource(t, ctx)
-			owner := newPickerOwner(nil)
+			owner := newPickerOwner(nil, nil)
 			owner.initial = source
 			admitted := make(chan bool, 1)
 			const target domain.ThreadID = "01900000-0000-7000-8000-000000000102"
-			owner.create = func(ctx, _ context.Context, request tui.PickerRequest, _ *chatResources, _ *rewindCandidate, admit func(session.Identity) bool) pickerExecution {
+			owner.create = func(ctx, _ context.Context, request tui.PickerRequest, _ *chatResources, selection creationSelection, admit creationAdmission) pickerExecution {
 				sessionID := source.identity.SessionID
 				if request.Operation == tui.PickerFresh {
 					sessionID = domain.SessionID(target)
 				}
-				admitted <- admit(session.Identity{SessionID: sessionID, ThreadID: target})
+				admitted <- admit(session.Identity{SessionID: sessionID, ThreadID: target}, selection.target)
 				<-ctx.Done()
 				return pickerExecution{publication: scenario.publication, result: tui.PickerResult{Request: request}}
 			}
@@ -320,19 +320,20 @@ func TestFreshPublicationSurvivesMismatchedCandidate(t *testing.T) {
 	ctx, stop := context.WithTimeout(context.Background(), 8*time.Second)
 	defer stop()
 	source, _, _ := startBranchGateSource(t, ctx)
-	owner := newPickerOwner(nil)
+	owner := newPickerOwner(nil, nil)
 	owner.initial = source
 	id, err := session.GenerateRootIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
 	candidate := &pickerJournal{}
-	owner.create = func(_, _ context.Context, r tui.PickerRequest, _ *chatResources, _ *rewindCandidate, admit func(session.Identity) bool) pickerExecution {
+	owner.create = func(_, _ context.Context, r tui.PickerRequest, _ *chatResources, selection creationSelection, admit creationAdmission) pickerExecution {
 		if r.ID == 2 {
 			return pickerExecution{result: tui.PickerResult{Request: r, Error: "retry refused"}}
 		}
 		wrong := session.Identity{SessionID: source.identity.SessionID, ThreadID: id.ThreadID}
-		if admit(wrong) || !admit(id) || admit(id) {
+		other := *selection.target
+		if admit(wrong, selection.target) || admit(id, &other) || !admit(id, selection.target) || admit(id, selection.target) {
 			t.Error("incorrect admission binding")
 		}
 		return pickerExecution{publication: session.Published, result: tui.PickerResult{Request: r},
@@ -362,68 +363,119 @@ func TestFreshPublicationSurvivesMismatchedCandidate(t *testing.T) {
 	confirmTitle(t, ctx, source.session, "resume-source", "Still active")
 }
 
+func replacePickerBinding(t *testing.T, original []byte, cwd, model string, service domain.ServiceID) []byte {
+	t.Helper()
+	first, rest, _ := bytes.Cut(original, []byte("\n"))
+	record, err := session.DecodeRecord(first)
+	requireNoError(t, err)
+	metadata, err := session.DecodeSessionMetaPayload(record)
+	requireNoError(t, err)
+	metadata.CreationCWD, metadata.Model, metadata.ServiceID = cwd, model, service
+	draft, err := session.NewSessionMetaDraft(metadata)
+	requireNoError(t, err)
+	record.Payload = draft.PayloadBytes()
+	_, changed, err := session.EncodeRecord(record)
+	requireNoError(t, err)
+	return append(append(changed, '\n'), rest...)
+}
+
+func TestBranchRevalidatesActiveSourceBinding(t *testing.T) {
+	ctx := t.Context()
+	for _, mode := range []string{"review", "service", "model", "directory"} {
+		t.Run(mode, func(t *testing.T) {
+			source, _, cwd := startBranchGateSource(t, ctx)
+			writer := source.writer.(*session.JournalWriter)
+			repo := source.service.repository
+			path, err := repo.JournalPath(source.identity.ThreadID)
+			requireNoError(t, err)
+			original := readPickerJournal(t, path)
+			active := rootConfig(source.binding, source.target.Provider.Model, source.creationCWD)
+			replacement := active
+			switch mode {
+			case "directory":
+				replacement.CreationCWD = cwd[:len(cwd)-1] + "X"
+			case "model":
+				replacement.Model = strings.ToUpper(active.Model)
+			default:
+				replacement.ServiceID = (config.Provider{BaseURL: "https://changed.invalid"}).ServiceID()
+			}
+			changed := replacePickerBinding(t, original, replacement.CreationCWD, replacement.Model, replacement.ServiceID)
+			if len(original) != len(changed) || bytes.Equal(original, changed) {
+				t.Fatal("expected a same-length binding change")
+			}
+			if mode == "review" {
+				_, _, err = source.branchSnapshot(ctx, filepath.Join(cwd, "other"), (*session.JournalWriter).ReadTransferSnapshot)
+				if !errors.Is(err, errResumeDirectory) || writer.Poisoned() {
+					t.Fatal("cross-directory rejection disabled source", err)
+				}
+			}
+			writeAppTestFile(t, path, changed, 0600)
+			if mode == "review" {
+				_, _, err = source.branchSnapshot(ctx, cwd, (*session.JournalWriter).ReadTransferSnapshot)
+			} else {
+				target, idErr := domain.GenerateThreadID()
+				requireNoError(t, idErr)
+				_, _, err = repo.PrepareBranch(ctx, writer, target, "", active)
+			}
+			if !session.IsBranchSourceUnsafe(err) || !writer.Poisoned() || !bytes.Equal(readPickerJournal(t, path), changed) {
+				t.Fatal("changed active source binding did not stop writes", err)
+			}
+		})
+	}
+}
+
 func TestContinueRevalidatesSelectedWorkspaceBeforeRepair(t *testing.T) {
 	ctx := context.Background()
 	paths, cwd, cfg := pickerFixture(t)
-	target := newPickerFixtureThread(t, ctx, paths, cwd)
+	target := newPickerFixtureThread(t, ctx, paths, cwd, cfg)
 	repo, err := session.NewRepository(paths.sessionRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	path, err := repo.JournalPath(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	first, rest, _ := bytes.Cut(readPickerJournal(t, path), []byte("\n"))
-	record, err := session.DecodeRecord(first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	metadata, err := session.DecodeSessionMetaPayload(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	metadata.CreationCWD = filepath.Join(cwd, "different")
-	draft, err := session.NewSessionMetaDraft(metadata)
-	if err != nil {
-		t.Fatal(err)
-	}
-	record.Payload = draft.PayloadBytes()
-	_, changed, err := session.EncodeRecord(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	replacement := append(append(append(changed, '\n'), rest...), '{')
-	env := &chatEnvironment{}
-	owner := newPickerOwner(newPickerOperations(cfg, paths, cwd, nil, env))
-	owner.Start(t.Context())
-	defer func() { owner.Stop(); requireNoError(t, owner.Wait()); requireNoError(t, env.close()) }()
-	request := selectStartupFixture(t, owner, target)
-	resources, err := openChatResourcesWithHooks(ctx, ctx, headless.ModeInteractive, cfg, paths, "", true, cwd, chatResourceHooks{
-		afterContinueSelection: func(selected domain.ThreadID) {
-			if selected != target {
-				t.Fatalf("continue selected %s instead of %s", selected, target)
+	requireNoError(t, err)
+	original := readPickerJournal(t, path)
+	for _, mismatch := range []string{"directory", "service"} {
+		t.Run(mismatch, func(t *testing.T) {
+			directory, service := cwd, cfg.Provider.ServiceID()
+			if mismatch == "directory" {
+				directory = filepath.Join(cwd, "different")
+			} else {
+				service = (config.Provider{BaseURL: "https://changed.invalid"}).ServiceID()
 			}
-			writeAppTestFile(t, path, replacement, 0600)
-		},
-	})
-	if resources != nil {
-		_ = resources.close(ctx)
-		t.Fatal("continue resumed a journal whose workspace changed after selection")
+			replacement := append(replacePickerBinding(t, original, directory, cfg.Provider.Model, service), '{')
+			env := &chatEnvironment{}
+			owner := newPickerOwner(newPickerOperations(paths, cwd, nil, env), &cfg)
+			owner.Start(t.Context())
+			defer func() { owner.Stop(); requireNoError(t, owner.Wait()); requireNoError(t, env.close()) }()
+			request := selectStartupFixture(t, owner, target)
+			resources, err := openChatResourcesWithHooks(ctx, ctx, headless.ModeInteractive, &cfg, paths, "", true, cwd, chatResourceHooks{
+				afterContinueSelection: func(selected domain.ThreadID) {
+					if selected != target {
+						t.Fatalf("continue selected %s instead of %s", selected, target)
+					}
+					writeAppTestFile(t, path, replacement, 0600)
+				},
+			})
+			if resources != nil {
+				_ = resources.close(ctx)
+				t.Fatal("continue resumed a journal whose binding changed after selection")
+			}
+			if fault.Project(err).Code != fault.CodeSessionIncompatible || !bytes.Equal(readPickerJournal(t, path), replacement) {
+				t.Fatalf("continue repaired changed journal or lost mismatch: %v", err)
+			}
+			submitPickerRequest(t, owner, request)
+			rejected := awaitPickerStage(t, t.Context(), owner, tui.PickerCompleted)
+			if mismatch == "directory" && rejected.Error != "Session directory changed. Refresh and select again." ||
+				mismatch == "service" && !strings.Contains(rejected.Error, string(fault.CodeSessionIncompatible)) ||
+				!bytes.Equal(readPickerJournal(t, path), replacement) {
+				t.Fatal("startup picker repaired a changed journal", rejected.Error)
+			}
+			// 拒绝未产生副作用，原选择仍可重试。
+			writeAppTestFile(t, path, original, 0600)
+			request.ID++
+			submitPickerRequest(t, owner, request)
+			awaitPickerStage(t, t.Context(), owner, tui.PickerPrepared)
+		})
 	}
-	if fault.Project(err).Code != fault.CodeSessionIncompatible || !bytes.Equal(readPickerJournal(t, path), replacement) {
-		t.Fatalf("continue repaired changed journal or lost mismatch: %v", err)
-	}
-	submitPickerRequest(t, owner, request)
-	rejected := awaitPickerStage(t, t.Context(), owner, tui.PickerCompleted)
-	if rejected.Error != "Session directory changed. Refresh and select again." || !bytes.Equal(readPickerJournal(t, path), replacement) {
-		t.Fatal("startup picker repaired a changed journal", rejected.Error)
-	}
-	// 拒绝未产生副作用，原选择仍可重试。
-	writeAppTestFile(t, path, append(append(first, '\n'), rest...), 0600)
-	request.ID++
-	submitPickerRequest(t, owner, request)
-	awaitPickerStage(t, t.Context(), owner, tui.PickerPrepared)
 }
 
 func TestBranchInvalidProviderEvidenceClosesSourceWritesBeforePublication(t *testing.T) {
@@ -461,18 +513,23 @@ func TestBranchInvalidProviderEvidenceClosesSourceWritesBeforePublication(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	creation := &journalCreation{branchSource: source, target: session.Identity{SessionID: loaded.Identity.SessionID, ThreadID: target}, admit: func(session.Identity) bool {
-		t.Error("invalid provider evidence reached publication")
-		return false
-	}}
+	binding := testSessionProvider(instance, "responses")
+	creation := &journalCreation{
+		branchSource: source, sourceConfig: rootConfig(binding, "gpt-test", "/fixture/project"),
+		target: session.Identity{SessionID: loaded.Identity.SessionID, ThreadID: target},
+		admit: func(session.Identity) bool {
+			t.Error("invalid provider evidence reached publication")
+			return false
+		},
+	}
 	replay := service.plan
 	service.plan = expireReplay
-	_, err = service.createStaged(ctx, testSessionProvider(instance, "responses"), "gpt-test", "", creation, func(context.Context) error { return nil })
+	_, err = service.createStaged(ctx, binding, "gpt-test", "", creation, func(context.Context) error { return nil })
 	if !errors.Is(err, context.DeadlineExceeded) || source.Poisoned() || session.IsBranchSourceUnsafe(err) {
 		t.Fatal("branch timeout poisoned source", err)
 	}
 	service.plan = replay
-	_, err = service.createStaged(ctx, testSessionProvider(instance, "responses"), "gpt-test", "", creation, func(context.Context) error { return nil })
+	_, err = service.createStaged(ctx, binding, "gpt-test", "", creation, func(context.Context) error { return nil })
 	if !session.IsBranchSourceUnsafe(err) || !source.Poisoned() || !bytes.Equal(readPickerJournal(t, path), invalid) {
 		t.Fatalf("branch did not preserve bytes and stop the corrupt source: %v", err)
 	}
