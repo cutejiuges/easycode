@@ -23,6 +23,45 @@ type panelQueryFailedMsg struct {
 	err error
 }
 
+func (q panelQuery) isInspection() bool {
+	return q.kind == protocol.CommandQueryContext || q.kind == protocol.CommandQueryCache
+}
+
+func (m *Model) cancelInspectionQuery() {
+	if !m.panelQuery.isInspection() {
+		return
+	}
+	if !m.panelQuery.accepted && m.queue.pending != nil && m.queue.pendingContext == m.panelQuery.kind {
+		m.restoreComposer(*m.queue.pending)
+		m.queue.pending = nil
+		m.queue.pendingContext = ""
+		m.refreshState()
+	}
+	m.panelQuery.clear()
+}
+
+// 已接纳的快照不能截走新操作的取消键。审批等临时遮挡仍允许原查询结算。
+func (m *Model) retireSupersededInspection() {
+	q := &m.panelQuery
+	if !q.accepted || !q.isInspection() {
+		return
+	}
+	switch m.focus() {
+	case focusComposer:
+		if !m.queue.changing() && m.workMode.pending == nil {
+			return
+		}
+	case focusWorkspaceDiff, focusPlugins, focusTasks, focusTranscript, focusTitle, focusPlanReview, focusRecalledSend:
+	default:
+		return
+	}
+	// 只撤销展示，保留迟到的上下文对推理设置的权威观测。
+	if q.kind == protocol.CommandQueryContext {
+		m.inspection.retiredContext = q.id
+	}
+	q.clear()
+}
+
 func (q *panelQuery) clear() {
 	if q.handle != nil {
 		q.handle.revoke()

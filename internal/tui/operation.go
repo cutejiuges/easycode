@@ -100,6 +100,9 @@ func (m *Model) retireOperations() {
 	m.revokeDecision()
 	m.reminder.revoke()
 	m.panelQuery.clear()
+	if m.inspection.contextPanel != nil {
+		m.inspection.close()
+	}
 	m.statusLine = statusLineView{}
 	m.tasks.endQuery()
 	if m.queue.pendingCancel != nil {

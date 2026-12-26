@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"easycode/internal/config"
+	"easycode/internal/context/estimate"
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
 	"easycode/internal/secret"
@@ -27,7 +28,7 @@ func TestInChatResumePreservesCanonicalProviderContinuation(t *testing.T) {
 		t.Run(string(family), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			workspace := privateAppTempDir(t)
+			workspace := continuationWorkspace(t, privateAppTempDir(t))
 			sourceFile := filepath.Join(workspace, "source")
 			writeAppTestFile(t, sourceFile, []byte("FROZEN_SWITCH_FILE\n"), 0600)
 			requests := make(chan []byte, 10)
@@ -155,6 +156,14 @@ func TestInChatResumePreservesCanonicalProviderContinuation(t *testing.T) {
 			if got := appEffortSnapshot(t, switched, "switch-effort"); got.Source != "startup" || got.SelectionRevision != 0 {
 				t.Fatal("candidate inherited source effort")
 			}
+			project := branchContextFixture(t, ctx, switched).Sources[2]
+			tokens, err := project.Estimate.Domain()
+			if err != nil || project.Kind != "project_instructions" || project.Revision != environment.instructions.Revision() || tokens != estimate.String(environment.instructions.RenderedText()) {
+				t.Fatal("context estimate does not match the injected project instructions")
+			}
+			if sources, truncated := switched.session.ProjectInstructionSources(); truncated || len(sources) != 1 || sources[0] != continuationSource {
+				t.Fatal("context query did not expose the frozen project instruction source")
+			}
 			if count.Load() != 4 || !bytes.Equal(readSwitchJournal(t, journal), durable) {
 				t.Fatal("switch sampled, reran tools or rewrote the completed journal")
 			}
@@ -186,8 +195,13 @@ func TestInChatResumePreservesCanonicalProviderContinuation(t *testing.T) {
 				t.Fatal("switch and independent resume produced different next requests")
 			}
 			assertRequestFingerprintEqual(t, left, right)
+			assertContinuationInstructions(t, family, left)
 			checkSwitchedNativeOrder(t, family, left)
-			assertSwitchCacheEqual(t, ctx, switched, restarted)
+			leftCache, rightCache := assertSwitchCacheEqual(t, ctx, switched, restarted)
+			assertOrdinaryPlanCacheBaseline(t, leftCache, rightCache)
+			if project := leftCache.Sources[2]; !project.Present || project.Revision != environment.instructions.Revision() {
+				t.Fatal("cache is missing the frozen project instruction revision")
+			}
 			owner.Stop()
 			if err := owner.Wait(); err != nil {
 				t.Fatal(err)
@@ -259,7 +273,7 @@ func switchJournalRecord(t *testing.T, data []byte, first bool) session.Record {
 	return record
 }
 
-func assertSwitchCacheEqual(t *testing.T, ctx context.Context, switched, restarted *chatResources) {
+func assertSwitchCacheEqual(t *testing.T, ctx context.Context, switched, restarted *chatResources) (protocol.CacheSnapshotPayload, protocol.CacheSnapshotPayload) {
 	t.Helper()
 	leftCache, rightCache := switchCacheSnapshot(t, ctx, switched), switchCacheSnapshot(t, ctx, restarted)
 	if leftCache.StableFingerprint == "" || leftCache.StableFingerprint != rightCache.StableFingerprint ||
@@ -268,6 +282,7 @@ func assertSwitchCacheEqual(t *testing.T, ctx context.Context, switched, restart
 		leftCache.LastSample.NativeFingerprint != rightCache.LastSample.NativeFingerprint {
 		t.Fatal("switch changed stable, native or request cache fingerprints")
 	}
+	return leftCache, rightCache
 }
 
 // 最小跨页数据集走真实协调和交接，两个协议的续写等价由上面的直接恢复用例验证。

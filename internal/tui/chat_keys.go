@@ -2,7 +2,6 @@ package tui
 
 import (
 	"easycode/internal/domain"
-	"easycode/internal/protocol"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -80,14 +79,12 @@ func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
 		}
 		return model, nil
 	}
-	if focus == focusComposer && (key.Type == tea.KeyEsc || key.Type == tea.KeyCtrlC) && (model.panelQuery.kind == protocol.CommandQueryCache || model.panelQuery.kind == protocol.CommandQueryContext) {
-		if !model.panelQuery.accepted && model.queue.pending != nil && model.queue.pendingContext == model.panelQuery.kind {
-			model.restoreComposer(*model.queue.pending)
-			model.queue.pending = nil
-			model.queue.pendingContext = ""
-			model.refreshState()
+	if focus == focusComposer && (key.Type == tea.KeyEsc || key.Type == tea.KeyCtrlC) && model.panelQuery.isInspection() {
+		model.cancelInspectionQuery()
+		if key.Type == tea.KeyEsc && model.editor.candidateRows() > 0 {
+			// 连续 Esc 可能合并成 Alt+Esc，只收起候选，不能再分派到回合取消。
+			model.editor.chooseCandidate(tea.KeyMsg{Type: tea.KeyEsc})
 		}
-		model.panelQuery.clear()
 		return model, nil
 	}
 	switch focus {

@@ -33,7 +33,7 @@ type Loader struct {
 }
 
 type discoveredDocument struct {
-	name    string
+	source  string
 	content string
 }
 
@@ -61,38 +61,13 @@ func (loader *Loader) Load(startupDirectory string) (domain.ProjectInstructionsS
 			fault.CodeProjectInstructionsRead, "startup directory must be a normalized absolute path",
 		)
 	}
-	documents, rootDistance, foundRoot, err := loadHierarchy(clean, loader.maxBytes, loader.hooks)
+	documents, err := loadHierarchy(clean, loader.maxBytes, loader.hooks)
 	if err != nil {
 		return domain.ProjectInstructionsSnapshot{}, classifyLoadError(err)
 	}
-	if !foundRoot {
-		rootDistance = 0
-	}
-	ordered := make([]domain.ProjectInstructionDocument, 0, rootDistance+1)
-	rootPath := clean
-	for index := 0; index < rootDistance; index++ {
-		rootPath = filepath.Dir(rootPath)
-	}
-	for distance := rootDistance; distance >= 0; distance-- {
-		discovered, exists := documents[distance]
-		if !exists {
-			continue
-		}
-		directory := clean
-		for index := 0; index < distance; index++ {
-			directory = filepath.Dir(directory)
-		}
-		relativeDirectory, relativeErr := filepath.Rel(rootPath, directory)
-		if relativeErr != nil {
-			return domain.ProjectInstructionsSnapshot{}, fault.New(
-				fault.CodeProjectInstructionsRead, "project instruction source is unavailable",
-			)
-		}
-		source := discovered.name
-		if relativeDirectory != "." {
-			source = filepath.ToSlash(filepath.Join(relativeDirectory, discovered.name))
-		}
-		document, documentErr := domain.NewProjectInstructionDocument(source, discovered.content)
+	ordered := make([]domain.ProjectInstructionDocument, 0, len(documents))
+	for _, discovered := range documents {
+		document, documentErr := domain.NewProjectInstructionDocument(discovered.source, discovered.content)
 		if documentErr != nil {
 			return domain.ProjectInstructionsSnapshot{}, fault.New(
 				fault.CodeProjectInstructionsRead, "project instruction snapshot is invalid",

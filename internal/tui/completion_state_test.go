@@ -220,6 +220,38 @@ func TestHelpAcceptsWhitespaceAfterContinuation(t *testing.T) {
 	}
 }
 
+func TestContextCompletionRespectsLaterSelection(t *testing.T) {
+	m := NewModel(testOperations{context.Background()}, "test", &contextFixtureSession{})
+	prefix := updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/co")})
+	prefix, _ = browserKey(t, prefix, tea.KeyDown)
+	prefix, _ = browserKey(t, prefix, tea.KeyEnter)
+	if prefix.queue.pendingContext != protocol.CommandQueryContext {
+		t.Fatal("context prefix was not selected")
+	}
+	prefix, _ = browserKey(t, prefix, tea.KeyEsc)
+	if prefix.editor.composer.text != "/co" || prefix.editor.candidateRows() != 0 {
+		t.Fatal("rollback would automatically select compact")
+	}
+	prefix, _ = browserKey(t, prefix, tea.KeyTab)
+	if prefix.editor.candidateRows() == 0 || prefix.editor.composer.text != "/co" {
+		t.Fatal("Tab did not reopen the original prefix")
+	}
+
+	// compact 的说明也命中 context，输入完整名称前它会持续高亮。
+	for _, r := range "/context" {
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	opened, _ := browserKey(t, m, tea.KeyEnter)
+	if opened.queue.pendingContext != protocol.CommandQueryContext {
+		t.Fatal("typing /context would dispatch a different command")
+	}
+	m, _ = browserKey(t, m, tea.KeyDown)
+	m, _ = browserKey(t, m, tea.KeyEnter)
+	if m.queue.pendingContext != protocol.CommandCompactContext {
+		t.Fatal("explicit choice after /context was overridden")
+	}
+}
+
 func TestStatusCompletionRespectsVisibleChoiceAndLiteralText(t *testing.T) {
 	m, session := workModeModel(taskTestThread)
 	files := &fileQueryFixture{}

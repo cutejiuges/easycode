@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"easycode/internal/codec"
 	"easycode/internal/config"
 	contextplan "easycode/internal/context"
 	"easycode/internal/context/estimate"
@@ -192,7 +193,40 @@ func assertOrdinaryPlanCacheBaseline(t *testing.T, baseline, after protocol.Cach
 	}
 }
 
-const planFixtureSummary = "answer-2"
+const (
+	planFixtureSummary = "answer-2"
+	continuationSource = "f05b-src/AGENTS.md"
+	continuationRule   = "CONTINUATION_RULE"
+)
+
+func continuationWorkspace(t *testing.T, root string) string {
+	t.Helper()
+	requireNoError(t, os.Mkdir(filepath.Join(root, ".git"), 0700))
+	path := filepath.Join(root, continuationSource)
+	requireNoError(t, os.Mkdir(filepath.Dir(path), 0700))
+	writeAppTestFile(t, path, []byte(continuationRule), 0600)
+	return filepath.Dir(path)
+}
+
+func assertContinuationInstructions(t *testing.T, family domain.ProviderFamily, body []byte) {
+	t.Helper()
+	// 两种协议均在首个用户消息的首个文本块注入项目指令。
+	var request struct {
+		Input, Messages [1]struct {
+			Content [1]struct{ Text string }
+		}
+	}
+	requireNoError(t, codec.Unmarshal(body, &request))
+	text := request.Input[0].Content[0].Text
+	if family == domain.ProviderAnthropic {
+		text = request.Messages[0].Content[0].Text
+	}
+	for _, marker := range []string{continuationSource, continuationRule} {
+		if !strings.Contains(text, marker) || bytes.Count(body, []byte(marker)) != 1 {
+			t.Fatal("continuation lost or duplicated project instructions")
+		}
+	}
+}
 
 func TestPlanModeCompactionAndRestore(t *testing.T) {
 	for _, scenario := range []struct {
@@ -253,6 +287,7 @@ func TestPlanModeCompactionAndRestore(t *testing.T) {
 			runner := &compactionFixtureRunner{t: t, automatic: true, post: true}
 			var hooks chatResourceHooks
 			if automatic {
+				workspace = continuationWorkspace(t, workspace)
 				hooks = compactionFixtureHooks(t, runner, scope)
 			}
 			live := mustOpenChatResourcesWithHooks(t, ctx, cfg, dataPaths{sessionRoot: root}, "", false, workspace, hooks)
@@ -469,6 +504,7 @@ func assertApprovedPlanResume(t *testing.T, ctx context.Context, cfg config.Conf
 	if !bytes.Equal(left, right) || count.Load() != 6 {
 		t.Fatal("full HTTP request changed across restore or restoration caused extra work")
 	}
+	assertContinuationInstructions(t, cfg.Provider.Family, left)
 	for _, marker := range []string{planFixtureSummary, "Implement the following approved plan", "write-3-0", "write-3-0", "opaque-reasoning-sentinel", "Verify the approved change"} {
 		_, remainder, found := bytes.Cut(left, []byte(marker))
 		if !found {

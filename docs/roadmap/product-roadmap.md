@@ -266,7 +266,7 @@ make verify
 
 TUI、一次性 `--print`/`--json` 和 stream-json 共用 AgentLoop。自动输入可在完整工具 outputs 后进入同一 turn 的下一 sample，strict-next 仍是独立 turn；原子取回、停止返还、EOF drain 与 shutdown 已实现。队列只在内存，成功 Sync 的输入与原生正文才是恢复事实。API key/base URL 不保存；Session metadata 保存创建 cwd，但恢复继续使用新进程当前 cwd，不回放旧动态环境。
 
-ContextPlanner 固定六类来源：`provider_profile -> tool_catalog -> [project_instructions] -> [skill_catalog] -> committed_history -> current_input`，使用 canonical bytes、内容 revision 与本地 `byte_heuristic_v1`。十项真实工具纳入 schema/预算；配置/trust/真实命令和环境不污染稳定前缀。层级项目指令和本地 Skill catalog 在启动时冻结。Provider 缓存、三态 usage、`/cache`、`/context`、手动与阈值自动压缩已在 P4 切片交付，不能继续列为 P2 未实现。
+ContextPlanner 固定六类来源：`provider_profile -> tool_catalog -> [project_instructions] -> [skill_catalog] -> committed_history -> current_input`，使用 canonical bytes、内容 revision 与本地 `byte_heuristic_v1`。十项真实工具纳入 schema/预算；配置/trust/真实命令和环境不污染稳定前缀。层级项目指令在正式装配聊天时首次成功加载后冻结。浏览启动选择器不读指令。本地 Skill catalog 仍由宿主冻结。Provider 缓存、三态 usage、`/cache`、`/context`、手动与阈值自动压缩已在 P4 切片交付，不能继续列为 P2 未实现。
 
 P2 后续范围为更完整的会话检索/线程组织、费用与配额、后台索引和跨平台运行矩阵；全工具 artifact、Subagent 与跨 Provider fork 在对应阶段另行推进。没有 migration/legacy reader，不把尚未授权的兼容转换列为当前实现承诺。工程与平台证据分别见[能力清单](capability-status.md)、各 change 验收和根 AGENTS 规约。
 
@@ -303,7 +303,7 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 - 已交付显式 resume 与兼容性精确匹配的 `--continue`；离线 `sessions list` 支持元数据搜索与游标续页。启动 `resume` 和聊天内 `/resume` 支持全范围元数据搜索、按屏翻动和显式只读预览。
 - 已交付一次性 thread/turn/text/failure JSONL v1 与独立 streaming control v1，成功 `turn.completed` 必含 normalized usage；独立 usage 更新、reasoning 与 tool 事件尚未交付。
 - 已交付不新增 Session/RuntimeEvent vocabulary 的请求前 ContextPlan 和显式预算守卫；Provider cache marker/key、可选 WebSocket 增量、手动/阈值自动压缩与 context/cache UI 已交付；远程精确 token count 尚未实现。
-- 已交付启动时层级项目指令发现、descriptor-bound 安全读取、确定性预算截断、双 Provider 临时注入和恢复隔离；规则热重载、全局用户指令、includes 与 `.claude/rules` 尚未交付。
+- 已交付按启动目录发现层级项目指令、descriptor-bound 安全读取、确定性预算截断、双 Provider 临时注入和恢复隔离；规则热重载、全局用户指令、includes 与 `.claude/rules` 尚未交付。
 
 ### 6.5 验收标准
 
@@ -315,7 +315,7 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 - completed sample 的 raw usage 可随 native history 无损恢复，normalized usage 与 native commit 同 batch durable，headless completion 与该事实一致。
 - session 文件不包含 API key 或 Authorization header。
 - 连续 turn 的稳定 segment fingerprint 不因 timestamp、session path 或日志配置改变。
-- 相同规范化项目指令在不同绝对 cwd 下产生相同快照和请求；修改项目指令只影响新进程的临时上下文与 project-stable fingerprint，不改写既有 Session/native history。
+- 相同规范化项目指令在不同绝对 cwd 下产生相同快照。其他输入相同时请求一致。冻结后的磁盘修改只影响新进程的临时上下文与 project-stable fingerprint，不改写既有 Session 或原生历史。
 - 显式配置且完整已知的估算超过有效输入上限时，Runtime 在 Provider 网络副作用前 durable 失败；未配置窗口或 unknown 估算不伪装成超限。
 - Ctrl+C/取消能结束当前 turn，flush 已完成 item，并且不损坏 session。
 
@@ -464,6 +464,7 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 - cache plan 诊断和每 turn cache metrics。
 - manual/auto compaction。
 - 常驻行、`/context` 与 `/status` 共用普通窗口估算和有效输入上限，`/usage` 独立累计普通采样与压缩用量。
+- 交互式 `/context` 可[查看项目指令来源](../usage.md#查看项目指令来源)，按冻结快照中的注入顺序列出相对路径，单独说明项目指令的字节预算截断。
 - 跨 provider fork 命令或内部能力。
 
 ### 8.5 验收标准

@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -11,6 +12,44 @@ import (
 	"easycode/internal/provider"
 	"easycode/internal/session"
 )
+
+func TestHostReportsOnlyRetainedProjectInstructions(t *testing.T) {
+	root, err := domain.NewProjectInstructionDocument("AGENTS.md", "")
+	requireNoError(t, err)
+	check := func(docs []domain.ProjectInstructionDocument, limit int, truncated bool, want ...string) domain.ProjectInstructionsSnapshot {
+		t.Helper()
+		snapshot, err := domain.NewProjectInstructionsSnapshot(docs, limit)
+		requireNoError(t, err)
+		host := ChatSession{runtime: &Runtime{projectInstructions: snapshot}}
+		got, cut := host.ProjectInstructionSources()
+		if !slices.Equal(got, want) || cut != truncated {
+			t.Fatalf("limit %d: sources %q, truncated %t", limit, got, cut)
+		}
+		if len(got) > 0 {
+			got[0] = "changed"
+			if again, _ := host.ProjectInstructionSources(); !slices.Equal(again, want) {
+				t.Fatal("caller changed frozen sources")
+			}
+		}
+		return snapshot
+	}
+	check(nil, 1, false)
+	for content, prefix := range map[string]string{"AB": "A", "字": ""} {
+		leaf, err := domain.NewProjectInstructionDocument("pkg/AGENTS.md", content)
+		requireNoError(t, err)
+		docs := []domain.ProjectInstructionDocument{root, leaf}
+		first := check(docs[:1], 1024, false, root.Source())
+		check(docs, 1, true)
+		check(docs, len(first.RenderedText()), true, root.Source())
+		full := check(docs, 1024, false, root.Source(), leaf.Source())
+		size := len(full.RenderedText())
+		check(docs, size, false, root.Source(), leaf.Source())
+		cut := check(docs, size-1, true, root.Source(), leaf.Source())
+		if cut.Documents()[1].Content() != prefix {
+			t.Fatal("unexpected retained UTF-8 prefix")
+		}
+	}
+}
 
 func TestHostDetachDrainsFullOutputBuffer(t *testing.T) {
 	produced := make(chan struct{})

@@ -53,7 +53,7 @@ func builtinCompletionCandidates() []completionCandidate {
 		{id: completionIdentity{kind: completionBuiltin, name: "cache"}, description: "Inspect prompt cache"},
 		{id: completionIdentity{kind: completionBuiltin, name: changesCommandName}, description: "Review this turn’s file operations and commands"},
 		{id: completionIdentity{kind: completionBuiltin, name: "compact"}, description: "Compact conversation context", hint: "[instructions]"},
-		{id: completionIdentity{kind: completionBuiltin, name: "context"}, description: "Inspect context budget"},
+		{id: completionIdentity{kind: completionBuiltin, name: contextCommandName}, description: "Inspect context budget"},
 		{id: completionIdentity{kind: completionBuiltin, name: diffCommandName}, description: "Review Git changes in this workspace"},
 		{id: completionIdentity{kind: completionBuiltin, name: "effort"}, description: "Set next operation reasoning effort", hint: "[level|auto|reset]"},
 		{id: completionIdentity{kind: completionBuiltin, name: helpCommandName}, description: "Show help and shortcuts"},

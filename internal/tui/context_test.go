@@ -20,8 +20,10 @@ func TestCommittedInputPressureUsesOrdinaryBudget(t *testing.T) {
 		Total:               protocol.ContextEstimatePayload{Tokens: &used, State: domain.TokenEstimateEstimated, Method: "test"},
 		AutoCompactionState: "eligible", AutoCompactionThreshold: &threshold, BudgetState: "within_limit",
 	}
-	panel := inspectionView{contextPanel: &protocol.ContextSnapshotPayload{ContextMetricsPayload: metrics, Effort: testEffortSnapshot("idle")}}
-	lines := strings.Join(panel.contextPanelLines(88), "\n")
+	payload := protocol.ContextSnapshotPayload{ContextMetricsPayload: metrics, Effort: testEffortSnapshot("idle")}
+	var panel inspectionView
+	panel.openContext(payload, nil, false, 88)
+	lines := strings.Join(panel.contextPanel.lines, "\n")
 	if !strings.Contains(lines, "Input limit 90,000 tokens · 73% used") || !strings.Contains(lines, "Auto compact: eligible at 65600 tokens") {
 		t.Fatal(lines)
 	}
@@ -30,7 +32,7 @@ func TestCommittedInputPressureUsesOrdinaryBudget(t *testing.T) {
 	m.statusLine.enabled = true
 	m = updateModel(t, m, tea.WindowSizeMsg{Width: 120, Height: 24})
 	before := m.View()
-	m.statusLine.current = &protocol.StatusUpdatePayload{WorkMode: m.workMode.mode, Model: "demo", Window: &window, Effort: panel.contextPanel.Effort}
+	m.statusLine.current = &protocol.StatusUpdatePayload{WorkMode: m.workMode.mode, Model: "demo", Window: &window, Effort: payload.Effort}
 	if got := m.View(); !strings.Contains(before, "Ctx …") || renderedChatRows(before) != renderedChatRows(got) ||
 		!strings.Contains(got, "OpenAI / demo · next omitted") || !strings.Contains(got, "Ctx ~66k/90k · 73% used") {
 		t.Fatal("unexpected status during initial load", before, got)
@@ -63,6 +65,35 @@ type contextFixtureSession struct {
 	fakeChatSession
 	instructions string
 	cancelled    domain.CompactionID
+	paths        []string
+	truncated    bool
+	reads        int
+}
+
+func (session *contextFixtureSession) ProjectInstructionSources() ([]string, bool) {
+	session.reads++
+	return append([]string(nil), session.paths...), session.truncated
+}
+
+func contextFixtureItem(t *testing.T, id protocol.RequestID) protocol.ControlItem {
+	t.Helper()
+	policy, _ := protocol.NewCachePolicyPayload(domain.DefaultCachePolicy())
+	metrics := protocol.ContextMetricsPayload{
+		CachePolicy: policy, Scope: "committed", Activity: "idle", Model: "test", AutoCompactionState: "disabled", AutoCompactionReason: "disabled",
+		BudgetState: "not_enforced", Total: protocol.ContextEstimatePayload{Method: "test", State: domain.TokenEstimateUnknown},
+	}
+	for _, kind := range []string{"provider_profile", "tool_catalog", "committed_history", "current_input"} {
+		metrics.Sources = append(metrics.Sources, protocol.ContextSourcePayload{Kind: kind, Revision: "test", Estimate: metrics.Total})
+	}
+	snapshot, err := protocol.NewContextSnapshot(taskTestSession, taskTestThread, protocol.ContextSnapshotPayload{ContextMetricsPayload: metrics, Effort: testEffortSnapshot("idle")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := protocol.NewCorrelatedContextItem(id, snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item
 }
 
 func (session *contextFixtureSession) QueryContext(_ context.Context, requestID protocol.RequestID) (protocol.CommandResult, error) {
@@ -84,6 +115,88 @@ func (session *contextFixtureSession) CancelCompaction(_ context.Context, id dom
 	session.cancelled = id
 	command, _ := protocol.NewCancelCompactionCommand("cancel", id)
 	return protocol.NewAcceptedCommandResult(command, protocol.CommandDispositionCancelling)
+}
+
+func TestContextSourcesBelongToAcceptedMount(t *testing.T) {
+	start := func(host ChatSession) (Model, tea.Cmd) {
+		m := NewModel(testOperations{context.Background()}, "test", host).WithTaskProgressScope(taskTestSession, taskTestThread)
+		m.editor.composer = composerWithText(t, "/context")
+		return browserKey(t, m, tea.KeyEnter)
+	}
+	if m, cmd := start(&fakeChatSession{}); cmd != nil || m.editor.composer.text != "/context" || m.errorSummary == "" {
+		t.Fatalf("missing query capability: draft %q error %q cmd %t", m.editor.composer.text, m.errorSummary, cmd != nil)
+	}
+	old, current := &contextFixtureSession{}, &contextFixtureSession{paths: []string{"AGENTS.md", "lib/AGENTS.md"}}
+	m, cmd := start(old)
+	reply := contextFixtureItem(t, m.panelQuery.id)
+	m = updateModel(t, m, testAdmissionMessage(m, cmd))
+	sending := updateModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("next")})
+	sending, submit := browserKey(t, sending, tea.KeyEnter)
+	sending = updateModel(t, sending, reply)
+	sending, _ = browserKey(t, sending, tea.KeyEsc)
+	sending = updateModel(t, sending, submit())
+	if old.reads != 0 || len(old.submits) != 0 || !sending.chatComposerEditable() || sending.editor.composer.text != "next" {
+		t.Fatal("late snapshot prevented cancellation of the new draft")
+	}
+	shell, _ := resumeTestShell(m)
+	stale := scopedChatMessage{generation: shell.generation, value: reply}
+	m, cmd = start(current)
+	m = updateModel(t, m, reply)
+	m = updateModel(t, m, testAdmissionMessage(m, cmd))
+	shell.mount(m, true)
+	shell = pickerUpdate(shell, stale)
+	if old.reads != 0 || current.reads != 0 || !shell.chat.panelQuery.accepted || shell.chat.panelQuery.id != reply.RequestID() {
+		t.Fatal("early reply or prior mount settled the new query")
+	}
+	if entries := m.editor.composer.history.entries; len(entries) != 1 || entries[0].text != "/context " {
+		t.Fatal("local recall lost the completed command")
+	}
+	shell = pickerUpdate(shell, scopedChatMessage{generation: shell.generation, value: reply})
+	m = updateModel(t, *shell.chat, reply)
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnd})
+	if !strings.Contains(m.View(), "2 files · complete\n  1. \"AGENTS.md\"\n  2. \"lib/AGENTS.md\"") || current.reads != 1 {
+		t.Fatal(m.View())
+	}
+	m = updateModel(t, m, eventStreamClosedMsg{})
+	if m.inspection.contextPanel != nil || strings.Contains(m.View(), "lib/AGENTS.md") {
+		t.Fatal("closed control stream retained sources")
+	}
+}
+
+func TestContextInstructionLayout(t *testing.T) {
+	var panel inspectionView
+	payload := protocol.ContextSnapshotPayload{Effort: testEffortSnapshot("idle")}
+	for cut, summary := range map[bool]string{false: "0 files · none loaded", true: "0 files · truncated by byte limit"} {
+		panel.openContext(payload, nil, cut, 80)
+		if view := panel.renderContextPanel(80, 40); !strings.Contains(view, summary) || strings.Contains(view, "project instructions:") {
+			t.Fatal(view)
+		}
+	}
+	path := strings.Repeat("a", 22) + "  2. AGENTS.md/⸻中文\"\n\x1b\u202e/AGENTS.md"
+	panel.openContext(payload, []string{path}, true, 28)
+	for _, width := range []int{28, 7, 1, 80} {
+		panel.navigate(tea.KeyEnd, width, 10)
+		view := panel.renderContextPanel(width, 10)
+		taskViewBounds(t, view, width, 10)
+		switch width {
+		case 28:
+			if !strings.Contains(view, "\n  |    2. AGENTS.md/") || strings.ContainsAny(view, "\x1b\u202e") {
+				t.Fatal(view)
+			}
+		case 80:
+			if !strings.Contains(view, "1 file · truncated by byte limit") || !strings.Contains(view, `⸻中文\"\n\x1b\u202e/AGENTS.md"`) {
+				t.Fatal(view)
+			}
+		}
+	}
+	panel.openContext(payload, []string{strings.Repeat("segment/", 256) + "AGENTS.md"}, true, 80)
+	if view := panel.renderContextPanel(80, 12); !strings.Contains(view, "Project instructions ↓ · truncated") {
+		t.Fatal(view)
+	}
+	panel.navigate(tea.KeyEnd, 80, 12)
+	if view := panel.renderContextPanel(80, 12); !strings.Contains(view, "AGENTS.md") || !strings.Contains(view, "Project instructions · truncated") {
+		t.Fatal(view)
+	}
 }
 
 func TestTerminalRevokesUndeliveredStop(t *testing.T) {
@@ -141,7 +254,7 @@ func TestContextRejectionAndStaleCompletionPreserveDraft(t *testing.T) {
 	if !model.activeCompactionID.Valid() || !reflect.DeepEqual(model.editor.composer, draft) {
 		t.Fatal("stale terminal changed current operation")
 	}
-	model.inspection.contextPanel = &protocol.ContextSnapshotPayload{}
+	model.inspection.contextPanel = &contextPanel{}
 	next, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	model = next.(Model)
 	if model.inspection.contextPanel != nil || cmd != nil || !model.activeCompactionID.Valid() {

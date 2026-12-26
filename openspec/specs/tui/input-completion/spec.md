@@ -114,7 +114,9 @@ TUI SHALL 为 `/` 提供已实现的 `/help`、`/changes`、`/diff`、`/cache`�
 
 命令与 Skill 的名称匹配 SHALL 使用 ASCII 大小写无关查询，按完全匹配、前缀匹配、名称子序列、说明子串依次排序；只保留命中项。同一等级 SHALL 按内置命令优先、规范名称 ASCII 升序、来源身份升序稳定排序。空查询 SHALL 依相同类别及名称/来源次序提供全部候选。不使用时间、随机值、文件枚举顺序、历史调用次数或远端结果排序。
 
-↑/↓ SHALL 在当前匹配列表循环选择；当编辑后的完整首词新近精确命中小写 `/changes`、`/diff`、`/status`、`/usage`、`/clear` 或 `/new`，对应内置命令已启用且光标在名称末尾，SHALL 将高亮移至该内置项。其他查询变化中仍命中的选择 SHALL 按稳定候选身份保留，否则选首项。目录或编辑目标改变时 SHALL 重新验证选择。无匹配项 SHALL 关闭候选，不吞掉普通 Enter、上下键或 Esc。
+↑/↓ SHALL 在当前匹配列表循环选择；当编辑后的完整首词新近精确命中小写 `/changes`、`/context`、`/diff`、`/status`、`/usage`、`/clear` 或 `/new`，对应内置命令已启用且光标在名称末尾，SHALL 将高亮移至该内置项。其他查询变化中仍命中的选择 SHALL 按稳定候选身份保留，否则选首项。目录或编辑目标改变时 SHALL 重新验证选择。无匹配项 SHALL 关闭候选，不吞掉普通 Enter、上下键或 Esc。
+
+从候选提交 `/context` 失败、拒绝或接纳前撤销时 SHALL 恢复补全前原稿和光标，沿用面板返回后的候选抑制规则，允许 Tab 重开。成功消费输入后，全新输入同名命令仍按当前词重新匹配。
 
 #### Scenario: Prefer a precise command name
 - **WHEN** 查询与一个名称完全匹配，同时与其他名称前缀或说明命中
@@ -145,6 +147,15 @@ TUI SHALL 为 `/` 提供已实现的 `/help`、`/changes`、`/diff`、`/cache`�
 
 - **WHEN** 用户高亮仍匹配的 `/diff-tool` 后将首词补足为小写 `/diff`，光标停在词尾
 - **THEN** 选中内置项。随后主动改选 `/diff-tool` 再按 Enter 只填入技能，不启动审阅或加载技能
+
+#### Scenario: Inspect context without accidentally compacting
+- **WHEN** 用户逐字输入完整小写 `/context` 且光标位于词尾，先前高亮的 `/compact` 说明仍含匹配词
+- **THEN** 高亮移至内置 `/context`，直接按 Enter 仅发起一次上下文查询，不请求压缩或提交模型输入
+- **THEN** 若在完整命中后主动改选其他可见项再按 Enter，则遵循该项既有提交规则，不强制切回 `/context`
+
+#### Scenario: Restore a prefix without arming compaction
+- **WHEN** 用户在 `/co` 上手动选中 `/context` 后提交，查询在接纳前被取消或拒绝
+- **THEN** 恢复 `/co` 和原光标，不自动重开 `/compact` 候选，Tab 可以重新打开列表
 
 ### Requirement: Accepting and executing have explicit separate behavior
 
