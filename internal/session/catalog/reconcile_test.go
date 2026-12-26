@@ -121,7 +121,7 @@ func TestCatalogCancellationDuringMetadataReplay(t *testing.T) {
 	if calls != 2 || !errors.Is(replayErr, context.Canceled) || !errors.Is(err, context.Canceled) || report != (ReconciliationReport{}) {
 		t.Fatalf("replayed %d journals: %v, %v, %+v", calls, replayErr, err, report)
 	}
-	rows, err := instance.List(t.Context(), ListQuery{Scope: ListAllDirectories, Limit: 3})
+	rows, err := catalogPage(t.Context(), instance, 3)
 	if err != nil || !slices.Equal(before, rows.Entries) {
 		t.Fatal("partial catalog became visible", err)
 	}

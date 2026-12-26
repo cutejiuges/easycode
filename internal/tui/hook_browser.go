@@ -264,7 +264,7 @@ func (b *hookBrowser) handleKey(key tea.KeyMsg, l hookLayout) hookKeyResult {
 		if exit || key.Type == tea.KeyEnter {
 			b.notice, b.scroll = "", 0
 		} else {
-			b.scroll = scrollHookPage(key.Type, b.scroll, len(page), l.height-1)
+			b.scroll = scrollLines(key.Type, b.scroll, len(page), l.height-1)
 		}
 		return hookKeyResult{}
 	}
@@ -292,7 +292,7 @@ func (b *hookBrowser) handleKey(key tea.KeyMsg, l hookLayout) hookKeyResult {
 		}
 		b.action = action
 	case b.detail:
-		b.scroll = scrollHookPage(key.Type, b.scroll, len(b.detailLines(l)), l.height)
+		b.scroll = scrollLines(key.Type, b.scroll, len(b.detailLines(l)), l.height)
 	default:
 		b.navigate(key, l.width, l.height)
 	}
@@ -408,27 +408,8 @@ func (b hookBrowser) noticePage(l hookLayout) []string {
 	return nil
 }
 
-// 先按当前尺寸收紧原锚点，使读到末尾或扩宽终端后仍可立即向上滚动。
-func scrollHookPage(key tea.KeyType, scroll, count, height int) int {
-	height = max(1, height)
-	last := max(0, count-height)
-	scroll = min(scroll, last)
-	switch key {
-	case tea.KeyUp:
-		scroll--
-	case tea.KeyDown:
-		scroll++
-	case tea.KeyPgUp:
-		scroll -= height
-	case tea.KeyPgDown:
-		scroll += height
-	}
-	return min(last, max(0, scroll))
-}
-
 func hookWindow(lines []string, scroll, height int) string {
-	scroll = min(max(0, scroll), max(0, len(lines)-height))
-	return strings.Join(lines[scroll:min(len(lines), scroll+height)], "\n")
+	return strings.Join(visibleLines(lines, scroll, height), "\n")
 }
 func hookLines(lines []string, width int) []string {
 	var out []string

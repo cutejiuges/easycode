@@ -25,7 +25,8 @@ Commands:
   easycode doctor [--config PATH]              check configuration offline
   easycode provider probe [--config PATH]      test text online (may incur charges)
   easycode resume [--all]                      select a session interactively
-  easycode sessions list [--all] [--limit N]   list local sessions offline
+  ` + sessionsUsage + `
+                                               search and page local sessions offline
   Use easycode provider probe --help, easycode resume --help or easycode sessions list --help for details.
 
 Options:`

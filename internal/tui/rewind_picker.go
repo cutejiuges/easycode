@@ -75,16 +75,14 @@ func (m *StartupModel) handleRewindKey(key tea.KeyMsg) {
 			return
 		}
 		if key.Type == tea.KeyEnter {
-			browse := m.request
 			if m.submitPicker(PickerRequest{
-				Operation: PickerBranch, Source: browse.Source, BrowseID: picker.browseID,
+				Operation: PickerBranch, Source: m.request.Source, BrowseID: picker.browseID,
 				RewindSelection: picker.entries[picker.selected].RewindSelection,
 			}) {
 				m.phase = shellRecovering
 				return
 			}
 			// 请求未被接纳，仍按最后接纳的浏览请求释放许可。
-			m.request = browse
 			m.cancelNotice = "Rewind selection is no longer available"
 			m.cancelResume()
 			return

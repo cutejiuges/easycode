@@ -374,22 +374,32 @@ func TestInChatResumeHandoffScopesNestedMessagesAndKeepsInputDisabled(t *testing
 func TestInChatChooserKeepsEmptyScopeAndSelectionAfterPreviewFailure(t *testing.T) {
 	model, host := resumeTestShell(resumeChatFixture(resumeThreadA, protocol.TranscriptListPage{}))
 	model = pickerKey(resumeType(model, "/resume"), tea.KeyEnter)
-	model = pickerUpdate(model, PickerResult{Request: model.request, Entries: []SessionEntry{{ThreadID: resumeThreadA}}})
-	if !strings.Contains(model.View(), "No other sessions") || model.picker.selected != "" {
+	model = pickerUpdate(model, PickerResult{Request: model.request})
+	if model.request.Source != resumeThreadA || model.request.All {
+		t.Fatal("missing source exclusion")
+	}
+	model = pickerUpdate(model, PickerResult{Request: model.request})
+	if !strings.Contains(model.View(), "No other sessions") || model.picker.anchor != "" {
 		t.Fatal("empty scope showed the active conversation")
 	}
 	model = pickerKey(model, tea.KeyCtrlA)
 	entry := SessionEntry{ThreadID: resumeThreadB, Title: "Review payment", CWD: "/different/project", Family: domain.ProviderAnthropic, Wire: "messages", Model: "claude"}
-	model = pickerUpdate(model, PickerResult{Request: model.request, Entries: []SessionEntry{entry}})
+	if model.request.Source != resumeThreadA || !model.request.All {
+		t.Fatal("missing all-directory exclusion")
+	}
+	page := PickerResult{Request: model.request, Total: 1, ScopeCount: 1, Entries: []SessionEntry{entry}}
+	model = pickerUpdate(model, page)
 	model = resumeType(model, "REVIEW")
 	model = pickerKey(model, tea.KeySpace)
 	model = resumeType(model, "PAYMENT")
+	page.Request = model.request
+	model = pickerUpdate(model, page)
 	model = pickerKey(model, tea.KeyCtrlV)
 	count := len(host.requests)
 	model = pickerUpdate(model, PickerResult{Request: model.request, Error: "Session preview is unavailable"})
 	model = pickerKey(model, tea.KeyEnter)
 	model = pickerKey(model, tea.KeyEsc)
-	if model.picker.selected != resumeThreadB || model.picker.query != "REVIEW PAYMENT" || len(host.requests) != count {
+	if model.picker.anchor != resumeThreadB || model.picker.query != "REVIEW PAYMENT" || len(host.requests) != count {
 		t.Fatal("preview error or keys lost selection or opened a recovery")
 	}
 }
@@ -464,5 +474,29 @@ func TestLoadInitialTranscriptRejectsInvalidPageBeforeAdoption(t *testing.T) {
 	chat = chat.WithTaskProgressScope(domain.SessionID(resumeThreadA), resumeThreadA)
 	if _, err := chat.LoadInitialTranscript(context.Background()); err == nil {
 		t.Fatal("another conversation's identity became adoptable")
+	}
+}
+
+func TestInChatResumeCancellationBindsLastAcceptedRequest(t *testing.T) {
+	m, h := resumeTestShell(resumeChatFixture(resumeThreadA, protocol.TranscriptListPage{}))
+	m = pickerKey(resumeType(m, "/resume"), tea.KeyEnter)
+	m = pickerUpdate(m, PickerResult{Request: m.request})
+	rows := pickerRows(52)[1:]
+	m = pickerUpdate(m, PickerResult{Request: m.request, Entries: rows[:50], ScopeCount: 51, Total: 51, Selected: 49, HasMore: true})
+	page := m.request
+	m = pickerKey(m, tea.KeyTab)
+	m = pickerKey(m, tea.KeyEsc)
+	h.reject = true
+	m = pickerKey(m, tea.KeyCtrlR)
+	m = pickerKey(m, tea.KeyEsc)
+	if page.List.Position != 50 || !h.cancelled || len(h.cancelRequests) != 1 || h.cancelRequests[0] != page {
+		t.Fatal("lost last accepted request")
+	}
+	m = pickerUpdate(m, PickerResult{Request: page, Stage: PickerCancelled})
+	h.reject = false
+	m = pickerKey(m, tea.KeyEnter)
+	m = pickerUpdate(m, PickerResult{Request: page, Error: "stale page"})
+	if m.request.ID <= page.ID || m.phase != shellOpening || m.picker.window.total != 0 {
+		t.Fatal("stale response affected reopened chooser", m.phase)
 	}
 }

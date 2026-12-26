@@ -72,7 +72,7 @@ func TestReconcilePreservesBusyRowsAndRejectsBusyUnindexed(t *testing.T) {
 	if report.Busy != 1 || report.BusyUnindexed {
 		t.Fatalf("indexed busy report = %#v", report)
 	}
-	entries, err := instance.List(context.Background(), ListQuery{Scope: ListAllDirectories, Limit: 1})
+	entries, err := catalogPage(context.Background(), instance, 1)
 	if err != nil || len(entries.Entries) != 1 {
 		t.Fatalf("busy title row = %+v, %v", entries, err)
 	}
@@ -102,7 +102,7 @@ func TestReconcilePreservesBusyRowsAndRejectsBusyUnindexed(t *testing.T) {
 	if err != nil || report.Valid != 2 || report.Busy != 0 {
 		t.Fatalf("post-crash report = %#v, %v", report, err)
 	}
-	entries, err = instance.List(context.Background(), ListQuery{Scope: ListAllDirectories, Limit: 2})
+	entries, err = catalogPage(context.Background(), instance, 2)
 	if err != nil || len(entries.Entries) != 2 || entries.Entries[1].ThreadID != first {
 		t.Fatalf("released title row = %+v, %v", entries, err)
 	}

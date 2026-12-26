@@ -156,8 +156,8 @@ func TestSessionTitleRestoreRejectsBeforeRepair(t *testing.T) {
 			if cleanup || (err == nil) != fixture.good || preview.Incomplete != fixture.good {
 				t.Fatalf("unexpected preview status: cleanup=%t, incomplete=%t, error=%v", cleanup, preview.Incomplete, err)
 			}
-			rows, report, err := loadSessionList(ctx, dataPaths{sessionRoot: root, catalogPath: filepath.Join(filepath.Dir(root), "catalog.json")}, catalog.ListQuery{Scope: catalog.ListAllDirectories, Limit: 20}, defaultSessionListDependencies())
-			if err != nil || (len(rows.Entries) == 1) != fixture.good || (report.Invalid == 1) == fixture.good {
+			rows, report, err := loadSessionList(ctx, dataPaths{sessionRoot: root, catalogPath: filepath.Join(filepath.Dir(root), "catalog.json")}, catalog.ListQuery{Scope: catalog.ListAllDirectories}, "", defaultSessionListDependencies())
+			if err != nil || (rows.Len() == 1) != fixture.good || (report.Invalid == 1) == fixture.good {
 				t.Fatalf("unexpected catalog result: %+v, %v", report, err)
 			}
 			if actual, err := os.ReadFile(path); err != nil || !bytes.Equal(actual, content) {
@@ -172,7 +172,8 @@ func TestSessionTitleRestoreRejectsBeforeRepair(t *testing.T) {
 			}
 			want := content
 			if fixture.good {
-				if resources.title == "" || resources.title != preview.Title || resources.title != rows.Entries[0].Title || !resources.repair.Repaired {
+				entry, _ := rows.At(0)
+				if resources.title == "" || resources.title != preview.Title || resources.title != entry.Title || !resources.repair.Repaired {
 					t.Fatal("valid repair did not preserve the shared committed title")
 				}
 				if err := resources.close(ctx); err != nil {

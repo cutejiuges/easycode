@@ -19,7 +19,7 @@ type pickerExecution struct {
 	draft       tui.RewindDraft
 }
 
-type pickerExecutor func(context.Context, context.Context, tui.PickerRequest) pickerExecution
+type pickerExecutor func(context.Context, context.Context, tui.PickerRequest, string) pickerExecution
 type pickerCreationExecutor func(context.Context, context.Context, tui.PickerRequest, *chatResources, *rewindCandidate, func(session.Identity) bool) pickerExecution
 type pickerRewindExecutor func(context.Context, tui.PickerRequest, *chatResources) (tui.PickerResult, map[tui.RewindSelection]rewindCandidate)
 
@@ -41,6 +41,8 @@ type pickerOwner struct {
 	wake         chan struct{}
 	results      chan tui.PickerResult
 	done         chan struct{}
+	load         func(context.Context) (catalogSnapshot, error)
+	cwd          string
 	execute      pickerExecutor
 	create       pickerCreationExecutor
 	rewind       pickerRewindExecutor
@@ -70,8 +72,12 @@ type pickerCandidate struct {
 	permit       *chatRuntime.ResumePermit
 }
 
-func newPickerOwner(execute pickerExecutor) *pickerOwner {
-	return &pickerOwner{wake: make(chan struct{}, 1), results: make(chan tui.PickerResult, 1), done: make(chan struct{}), execute: execute}
+func newPickerOwner(operations *pickerOperations) *pickerOwner {
+	o := &pickerOwner{wake: make(chan struct{}, 1), results: make(chan tui.PickerResult, 1), done: make(chan struct{})}
+	if operations != nil {
+		o.load, o.cwd, o.execute = operations.loadCatalog, operations.cwd, operations.execute
+	}
+	return o
 }
 
 func (o *pickerOwner) signal() {
@@ -96,16 +102,15 @@ func (o *pickerOwner) finishRequestLocked(id uint64) {
 
 func (o *pickerOwner) Submit(r tui.PickerRequest) bool {
 	if r.ID == 0 || r.Operation < tui.PickerList || r.Operation > tui.PickerFresh ||
-		((r.Operation == tui.PickerPreview || r.Operation == tui.PickerResume) && !r.ThreadID.Valid()) ||
-		(r.Operation == tui.PickerOpen && !r.Source.Valid()) || (r.Source != "" && !r.Source.Valid()) ||
+		!validPickerSelection(r) || (r.Source != "" && !r.Source.Valid()) ||
 		(!r.Operation.CreatesJournal() && r.Title != "") {
 		return false
 	}
 	if r.Operation.CreatesJournal() &&
-		(o.create == nil || !r.Source.Valid() || r.ThreadID != "" || r.All || (r.Title != "" && r.Title.Validate() != nil)) {
+		(o.create == nil || r.Source == "" || (r.Title != "" && r.Title.Validate() != nil)) {
 		return false
 	}
-	if r.Operation == tui.PickerRewind && (o.rewind == nil || !r.Source.Valid() || r.ThreadID != "" || r.All) {
+	if r.Operation == tui.PickerRewind && (o.rewind == nil || r.Source == "") {
 		return false
 	}
 	var emptySelection tui.RewindSelection
@@ -246,6 +251,7 @@ type pickerRun struct {
 	candidate *pickerCandidate
 	permit    *chatRuntime.ResumePermit
 	recovery  *recoveryAttempt
+	discovery pickerDiscovery
 	rewind    map[tui.RewindSelection]rewindCandidate
 }
 
@@ -259,6 +265,10 @@ func (o *pickerOwner) run(ctx context.Context) {
 	o.initial = nil
 	defer func() {
 		o.Stop()
+		o.mu.Lock()
+		o.finishRequestLocked(o.latest.ID)
+		o.cancelResume = nil
+		o.mu.Unlock()
 		o.finalErr = errors.Join(o.finalErr, state.discardCandidate(), closePickerResources(state.current))
 	}()
 	for {
@@ -396,12 +406,31 @@ func (s *pickerRun) serve(ctx context.Context, generation uint64, request tui.Pi
 	if request.Operation == tui.PickerRewind {
 		return s.browseRewind(ctx, operation, generation, request)
 	}
+	if request.Operation == tui.PickerOpen {
+		s.discovery = pickerDiscovery{}
+	}
+	if request.Operation == tui.PickerList || request.Operation == tui.PickerRefresh || request.Operation == tui.PickerOpen && request.ThreadID == "" {
+		return s.browseSessions(ctx, operation, generation, request)
+	}
+	var selectedCWD string
+	if request.Operation == tui.PickerPreview || request.Operation == tui.PickerResume {
+		row, ok := s.discovery.selected(request)
+		if !ok {
+			result := tui.PickerResult{Request: request, Error: "Session selection expired. Refresh to retry."}
+			if request.Operation == tui.PickerResume && s.current != nil {
+				return s.returnToSource(ctx, result)
+			}
+			s.publish(operation, result)
+			return true
+		}
+		selectedCWD = row.CreationCWD
+	}
 	lifetime, closeLifetime := context.WithCancel(ctx)
 	var execution pickerExecution
 	if request.Operation.CreatesJournal() {
 		execution = s.executeCreation(operation, lifetime, generation, request)
 	} else {
-		execution = o.execute(operation, lifetime, request)
+		execution = o.execute(operation, lifetime, request, selectedCWD)
 	}
 	s.recovery = execution.recovery
 	if execution.resources == nil {
@@ -569,6 +598,9 @@ func (s *pickerRun) returnToSource(ctx context.Context, result tui.PickerResult)
 		s.permit = nil
 	}
 	s.rewind = nil
+	if s.current != nil {
+		s.discovery = pickerDiscovery{}
+	}
 	if !chatLive(s.current) {
 		o.finalErr = errors.New("active session ended during resume")
 		return false
@@ -605,6 +637,7 @@ func (s *pickerRun) activate(ctx context.Context) bool {
 	candidate.cancel()
 	s.permit = nil
 	source := s.current
+	s.discovery = pickerDiscovery{}
 	s.current = nil
 	if err := closePickerResources(source); err != nil {
 		o.finalErr = err

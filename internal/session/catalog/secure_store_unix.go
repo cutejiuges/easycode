@@ -109,7 +109,7 @@ func (store *secureStore) publishSnapshot(ctx context.Context, write func(io.Wri
 	published := false
 	defer func() {
 		if !published {
-			resultErr = errors.Join(resultErr, store.discardStage(stagingName, staged), staged.Close())
+			resultErr = errors.Join(resultErr, catalogCleanup(errors.Join(store.discardStage(stagingName, staged), staged.Close())))
 		}
 	}()
 
@@ -148,7 +148,7 @@ func (store *secureStore) publishSnapshot(ctx context.Context, write func(io.Wri
 	}
 	var closeErr error
 	if previous != nil {
-		closeErr = previous.Close()
+		closeErr = catalogCleanup(previous.Close())
 	}
 	if err := errors.Join(identityErr, syncErr, closeErr); err != nil {
 		return errors.Join(errSnapshotPublicationUncertain, err)
@@ -223,10 +223,10 @@ func (store *secureStore) openPrivateFile(name string, flags int) (*os.File, err
 	file := os.NewFile(uintptr(fd), "catalog-file")
 	var stat unix.Stat_t
 	if err := unix.Fstat(fd, &stat); err != nil {
-		return nil, errors.Join(fmt.Errorf("inspect catalog file: %w", err), file.Close())
+		return nil, errors.Join(fmt.Errorf("inspect catalog file: %w", err), catalogCleanup(file.Close()))
 	}
 	if !isPrivateCatalogFile(stat) {
-		return nil, errors.Join(fmt.Errorf("catalog file permissions or type are unsafe"), file.Close())
+		return nil, errors.Join(fmt.Errorf("catalog file permissions or type are unsafe"), catalogCleanup(file.Close()))
 	}
 	return file, nil
 }
@@ -253,5 +253,5 @@ func (store *secureStore) Close() error {
 		result = errors.Join(result, store.directory.Close())
 		store.directory = nil
 	}
-	return result
+	return catalogCleanup(result)
 }

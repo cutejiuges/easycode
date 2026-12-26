@@ -13,20 +13,32 @@ import (
 
 func TestLoaderRepairsTruncatedFinalLineIdempotently(t *testing.T) {
 	t.Parallel()
-	committed := encodeTestBatch(t, 1, []RecordDraft{mustDraft(t, EventTurnStarted, testTurnID, TurnStartedPayload{})})
-	content := append(append([]byte(nil), committed...), []byte(`{"seq":1,"timestamp"`)...)
+	// 第二条记录跨越读缓冲，覆盖旧缓冲后第一条记录和修复边界都应完整。
+	committed := encodeTestBatch(t, 1, []RecordDraft{
+		mustDraft(t, EventTurnStarted, testTurnID, TurnStartedPayload{}),
+		mustDraft(t, EventProviderNativeCommit, testTurnID, NativeCommitPayload{
+			Provider: domain.ProviderOpenAI, Wire: "responses", Payload: json.RawMessage(`{"text":"` + strings.Repeat("a", 70<<10) + `"}`),
+		}),
+	})
+	content := append(append([]byte(nil), committed...), []byte(`{"seq":3,"timestamp"`)...)
 	loader, repository := writeRawJournal(t, content)
 	defer repository.Close()
 	first, err := loader.Load(context.Background(), testThreadID)
 	requireNoError(t, err)
 	if !first.Repair.Repaired || first.Repair.Kind != RepairHalfLine ||
-		first.Repair.RemovedBytes == 0 || len(first.Records) != 1 {
-		t.Fatalf("first Load() = %#v", first)
+		first.Repair.RemovedBytes == 0 || len(first.Records) != 2 {
+		t.Fatalf("first repair = %#v, records = %d", first.Repair, len(first.Records))
 	}
+	_, encoded, err := EncodeRecord(first.Records[0])
+	requireNoError(t, err)
+	if !bytes.HasPrefix(committed, encoded) {
+		t.Fatal("refilling the read buffer changed a previously decoded record")
+	}
+	assertJournalBytes(t, repository, committed)
 	second, err := loader.Load(context.Background(), testThreadID)
 	requireNoError(t, err)
-	if second.Repair.Repaired || len(second.Records) != 1 || second.NextSequence != 2 {
-		t.Fatalf("second Load() = %#v", second)
+	if second.Repair.Repaired || len(second.Records) != 2 || second.NextSequence != 3 {
+		t.Fatalf("second repair = %#v, next = %d", second.Repair, second.NextSequence)
 	}
 }
 

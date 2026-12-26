@@ -71,11 +71,24 @@ type RewindDraft struct {
 	HasSkill bool
 }
 
+// SessionPageSize 是交互选择器每次取回的最多行数。
+const SessionPageSize = 50
+
+// SessionSelection 以观察和匹配请求号绑定一次检索、取页或行操作。
+// MatchID 为零时按 Search 和 Preferred 筛选，否则 Position 表示页起点或目标行。
+type SessionSelection struct {
+	SnapshotID, MatchID uint64
+	Search              string
+	Preferred           domain.ThreadID
+	Position            int
+}
+
 // PickerRequest 将请求身份、范围和目标绑定在一起。
 type PickerRequest struct {
 	ID              uint64
 	Operation       PickerOperation
 	All             bool
+	List            SessionSelection
 	Source          domain.ThreadID
 	ThreadID        domain.ThreadID
 	Title           domain.SessionTitle
@@ -107,6 +120,8 @@ type PickerResult struct {
 	Request             PickerRequest
 	Stage               PickerStage
 	Entries             []SessionEntry
+	Start, Selected     int
+	ScopeCount, Total   int
 	HasMore             bool
 	Warning             string
 	Preview             SessionPreview

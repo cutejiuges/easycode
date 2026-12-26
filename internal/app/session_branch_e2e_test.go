@@ -320,7 +320,7 @@ func startBranchFixtureWithHooks(t *testing.T, ctx context.Context, cfg config.C
 		t.Fatal(err)
 	}
 	operations := newPickerOperations(cfg, paths, workspace, nil, environment)
-	owner := newPickerOwner(operations.execute)
+	owner := newPickerOwner(operations)
 	binding, err := bindProvider(cfg.Provider.Family)
 	if err != nil {
 		t.Fatal(err)

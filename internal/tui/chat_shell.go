@@ -25,6 +25,7 @@ type StartupModel struct {
 	rewind                    rewindPicker
 	phase                     pickerPhase
 	request                   PickerRequest
+	awaiting                  bool
 	generation                uint64
 	draft                     composer
 	width, height             int
@@ -78,15 +79,12 @@ func waitPicker(host PickerHost) tea.Cmd {
 	}
 }
 
-func (m *StartupModel) requestOperation(op PickerOperation, target domain.ThreadID) bool {
-	return m.submitPicker(PickerRequest{Operation: op, All: m.picker.all, Source: m.picker.source, ThreadID: target})
-}
-
 func (m *StartupModel) submitPicker(request PickerRequest) bool {
 	request.ID = m.request.ID + 1
-	m.request = request
-	m.picker.busy, m.picker.failure = true, ""
-	if m.host.Submit(m.request) {
+	m.awaiting = false
+	if m.host.Submit(request) {
+		m.request, m.awaiting = request, true
+		m.picker.busy, m.picker.failure = true, ""
 		return true
 	}
 	m.picker.busy = false
@@ -101,7 +99,7 @@ func (m StartupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	switch v := message.(type) {
 	case pickerStart:
-		m.requestOperation(PickerList, "")
+		m.dispatchPicker(pickerAction{operation: PickerRefresh})
 		return m, waitPicker(m.host)
 	case pickerClosed:
 		return m.stop(1, "Session host closed unexpectedly")
@@ -109,7 +107,17 @@ func (m StartupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m.receivePicker(v)
 	case tea.WindowSizeMsg:
 		m.width, m.height = max(1, v.Width), max(1, v.Height)
+		if m.picker.preview != nil && m.picker.width != m.width {
+			m.picker.preview = wrapPicker(m.picker.previewText, m.width)
+		}
 		m.picker.width, m.picker.height = m.width, m.height
+		if !m.picker.confirmFits() {
+			m.picker.confirmProceed = false
+		}
+		w := &m.picker.window
+		if m.phase == shellBrowsing && w.total > 0 {
+			w.top, _ = w.visible(m.picker.layout().rows)
+		}
 		if m.rewind.choice == rewindProceed && !m.rewind.confirmFits(m.width, m.height) {
 			m.rewind.choice = rewindBack
 		}
@@ -153,9 +161,6 @@ func (m StartupModel) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	action := m.picker.key(key)
-	if action.cancelPreview {
-		m.host.CancelPending()
-	}
 	if action.close {
 		if m.chat == nil {
 			return m.stop(0, "")
@@ -163,12 +168,7 @@ func (m StartupModel) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.cancelResume()
 		return m, nil
 	}
-	if action.operation != 0 {
-		submitted := m.requestOperation(action.operation, m.picker.selected)
-		if action.operation == PickerResume && submitted {
-			m.phase = shellRecovering
-		}
-	}
+	m.dispatchPicker(action)
 	return m, nil
 }
 
@@ -193,6 +193,7 @@ func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
 	}
 	switch result.Stage {
 	case PickerCancelled:
+		m.awaiting = false
 		if m.phase == shellRetiring {
 			break
 		}
@@ -259,9 +260,10 @@ func (m StartupModel) receivePicker(result PickerResult) (tea.Model, tea.Cmd) {
 		activate := m.activateChat()
 		return m, tea.Batch(waitPicker(m.host), activate)
 	case PickerCompleted:
-		if m.phase == shellCancelling || m.phase == shellRetiring {
+		if !m.awaiting || m.phase == shellCancelling || m.phase == shellRetiring {
 			break
 		}
+		m.awaiting = false
 		if result.Request.Operation == PickerRewind {
 			if m.phase == shellOpening {
 				m.loadRewindPicker(result)
@@ -292,26 +294,6 @@ func (m StartupModel) validPickerCandidate(result PickerResult) bool {
 
 }
 
-func (m *StartupModel) applyPickerResult(result PickerResult) {
-	m.picker.busy = false
-	m.phase = shellBrowsing
-	if result.Request.Operation == PickerPreview && !m.picker.previewOpen {
-		return
-	}
-	if result.Error != "" {
-		m.picker.failure = pickerSafe(result.Error, 1024)
-		return
-	}
-	switch result.Request.Operation {
-	case PickerOpen, PickerList, PickerRefresh:
-		m.picker.entries, m.picker.hasMore, m.picker.warning, m.picker.loaded = result.Entries, result.HasMore, result.Warning, true
-		m.picker.entriesAll = result.Request.All
-		m.picker.ensureSelection()
-	case PickerPreview:
-		m.picker.preview = &result.Preview
-	}
-}
-
 func (m *StartupModel) returnToChat(notice string, directoryMismatch bool) {
 	if notice == "" {
 		if m.request.Operation == PickerRewind {
@@ -332,6 +314,7 @@ func (m *StartupModel) returnFromCreation(result PickerResult, notice string) {
 }
 
 func (m *StartupModel) finishHandoff() {
+	m.request, m.awaiting = PickerRequest{ID: m.request.ID}, false
 	m.phase = shellChat
 	m.cancelNotice = ""
 	m.creationTarget = chatScope{}
@@ -342,6 +325,9 @@ func (m *StartupModel) finishHandoff() {
 
 func (m StartupModel) stop(code int, notice string) (tea.Model, tea.Cmd) {
 	m.exitCode, m.finalNotice, m.closing = code, notice, true
+	m.picker = pickerModel{}
+	m.request = PickerRequest{ID: m.request.ID, Operation: m.request.Operation}
+	m.awaiting = false
 	if code == 0 && m.chat != nil {
 		m.chat.markNormalExit()
 	}
@@ -357,6 +343,7 @@ func (m *StartupModel) mount(chat Model, resumed bool) {
 	chat.resumed = resumed
 	m.generation++
 	m.chat, m.phase = &chat, shellChat
+	m.request, m.awaiting = PickerRequest{ID: m.request.ID}, false
 	m.picker, m.draft = pickerModel{}, composer{}
 	m.rewind = rewindPicker{}
 	m.creationTarget = chatScope{}

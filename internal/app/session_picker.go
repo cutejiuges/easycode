@@ -79,7 +79,7 @@ func runInteractiveProgram(ctx context.Context, options Options, cfg config.Conf
 	defer cancel()
 	environment := &chatEnvironment{}
 	operations := newPickerOperations(cfg, paths, cwd, options.PluginDirs, environment)
-	owner := newPickerOwner(operations.execute)
+	owner := newPickerOwner(operations)
 	owner.create = operations.create
 	owner.rewind = newRewindPickerExecutor(binding, cfg.Provider.Model, cwd)
 	var model tui.StartupModel

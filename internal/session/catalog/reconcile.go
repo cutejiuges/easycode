@@ -36,10 +36,8 @@ func (catalog *Catalog) reconcile(
 		return ReconciliationReport{}, fmt.Errorf("enumerate session journals: %w", err)
 	}
 
-	previous := make(map[domain.ThreadID]Entry, len(catalog.entries))
-	for _, entry := range catalog.entries {
-		previous[entry.ThreadID] = entry
-	}
+	// 只有被占用的日志需要沿用旧投影，不为正常刷新复制整份目录。
+	var previous map[domain.ThreadID]int
 	next := make([]Entry, 0, len(locations))
 	report := ReconciliationReport{Present: len(locations)}
 	loader := session.NewLoader()
@@ -50,8 +48,14 @@ func (catalog *Catalog) reconcile(
 			switch {
 			case session.IsJournalBusy(err):
 				report.Busy++
-				if entry, exists := previous[location.ThreadID]; exists {
-					next = append(next, entry)
+				if previous == nil {
+					previous = make(map[domain.ThreadID]int, len(catalog.entries))
+					for i := range catalog.entries {
+						previous[catalog.entries[i].ThreadID] = i
+					}
+				}
+				if i, exists := previous[location.ThreadID]; exists {
+					next = append(next, catalog.entries[i])
 				} else {
 					report.BusyUnindexed = true
 				}

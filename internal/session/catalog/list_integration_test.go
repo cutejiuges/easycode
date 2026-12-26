@@ -6,14 +6,91 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"easycode/internal/domain"
 	"easycode/internal/session"
 )
+
+func catalogPage(ctx context.Context, instance *Catalog, limit int) (ListResult, error) {
+	view, err := instance.Snapshot(ctx)
+	if err != nil {
+		return ListResult{}, err
+	}
+	matches, err := view.Match(ctx, ListQuery{Scope: ListAllDirectories}, "")
+	if err != nil {
+		return ListResult{}, err
+	}
+	return matches.Page(ctx, 0, limit)
+}
+
+func TestDiscoveryMatchesBeforePaging(t *testing.T) {
+	dir := t.TempDir()
+	rows := make([]Entry, 204)
+	for i := range rows {
+		rows[i] = catalogTestEntry(t, dir, domain.ProviderOpenAI, "responses", "gpt-.*", time.Unix(10, 1).UTC())
+	}
+	slices.SortFunc(rows, compareEntry)
+	rows[0].CreationCWD = filepath.Join(dir, "nested")
+	source := rows[1].ThreadID
+	rows[203].Model = "other"
+	rows[202].Title = "Payment"
+	rows[202].SessionID = rows[2].SessionID
+	rows[202].ParentThreadID = parentThreadID(rows[2].ThreadID)
+	view := DiscoverySnapshot{entries: rows}
+	query := ListQuery{Scope: ListCurrentDirectory, CreationCWD: dir, ExcludeThreadID: source, Search: "payment"}
+	hits, err := view.Match(t.Context(), query, rows[202].ThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	single, err := hits.Page(t.Context(), 0, 1)
+	if err != nil || single.Total != 1 || single.ScopeCount != 202 || single.HasMore || single.Entries[0] != rows[202] {
+		t.Fatal("deep title not found", err)
+	}
+	for _, term := range []string{string(rows[2].ThreadID), "Payment " + string(rows[202].ThreadID), "gpt-.+"} {
+		query.Search = term
+		set, err := view.Match(t.Context(), query, rows[202].ThreadID)
+		if err != nil || set.Preferred() != -1 {
+			t.Fatal("matched lineage, adjacent title or pattern", err)
+		}
+	}
+	query.Search = "responses gpt-.*"
+	hits, err = view.Match(t.Context(), query, rows[202].ThreadID)
+	if err != nil || hits.Preferred() != 200 {
+		t.Fatal("selection lost", err)
+	}
+	first, err := hits.Page(t.Context(), 0, 200)
+	if err != nil || !first.HasMore || !slices.Equal(first.Entries, rows[2:202]) {
+		t.Fatal("wrong first page", err)
+	}
+	last, err := hits.Page(t.Context(), 200, 200)
+	if err != nil || last.HasMore || last.Total != 201 || !slices.Equal(last.Entries, rows[202:203]) {
+		t.Fatal("wrong continuation", err)
+	}
+	if _, err = hits.Page(t.Context(), 201, 1); err == nil {
+		t.Fatal("past end accepted")
+	}
+	// 连续命中后排除源线程，横跨缺口的页与定位仍按匹配序号寻址。
+	mixed, err := view.Match(t.Context(), ListQuery{Scope: ListAllDirectories, ExcludeThreadID: source}, rows[2].ThreadID)
+	if err != nil || mixed.Preferred() != 1 {
+		t.Fatal("selection after source exclusion", err)
+	}
+	pair, err := mixed.Page(t.Context(), 0, 2)
+	if err != nil || !slices.Equal(pair.Entries, []Entry{rows[0], rows[2]}) {
+		t.Fatal("page crossed an excluded thread", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	partial, err := view.Match(&cancelBetweenBatches{Context: ctx, cancel: cancel, at: 100}, query, "")
+	if !errors.Is(err, context.Canceled) || partial.Len() != 0 {
+		t.Fatal("partial results after cancellation", err)
+	}
+}
 
 func TestListBusyProcessCannotRepairUntilRelease(t *testing.T) {
 	dir := privateTempDir(t)
@@ -50,7 +127,7 @@ func TestListBusyProcessCannotRepairUntilRelease(t *testing.T) {
 	if err != nil || report.Busy != 2 || !report.BusyUnindexed {
 		t.Fatalf("report=%+v %v", report, err)
 	}
-	result, err := instance.List(context.Background(), ListQuery{Scope: ListAllDirectories, Limit: 20})
+	result, err := catalogPage(context.Background(), instance, 20)
 	if err != nil || len(result.Entries) != 1 || result.Entries[0].ThreadID != first || result.Entries[0].LastSequence != 2 {
 		t.Fatalf("busy=%+v %v", result, err)
 	}
@@ -67,7 +144,7 @@ func TestListBusyProcessCannotRepairUntilRelease(t *testing.T) {
 	if err != nil || report.Busy != 0 || report.Valid != 2 {
 		t.Fatalf("release=%+v %v", report, err)
 	}
-	result, err = instance.List(context.Background(), ListQuery{Scope: ListAllDirectories, Limit: 20})
+	result, err = catalogPage(context.Background(), instance, 20)
 	if err != nil || len(result.Entries) != 2 {
 		t.Fatalf("release list=%+v %v", result, err)
 	}
@@ -92,23 +169,26 @@ func TestCatalogTitleSnapshotUpdatesListAndLatestCompatible(t *testing.T) {
 	older := createCatalogJournal(t, repository, dir)
 	observed := appendCatalogTitle(t, repository, older, "Observed title")
 	newer := createCatalogJournal(t, repository, dir)
-	query := ListQuery{Scope: ListAllDirectories, Limit: 2}
 	selector := Selector{CreationCWD: dir, ProviderFamily: domain.ProviderOpenAI, ProviderWire: "responses", Model: "gpt-test"}
 	if _, err := instance.Reconcile(ctx, repository); err != nil {
 		t.Fatal(err)
 	}
-	first, err := instance.List(ctx, query)
+	first, err := catalogPage(ctx, instance, 2)
 	if err != nil || len(first.Entries) != 2 || first.Entries[0].ThreadID != newer || first.Entries[1].ThreadID != older {
 		t.Fatalf("initial list = %+v, %v", first, err)
 	}
 	assertCatalogTitle(t, first.Entries[1], "Observed title", observed)
+	frozen, err := instance.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	committed := appendCatalogTitle(t, repository, older, "Newly committed title")
 
 	// 按协调的两个阶段交错操作，模拟读完释放 lease 后、快照发布前的改名。
 	if err := instance.publish(ctx, first.Entries); err != nil {
 		t.Fatal(err)
 	}
-	stale, err := instance.List(ctx, query)
+	stale, err := catalogPage(ctx, instance, 2)
 	if err != nil || !slices.Equal(stale.Entries, first.Entries) {
 		t.Fatalf("observed snapshot = %+v, %v", stale, err)
 	}
@@ -119,7 +199,7 @@ func TestCatalogTitleSnapshotUpdatesListAndLatestCompatible(t *testing.T) {
 	if _, err := instance.Reconcile(ctx, repository); err != nil {
 		t.Fatal(err)
 	}
-	updated, err := instance.List(ctx, query)
+	updated, err := catalogPage(ctx, instance, 2)
 	if err != nil || len(updated.Entries) != 2 || updated.Entries[0].ThreadID != older {
 		t.Fatalf("refreshed list = %+v, %v", updated, err)
 	}
@@ -127,6 +207,21 @@ func TestCatalogTitleSnapshotUpdatesListAndLatestCompatible(t *testing.T) {
 	latest, found, err = instance.LatestCompatible(ctx, selector)
 	if err != nil || !found || latest != updated.Entries[0] {
 		t.Fatalf("latest compatible after rename = %+v, %v, %v", latest, found, err)
+	}
+	if err := instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	old, err := frozen.Match(ctx, ListQuery{Scope: ListAllDirectories, Search: "observed"}, older)
+	if err != nil || old.Preferred() != 0 {
+		t.Fatal("lost frozen selection", err)
+	}
+	copyPage, err := old.Page(ctx, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyPage.Entries[0].Title = "Altered"
+	if original, ok := old.At(0); !ok || original != first.Entries[1] {
+		t.Fatal("published values mutated")
 	}
 }
 
@@ -203,15 +298,14 @@ func TestCatalogRebuildsUnusableSnapshot(t *testing.T) {
 			if scenario.trailing {
 				assertFileContent(t, snapshotPath, string(valid)+"0")
 			}
-			query := ListQuery{Scope: ListAllDirectories, Limit: 2}
-			before, err := instance.List(ctx, query)
+			before, err := catalogPage(ctx, instance, 2)
 			if err != nil || len(before.Entries) != 0 {
 				t.Fatalf("unusable snapshot was visible: %+v, %v", before, err)
 			}
 			if _, err := instance.Reconcile(ctx, repository); err != nil {
 				t.Fatal(err)
 			}
-			result, err := instance.List(ctx, query)
+			result, err := catalogPage(ctx, instance, 2)
 			if err != nil || len(result.Entries) != 2 || result.Entries[0].ThreadID != named || result.Entries[1].ThreadID != untitled {
 				t.Fatalf("rebuilt list = %+v, %v", result, err)
 			}

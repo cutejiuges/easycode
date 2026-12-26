@@ -16,9 +16,23 @@ import (
 )
 
 var (
+	errCatalogCleanup               = errors.New("session catalog cleanup failed")
 	errInvalidSnapshot              = errors.New("session catalog snapshot is invalid")
 	errSnapshotPublicationUncertain = errors.New("session catalog publication is uncertain")
 )
+
+// IsCleanupFailure 识别已取得的日志租约或索引资源未能正常释放的错误。
+func IsCleanupFailure(err error) bool {
+	var journal *JournalCloseError
+	return errors.Is(err, errCatalogCleanup) || errors.As(err, &journal)
+}
+
+func catalogCleanup(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.Join(errCatalogCleanup, err)
+}
 
 // Catalog 持有跨进程锁及本次打开看到的已验证快照。
 type Catalog struct {

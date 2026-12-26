@@ -35,19 +35,36 @@ func (j *pickerJournal) Close(context.Context) error {
 	}
 	return nil
 }
+func selectStartupFixture(t *testing.T, owner *pickerOwner, thread domain.ThreadID) tui.PickerRequest {
+	t.Helper()
+	submitPickerRequest(t, owner, tui.PickerRequest{ID: 1, Operation: tui.PickerRefresh})
+	awaitPickerStage(t, t.Context(), owner, tui.PickerCompleted)
+	q := tui.SessionSelection{SnapshotID: 1, Preferred: thread}
+	submitPickerRequest(t, owner, tui.PickerRequest{ID: 2, Operation: tui.PickerList, All: true, List: q})
+	result := awaitPickerStage(t, t.Context(), owner, tui.PickerCompleted)
+	if result.Error != "" || len(result.Entries) == 0 || result.Entries[result.Selected-result.Start].ThreadID != thread {
+		t.Fatal("target missing", result.Error)
+	}
+	return tui.PickerRequest{ID: 3, Operation: tui.PickerResume, ThreadID: thread, List: tui.SessionSelection{SnapshotID: 1, MatchID: 2, Position: result.Selected}}
+}
+
 func TestPickerOwnerResourceHandoffAndLateSuccess(t *testing.T) {
 	for _, mode := range []string{"accepted", "late", "cleanup_failure"} {
 		t.Run(mode, func(t *testing.T) {
 			entered := make(chan struct{})
 			release := make(chan struct{})
 			journal := &pickerJournal{fail: mode == "cleanup_failure"}
-			owner := newPickerOwner(func(ctx, lifetime context.Context, r tui.PickerRequest) pickerExecution {
+			paths, cwd, cfg := pickerFixture(t)
+			thread := newPickerFixtureThread(t, t.Context(), paths, cwd)
+			owner := newPickerOwner(newPickerOperations(cfg, paths, cwd, nil, &chatEnvironment{}))
+			owner.execute = func(ctx, lifetime context.Context, r tui.PickerRequest, _ string) pickerExecution {
 				close(entered)
 				<-release
 				return pickerExecution{result: tui.PickerResult{Request: r, Chat: &tui.Model{}}, resources: &chatResources{writer: journal}}
-			})
-			owner.Start(context.Background())
-			owner.Submit(tui.PickerRequest{ID: 1, Operation: tui.PickerResume, ThreadID: "01900000-0000-7000-8000-000000000001"})
+			}
+			owner.Start(t.Context())
+			request := selectStartupFixture(t, owner, thread)
+			submitPickerRequest(t, owner, request)
 			<-entered
 			if mode != "accepted" {
 				owner.Stop()
@@ -78,16 +95,17 @@ func TestPickerOwnerParentCancellationWaitsForWorker(t *testing.T) {
 	entered := make(chan struct{})
 	cancelled := make(chan struct{})
 	release := make(chan struct{})
-	owner := newPickerOwner(func(ctx, lifetime context.Context, r tui.PickerRequest) pickerExecution {
+	owner := newPickerOwner(nil)
+	owner.load = func(ctx context.Context) (catalogSnapshot, error) {
 		close(entered)
 		<-ctx.Done()
 		close(cancelled)
 		<-release
-		return pickerExecution{result: tui.PickerResult{Request: r}}
-	})
+		return catalogSnapshot{}, ctx.Err()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	owner.Start(ctx)
-	owner.Submit(tui.PickerRequest{ID: 1, Operation: tui.PickerList})
+	owner.Submit(tui.PickerRequest{ID: 1, Operation: tui.PickerRefresh})
 	<-entered
 	cancel()
 	<-cancelled
@@ -104,15 +122,16 @@ func TestPickerOwnerParentCancellationWaitsForWorker(t *testing.T) {
 
 func TestPickerStopReleasesOwnerWhenTerminalStopsReading(t *testing.T) {
 	entered := make(chan struct{})
-	owner := newPickerOwner(func(ctx, _ context.Context, r tui.PickerRequest) pickerExecution {
+	owner := newPickerOwner(nil)
+	owner.load = func(ctx context.Context) (catalogSnapshot, error) {
 		close(entered)
 		<-ctx.Done()
-		return pickerExecution{result: tui.PickerResult{Request: r, Fatal: true, Error: "Cleanup failed"}}
-	})
+		return catalogSnapshot{cleanupFailed: true}, ctx.Err()
+	}
 	// 前一条预览还未被终端取走，停止后不再有消费者。
 	owner.results <- tui.PickerResult{Stage: tui.PickerCompleted}
 	owner.Start(t.Context())
-	submitPickerRequest(t, owner, tui.PickerRequest{ID: 1, Operation: tui.PickerList})
+	submitPickerRequest(t, owner, tui.PickerRequest{ID: 1, Operation: tui.PickerRefresh})
 	<-entered
 	owner.Stop()
 	select {
@@ -229,7 +248,7 @@ func TestHookReloadKeepsFrozenPluginsAndPublishesOnAdoption(t *testing.T) {
 	if err != nil || !slices.Equal(receipt.Sources, []string{"project"}) || after[0].State != "untrusted" || after[0].Declaration.Command != "false" || after[1].State != "trusted" {
 		t.Fatal("unexpected publication", err, receipt)
 	}
-	candidate := newPickerOperations(cfg, paths, cwd, nil, env).execute(ctx, ctx, tui.PickerRequest{ID: 1, Operation: tui.PickerOpen, ThreadID: target, Source: source.identity.ThreadID})
+	candidate := newPickerOperations(cfg, paths, cwd, nil, env).execute(ctx, ctx, tui.PickerRequest{ID: 1, Operation: tui.PickerOpen, ThreadID: target, Source: source.identity.ThreadID}, "")
 	if candidate.resources == nil {
 		t.Fatal(candidate.result.Error)
 	}
@@ -237,5 +256,40 @@ func TestHookReloadKeepsFrozenPluginsAndPublishesOnAdoption(t *testing.T) {
 	future := candidate.resources.session.HookEntries()
 	if len(future) != 2 || future[0].Declaration != after[0].Declaration || future[1].Declaration != after[1].Declaration || future[1].State == "trusted" {
 		t.Fatal("new instance lost declarations or inherited trust")
+	}
+}
+
+func TestPickerOwnerDiscardsSupersededObservation(t *testing.T) {
+	for _, fatal := range []bool{false, true} {
+		owner := newPickerOwner(nil)
+		entered, release := make(chan struct{}), make(chan struct{})
+		var loads atomic.Int32
+		owner.load = func(ctx context.Context) (catalogSnapshot, error) {
+			if loads.Add(1) == 1 {
+				close(entered)
+				<-ctx.Done()
+				<-release
+				if fatal {
+					return catalogSnapshot{cleanupFailed: true}, os.ErrClosed
+				}
+			}
+			return catalogSnapshot{}, nil
+		}
+		owner.Start(t.Context())
+		refresh := tui.PickerRequest{ID: 1, Operation: tui.PickerRefresh}
+		submitPickerRequest(t, owner, refresh)
+		<-entered
+		refresh.ID++
+		submitPickerRequest(t, owner, refresh)
+		// 清理前替换尚未执行的刷新，过期协调的快照不能被安装。
+		query := tui.PickerRequest{ID: 3, Operation: tui.PickerList, All: true, List: tui.SessionSelection{SnapshotID: 1}}
+		submitPickerRequest(t, owner, query)
+		close(release)
+		result := <-owner.Results()
+		owner.Stop()
+		err := owner.Wait()
+		if result.Fatal != fatal || (err != nil) != fatal || loads.Load() != 1 || !fatal && (result.Request != query || result.Error == "") {
+			t.Fatal(result, err)
+		}
 	}
 }

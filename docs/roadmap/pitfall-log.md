@@ -20,6 +20,12 @@ Resty 即使关闭自动解析，仍会处理压缩头或输出未知编码警�
 
 另有两种容易被正常请求掩盖的误判。[路径拼接](../../internal/provider/transport/client.go)若先解码，租户前缀里的 `%2F` 会变成分隔符。[Sonic 解码](../../internal/codec/json.go)若忽略大小写，未知扩展 `Status` 和 `Stop_Reason` 会覆盖两家的原生失败信息。现在按转义路径拼接，按确切名称识别原生字段，仍允许其他扩展。见 [Responses](../../internal/provider/openai/integration_test.go) 和 [Messages](../../internal/provider/anthropic/integration_test.go) 的探测回归。
 
+## 会话选择器的提示遮挡与首次打开耗时
+
+2026-12-25，F04 复核。在 32×7 的选择器中拒绝超长输入后，进入跨目录确认并按 Tab，原来的输入错误会覆盖继续选项，按 Enter 却仍能提交。[确认界面](../../internal/tui/session_picker_view.go)现在独占提示区域并固定选项，列表错误只在返回列表时显示。[交互回归](../../internal/tui/session_picker_test.go)还覆盖滚动到底后立即上移、尺寸变化撤销继续和连续翻屏期间提示行数稳定。
+
+对 1,000 份短日志分批各测 5 次，首次打开曾相差约 28 毫秒。改用同一组文件、交替平衡版本顺序后，未复现同幅下降。排查时要区分派生索引是否存在、系统文件缓存和进程启动。全量协调会为每份短日志创建读取器。[加载器](../../internal/session/loader.go)按租约内已知长度限制缓冲，短行只借用到下一次读取，跨缓冲区的行单独积累。长行还需单测分配量，普通切片反复追加在大记录上会多次扩容复制。
+
 ## 服务地址中的空查询和空片段
 
 2026-12-25，`base_url` 末尾单独的 `?` 或 `#` 会让解析结果的 `RawQuery` 或 `Fragment` 为空。仅检查内容时，`doctor` 会报告通过，一次性启动还会创建会话并发出请求。[配置校验](../../internal/config/config.go)现在检查合并后的地址中是否存在分隔符，保留路径中的 `%3F` 和 `%23`。[回归测试](../../internal/config/config_test.go)覆盖两种空值、编码路径和环境覆盖。用本地服务复验时，两种无效地址均只产生一条 JSONL 配置错误，未建会话，服务未收到请求。
@@ -780,7 +786,7 @@ App 的工具和 Stop 历史由同一实现提供，掩盖了恢复时把 Stop �
 - 未采用方案及原因：不采用 mtime 排序，因为它可被外部修改；不采用字符串 head/tail，因为它会形成绕过 strict decoder 的第二套解析器；不采用 DB-as-truth 或 DB-first 快路径，因为当前没有可靠实时索引维护，陈旧 row 不能替代恢复事实。
 - 回归测试：`internal/session/catalog/*_test.go`、`internal/session/repository_enumeration_test.go`、`internal/app/resume_e2e_test.go`、`internal/app/headless_e2e_test.go`、`cmd/easycode/main_test.go`。
 - 关联 ADR/Issue/PR：ADR-0003；OpenSpec `add-rebuildable-session-catalog`，未引入新的长期事实源决策。
-- 后续行动：session picker、worktree/project catalog、title/tag/search 和实时索引仍延期；引入可靠增量维护前继续执行前台全量 reconciliation。2026-09-30 在 Darwin/arm64 Apple M1 Pro 上对 25 个 journal 的一次开发基准为约 5.55 ms、4.94 MB、14934 allocs/op，仅作为后续优化对照，不作为跨平台阈值。
+- 后续行动：选择器、显式标题与元数据检索已落地。项目聚合、标签、正文检索与实时索引仍待规划。首次打开、显式刷新与每次离线列表仍完整协调，选择器内匹配与翻页只读本次已验证的内存视图。2026-09-30 在 Darwin/arm64 Apple M1 Pro 上对 25 个 journal 的一次开发基准为约 5.55 ms、4.94 MB、14934 allocs/op，仅作为后续优化对照，不作为跨平台阈值。
 
 ### [P2][2026-10-04] Usage 必须与 Provider sample 共享 durable 边界
 

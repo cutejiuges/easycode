@@ -88,7 +88,8 @@ func loadJournal(ctx context.Context, file *os.File, expectedThreadID domain.Thr
 
 func loadJournalRange(ctx context.Context, source io.Reader, originalSize int64, expectedThreadID domain.ThreadID, turnStarts map[uint64]int64) (LoadResult, error) {
 	digest := sha256.New()
-	reader := bufio.NewReaderSize(source, 64<<10)
+	// 全量发现时短日志占多数。读取范围由同一租约确定，避免为每个短文件分配整块缓冲。
+	reader := bufio.NewReaderSize(source, int(min(originalSize, 64<<10)))
 	committed := make([]Record, 0)
 	currentBatch := make([]Record, 0)
 	var identity Identity
@@ -215,6 +216,8 @@ func finishJournalLoad(identity Identity, records []Record, expected domain.Thre
 	return result, nil
 }
 
+// readBoundedLine 返回的行仅在下次读取前有效。解码和摘要都在本轮完成，
+// 只有跨缓冲区的行需要保存分片。
 func readBoundedLine(reader *bufio.Reader) ([]byte, bool, error) {
 	var line bytes.Buffer
 	for {
@@ -222,15 +225,20 @@ func readBoundedLine(reader *bufio.Reader) ([]byte, bool, error) {
 		if line.Len()+len(fragment) > MaxRecordBytes+1 {
 			return nil, false, fmt.Errorf("session record exceeds size limit")
 		}
+		if err == nil {
+			fragment = fragment[:len(fragment)-1]
+			if line.Len() == 0 {
+				return fragment, true, nil
+			}
+		}
 		line.Write(fragment)
 		switch {
 		case err == nil:
-			value := line.Bytes()
-			return append([]byte(nil), value[:len(value)-1]...), true, nil
+			return line.Bytes(), true, nil
 		case errors.Is(err, bufio.ErrBufferFull):
 			continue
 		case errors.Is(err, io.EOF):
-			return append([]byte(nil), line.Bytes()...), false, io.EOF
+			return line.Bytes(), false, io.EOF
 		default:
 			return nil, false, err
 		}
