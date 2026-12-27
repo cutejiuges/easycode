@@ -208,6 +208,9 @@ func (state *agentLoopRunState) handleResume(request resumeRequest) error {
 	if state.mode != loopModeAccepting || state.loop.runtime.executionUnavailable() {
 		return fault.New(fault.CodeTurnFailed, "interactive session is not available")
 	}
+	if state.loop.runtime.commands.busy() {
+		return fault.New(fault.CodeSessionBusy, "wait for the background command or stop it in /ps")
+	}
 	if state.resumePermit != nil || state.active != nil || state.compaction != nil || len(state.queue) != 0 {
 		return fault.New(fault.CodeSessionBusy, "session is not idle for handoff")
 	}
@@ -251,7 +254,7 @@ func (state *agentLoopRunState) clearResumePermit() {
 func allowsCommandDuringResume(kind protocol.CommandKind) bool {
 	switch kind {
 	case protocol.CommandQueryCache, protocol.CommandQueryContext, protocol.CommandQueryEffort, protocol.CommandQueryTasks,
-		protocol.CommandQueryStatus, protocol.CommandWatchStatus, protocol.CommandShutdown:
+		protocol.CommandQueryStatus, protocol.CommandWatchStatus, protocol.CommandWatchCommands, protocol.CommandShutdown:
 		return true
 	default:
 		return false

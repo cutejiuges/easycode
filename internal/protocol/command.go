@@ -67,6 +67,7 @@ func (id RequestID) Valid() bool {
 
 // Command 是封闭的 Runtime 输入命令值对象。
 type Command struct {
+	shell            ShellTarget
 	inputDraft       domain.InputDraft
 	files            domain.FileAttachments
 	effortChoice     domain.EffortChoice
@@ -186,6 +187,13 @@ func (command Command) Validate() error {
 	if command.kind != CommandApprovePlan && command.planReview != (PlanReviewRef{}) {
 		return fmt.Errorf("command contains an unrelated plan review")
 	}
+	if command.kind == CommandBackgroundExec || command.kind == CommandStopBackgroundExec {
+		if !command.shell.valid() {
+			return fmt.Errorf("invalid command target")
+		}
+	} else if command.shell != (ShellTarget{}) {
+		return fmt.Errorf("unexpected command target")
+	}
 	if command.hasSkillAttachment {
 		if !inputKind || command.inputDraft.SkillIntent() == domain.InputSkillLiteral || command.skillAttachment.Validate() != nil {
 			return fmt.Errorf("invalid Skill attachment")
@@ -243,7 +251,7 @@ func (command Command) Validate() error {
 		if !command.expectedTurnID.Valid() || command.questionResponse.Validate() != nil || command.text != "" || command.approvalRequestID != "" || command.invocationID != "" || command.fingerprint != "" || command.decision != "" || command.feedback != "" {
 			return fmt.Errorf("invalid question command payload")
 		}
-	case CommandQueryCache, CommandQueryContext, CommandQueryEffort, CommandQueryTasks, CommandQueryStatus, CommandWatchStatus, CommandSetEffort, CommandCompactContext, CommandCancelCompaction:
+	case CommandQueryCache, CommandQueryContext, CommandQueryEffort, CommandQueryTasks, CommandQueryStatus, CommandWatchStatus, CommandWatchCommands, CommandBackgroundExec, CommandStopBackgroundExec, CommandSetEffort, CommandCompactContext, CommandCancelCompaction:
 		if command.text != "" || command.expectedTurnID != "" || command.approvalRequestID != "" || command.invocationID != "" || command.fingerprint != "" || command.decision != "" || command.feedback != "" {
 			return fmt.Errorf("context command contains unrelated payload")
 		}

@@ -56,6 +56,12 @@ func validateToolActivity(payload ToolActivityPayload, kind EventKind) error {
 		}
 		return nil
 	}
+	if payload.Status == "backgrounded" || payload.Code == "user_backgrounded" {
+		if payload.Status != "backgrounded" || payload.Code != "user_backgrounded" || payload.Tool != ToolShell || payload.ExitKnown || payload.ExitCode != 0 || payload.ElapsedMillis != 0 || payload.StdoutBytes != 0 || payload.StderrBytes != 0 || payload.Truncated || payload.Recent != "" {
+			return fmt.Errorf("invalid background receipt")
+		}
+		return nil
+	}
 	switch payload.Status {
 	case "success", "denied", "conflict", "error", "cancelled", "outcome_uncertain":
 	default:

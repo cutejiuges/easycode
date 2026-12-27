@@ -245,3 +245,164 @@ func TestCommandResultGuidanceUsesOnlyRecordedOutcome(t *testing.T) {
 		}
 	}
 }
+
+type controlFixture struct{ *fakeChatSession }
+
+func (*controlFixture) ControlCommand(context.Context, protocol.Command) (protocol.CommandResult, error) {
+	return protocol.CommandResult{}, nil
+}
+
+func TestCommandControlsRequireDisplayedTarget(t *testing.T) {
+	m, s := commandDetailModel(t, false, "", "", false)
+	m.session = &controlFixture{s}
+	target := protocol.ShellTarget{Activation: "mount", Session: "018f1d8a-7b5c-7def-8123-456789abcdef", Thread: m.history.browser.thread, Turn: m.activeTurnID, Invocation: eventApprovalInvocationID, Started: 3}
+	v := &m.commands
+	v.watch, v.accepted = "watch", true
+	progress := protocol.ToolActivityPayload{Tool: protocol.ToolShell, InvocationID: target.Invocation, Status: "running", Summary: "printf test"}
+	project := func(seq uint64, phase protocol.ShellPhase) bool {
+		a := &protocol.ShellActivity{Target: target, Phase: phase, Progress: progress}
+		item, err := protocol.NewCommandUpdateItem(v.watch, target.Session, target.Thread, protocol.CommandUpdatePayload{Revision: seq, Current: a})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, _ := item.ContextEvent()
+		return v.project(v.watch, e)
+	}
+	press := func(key tea.KeyMsg) {
+		next, _ := m.handleKey(&chatKey{msg: key})
+		m = next.(Model)
+	}
+	if !project(1, protocol.ShellOffered) {
+		t.Fatal("no offer")
+	}
+	left := tea.KeyMsg{Type: tea.KeyCtrlB}
+	cursor := m.editor.composer.cursor
+	press(left)
+	if m.editor.composer.cursor != cursor-1 || v.pending != "" {
+		t.Fatal("draft intercepted")
+	}
+	m.editor.composer.clear()
+	press(left)
+	if v.pending != "" {
+		t.Fatal("unseen shortcut")
+	}
+	v.shown = commandFrame{target: target}
+	press(left)
+	id := v.pending
+	press(left)
+	if id == "" || v.pending != id || !project(2, protocol.ShellRunning) || project(1, protocol.ShellOffered) {
+		t.Fatal("duplicate request or stale reply")
+	}
+	v.open = true
+	v.rows = []protocol.CommandRow{{Call: protocol.TranscriptListItem{Activity: progress}, Command: "printf test"}}
+	v.shown = commandFrame{target: target, panel: true}
+	x := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")}
+	press(x)
+	if view := m.renderCommands(); !v.confirm || v.stop || !strings.Contains(view, "› Keep running") || strings.Count(view, "In .") != 1 {
+		t.Fatal("unsafe default")
+	}
+	press(tea.KeyMsg{Type: tea.KeyRight})
+	v.shown.confirm, v.shown.stop = true, true
+	if !project(3, protocol.ShellRunning) || !v.stop {
+		t.Fatal("progress lost selection")
+	}
+	press(tea.KeyMsg{Type: tea.KeyEnter, Paste: true})
+	if v.stop || v.pending != "" {
+		t.Fatal("paste retained affirmative selection")
+	}
+	press(tea.KeyMsg{Type: tea.KeyEnter})
+	if v.pending != "" || v.confirm {
+		t.Fatal("stale confirmation after paste")
+	}
+	v.shown.confirm, v.shown.stop = false, false
+	press(x)
+	press(tea.KeyMsg{Type: tea.KeyRight})
+	v.shown.confirm, v.shown.stop = true, true
+	m.width = 26
+	press(tea.KeyMsg{Type: tea.KeyEnter})
+	if v.pending != "" || v.confirm {
+		t.Fatal("stop survived narrow screen")
+	}
+	m.width = 80
+	v.shown.confirm, v.shown.stop = false, false
+	press(x)
+	press(tea.KeyMsg{Type: tea.KeyRight})
+	v.shown.confirm, v.shown.stop = true, true
+	project(4, protocol.ShellDraining)
+	press(tea.KeyMsg{Type: tea.KeyEnter})
+	if v.pending != "" || v.confirm || strings.Contains(m.renderCommands(), "x stop") {
+		t.Fatal("exit did not revoke stop")
+	}
+	// 滚动到末尾再多按一次，反向滚动仍须立刻生效。
+	v.detail = true
+	v.rows[0].Command = strings.Repeat("echo x\n", m.height+8)
+	for range m.height {
+		press(tea.KeyMsg{Type: tea.KeyUp})
+	}
+	top := m.renderCommands()
+	press(tea.KeyMsg{Type: tea.KeyDown})
+	if top == m.renderCommands() {
+		t.Fatal("scroll past top consumed reverse navigation")
+	}
+	v.rows[0].Call.CommandSequence = 7
+	v.rows[0].Call.Activity.Truncated = true
+	v.rows[0].Call.Kind = domain.TranscriptCall
+	v.rows[0].Call.Activity.Status = "success"
+	v.detail = true
+	m.history.enterToolDetail(v.rows[0].Call)
+	if view := m.renderCommands(); !strings.Contains(view, "Local result only · Preview shortened") || strings.Contains(view, "Model saw") || !strings.Contains(view, "Esc: background commands") {
+		t.Fatal(view)
+	}
+}
+
+func TestCommandNoticeRequiresVisibleRow(t *testing.T) {
+	m, _ := commandDetailModel(t, false, "", "", false)
+	v := &m.commands
+	v.accepted, v.notices = true, []string{"done"}
+	m.height = 1
+	m.scheduleCommands()
+	if v.showing != 0 {
+		t.Fatal("hidden notice started timer")
+	}
+	m.height = 24
+	m.scheduleCommands()
+	if v.showing == 0 {
+		t.Fatal("visible notice not scheduled")
+	}
+	v.failed = true
+	m = updateModel(t, m, commandNoticeExpired{v.showing})
+	if len(v.notices) != 1 || v.showing != 0 {
+		t.Fatal("history error consumed notice")
+	}
+	v.failed = false
+	m.scheduleCommands()
+	m = updateModel(t, m, commandNoticeExpired{v.showing})
+	if len(v.notices) != 0 {
+		t.Fatal("visible notice not consumed")
+	}
+	v.request = &operationHandle{}
+	v.update.Finished = 12
+	m.receiveCommands(commandReply{handle: v.request, query: protocol.CommandQuery{Through: 11}, err: context.Canceled})
+	if v.failed || !v.dirty {
+		t.Fatal("obsolete error replaced new command state")
+	}
+}
+
+func TestCommandOutcomeSurvivesEarlierTranscriptPage(t *testing.T) {
+	m, _ := commandDetailModel(t, false, "", "", false)
+	item := protocol.TranscriptListItem{
+		Kind: domain.TranscriptCall, Cursor: protocol.TranscriptCursor{Sequence: 2},
+		Activity: protocol.ToolActivityPayload{Tool: protocol.ToolShell, InvocationID: eventApprovalInvocationID, Status: "backgrounded", Code: "user_backgrounded"},
+	}
+	old := item
+	page := protocol.TranscriptListPage{Items: []protocol.TranscriptListItem{item}}
+	m.history = m.history.installWindow(page, true)
+	item.Activity.Status, item.Activity.Code = "success", "ok"
+	item.CommandSequence, item.Preview, item.PreviewMore = 8, "last chunk", true
+	m.installCommand(item)
+	m.history = m.history.installWindow(protocol.TranscriptListPage{Items: []protocol.TranscriptListItem{old}}, false)
+	row, ok := m.history.mainItem(item.Cursor)
+	if !ok || row.notes.CommandSequence != 8 || row.preview != "last chunk" || !row.previewMore {
+		t.Fatal("old receipt replaced a settled command")
+	}
+}

@@ -59,7 +59,7 @@ type fakeOwnedProcess struct {
 func (process *fakeOwnedProcess) Stdin() io.WriteCloser { return process.input }
 func (process *fakeOwnedProcess) Stdout() io.ReadCloser { return process.out }
 func (process *fakeOwnedProcess) Stderr() io.ReadCloser { return process.errout }
-func (process *fakeOwnedProcess) ObserveExit(context.Context, func() bool) error {
+func (process *fakeOwnedProcess) ObserveExit(context.Context, func() bool, func(), func()) error {
 	result := <-process.waitResult
 	process.mu.Lock()
 	process.observedResult = result
@@ -349,5 +349,23 @@ func TestProcessExecutionDrainsBothStreamsBeforeWait(t *testing.T) {
 		if err != nil || result.Preview().Text() != "Exec outcome: success (ok)\n"+preview.Text() {
 			t.Fatal("stream scheduling changed durable preview")
 		}
+	}
+}
+
+func TestProcessProgressPreservesStreamBoundaries(t *testing.T) {
+	p := newProcessProgress()
+	a, b := []byte("终"), []byte("🚀")
+	p.update(a[:2], false, 1)
+	p.update(b[:1], true, 2)
+	p.update(a[2:], false, 3)
+	p.update(b[1:], true, 4)
+	p.update(b[:2], false, 5)
+	p.update(nil, false, 6)
+	if s := p.snapshot(); s.Recent() != "终🚀?" || s.StdoutBytes() != 5 || s.StderrBytes() != 4 {
+		t.Fatal("invalid stream boundary")
+	}
+	p.update([]byte(strings.Repeat("汉", 1800)), true, 7)
+	if s := p.snapshot(); s.Validate() != nil || len(s.Recent()) != 4095 || strings.Contains(s.Recent(), "?") {
+		t.Fatal("invalid tail cut")
 	}
 }

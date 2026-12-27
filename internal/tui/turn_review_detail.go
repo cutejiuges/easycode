@@ -8,10 +8,15 @@ import (
 
 // 审阅只借用转录浏览器的当前详情。列表仍由单轮查询刷新。
 func (h *transcriptState) enterChangeDetail() *detailRead {
-	r, b := &h.review, &h.browser
+	r := &h.review
 	r.pin()
+	return h.enterToolDetail(r.page.Items[r.selected].Call)
+}
+
+func (h *transcriptState) enterToolDetail(call protocol.TranscriptListItem) *detailRead {
+	b := &h.browser
 	h.detailOpen = true
-	b.items = []transcriptDetailItem{{TranscriptListItem: r.page.Items[r.selected].Call}}
+	b.items = []transcriptDetailItem{{TranscriptListItem: call}}
 	b.selected = 0
 	b.detail, b.listDirty = false, false
 	b.invalidate()

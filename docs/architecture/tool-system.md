@@ -143,7 +143,7 @@ Patch/Write grant 仅满足各自 capability 的 ask，不覆盖 deny 或前置�
 
 writer 不可写、提交未确认、Finalize 或观察失败，均停止追加。重开时在新租约下按真实前缀补缺。若已配对则不再编码输出，若已存在终态则不再补写。
 
-> 状态：十项模型工具及三项 mutation 的 PreToolUse 门禁、PostToolUse 检查已实现；后台进程、通用 sandbox 和全工具 artifact 仍待后续推进
+> 状态：十项模型工具及三项 mutation 的 PreToolUse 门禁、PostToolUse 检查已实现；已支持后台交接一条获准命令。通用 sandbox 和全工具 artifact 仍待后续推进
 > 更新时间：2026-11-18
 > 适用范围：Tool Catalog、Provider Tool Wire、Agent Tool Loop、权限与 sandbox、执行调度、结果预算、Session 恢复和宿主展示
 > 前置阅读：[总体架构设计](overall-architecture.md)、[产品阶段路线图](../roadmap/product-roadmap.md)、[踩坑与经验记录](../roadmap/pitfall-log.md)
@@ -152,7 +152,7 @@ writer 不可写、提交未确认、Finalize 或观察失败，均停止追加�
 
 本文固定 Tool 系统的完整大图、长期边界和分阶段实现顺序，避免多个长周期 change 各自发明一套调用、权限、恢复或结果协议。
 
-本文同时记录已实现基线与后续目标。当前 `internal/tool` 与 `internal/tool/builtin` 提供 Read、Glob、Grep、单个已有 UTF-8 工作区文件 Patch、structured `Write(file_path, content)`，以及 Darwin 和 Linux amd64/arm64 前台 Exec、ReadArtifact、本地 Skill、结构化用户提问和任务进度。十项能力具有强类型输入/结果、双 Provider facade 和有序调度；Patch/Write/Exec/Question/Task 都是 exclusive 屏障，只有前三者需要批准。Anthropic 使用 structured `Edit`/`Write`/`Bash`，OpenAI 使用 custom freeform `apply_patch`、structured `Write` 与 function `exec_command`。交互式 Patch 显示完整 diff，Write 区分创建与覆盖，二者默认聚焦 No；Exec 始终只允许单次批准；headless mutation 无匹配 Hook 时普通 `ask` 以 `approval_required` 失败关闭，匹配项优先 `hook_trust_required`；Question 以 `user_input_unavailable` 失败关闭。无适配构建的命令执行返回 `unsupported_platform`，不得无 sandbox 降级。PTY、后台进程控制、全工具 artifact、跨能力通用 SandboxPlanner、主动推理配置和后台任务 UI 尚未实现。被动推理阅读已由独立 TUI 切片交付，不属于模型工具。新增 Tool schema、Session record、权限协议或跨包接口仍须独立 OpenSpec change，经过 `propose -> review/confirm -> apply -> verify -> archive`。
+本文同时记录已实现基线与后续目标。当前 `internal/tool` 与 `internal/tool/builtin` 提供 Read、Glob、Grep、单个已有 UTF-8 工作区文件 Patch、structured `Write(file_path, content)`，以及 Darwin 和 Linux amd64/arm64 前台启动和手动转后台的 Exec、ReadArtifact、本地 Skill、结构化用户提问和任务进度。十项能力具有强类型输入/结果、双 Provider facade 和有序调度；Patch/Write/Exec/Question/Task 都是 exclusive 屏障，只有前三者需要批准。Anthropic 使用 structured `Edit`/`Write`/`Bash`，OpenAI 使用 custom freeform `apply_patch`、structured `Write` 与 function `exec_command`。交互式 Patch 显示完整 diff，Write 区分创建与覆盖，二者默认聚焦 No；Exec 始终只允许单次批准；headless mutation 无匹配 Hook 时普通 `ask` 以 `approval_required` 失败关闭，匹配项优先 `hook_trust_required`；Question 以 `user_input_unavailable` 失败关闭。无适配构建的命令执行返回 `unsupported_platform`，不得无 sandbox 降级。PTY、可写 stdin、全工具 artifact、跨能力通用 SandboxPlanner、主动推理配置和通用后台任务 UI 尚未实现。被动推理阅读已由独立 TUI 切片交付，不属于模型工具。新增 Tool schema、Session record、权限协议或跨包接口仍须独立 OpenSpec change，经过 `propose -> review/confirm -> apply -> verify -> archive`。
 
 参考工程的使用原则如下：
 
@@ -457,12 +457,12 @@ headless 无交互宿主遇到 `ask` 时默认失败关闭。未来若支持预�
 
 - shell/argv 形式、cwd、环境变量、网络、超时、输出预算和 sandbox 在启动前冻结。
 - 启动后由唯一 process owner 管理 stdin、stdout/stderr、取消、进程组终止与最终 wait。
-- `write_stdin` 只引用受控 process handle，不直接持有 OS PID 作为授权凭证。
+- 当前命令不开放 `write_stdin`。后台控制绑定本次激活和已经批准的调用，不接受 OS PID 作为授权凭证。
 - shutdown 超时不等于放弃 owner；必须有明确的强制取消或升级路径，并等待最终完成信号。
 
 #### 当前前台 Exec 契约
 
-- 输入：合法 UTF-8 command 至多 64 KiB；workdir 是 workspace 内相对目录，模型省略、空串和完整的 `.` 统一为根，保留原生调用以核验恢复；timeout 默认 120,000 ms，范围 1,000–600,000 ms。固定非交互、non-login `/bin/sh`，不提供任意 shell、PTY、stdin 写入或后台 handle。
+- 输入：合法 UTF-8 command 至多 64 KiB；workdir 是 workspace 内相对目录，模型省略、空串和完整的 `.` 统一为根，保留原生调用以核验恢复；timeout 默认 120,000 ms，范围 1,000–600,000 ms。固定非交互、non-login `/bin/sh`，不提供任意 shell、PTY、stdin 写入或模型可操作的后台 handle。
 - 权限：完整命令、相对目录、timeout 与能力摘要一起展示；仅 `allow_once/deny/abort`，不继承 Patch session grant。三种 headless 模式均拒绝需要交互的命令，不扩张外部 JSONL 事件词汇。
 - Darwin 上 App 显式读取一次宿主环境，只保留 `PATH/LANG/LC_ALL/LC_CTYPE/LC_MESSAGES/LC_NUMERIC`，并确定覆盖 `NO_COLOR/TERM/PAGER/GIT_PAGER/GIT_TERMINAL_PROMPT`。Darwin 将 `HOME/TMPDIR` 固定到 workspace、`GOCACHE` 固定到 workspace 下 `.cache/go-build`；其他宿主变量（包括 API、Authorization、Cookie、代理和内部变量）不继承。
 - Sandbox：workdir 检查绑定实际 fd，系统只读资源与 workspace 可读，写入限定 workspace 和 `/dev/null`，网络禁用。系统 sandbox 不可用或初始化失败时失败关闭；初始化 stderr 不进入用户输出或 progress。
@@ -470,6 +470,14 @@ headless 无交互宿主遇到 `ask` 时默认失败关闭。未来若支持预�
 - Darwin 保证原进程组清理，不承诺任意进程树或后台任务管理。`setsid`/脱离原组的后代可能继续存在，但仍继承 sandbox；保留输出管道导致排空超时则返回 `outcome_uncertain/output_cleanup_incomplete` 并 poison 当前 Runtime。关闭输出后脱离的进程不能据此检测，前台成功不等于任意后代已终止。
 - 输出：stdout/stderr 各保留 512 KiB 确定性头尾窗口，模型 preview 至多 256 KiB，固定 stdout 后 stderr 并保证 UTF-8；原始连续前缀按私有 artifact 策略保存。Session 冻结 preview/字节数/截断和退出 metadata，恢复不重新读取或截断。
 - TUI：命令标题使用 160 个码点以内的摘要，异常优先显示状态。展开时主线查询仅给出生效命令和结果的有界副本，运行态使用近期输出。整轮变更列表不携带正文和截断标记。`Ctrl+O` 打开完整 transcript 列表，Enter 进入可分页详情，完整命令复用批准信息，终态预览来自 result durable 后的 typed terminal payload；进度不进 Session。`Ctrl+C` 定向中断后保持取消中，直到 cleanup 与 turn terminal 完成才恢复输入。
+
+#### 用户交接已批准的命令
+
+[交互入口](../usage.md#把已批准的命令转入后台)只控制当前挂载内单个已经放行的内置 Shell。前台阶段由 [Exec 策略](../../internal/runtime/exec.go) 根据本组顺序、冻结的 Hook 声明和回执实际额度判定资格。就绪信号来自 Darwin 私有启动确认或 Linux 的实际 Shell 启动帧。只有在两秒后仍未退出且未到原期限时才提示。执行器持续排空两流，按流拼接未完成的 UTF-8 字符。显示文本与原始捕获独立，共用原进程、时限、保存预留和 Wait。
+
+[会话内的执行槽](../../internal/runtime/exec_progress.go)在锁内选择交接或前台退出，取消、等待和写入均在锁外完成。交接提交一次 `backgrounded/user_backgrounded`，完整改参说明和固定回执只占用一次原工具额度。OpenAI 保留调用身份、状态和码，Anthropic 的 `tool_result` 不标错。后续可继续只读、提问和更新任务，修改须在候选准备之前等待。Exec 准入清空已有和待激活的读取依据。后台运行时开始的读批次不能授权覆盖。
+
+[收尾](../../internal/runtime/exec_settlement.go)由回合提交者或空闲控制循环串行执行。原工具组配对后，独立的 `background_exec_finished` 才能绑定来源回合、执行身份和回执序号。确认落盘、安装本地历史并授权输出后才释放修改等待并公布序号。来源线程的详情将模型回执和本地预览分开。派生线程可读继承的预览，不能取得祖先文件的读取权。未结算的切点不可用。恢复先收口原生配对和延后检查，随后仅为孤立回执补一次 `outcome_uncertain/background_interrupted`，不会重跑或发起模型请求。
 
 #### Linux 前台命令隔离
 
@@ -570,8 +578,8 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 - Read、Glob、Grep 已实现强类型输入与结果、双 Provider facade、Unix 文件执行边界和最多 8 路有序并行。三项沿用工作区默认策略，完整合法调用归为允许。
 - Edit/structured patch 与 OpenAI `apply_patch` freeform facade：已实现单文件 Patch、批准及 Unix 原子替换。单文件创建走独立的只创建 Write 路径。
 - Write：已实现新文件/空文件/缺失父目录链创建、完整 Read 后覆盖、独立批准与强类型 create/overwrite 结果。
-- Exec：Darwin 和 Linux amd64/arm64 已实现前台执行、单次批准、隔离、取消与超时、输出预算、进度与详情。缺少适配或隔离条件时拒绝执行。
-- `write_stdin`、PTY、后台进程控制：待各自定义输入、授权和资源所有权后实现。
+- Exec：Darwin 和 Linux amd64/arm64 已实现前台执行、单次批准、隔离、取消与超时、输出预算、进度与详情。交互用户可将符合条件的命令转入后台，并通过 `/ps` 查看或停止。缺少适配或隔离条件时拒绝执行。
+- `write_stdin`、PTY、独立于会话的后台进程控制：待各自定义输入、授权和资源所有权后实现。
 - allow/ask/deny、approval：已实现 Patch/Write/Exec 闭环；当前命令 SandboxPlan 覆盖 Exec/Hook 的不同策略，不等于通用跨能力策略引擎。
 - ledger、配对恢复和通用结果预算：十项能力均已实现；覆盖所有工具输出的统一 artifact 仍属于后续范围。
 - 完整工具输出后的 sampling safe point 已接入 same-turn steer；只领取队首自动输入前缀，strict-next 保持屏障，输入提交不重置 sample/call 上限。
@@ -597,7 +605,7 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 | 5（已实现） | `add-file-write-tool` | 新文件/整文件写入、原子替换、权限与冲突策略 | 命令执行 |
 | 6（已实现） | `add-command-execution` | Darwin 前台 exec、单次批准、进程 owner、取消、超时、输出预算、sandbox 与 TUI 详情 | PTY、后台控制、artifact、非 Darwin 执行 |
 | 7（已实现） | `add-command-output-artifacts` | 双流私有保存、ReadArtifact、独立历史与有界分页、恢复等价 | 全工具预算、自动过期 |
-| 8 | `add-background-process-control` | process handle、write_stdin、最终 wait 和 shutdown | 通用任务系统 |
+| 8（已实现、已归档） | [add-background-process-control](../../openspec/changes/archive/2026-12-27-add-background-process-control/proposal.md) | 已批准命令的手动交接、输出查看、单项停止、独立结算与退出回收 | PTY、`write_stdin`、自动转后台、跨会话控制 |
 | 9（已实现） | `add-tool-transcript-and-result-budget` | 各工具预算、artifact、持久化模型预览、恢复等价 | 远程 artifact 服务 |
 | 10（已实现） | `add-same-turn-steering` | tool output 后 safe point 注入、缓存与历史语义 | 任意时刻抢占 Provider stream |
 | P6（已实现） | `add-local-skills` | 本地目录、显式附件、按需正文和原生恢复 | plugin/system 来源、fork 与热加载 |
@@ -634,7 +642,7 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 
 当前已冻结每 turn 最多 16 个 sample、64 个 tool call、最多 8 路只读并行，以及搜索 64 KiB preview、walker 深度 64/目录项 200,000、Grep 50,000 文件/256 MiB 累计扫描预算。Write 已冻结 1 MiB 输入、256 KiB 完整审批、64 组件路径、16 层缺失目录与 1024 项完整 Read 观察表；编码、换行、权限和冲突策略见 10.1。Exec 的输入、超时、输出、环境与平台隔离策略见 9.3。以下尚未实现的参数由首次消费者所在 change 给出默认值、配置面和测试：
 
-- 交互/后台进程与 PTY 的输入、模型预览，以及通用 artifact 和累计上下文预算。
+- 交互进程与 PTY 的输入、模型预览，以及通用 artifact 和累计上下文预算。
 - approval 规则的持久范围和过期方式。
 - 更多 Linux 发行版、文件系统与其他操作系统的命令隔离适配和原生验证。
 - 超出基本文件权限范围的 ACL/xattr/owner 保留、二进制写入与跨平台等价策略。

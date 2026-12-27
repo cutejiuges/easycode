@@ -148,3 +148,38 @@ func TestStatusWatchLimitsTheProjectionAndKeepsQueriesSeparate(t *testing.T) {
 		t.Fatal("watch became a turn event")
 	}
 }
+
+func TestCommandWatchRejectsForeignTargetAndUnrelatedFields(t *testing.T) {
+	s, h, turn := taskScopeForTest()
+	target := ShellTarget{Activation: "mounted", Session: s, Thread: h, Turn: turn, Invocation: string(turn), Started: 3}
+	move, err := NewBackgroundExecCommand("move", target)
+	if err != nil || move.ShellTarget() != target {
+		t.Fatal("missing control target", err)
+	}
+	move.kind = CommandWatchCommands
+	if move.Validate() == nil {
+		t.Fatal("target on subscription")
+	}
+	a := ShellActivity{Target: target, Phase: ShellOffered, Progress: ToolActivityPayload{Tool: ToolShell, InvocationID: target.Invocation, Status: "running", Summary: "pwd"}}
+	item, err := NewCommandUpdateItem("watch", s, h, CommandUpdatePayload{Revision: 1, Current: &a})
+	if err != nil || item.Validate() != nil {
+		t.Fatal("invalid observation", err)
+	}
+	e, _ := item.ContextEvent()
+	e.Payload = append(e.Payload[:len(e.Payload)-1], []byte(`,"pid":9}`)...)
+	if _, err := DecodeCommandUpdate(e); err == nil {
+		t.Fatal("accepted unrelated pid")
+	}
+	if _, err := NewCommandUpdateItem("watch", s, h, CommandUpdatePayload{Revision: 2, Finished: target.Started, Current: &a}); err == nil {
+		t.Fatal("revived a settled command")
+	}
+	a.Target.Thread = ""
+	if _, err := NewCommandUpdateItem("watch", s, h, CommandUpdatePayload{Revision: 2, Current: &a}); err == nil {
+		t.Fatal("invalid target accepted")
+	}
+	a.Progress.Status, a.Progress.Code = "backgrounded", "user_backgrounded"
+	a.Progress.ExitKnown = true
+	if _, err := NewToolTerminal(ToolTerminalPayload{ToolActivityPayload: a.Progress, ResultPreview: "moved"}); err == nil {
+		t.Fatal("receipt contains exit status")
+	}
+}

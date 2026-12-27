@@ -69,6 +69,41 @@ type rewriteProvenance struct {
 	Sources     []rewriteSource `json:"sources"`
 }
 
+const (
+	rewriteIntroduction = "[PreToolUse input rewrite]\nAdmitted tool attempt used this effective input; admission does not confirm process startup.\n"
+	rewriteEnd          = "\n[/PreToolUse input rewrite]\n"
+	// BackgroundReceipt 是两种模型协议共同交付的唯一交接正文。
+	BackgroundReceipt = "The user moved this command to the background. Its exit status is unknown. Do not rerun it. Ask the user for the result if needed."
+)
+
+// 单行只检验说明结构。关联原调用时逐字核对正文与完整改写来源。
+func validHandoffPreview(text string) bool {
+	if text == BackgroundReceipt {
+		return true
+	}
+	body, ok := strings.CutPrefix(text, rewriteIntroduction)
+	body, closed := strings.CutSuffix(body, rewriteEnd+BackgroundReceipt)
+	meta, input, split := strings.Cut(body, "\n")
+	if !ok || !closed || !split || len(meta) > MaxRewriteSourceBytes || strings.Contains(input, "\n") {
+		return false
+	}
+	var source rewriteProvenance
+	if codec.UnmarshalRecord([]byte(meta), &source) != nil || !domain.ValidHookDigest(source.InputDigest) || len(source.Sources) == 0 {
+		return false
+	}
+	for _, ref := range source.Sources {
+		if !ref.Source.Valid() || domain.ValidateSkillName(ref.ID) != nil {
+			return false
+		}
+	}
+	decoded, err := domain.DecodeHookToolInput(domain.HookExec, []byte(input))
+	if err != nil || len(input) > domain.MaxHookRewriteBytes {
+		return false
+	}
+	digest, err := decoded.Digest()
+	return err == nil && digest == source.InputDigest
+}
+
 func fullInputRewriteNote(selection InputSelection) (string, error) {
 	if selection.Validate() != nil {
 		return "", errors.New("invalid rewrite selection")
@@ -98,7 +133,7 @@ func fullInputRewriteNote(selection InputSelection) (string, error) {
 	if err != nil || len(canonical) > domain.MaxHookRewriteBytes {
 		return "", errors.New("rewrite input exceeds limit")
 	}
-	return "[PreToolUse input rewrite]\nAdmitted tool attempt used this effective input; admission does not confirm process startup.\n" + string(provenance) + "\n" + string(canonical) + "\n[/PreToolUse input rewrite]\n", nil
+	return rewriteIntroduction + string(provenance) + "\n" + string(canonical) + rewriteEnd, nil
 }
 
 // InputRewriteBodyAllowance 在任何普通候选或工具准入前为完整说明预留实际 bytes。
@@ -262,6 +297,9 @@ func (v InputResultEvidence) ValidateResult(result InvocationResult) error {
 			return errors.New("input result does not match rejected gate")
 		}
 	}
+	if result.Status() == ResultBackgrounded && (v.admission.Sequence() == 0 || v.origin != InputResultExecution || domain.ModelFeedbackCount(v.selection.plan.Hooks) > 0) {
+		return errors.New("invalid handoff admission")
+	}
 	if v.admission.Sequence() == 0 && (result.Status() == ResultSuccess || result.Status() == ResultOutcomeUncertain) {
 		return errors.New("tool result requires execution admission")
 	}
@@ -276,7 +314,7 @@ func (v InputResultEvidence) ValidateResult(result InvocationResult) error {
 		return errors.New("execution result impersonates recovery")
 	}
 	note, err := inputRewriteNote(v, result.Status())
-	if err != nil || !strings.HasPrefix(result.Preview().Text(), note) {
+	if err != nil || !strings.HasPrefix(result.Preview().Text(), note) || result.Status() == ResultBackgrounded && result.Preview().Text() != note+BackgroundReceipt {
 		return errors.New("input rewrite note mismatch")
 	}
 	return nil

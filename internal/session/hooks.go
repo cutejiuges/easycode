@@ -196,7 +196,7 @@ func (active *activeReplayTurn) hookCall(invocation string) (*ReplayedToolCall, 
 		if string(call.Invocation.InvocationID()) != invocation {
 			continue
 		}
-		if !call.Invocation.Capability().Exclusive() || call.State != ReplayedToolCallReady || call.ApprovalSequence != 0 || call.PostHooks != nil {
+		if active.commandBlocks(call) || !call.Invocation.Capability().Exclusive() || call.State != ReplayedToolCallReady || call.ApprovalSequence != 0 || call.PostHooks != nil {
 			return nil, replayCorrupt("hook gate has no pending mutation")
 		}
 		for j := 0; j < i; j++ {

@@ -135,6 +135,9 @@ type sampleResult struct {
 func (tr *turnRun) runSamples(ctx context.Context) error {
 	r, emit := tr.op.session, tr.op.emit
 	for tr.index < maxSamplesPerTurn {
+		if err := r.collectCommand(ctx, false); err != nil {
+			return tr.fail(ctx, err, nil)
+		}
 		batch := sampleBatch{op: tr.op, correcting: tr.correcting}
 		tr.correcting = false
 		step, err := tr.sampleOnce(ctx, &batch)

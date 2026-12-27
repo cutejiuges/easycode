@@ -78,7 +78,7 @@ func readLinuxFrame(fd int) (byte, byte, error) {
 }
 
 // 在收到就绪通知后复查宿主来源。失联时关闭写方向，仍以 pidfd 确认退出。
-func (p *linuxProcess) ObserveExit(ctx context.Context, tryRelease func() bool) error {
+func (p *linuxProcess) ObserveExit(ctx context.Context, tryRelease func() bool, started, draining func()) error {
 	fds := []unix.PollFd{{Fd: int32(p.pidfd), Events: unix.POLLIN}, {Fd: int32(p.control), Events: unix.POLLIN}}
 	if _, err := linuxPoll(fds, 0); err != nil || fds[0].Revents != 0 {
 		// 还没有授予准备许可，用户命令确定未启动。最终等待仍核实辅助进程回收。
@@ -116,6 +116,12 @@ func (p *linuxProcess) ObserveExit(ctx context.Context, tryRelease func() bool) 
 			} else {
 				if err := p.advance(ctx, kind, value, tryRelease); err != nil {
 					return err
+				}
+				switch kind {
+				case commandStarted:
+					started()
+				case commandExited:
+					draining()
 				}
 				continue
 			}

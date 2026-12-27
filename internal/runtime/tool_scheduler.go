@@ -51,7 +51,7 @@ type toolSettlement struct {
 }
 
 func (s toolSettlement) canRecord(r *Runtime) bool {
-	return !r.journal.Poisoned() && (s.uncertain || !r.executionBlocked.Load())
+	return !r.journal.Poisoned() && !r.commands.uncertain.Load() && (s.uncertain || !r.executionBlocked.Load())
 }
 
 // preservePrefix 终止尚在执行的组，已经确认配对的组保持原位。
@@ -72,6 +72,12 @@ func (tg *toolGroup) run(ctx context.Context, turn domain.TurnID) toolTurnDecisi
 		return tg.preservePrefix(settled.failure())
 	}
 	if err := tg.commitToolOutputs(ctx, turn); err != nil {
+		return tg.preservePrefix(err)
+	}
+	if last := tg.ordered[len(tg.ordered)-1]; last.result.Status() == tool.ResultBackgrounded {
+		tg.session.commands.pair(last.resultSequence)
+	}
+	if err := tg.session.collectCommand(ctx, false); err != nil {
 		return tg.preservePrefix(err)
 	}
 	switch {
@@ -132,6 +138,9 @@ func (tg *toolGroup) executeToolCalls(ctx context.Context, turnID domain.TurnID)
 func (tg *toolGroup) scheduleToolCalls(ctx context.Context, turnID domain.TurnID) (toolSettlement, error) {
 	for index := 0; index < len(tg.ordered); {
 		call := tg.ordered[index]
+		if err := tg.session.collectCommand(ctx, call.original.Capability().RequiresApproval()); err != nil {
+			return toolSettlement{}, err
+		}
 		if !call.original.Capability().Exclusive() {
 			end := index + 1
 			for end < len(tg.ordered) && !tg.ordered[end].original.Capability().Exclusive() {

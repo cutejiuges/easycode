@@ -617,7 +617,7 @@ type ExecPreparer interface {
 
 // ExecExecutor 执行已经批准的候选并发布有界瞬态进度。
 type ExecExecutor interface {
-	Execute(context.Context, ExecCandidate, func(ExecProgress)) InvocationResult
+	Execute(context.Context, ExecCandidate, ExecObserver) InvocationResult
 }
 
 // Exclusive 标识需要等待前序结果持久化的调度屏障。

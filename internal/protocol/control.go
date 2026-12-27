@@ -319,7 +319,7 @@ func (item ControlItem) Validate() error {
 
 func isCorrelatedContextEvent(event Event) bool {
 	switch event.Kind {
-	case EventCacheSnapshot, EventContextSnapshot, EventEffortSnapshot, EventWorkModeSnapshot, EventPlanReviewOffered, EventTaskProgressSnapshot, EventStatusSnapshot, EventStatusUpdated,
+	case EventCacheSnapshot, EventContextSnapshot, EventEffortSnapshot, EventWorkModeSnapshot, EventPlanReviewOffered, EventTaskProgressSnapshot, EventStatusSnapshot, EventStatusUpdated, EventCommandUpdate,
 		EventCompactionStarted, EventCompactionCompleted, EventCompactionFailed:
 		return true
 	default:
@@ -330,7 +330,7 @@ func isCorrelatedContextEvent(event Event) bool {
 func validCommandKind(kind CommandKind) bool {
 	switch kind {
 	case CommandResolveUserQuestion, CommandResolveHookTrust, CommandManageHooks, CommandQueryEffort,
-		CommandQueryTasks, CommandQueryStatus, CommandWatchStatus, CommandSetEffort, CommandSetWorkMode, CommandApprovePlan, CommandRenameSession, CommandQueryCache,
+		CommandQueryTasks, CommandQueryStatus, CommandWatchStatus, CommandWatchCommands, CommandBackgroundExec, CommandStopBackgroundExec, CommandSetEffort, CommandSetWorkMode, CommandApprovePlan, CommandRenameSession, CommandQueryCache,
 		CommandQueryContext, CommandCompactContext, CommandCancelCompaction, CommandSubmitConversationalInput,
 		CommandRetractInputs, CommandStopTurn, CommandSubmitInput, CommandInterrupt, CommandShutdown, CommandResolveToolApproval:
 		return true
@@ -343,7 +343,7 @@ func dispositionMatches(kind CommandKind, disposition CommandDisposition) bool {
 	switch kind {
 	case CommandQueryCache, CommandQueryContext, CommandQueryEffort, CommandQueryTasks, CommandQueryStatus:
 		return disposition == CommandDispositionQueried
-	case CommandWatchStatus:
+	case CommandWatchStatus, CommandWatchCommands:
 		return disposition == CommandDispositionWatching
 	case CommandSetEffort, CommandSetWorkMode, CommandRenameSession:
 		return disposition == CommandDispositionUpdated
@@ -357,13 +357,13 @@ func dispositionMatches(kind CommandKind, disposition CommandDisposition) bool {
 		return disposition == CommandDispositionStarting
 	case CommandRetractInputs:
 		return disposition == CommandDispositionRetracted
-	case CommandStopTurn:
+	case CommandStopTurn, CommandStopBackgroundExec:
 		return disposition == CommandDispositionStopping
 	case CommandInterrupt:
 		return disposition == CommandDispositionInterrupting
 	case CommandShutdown:
 		return disposition == CommandDispositionClosing
-	case CommandResolveUserQuestion, CommandResolveToolApproval, CommandResolveHookTrust, CommandManageHooks:
+	case CommandBackgroundExec, CommandResolveUserQuestion, CommandResolveToolApproval, CommandResolveHookTrust, CommandManageHooks:
 		return disposition == CommandDispositionResolving
 	default:
 		return false

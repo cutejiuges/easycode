@@ -12,6 +12,8 @@
 
 模式控制 SHALL 仅在真实空闲状态接纳。用户输入仍在准备、已接纳但尚未启动、等待排队、当前回合的任何阶段（含起始、问卷、检查和清理）、独立压缩或会话交接许可持有期间，控制 MUST 保留原模式并以现有忙碌或关闭错误拒绝。模式接纳与输入准备、排队、操作启动和交接 MUST 有可确定的先后，失败后不得残留阻碍新输入的占用。取消、宿主或控制循环关闭、会话不可继续若先于接纳，MUST 保留原状态。接纳先于取消时 MUST 返回确定结果。
 
+仍有未结算的后台 Shell 时，模式切换 SHALL 按忙碌拒绝，既有命令保持原授权和期限。
+
 #### Scenario: Switch only after the worker releases ownership
 
 - **WHEN** 当前回合已发布结束事件但仍在清理，用户请求切换模式
@@ -38,6 +40,10 @@
 
 - **WHEN** 模式请求已交给当前 owner，宿主或控制上下文在接纳前关闭
 - **THEN** 不交换模式，入口占用随确定结果或流关闭收口，正常关闭路径继续
+
+#### Scenario: Do not enter Plan while a writable process is outstanding
+- **WHEN** 来源回合已释放但一条可写命令仍在运行或等待结算，用户请求进入 Plan
+- **THEN** 保持原模式并返回忙碌，不终止命令。确认结算且其他空闲条件成立后可显式重试
 
 ### Requirement: An operation keeps one immutable planning policy
 

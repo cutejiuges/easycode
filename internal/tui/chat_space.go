@@ -51,6 +51,7 @@ func (m Model) chatSpace() (inputLayout, int) {
 }
 
 type chatAuxiliaryLayout struct {
+	offer, commandNotice                                bool
 	readingLine                                         string
 	latest, question                                    screenArea
 	prompt                                              protocol.TranscriptCursor
@@ -167,10 +168,14 @@ func (m Model) auxiliaryLayout(completionRows int) chatAuxiliaryLayout {
 		a.readingLine, a.latest = m.readingControl(w)
 		left--
 	}
+	if left > 0 {
+		a.notifications, a.offer, a.commandNotice = m.commandLines(w, left)
+		left -= len(a.notifications)
+	}
 	lines := m.feedbackLines()
 	take := min(len(lines), max(0, left))
 	if take > 0 {
-		a.notifications = lines[:take]
+		a.notifications = append(a.notifications, lines[:take]...)
 		left -= take
 	}
 	if s := m.handoffStatus(); s != "" && left > 0 {

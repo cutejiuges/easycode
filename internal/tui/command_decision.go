@@ -72,6 +72,8 @@ func activityOutcome(a protocol.ToolActivityPayload) string {
 		return label
 	}
 	switch a.Status {
+	case "backgrounded":
+		return "Backgrounded · /ps"
 	case "outcome_uncertain":
 		return "Outcome uncertain"
 	case "cancelled":

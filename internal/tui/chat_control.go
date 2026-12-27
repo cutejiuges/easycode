@@ -67,6 +67,9 @@ func (model Model) projectContextItem(id protocol.RequestID, event protocol.Even
 		}
 		next, cmd := model.projectTaskSnapshot(event)
 		return next, cmd, true
+	case protocol.EventCommandUpdate:
+		changed := model.commands.project(id, event)
+		return model, nil, changed
 	case protocol.EventStatusUpdated:
 		model.projectStatusUpdate(id, event)
 		return model, nil, false
@@ -134,6 +137,9 @@ func (model Model) projectCommandItem(item protocol.ControlItem) (tea.Model, tea
 	changed := false
 	if result, ok := item.CommandResult(); ok {
 		switch result.CommandKind() {
+		case protocol.CommandWatchCommands, protocol.CommandBackgroundExec, protocol.CommandStopBackgroundExec:
+			model.commands.resolve(result)
+			changed = true
 		case protocol.CommandWatchStatus:
 			model.statusLine.settle(result.RequestID(), result.Status() == protocol.CommandStatusAccepted)
 		case protocol.CommandQueryStatus:

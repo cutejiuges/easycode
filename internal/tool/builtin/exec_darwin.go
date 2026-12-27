@@ -260,13 +260,14 @@ func RunCommandChild(arguments []string) (bool, error) {
 }
 
 type darwinProcess struct {
-	input        *os.File
-	command      *exec.Cmd
-	out, errout  *os.File
-	group        int
-	queue        int
-	reaped       bool
-	sandboxReady *os.File
+	input         *os.File
+	command       *exec.Cmd
+	out, errout   *os.File
+	group         int
+	queue         int
+	reaped        bool
+	sandboxReady  *os.File
+	sandboxFailed bool
 }
 
 func (p *darwinProcess) Stdin() io.WriteCloser {
@@ -277,7 +278,17 @@ func (p *darwinProcess) Stdin() io.WriteCloser {
 }
 func (p *darwinProcess) Stdout() io.ReadCloser { return p.out }
 func (p *darwinProcess) Stderr() io.ReadCloser { return p.errout }
-func (p *darwinProcess) ObserveExit(context.Context, func() bool) error {
+func (p *darwinProcess) ObserveExit(_ context.Context, _ func() bool, started, _ func()) error {
+	// 该管道只由受限 Shell 持有。先读取标记，再消费放行前已注册的退出事件。
+	if p.sandboxReady != nil {
+		var marker [1]byte
+		_, err := io.ReadFull(p.sandboxReady, marker[:])
+		_ = p.sandboxReady.Close()
+		p.sandboxFailed = err != nil || marker[0] != 1
+		if !p.sandboxFailed {
+			started()
+		}
+	}
 	var events [1]unix.Kevent_t
 	for {
 		count, err := unix.Kevent(p.queue, nil, events[:], nil)
@@ -300,13 +311,8 @@ func (p *darwinProcess) Wait() (int, error) {
 	p.reaped = true
 	defer func() { _ = unix.Close(p.queue) }()
 	err := p.command.Wait()
-	if p.sandboxReady != nil {
-		var ready [1]byte
-		_, readyErr := io.ReadFull(p.sandboxReady, ready[:])
-		_ = p.sandboxReady.Close()
-		if readyErr != nil || ready[0] != 1 {
-			return 0, process.SandboxUnavailable
-		}
+	if p.sandboxFailed {
+		return 0, process.SandboxUnavailable
 	}
 	var exitErr *exec.ExitError
 	if err == nil || errors.As(err, &exitErr) {

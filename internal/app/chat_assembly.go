@@ -257,6 +257,12 @@ func recoverChatRuntime(ctx context.Context, runtimeInstance *chatRuntime.Runtim
 	if err := appendHookClosures(ctx, journal, assembled.hookRecovery); err != nil {
 		return fault.Wrap(fault.CodeSessionWrite, "close interrupted async hook failed", err)
 	}
+	if b := assembled.pendingCommand; b.Receipt != 0 {
+		attempt.mutating()
+		if err := runtimeInstance.ReconcileBackgroundCommand(ctx, b); err != nil {
+			return err
+		}
+	}
 	attempt.finishJournalRecovery()
 	return ctx.Err()
 }

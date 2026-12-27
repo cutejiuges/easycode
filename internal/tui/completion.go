@@ -49,7 +49,7 @@ func explicitSkillEntry(e domain.SkillListEntry) bool {
 }
 
 func builtinCompletionCandidates() []completionCandidate {
-	return []completionCandidate{
+	items := []completionCandidate{
 		{id: completionIdentity{kind: completionBuiltin, name: "cache"}, description: "Inspect prompt cache"},
 		{id: completionIdentity{kind: completionBuiltin, name: changesCommandName}, description: "Review this turn’s file operations and commands"},
 		{id: completionIdentity{kind: completionBuiltin, name: "compact"}, description: "Compact conversation context", hint: "[instructions]"},
@@ -66,6 +66,10 @@ func builtinCompletionCandidates() []completionCandidate {
 		{id: completionIdentity{kind: completionBuiltin, name: "tasks"}, description: "Inspect current task progress"},
 		{id: completionIdentity{kind: completionBuiltin, name: usageCommandName}, description: "Show recorded tokens for this thread"},
 	}
+	if commandsSupported() {
+		items = append(items, completionCandidate{id: completionIdentity{kind: completionBuiltin, name: commandsName}, description: "View or stop background commands"})
+	}
+	return items
 }
 
 func newCompletionCatalog(skills []domain.SkillListEntry, handoffEnabled, planEnabled bool) (*completionCatalog, error) {
@@ -225,7 +229,7 @@ func isBuiltinCompletionName(name string, handoffEnabled, planEnabled bool) bool
 }
 
 func isHostSlashName(name string, handoffEnabled, planEnabled bool) bool {
-	return name == modelCommandName || name == helpCommandName || name == changesCommandName || name == diffCommandName || name == statusCommandName || name == usageCommandName ||
+	return name == modelCommandName || name == helpCommandName || name == changesCommandName || name == diffCommandName || isCommandsName(name) || name == statusCommandName || name == usageCommandName ||
 		handoffEnabled && isHandoffCommandName(name) || planEnabled && name == planCommandName
 }
 

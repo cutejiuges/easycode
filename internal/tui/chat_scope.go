@@ -44,6 +44,7 @@ func (model Model) WithTaskProgressScope(sessionID domain.SessionID, threadID do
 	model.scope = scope
 	model.effort.selection = nil
 	model.bindStatusLine()
+	model.commands.reset()
 	model.tasks = taskProgressView{enabled: model.tasks.enabled, generation: model.tasks.generation + 1}
 	return model
 }

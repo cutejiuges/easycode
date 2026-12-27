@@ -142,6 +142,9 @@ func (m ExecResultMetadata) ValidateOutcome(id InvocationID, status ResultStatus
 	if err := m.Validate(); err != nil {
 		return err
 	}
+	if status == ResultBackgrounded && (m.hasExecutionOutput() || m.cancelled) {
+		return errors.New("handoff contains execution output")
+	}
 	if status == ResultConflict ||
 		(m.timedOut && status != ResultOutcomeUncertain && (status != ResultError || code != "timed_out")) ||
 		(code == "timed_out" && !m.timedOut) ||

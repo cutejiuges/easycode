@@ -228,7 +228,7 @@ func (a *activeReplayTurn) firstPendingTool() *ReplayedToolCall {
 
 func (a *activeReplayTurn) approvalRunAllowed(id domain.HookRunIdentity) bool {
 	call := a.firstPendingTool()
-	return call != nil && string(call.Invocation.InvocationID()) == id.InvocationID() &&
+	return call != nil && !a.commandBlocks(call) && string(call.Invocation.InvocationID()) == id.InvocationID() &&
 		call.ApprovalSequence == 0 && call.StartedSequence == 0 &&
 		(call.Hooks == nil || call.Hooks.Decision != nil && call.Hooks.Decision.Status == domain.HookContinue)
 }

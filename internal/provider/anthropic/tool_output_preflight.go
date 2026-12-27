@@ -21,7 +21,7 @@ func encodeToolResultData(call NativeItem, result tool.InvocationResult, text st
 	if err := nativeCallEvidence(call).ValidateFrozenResult(domain.ProviderAnthropic, result, mismatch, mismatch); err != nil {
 		return NativeItem{}, err
 	}
-	return NativeItem{Type: blockTypeToolResult, ToolUseID: call.ID, Content: text, IsError: result.Status() != tool.ResultSuccess}, nil
+	return NativeItem{Type: blockTypeToolResult, ToolUseID: call.ID, Content: text, IsError: result.Status() != tool.ResultSuccess && result.Status() != tool.ResultBackgrounded}, nil
 }
 
 // PrepareToolOutputPreflight 复制待配对 block，不持有或修改 Conversation。

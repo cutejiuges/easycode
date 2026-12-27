@@ -79,6 +79,7 @@ type Config struct {
 
 // Runtime 持有一条会话级 Provider Conversation 和同一 thread journal。
 type Runtime struct {
+	commands             commandSlot
 	background           hookBackground
 	initialSessionTitle  domain.SessionTitle
 	tasks                taskProgressProjection
@@ -213,6 +214,7 @@ func New(bound BoundConversation, config Config) (*Runtime, error) {
 	}
 	usage := config.ThreadUsage
 	return &Runtime{
+		commands:               commandSlot{wake: make(chan struct{}, 1)},
 		background:             newHookBackground(),
 		parentThreadID:         config.ParentThreadID,
 		threadUsage:            &usage,

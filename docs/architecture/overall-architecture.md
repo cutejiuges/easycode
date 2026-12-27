@@ -659,9 +659,11 @@ fs.patch
 - 完整结果、模型预览、artifact 和 UI 摘要是四种表示；模型实际收到的预览字节必须持久化，resume 时不得按新配置重新截断。
 - Presenter 只消费 RuntimeEvent 与受控 metadata，Executor 不依赖 Provider wire、Session 或 TUI。
 
+[已批准的 Shell 可由用户转入后台](tool-system.md#用户交接已批准的命令)。交互宿主通过 `watch_commands` 订阅 `command_update`，交接与停止分别用 `background_exec` 和 `stop_background_exec`。它们绑定当前挂载、会话、线程、回合、调用及准入序号，独立于用户输入队列和 headless 协议。进度可合并。宿主按已安装结算序号分页补取通知，详情用结算序号区分旧回执与新结论，和 Ctrl+O、回合审阅共享四页缓存。关闭会话等待原进程清理和唯一写入者完成，超时保留所有权。
+
 ### 8.5 能力分期
 
-P3 当前已实现 Read、Glob、Grep、Anthropic structured Edit/OpenAI custom freeform apply_patch、Anthropic Bash/OpenAI exec_command、双 Provider structured Write、durable approval/ledger、最多 8 路只读并发、Patch/Write/Exec 独占屏障、有序结果提交和本地恢复补偿。Patch 限于一个已有 UTF-8 工作区常规文件，在 Unix 使用 descriptor-relative 重验与同目录原子替换；其他平台失败关闭。Write 的 structured facade 支持原子创建/整文件覆盖：覆盖要求先前已回传的完整 Read，新目录链通过私有树和 no-replace 发布；审批展示区分 create/overwrite，独立 Write grant 不在 resume 恢复。详见 [Tool 已实现边界](tool-system.md#101-write-已实现边界)。Darwin 和 Linux amd64/arm64 的前台 Exec 使用 non-login `/bin/sh`，逐次批准，最小环境，工作区可写，禁止网络。Darwin 监督原进程组，脱离组的后代仍继承隔离。Linux 由独立 PID 空间首进程管理后代，宿主以 pidfd 持有身份。无适配构建返回 `unsupported_platform`，隔离条件不足返回 `sandbox_unavailable`。输出或回收无法确认时封闭 Runtime。详细预算与测试边界见 [Tool 系统架构](tool-system.md#93-进程工具)。write_stdin、PTY/后台进程控制、全工具 artifact、跨能力通用 sandbox 和跨平台等价执行仍按独立 change 增加。
+P3 当前已实现 Read、Glob、Grep、Anthropic structured Edit/OpenAI custom freeform apply_patch、Anthropic Bash/OpenAI exec_command、双 Provider structured Write、durable approval/ledger、最多 8 路只读并发、Patch/Write/Exec 独占屏障、有序结果提交和本地恢复补偿。Patch 限于一个已有 UTF-8 工作区常规文件，在 Unix 使用 descriptor-relative 重验与同目录原子替换；其他平台失败关闭。Write 的 structured facade 支持原子创建/整文件覆盖：覆盖要求先前已回传的完整 Read，新目录链通过私有树和 no-replace 发布；审批展示区分 create/overwrite，独立 Write grant 不在 resume 恢复。详见 [Tool 已实现边界](tool-system.md#101-write-已实现边界)。Darwin 和 Linux amd64/arm64 的前台 Exec 使用 non-login `/bin/sh`，逐次批准，最小环境，工作区可写，禁止网络。Darwin 监督原进程组，脱离组的后代仍继承隔离。Linux 由独立 PID 空间首进程管理后代，宿主以 pidfd 持有身份。无适配构建返回 `unsupported_platform`，隔离条件不足返回 `sandbox_unavailable`。输出或回收无法确认时封闭 Runtime。详细预算与测试边界见 [Tool 系统架构](tool-system.md#93-进程工具)。write_stdin、PTY 和跨会话进程接管、全工具 artifact、跨能力通用 sandbox 和跨平台等价执行仍按独立 change 增加。
 
 已接入本地 Skill、本地 Plugin 技能与原生 Hook 声明、15 种命令 Hook。MCP 和其他扩展属于 P6 后续范围，真实子代理及配对 Hook 属于 P7，完整跨平台 sandbox 矩阵属于 P8。尚未交付的能力不暴露 schema、event kind、facade 或 capability flag。
 
@@ -936,7 +938,7 @@ Session 的 compaction_started/completed/failed 具有强类型 scope（manual�
 
 同步门禁在 exclusive 屏障内、候选准备前冻结计划并 Sync。AgentLoop 接受真实触发时的信任响应。用户、项目和原生插件均默认拒绝，授权只在本 Runtime 的 Session 和工作区内生效，按来源 revision 与声明指纹隔离。headless 匹配同步 Pre 时以 `hook_trust_required` 关闭，无匹配不增添门禁记录。
 
-Exec 与 Hook 共用 `executor/process.Owner`，由窄 launcher/handle/clock 注入平台策略，保持独立业务结果、输出与 artifact 策略。Darwin Hook adapter 复用目录 FD、内部 helper、kqueue 注册后放行的启动屏障，采用工作区只读、禁网及最小环境；不存在未受限 fallback。Owner 同时持有 stdin writer、双流 reader、退出观察、原组清理和直接 Wait，Done 只在 owned 清理结束后关闭。Linux 仅将[前台命令](tool-system.md#linux-前台命令隔离)接入同一 Owner。Hook 进程和宿主 Git 审阅仍限 Darwin。
+Exec 与 Hook 共用 `executor/process.Owner`，由窄 launcher/handle/clock 注入平台策略，保持独立业务结果、输出与 artifact 策略。Darwin Hook adapter 复用目录 FD、内部 helper、kqueue 注册后放行的启动屏障，采用工作区只读、禁网及最小环境；不存在未受限 fallback。Owner 同时持有 stdin writer、双流 reader、退出观察、原组清理和直接 Wait，Done 只在 owned 清理结束后关闭。Linux 将[受限命令](tool-system.md#linux-前台命令隔离)接入同一 Owner。Hook 进程和宿主 Git 审阅仍限 Darwin。
 
 Session 当前词汇增加 `tool_hook_gate_planned`、`hook_execution_started`、`hook_execution_finished`、`tool_hook_gate_decided`。计划与 started 各自单批；最后成功 finished/gate 同批，终止 finished/gate/result 同批，信任拒绝 gate/result 同批。计划没有 command，结果没有 stdout/stderr/reason、PID 或环境。恢复先消费冻结计划：未开始/成功前缀补取消；started 无 finished 补 Hook 不确定和目标工具 cancelled；不把 Hook started 当作目标工具 started。恢复从 frozen results 补齐原生 outputs，最后关闭旧 turn，不加载配置、询问信任或执行脚本；当前快照随后只服务未来调用。
 
@@ -1120,7 +1122,7 @@ Bubble Tea 根循环消费有序的 `ControlItem`。模型只保存操作身份�
 
 当前提供只读帮助与快捷键速查、用户/assistant 流式 Markdown、代码/表格/原文阅读、思考与工具原位开合、前台 Shell 进度、输入区 Patch/Write/Exec 批准、结构化问卷、Hook 浏览/信任、上下文与缓存面板、会话状态与用量面板、压缩边界、Ctrl+O 分页详情、会话命名、启动和聊天内恢复选择器、历史回合分支，以及命名配置之间的原生历史转移和跨协议摘要分支。视图保持无 I/O，按需查询由宿主处理并用身份/generation 拒绝迟到响应。
 
-启动 thinking/display/summary 与普通输出配置已经实现，effort 由 thread owner 为每次操作捕获，`/context` 展示来源与当前捕获；其余运行中推理切换、后台任务、MCP elicitation、Subagent/task 与跨祖先段或回合内切点尚未实现。测试中使用真实 PTY 验收界面，不表示模型命令工具支持 PTY。
+启动 thinking/display/summary 与普通输出配置已经实现，effort 由 thread owner 为每次操作捕获，`/context` 展示来源与当前捕获；其余运行中推理切换、后台 Subagent、MCP elicitation、Subagent/task 与跨祖先段或回合内切点尚未实现。测试中使用真实 PTY 验收界面，不表示模型命令工具支持 PTY。
 
 ### 13.3 REPL 行为
 

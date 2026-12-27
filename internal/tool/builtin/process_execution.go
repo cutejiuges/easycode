@@ -16,6 +16,7 @@ type processLauncher interface {
 
 // ProcessExecution 是一次命令的唯一owner；Run串行执行且只能接收一次。
 type ProcessExecution struct {
+	observer    tool.ExecObserver
 	launcher    processLauncher
 	clock       process.Clock
 	candidate   tool.ExecCandidate
@@ -85,7 +86,11 @@ func (execution *ProcessExecution) Run(ctx context.Context) tool.InvocationResul
 		outWriter.save = capture.WriteStdout
 		errWriter.save = capture.WriteStderr
 	}
-	owner, err := process.New(process.Config{Launcher: execOwnerLauncher{execution.launcher, execution.candidate}, Clock: execution.clock, Stdout: outWriter, Stderr: errWriter, Timeout: time.Duration(execution.candidate.Invocation().Input().TimeoutMillis()) * time.Millisecond})
+	owner, err := process.New(process.Config{
+		Ready: execution.observer.Ready, Stopping: execution.observer.Stopping, Draining: execution.observer.Draining,
+		Launcher: execOwnerLauncher{execution.launcher, execution.candidate}, Clock: execution.clock,
+		Stdout: outWriter, Stderr: errWriter, Timeout: time.Duration(execution.candidate.Invocation().Input().TimeoutMillis()) * time.Millisecond,
+	})
 	if err != nil {
 		return failed(tool.ResultError, "process_start_failed")
 	}

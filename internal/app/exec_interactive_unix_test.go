@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"golang.org/x/sys/unix"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"easycode/internal/config"
 	"easycode/internal/domain"
@@ -327,5 +329,152 @@ func writeMarkdownReadSample(w io.Writer, family domain.ProviderFamily) {
 		writeAnthropicToolUse(w, 1, "toolu-1", "Read", `{"file_path":"README.md"}`)
 		text(2, "**Inputs reviewed**")
 		io.WriteString(w, "data: {\"type\":\"message_stop\"}\n\n")
+	}
+}
+
+// 用工作区管道固定退出顺序，只有模型完成后才放行或定向停止。
+func TestBackgroundExecPairAndRecover(t *testing.T) {
+	for _, family := range []domain.ProviderFamily{domain.ProviderOpenAI, domain.ProviderAnthropic} {
+		t.Run(string(family), func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+			defer cancel()
+			workspace, root := t.TempDir(), filepath.Join(t.TempDir(), "sessions")
+			requireNoError(t, os.Chmod(workspace, 0700))
+			gate := filepath.Join(workspace, "release")
+			requireNoError(t, unix.Mkfifo(gate, 0600))
+			f, err := os.OpenFile(gate, os.O_RDWR, 0)
+			requireNoError(t, err)
+			defer f.Close()
+			var recorder requestRecorder
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				i, _ := recorder.record(t, r)
+				w.Header().Set("Content-Type", "text/event-stream")
+				if i == 0 {
+					writeExecCommandSample(w, family, "printf x >> starts; read line < release; printf 末块; printf warning >&2; exit 3", 12000)
+				} else if family == domain.ProviderOpenAI {
+					writeOpenAIAppTurn(w, i+1)
+				} else {
+					writeAnthropicAppTurn(w, i+1)
+				}
+			}))
+			defer server.Close()
+			model := "gpt-test"
+			if family == domain.ProviderAnthropic {
+				model = "claude-test"
+			}
+			cfg := cacheFixtureConfig(t, config.Config{Provider: config.Provider{Family: family, Model: model, BaseURL: server.URL, APIKey: secret.New("exec-test-key")}}, false)
+			res := mustOpenChatResourcesWithHooks(t, ctx, cfg, dataPaths{sessionRoot: root}, "", false, workspace, chatResourceHooks{interactiveApprovals: true})
+			defer res.close(context.Background())
+			control := mustStartTUIControlSession(t, ctx, res)
+			send := func(c protocol.Command, err error) {
+				requireNoError(t, err)
+				reply, err := control.ControlCommand(ctx, c)
+				requireNoError(t, err)
+				if reply.Status() != protocol.CommandStatusAccepted {
+					t.Fatalf("control rejected: %s", c.Kind())
+				}
+			}
+			send(protocol.NewWatchCommandsCommand("watch"))
+			_, err = appendInteractiveText(ctx, control, "run it")
+			requireNoError(t, err)
+			var target protocol.ShellTarget
+			var approvals, receipts int
+			var finished uint64
+			continued := false
+			for finished == 0 {
+				select {
+				case <-ctx.Done():
+					t.Fatalf("no completion: approvals=%d offered=%t receipts=%d continued=%t", approvals, target.Started != 0, receipts, continued)
+				case item, ok := <-control.Outputs():
+					if !ok {
+						t.Fatal("closed before settlement")
+					}
+					if e, ok := item.ContextEvent(); ok && e.Kind == protocol.EventCommandUpdate {
+						p, err := protocol.DecodeCommandUpdate(e)
+						requireNoError(t, err)
+						if a := p.Current; a != nil && a.Phase == protocol.ShellOffered && target.Started == 0 {
+							target = a.Target
+							send(protocol.NewBackgroundExecCommand("move", target))
+						}
+						finished = p.Finished
+					}
+					e, ok := item.TurnEvent()
+					if !ok {
+						continue
+					}
+					switch e.Kind {
+					case protocol.EventToolApprovalRequested:
+						a, err := protocol.DecodeToolApprovalRequested(e)
+						requireNoError(t, err)
+						approvals++
+						requireNoError(t, control.ResolveApproval(ctx, e.TurnID, a, protocol.ApprovalAllowOnce, ""))
+					case protocol.EventToolTerminal:
+						p, err := protocol.DecodeToolTerminal(e)
+						requireNoError(t, err)
+						if p.Status != "backgrounded" || p.ResultPreview != tool.BackgroundReceipt {
+							t.Fatalf("unexpected terminal: %s/%s", p.Status, p.Code)
+						}
+						receipts++
+					case protocol.EventTurnFailed:
+						t.Fatalf("turn failed: %s", e.Payload)
+					case protocol.EventTurnCompleted:
+						continued = true
+						page, err := res.transcriptQueries.ListCommands(ctx, protocol.CommandQuery{ThreadID: res.identity.ThreadID, Active: target.Invocation})
+						requireNoError(t, err)
+						if len(page.Rows) != 1 || page.Rows[0].Command == "" || page.Rows[0].Call.CommandSequence != 0 {
+							t.Fatal("missing active command")
+						}
+						if family == domain.ProviderOpenAI {
+							_, err = f.WriteString("done\n")
+							requireNoError(t, err)
+						} else {
+							send(protocol.NewStopBackgroundExecCommand("stop", target))
+						}
+					}
+				}
+			}
+			thread := res.identity.ThreadID
+			page, err := res.transcriptQueries.ListCommands(ctx, protocol.CommandQuery{ThreadID: thread, Through: finished})
+			requireNoError(t, err)
+			if !continued || approvals != 1 || receipts != 1 || len(page.Notices) != 1 || page.Notices[0].Call.CommandSequence != finished {
+				t.Fatal("lost or duplicated command")
+			}
+			closeAppTestResources(t, res)
+			_, plan := loadToolLoopPlan(t, root, thread)
+			if len(plan.Tools) != 1 || plan.Tools[0].Finished == nil || plan.PendingCommand().Receipt != 0 {
+				t.Fatal("missing settled command")
+			}
+			entry := plan.Tools[0]
+			actual := entry.LocalResult()
+			if family == domain.ProviderOpenAI {
+				if code, ok := actual.ExecMetadata().ExitCode(); !ok || code != 3 || !strings.Contains(actual.Preview().Text(), "末块") || !strings.Contains(actual.Preview().Text(), "warning") {
+					t.Fatal("lost final output")
+				}
+			} else if actual.Status() != tool.ResultCancelled {
+				t.Fatalf("expected cancellation, got %s", actual.Code())
+			}
+			repository, err := session.OpenOrCreateRepository(root)
+			requireNoError(t, err)
+			journal, err := repository.JournalPath(thread)
+			requireNoError(t, err)
+			requireNoError(t, repository.Close())
+			baseline := readAppTestFile(t, journal)
+			for _, cut := range []uint64{entry.ResultSequence, finished - 1} {
+				writeJournalPrefix(t, journal, baseline, cut)
+				for range 2 {
+					resumed := mustOpenChatResources(t, ctx, cfg, root, string(thread), workspace)
+					closeAppTestResources(t, resumed)
+				}
+				_, restored := loadToolLoopPlan(t, root, thread)
+				if restored.PendingCommand().Receipt != 0 || restored.Tools[0].LocalResult().Code() != "background_interrupted" || restored.Tools[0].Result.Preview().Text() != tool.BackgroundReceipt {
+					t.Fatal("incorrect recovery")
+				}
+			}
+			requests := recorder.snapshot()
+			if len(requests) != 2 || bytes.Count(requests[1], []byte(tool.BackgroundReceipt)) != 1 || string(readAppTestFile(t, filepath.Join(workspace, "starts"))) != "x" {
+				t.Fatal("duplicated model output or process")
+			}
+		})
 	}
 }

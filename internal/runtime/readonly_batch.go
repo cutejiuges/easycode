@@ -21,6 +21,8 @@ type readJob struct {
 
 func (tg *toolGroup) executeReadBatch(ctx context.Context, turnID domain.TurnID, calls []*toolExecutionCall) error {
 	runtime := tg.session
+	// 批次内完成的命令也不能为已开始的读取恢复覆盖资格。
+	allowObservation := !runtime.commands.busy()
 	jobs := make([]readJob, 0, len(calls))
 	defer func() {
 		for _, job := range jobs {
@@ -96,7 +98,9 @@ func (tg *toolGroup) executeReadBatch(ctx context.Context, turnID domain.TurnID,
 		if err := tg.persistToolResult(ctx, turnID, &result); err != nil {
 			return errors.Join(admissionErr, err)
 		}
-		tg.stage(result, observation)
+		if allowObservation {
+			tg.stage(result, observation)
+		}
 	}
 	return admissionErr
 }

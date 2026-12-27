@@ -6,7 +6,7 @@
 
 ```sh
 make verify
-go test -count=1 -tags linux_sandbox -run '^Test(Linux|ReadPatchExecApprovedLoopForBothProviders|ArtifactResumeKeepsNativeRequestAndReadOnlyHistory)' ./internal/tool/builtin ./internal/app
+go test -count=1 -tags linux_sandbox -run '^Test(Linux|BackgroundExecPairAndRecover|ReadPatchExecApprovedLoopForBothProviders|ArtifactResumeKeepsNativeRequestAndReadOnlyHistory)' ./internal/tool/builtin ./internal/app
 ```
 
 `make verify` 保留普通测试和选定 race 用例，专属正向验收单独运行。还需在一次性 Linux 主机内建立回环、受控非回环和工作区 Unix 套接字对照，确认宿主可连接，命令和后代实际报告拒绝且服务端无新连接。用屏障替换来源和挂载，用持锁后代验证前台或宿主退出后的清理。禁用必要隔离能力的反例只能在专用客户机中进行，核对零执行。宿主 PTY 验收需核对拒绝反馈、调整尺寸、一次同意、中断、双流分页、恢复和退出后的终端属性。Linux 的交互验收独立于 macOS `make smoke`。
@@ -14,6 +14,16 @@ go test -count=1 -tags linux_sandbox -run '^Test(Linux|ReadPatchExecApprovedLoop
 在限制非特权用户命名空间的主机上，先按[运行条件](usage.md#linux-执行条件)用实际安装的程序做一次最小检查。`unshare`、`bwrap` 与 EasyCode 可能匹配不同的 AppArmor 规则，另一个程序的测试结果无法代表 EasyCode。不要用 root 跑命令。若需单独授权测试，请管理员复核通过 `go test -c -tags linux_sandbox` 构建的 `builtin.test` 和 `app.test`，核对摘要后只为受保护的固定副本临时授权。测试结束卸载临时规则，删除副本，并复查原先的限制。不要授权整个临时目录或用户可写的构建目录。
 
 2026-12-27 的 F10 使用 Alpine Linux 7.3.9-0-virt 客户机，arm64 为硬件虚拟化，amd64 为 QEMU 整机模拟。两者均运行目标架构内核、CLI、专属测试和宿主 PTY，arm64 另跑全仓质量门。另在 Ubuntu 24.04.4 LTS 物理 amd64 主机上验证了默认策略拒绝和临时应用级授权后的成功路径。未验证 Windows 原生执行。
+
+## 已批准命令转后台的验收
+
+在 macOS 和上述 Linux 环境使用独立的 `0700` 工作区。[双协议用例](../internal/app/exec_interactive_unix_test.go) `TestBackgroundExecPairAndRecover` 用命名管道保持一次真实执行，确认模型继续时 Shell 尚未退出。自然完成与定向停止各用一套协议。检查回执、配对和本地结算之间的恢复，服务端只用本地模拟数据。额外竞态检查可运行 `go test -race -run '^Test(BackgroundExecOwnershipAndRewrite|ExecShutdownTimeoutRetainsTurnUntilExecutorCleanup)$' ./internal/runtime`。
+
+1. 在宿主 PTY 中批准短命令与无输出的阻塞命令。核对默认 No、启动后两秒提示、非空稿左移、默认 tmux 透传和全程只启动一次。
+2. 转入后台后继续对话。先读再请求修改，确认审批等到结算后才出现。用 `/ps` 在列表及详情尝试 `x`，分别验证默认保留、粘贴和缩小窗口后撤销肯定选择、重新选择并确认停止。检查长命令滚动到边界后反向按键立即生效，回到详情保留原阅读位置。
+3. 放行屏障并写出末块，核对双流、超时和只读详情。用超过捕获窗口的输出验证本地预览、保存分页、恢复以及模型只得到原回执。正常退出比较终端属性，强制终止宿主的独立场景用后代文件锁核验清理。
+4. 用模拟服务分别阻塞来源回合和下一回合的回复完成帧。按 Ctrl+C 中断来源回合时命令应结束，中断下一回合时应仍能放行原命令并取得真实结果。另在回合已结束、输入框为空时按 Ctrl+C 验证退出回收。首段回复可见不能作为回合结束的证据。
+5. 在限制用户命名空间的 Linux 主机验收交互入口时，按相同规则校验独立 `easycode` 副本。普通用户执行，结束后卸载临时规则、删除副本并复查全局限制和原规则。
 
 ## 架构检查（2026-12-20）
 

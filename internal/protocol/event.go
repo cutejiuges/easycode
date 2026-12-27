@@ -124,6 +124,10 @@ func (event Event) Validate() error {
 		_, err := DecodePlanReviewOffer(event)
 		return err
 	}
+	if event.Kind == EventCommandUpdate {
+		_, err := DecodeCommandUpdate(event)
+		return err
+	}
 	if event.Kind == EventStatusUpdated {
 		_, err := DecodeStatusUpdated(event)
 		return err

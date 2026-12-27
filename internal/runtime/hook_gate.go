@@ -381,3 +381,16 @@ func (tg *toolGroup) checkToolHooks(ctx context.Context, emit Emitter, turn doma
 	}
 	return tool.InvocationResult{}, false, nil
 }
+
+// canHandoff 检查本次冻结的声明，异步后置检查也依赖真实执行结果。
+func (call *toolExecutionCall) canHandoff() bool {
+	if call.post != nil || len(call.postChecks) > 0 || call.pre != nil && domain.ModelFeedbackCount(call.pre.Plan.Hooks) > 0 {
+		return false
+	}
+	for _, d := range call.hookConfig.snapshot.Declarations() {
+		if d.Reference.Event.Post() && d.Scope.Matches(domain.HookCapability(tool.CapabilityExec)) {
+			return false
+		}
+	}
+	return true
+}

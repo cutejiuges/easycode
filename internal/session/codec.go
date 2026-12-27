@@ -128,6 +128,10 @@ func DecodeRecord(line []byte) (Record, error) {
 		return Record{}, fmt.Errorf("session title record identity fields must be absent")
 	}
 	switch record.EventKind {
+	case EventBackgroundExecFinished:
+		if members["parent_thread_id"] != nil {
+			return Record{}, fmt.Errorf("unexpected background parent")
+		}
 	case EventHookRunStarted, EventHookRunFinished:
 		if record.BatchID != record.Sequence || record.BatchIndex != 0 || record.BatchSize != 1 || record.ParentThreadID != "" {
 			return Record{}, fmt.Errorf("invalid hook run envelope")
@@ -207,9 +211,9 @@ func validateRecord(record Record, requireChecksum bool) error {
 	if !exists {
 		return fmt.Errorf("session event kind is unsupported")
 	}
-	if descriptor.Placement == PlacementHookRun {
+	if descriptor.Placement == PlacementHookRun || descriptor.Placement == PlacementBackgroundExec {
 		if record.BatchSize != 1 || record.BatchIndex != 0 || record.BatchID != record.Sequence || record.ParentThreadID != "" {
-			return fmt.Errorf("invalid hook run envelope")
+			return fmt.Errorf("invalid %s envelope", descriptor.Placement)
 		}
 		if err := decodeKnownRecord(record); err != nil {
 			return err

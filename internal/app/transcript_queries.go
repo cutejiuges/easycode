@@ -135,11 +135,15 @@ func transcriptToolItem(thread domain.ThreadID, cursor protocol.TranscriptCursor
 		}
 	}
 	if entry.HasResult {
-		r := entry.Result
-		item.Preview = tool.ActivityText(r.Preview().Text(), 4096)
-		item.PreviewMore = inline && len(item.Preview) < len(r.Preview().Text()) && r.Capability() != tool.CapabilityQuestion && r.Capability() != tool.CapabilitySkill
+		r := entry.LocalResult()
+		preview := r.Preview().Text()
+		if entry.Finished != nil {
+			preview = commandPreview(thread, &entry, false)
+		}
+		item.Preview = tool.ActivityText(preview, 4096)
+		item.PreviewMore = inline && len(item.Preview) < len(preview) && r.Capability() != tool.CapabilityQuestion && r.Capability() != tool.CapabilitySkill
 		item.Activity.Status, item.Activity.Code = string(r.Status()), r.Code()
-		item.TranscriptResultNotes = transcriptResultNotes(r)
+		item.TranscriptResultNotes = transcriptResultNotes(&entry)
 		switch r.Capability() {
 		case tool.CapabilityQuestion:
 			item.Preview = tool.QuestionResultSummary(r)
@@ -163,7 +167,11 @@ func transcriptToolItem(thread domain.ThreadID, cursor protocol.TranscriptCursor
 	return item, rewritten, nil
 }
 
-func transcriptResultNotes(r tool.InvocationResult) protocol.TranscriptResultNotes {
+func transcriptResultNotes(entry *session.ToolHistoryEntry) protocol.TranscriptResultNotes {
+	if entry.Finished != nil {
+		return protocol.TranscriptResultNotes{CommandSequence: entry.Finished.Sequence}
+	}
+	r := entry.Result
 	notes := protocol.TranscriptResultNotes{ModelShortened: r.Budget().Reason() != tool.BudgetPreserved}
 	switch r.Capability() {
 	case tool.CapabilityRead:
@@ -365,8 +373,17 @@ func (q *transcriptQueries) ReadTranscriptBody(ctx context.Context, query protoc
 			if !entry.HasResult {
 				return protocol.TranscriptBodyPage{}, tool.ArtifactReadUnavailable
 			}
-			notes = transcriptResultNotes(entry.Result)
+			notes = transcriptResultNotes(&entry)
+			if query.DetailSequence != notes.CommandSequence {
+				return protocol.TranscriptBodyPage{}, protocol.TranscriptChanged
+			}
 			text = entry.Result.Preview().Text()
+			if entry.Result.Status() == tool.ResultBackgrounded {
+				text = "Background receipt (sent to model)\n" + text
+				if entry.Finished != nil {
+					text += "\n\nCommand result (local only)\n" + commandPreview(q.thread, &entry, true)
+				}
+			}
 			if question, ok := entry.Invocation.Question(); ok {
 				text = tool.QuestionResultText(question.Input(), entry.Result)
 			}
@@ -449,7 +466,7 @@ func (q *transcriptQueries) ReadTranscriptBody(ctx context.Context, query protoc
 	if end == start && end < uint64(len(text)) {
 		return protocol.TranscriptBodyPage{}, tool.ArtifactReadInvalidRange
 	}
-	detailSequence := uint64(0)
+	detailSequence := notes.CommandSequence
 	if query.Source == protocol.TranscriptPostHooks {
 		detailSequence = entry.DetailSequence
 	}

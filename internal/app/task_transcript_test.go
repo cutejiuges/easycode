@@ -309,3 +309,69 @@ func TestTranscriptRangeSeams(t *testing.T) {
 		t.Fatal("split grapheme")
 	}
 }
+
+func TestCommandNoticesCrossRecentWindow(t *testing.T) {
+	thread := domain.ThreadID("01900000-0000-7000-8000-000000000001")
+	turn := domain.TurnID("01900000-0000-7000-8000-000000000003")
+	projector := &taskTranscriptProjector{view: domain.TranscriptView{Provider: domain.ProviderOpenAI}}
+	var commits []session.NativeCommitRecord
+	var entries []session.ToolHistoryEntry
+	for i := range protocol.RecentCommands + 1 {
+		seq := uint64(i*8 + 2)
+		id, _ := tool.GenerateInvocationID()
+		input, _ := tool.NewExecInput("printf done", "", 3000)
+		call, _ := tool.NewExecReadyCall(tool.ProviderCallID(fmt.Sprintf("command-%d", i)), input)
+		inv, _ := tool.NewInvocation(id, call)
+		exec, _ := inv.Exec()
+		preview, _ := tool.NewModelPreview(tool.BackgroundReceipt)
+		meta, _ := tool.NewExecResultMetadata("", 0, false, 0, tool.ExecStreamStats{}, tool.ExecStreamStats{}, false, false, false)
+		result, err := tool.NewExecInvocationResult(exec, tool.ResultBackgrounded, "user_backgrounded", preview, meta)
+		requireNoError(t, err)
+		admission, _ := tool.NewExecutionAdmission(id, seq+3)
+		origin, _ := tool.NewToolCallOrigin("01900000-0000-7000-8000-000000000002", thread, turn, uint32(i), 0)
+		entries = append(entries, session.ToolHistoryEntry{Origin: origin, TurnID: turn, SampleIndex: uint32(i), NativeSequence: seq, Sequence: seq + 1, ResultSequence: seq + 4, Invocation: inv, Admission: admission, Result: result, HasResult: true})
+		anchor, _ := domain.NewTranscriptCall(domain.TranscriptPosition{Entry: uint64(i)}, turn, string(inv.ProviderCallID()), "exec_command")
+		projector.view.Items = append(projector.view.Items, anchor)
+		commits = append(commits, session.NativeCommitRecord{Sequence: seq})
+	}
+	projector.end = uint64(len(commits))
+	q := newTranscriptQueries(thread, nil)
+	defer q.Close()
+	requireNoError(t, q.bindTranscript(projector, mustAppToolCatalog(t), commits, entries, nil))
+	query := protocol.CommandQuery{ThreadID: thread, Active: string(entries[0].Invocation.InvocationID())}
+	for _, entry := range entries {
+		exec, _ := entry.Invocation.Exec()
+		query.Through = entry.ResultSequence + 2
+		requireNoError(t, q.CommandFinished(entry.ResultSequence, session.CommandOutcome{Sequence: query.Through, Source: tool.InputResultExecution, Result: tool.NewExecErrorResult(exec, tool.ResultCancelled, "cancelled", "stopped")}))
+	}
+	early := query
+	early.Through = entries[0].ResultSequence + 2
+	if first, err := q.ListCommands(t.Context(), early); err != nil || len(first.Rows) != 1 || first.Rows[0].Call.CommandSequence != early.Through {
+		t.Fatal("history crossed the observed settlement", err)
+	}
+	for _, want := range []int{protocol.RecentCommands, 1, 0} {
+		page, err := q.ListCommands(t.Context(), query)
+		requireNoError(t, err)
+		if len(page.Rows) != protocol.RecentCommands || page.Rows[0].Call.CommandSequence != query.Through || len(page.Notices) != want {
+			t.Fatal("stale active command or missing notice")
+		}
+		if want == 1 {
+			row := page.Rows[0].Call
+			body := protocol.TranscriptBodyQuery{ThreadID: thread, Cursor: row.Cursor, Source: protocol.TranscriptResult, Limit: 4096}
+			if _, err := q.ReadTranscriptBody(t.Context(), body); err != protocol.TranscriptChanged {
+				t.Fatal("stale receipt accepted", err)
+			}
+			body.DetailSequence = row.CommandSequence
+			detail, err := q.ReadTranscriptBody(t.Context(), body)
+			if err != nil || !strings.Contains(detail.Text, tool.BackgroundReceipt) || !strings.Contains(detail.Text, "stopped") || detail.CommandSequence != body.DetailSequence {
+				t.Fatal("result and receipt were not bound", err)
+			}
+		}
+		for _, n := range page.Notices {
+			if n.Call.CommandSequence <= query.After || n.Call.ModelShortened {
+				t.Fatal("notice replayed")
+			}
+			query.After = n.Call.CommandSequence
+		}
+	}
+}

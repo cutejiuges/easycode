@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"strings"
 
 	"easycode/internal/domain"
 	"easycode/internal/fault"
@@ -46,28 +45,60 @@ func (tg *toolGroup) executeExecCall(ctx context.Context, emit Emitter, turnID d
 	}
 	return tg.executeWithApproval(ctx, emit, request, invocation, tool.PolicyAsk, "Exec", exclusiveAction{
 		execute: func(ctx context.Context) tool.InvocationResult {
-			summary := strings.Join(strings.Fields(execInvocation.Input().Command()), " ")
-			runes := []rune(summary)
-			if len(runes) > 160 {
-				summary = string(runes[:159]) + "…"
-			}
-			activity := protocol.ToolActivityPayload{Tool: protocol.ToolShell, InvocationID: string(invocation.InvocationID()), Summary: summary, Workdir: execInvocation.Input().Workdir(), Status: "running"}
-			return executeWithProgress(ctx, runtime.tools.Exec, candidate, func(progress tool.ExecProgress) {
+			activity := activityForInvocation(invocation)
+			activity.Status = "running"
+			work := tg.commandWork(candidate, activity)
+			return executeWithProgress(ctx, runtime.tools.Exec, candidate, work, func(progress tool.ExecProgress) {
 				if runtime.executionBlocked.Load() {
 					return
 				}
-				payload := activity
-				payload.ElapsedMillis = progress.ElapsedMillis()
-				payload.StdoutBytes = progress.StdoutBytes()
-				payload.StderrBytes = progress.StderrBytes()
-				payload.StdoutLines = progress.StdoutLines()
-				payload.StderrLines = progress.StderrLines()
-				payload.Recent = progress.Recent()
-				payload.Truncated = progress.Truncated()
+				payload := execProgressActivity(activity, progress)
 				if event, err := protocol.NewToolProgress(payload); err == nil {
 					emit(runtime.decorate(event, turnID))
 				}
 			})
 		},
 	})
+}
+
+func execProgressActivity(a protocol.ToolActivityPayload, p tool.ExecProgress) protocol.ToolActivityPayload {
+	a.ElapsedMillis = p.ElapsedMillis()
+	a.StdoutBytes, a.StderrBytes = p.StdoutBytes(), p.StderrBytes()
+	a.StdoutLines, a.StderrLines = p.StdoutLines(), p.StderrLines()
+	a.Recent, a.Truncated = p.Recent(), p.Truncated()
+	return a
+}
+
+func (tg *toolGroup) commandWork(candidate tool.ExecCandidate, activity protocol.ToolActivityPayload) *commandWork {
+	r := tg.session
+	inv := candidate.Invocation()
+	call := tg.toolCalls[inv.InvocationID()]
+	work := &commandWork{slot: &r.commands, activity: activity}
+	if !r.interactiveApprovals || call != tg.ordered[len(tg.ordered)-1] || !call.canHandoff() || candidate.PreviewAllowance() < len(tool.BackgroundReceipt) {
+		return work
+	}
+	evidence, err := call.evidence()
+	if err != nil {
+		return work
+	}
+	allowance, err := tg.resultAllowance(call.original)
+	if err != nil {
+		return work
+	}
+	preview, _ := tool.NewModelPreview(tool.BackgroundReceipt)
+	meta, err := tool.NewExecResultMetadata(inv.Input().Workdir(), 0, false, 0, tool.ExecStreamStats{}, tool.ExecStreamStats{}, false, false, false)
+	if err != nil {
+		return work
+	}
+	result, err := tool.NewExecInvocationResult(inv, tool.ResultBackgrounded, "user_backgrounded", preview, meta)
+	if err != nil {
+		return work
+	}
+	frozen, err := tool.FreezeInputRewriteResult(result, evidence, allowance, result.Budget().Reason())
+	if err != nil || frozen.Status() != tool.ResultBackgrounded || evidence.ValidateResult(frozen) != nil {
+		return work
+	}
+	work.receipt = result
+	work.target = protocol.ShellTarget{Session: r.sessionID, Thread: r.threadID, Turn: call.origin.TurnID, Invocation: string(inv.InvocationID()), Started: call.admission.Sequence()}
+	return work
 }

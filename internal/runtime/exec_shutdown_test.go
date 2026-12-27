@@ -11,6 +11,33 @@ import (
 )
 
 func TestExecShutdownTimeoutRetainsTurnUntilExecutorCleanup(t *testing.T) {
+	t.Run("handoff", func(t *testing.T) {
+		r := newTestRuntime(t, &fakeConversation{}, &fakeJournal{})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		w := &commandWork{slot: &r.commands, accepted: true, cancel: cancel, done: make(chan struct{})}
+		r.commands.current = w
+		state := agentLoopRunState{loop: &AgentLoop{runtime: r}, mode: loopModeAccepting}
+		state.handleLifecycle(loopLifecycleRequest{kind: loopLifecycleDrain, accepted: make(chan struct{})})
+		if ctx.Err() != nil || state.mode != loopModeDraining {
+			t.Fatal("input drain cancelled command before queued turns")
+		}
+		chat := NewChatSession(r)
+		requireNoError(t, chat.Start(t.Context()))
+		deadline, stop := context.WithCancel(t.Context())
+		stop()
+		if !errors.Is(chat.Shutdown(deadline), context.Canceled) {
+			t.Fatal("shutdown did not time out")
+		}
+		<-ctx.Done()
+		select {
+		case <-chat.done:
+			t.Fatal("lost unpaired cleanup owner")
+		default:
+		}
+		close(w.done)
+		requireNoError(t, chat.Shutdown(t.Context()))
+	})
 	journal := &fakeJournal{}
 	_, invocation, executor := runtimeExecFixture(t, journal)
 	exec, _ := invocation.Exec()

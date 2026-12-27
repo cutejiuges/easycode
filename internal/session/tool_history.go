@@ -9,6 +9,7 @@ import (
 
 // ToolHistoryEntry 保存已验证工具事实的纯内存投影，不保存文件句柄或实时进度。
 type ToolHistoryEntry struct {
+	Finished          *CommandOutcome
 	ResultSequence    uint64
 	PreDetailSequence uint64
 	Origin            tool.ToolCallOrigin
@@ -50,7 +51,7 @@ func projectToolHistory(ctx context.Context, samples []replayedToolSample) ([]To
 				Invocation: call.Invocation, Admission: admission, Result: call.Result,
 				ResultSequence: call.ResultSequence, HasResult: call.State == ReplayedToolCallResult,
 				PreHooks: call.Hooks, PostHooks: call.PostHooks, PreDetailSequence: call.preDetailSequence,
-				DetailSequence: max(call.preDetailSequence, call.postDetailSequence),
+				DetailSequence: max(call.preDetailSequence, call.postDetailSequence), Finished: call.finished,
 			}
 			if entry.PreHooks != nil {
 				entry.appendHookHistory(entry.PreHooks.Finished)
@@ -92,7 +93,7 @@ func ToolArtifactReferences(thread domain.ThreadID, entries []ToolHistoryEntry) 
 		if !entry.HasResult || entry.Origin.ThreadID != thread {
 			continue
 		}
-		refs = append(refs, entry.Result.ArtifactDescriptors()...)
+		refs = append(refs, entry.LocalResult().ArtifactDescriptors()...)
 	}
 	return refs
 }
@@ -102,4 +103,12 @@ type HookHistoryEntry struct {
 	Reference domain.HookReference
 	Result    domain.HookRunResult
 	Feedback  domain.FrozenHookFeedback
+}
+
+// LocalResult 仅用于宿主详情与产物引用。原生配对始终读取 Result。
+func (entry ToolHistoryEntry) LocalResult() tool.InvocationResult {
+	if entry.Finished != nil {
+		return entry.Finished.Result
+	}
+	return entry.Result
 }

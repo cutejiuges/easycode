@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -270,4 +271,8 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 			}
 		})
 	}
+}
+
+func (failedResultObserver) CommandFinished(uint64, session.CommandOutcome) error {
+	return errors.New("command result rejected")
 }

@@ -51,7 +51,7 @@ func (m *Model) retireSupersededInspection() {
 		if !m.queue.changing() && m.workMode.pending == nil {
 			return
 		}
-	case focusWorkspaceDiff, focusPlugins, focusTasks, focusTranscript, focusTitle, focusPlanReview, focusRecalledSend:
+	case focusCommands, focusWorkspaceDiff, focusPlugins, focusTasks, focusTranscript, focusTitle, focusPlanReview, focusRecalledSend:
 	default:
 		return
 	}

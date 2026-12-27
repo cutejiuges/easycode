@@ -70,14 +70,14 @@ func openCommandArtifactBoundary(ctx context.Context, root, workspace string) (*
 	return l, nil
 }
 
-func (b *commandArtifactBoundary) Execute(ctx context.Context, candidate tool.ExecCandidate, progress func(tool.ExecProgress)) tool.InvocationResult {
+func (b *commandArtifactBoundary) Execute(ctx context.Context, candidate tool.ExecCandidate, observer tool.ExecObserver) tool.InvocationResult {
 	if err := b.layout.Check(ctx); err != nil {
 		if ctx.Err() != nil {
 			return tool.NewExecErrorResult(candidate.Invocation(), tool.ResultCancelled, "cancelled", "Exec cancelled")
 		}
 		return tool.NewExecErrorResult(candidate.Invocation(), tool.ResultError, "unsafe_storage_layout", "Exec failed: unsafe_storage_layout")
 	}
-	return b.executor.Execute(ctx, candidate, progress)
+	return b.executor.Execute(ctx, candidate, observer)
 }
 
 // StartTextCapture 为搜索调用适配同一私有存储与宿主生命周期。

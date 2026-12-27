@@ -48,14 +48,16 @@ func (q TranscriptListQuery) Validate() error {
 
 // TranscriptResultNotes 供列表、结果正文与保存输出共用，独立于保存流的完整性。
 type TranscriptResultNotes struct {
-	ModelShortened     bool `json:"model_shortened"`
-	CoverageIncomplete bool `json:"coverage_incomplete"`
-	SummaryOnly        bool `json:"summary_only"`
+	CommandSequence    uint64 `json:"command_sequence"`
+	ModelShortened     bool   `json:"model_shortened"`
+	CoverageIncomplete bool   `json:"coverage_incomplete"`
+	SummaryOnly        bool   `json:"summary_only"`
 }
 
-// ValidFor 仅允许搜索和文件修改携带各自的专属提示。
+// ValidFor 仅允许对应能力携带专属提示，后台结论不进入模型正文。
 func (n TranscriptResultNotes) ValidFor(tool ToolName) bool {
-	return (!n.CoverageIncomplete || tool == ToolGlob || tool == ToolGrep) &&
+	return (n.CommandSequence == 0 || tool == ToolShell && !n.ModelShortened) &&
+		(!n.CoverageIncomplete || tool == ToolGlob || tool == ToolGrep) &&
 		(!n.SummaryOnly || tool == ToolPatch || tool == ToolWrite)
 }
 
@@ -288,7 +290,7 @@ func (v TranscriptListItem) Validate() error {
 		if v.Activity.Tool != ToolGlob && v.Activity.Tool != ToolGrep && v.Search != (ToolOutputSummary{}) {
 			return errors.New("invalid search output metadata")
 		}
-		if !v.TranscriptResultNotes.ValidFor(v.Activity.Tool) {
+		if !v.TranscriptResultNotes.ValidFor(v.Activity.Tool) || v.CommandSequence != 0 && (v.CommandSequence <= v.Cursor.Sequence || v.Activity.Status == "running" || v.Activity.Status == "waiting" || v.Activity.Status == "backgrounded") {
 			return errors.New("invalid transcript result metadata")
 		}
 		kind := EventToolTerminal
@@ -378,7 +380,7 @@ func (q TranscriptBodyQuery) Validate() error {
 	if (q.StopHook != nil) != (q.Source == TranscriptStopHooks) || q.StopHook != nil && q.StopHook.Validate() != nil {
 		return errors.New("invalid stop query binding")
 	}
-	if (q.Source == TranscriptPostHooks || q.Source == TranscriptPreHooks || q.Source == TranscriptStopHooks) && q.DetailSequence == 0 || q.Source != TranscriptPostHooks && q.Source != TranscriptPreHooks && q.Source != TranscriptStopHooks && q.DetailSequence != 0 {
+	if (q.Source == TranscriptPostHooks || q.Source == TranscriptPreHooks || q.Source == TranscriptStopHooks) && q.DetailSequence == 0 || q.Source != TranscriptPostHooks && q.Source != TranscriptPreHooks && q.Source != TranscriptStopHooks && q.Source != TranscriptResult && q.DetailSequence != 0 {
 		return errors.New("invalid transcript detail sequence")
 	}
 	if !q.ThreadID.Valid() || !q.Cursor.Valid() || !q.Source.Valid() || q.Limit == 0 || q.Limit > 64<<10 {

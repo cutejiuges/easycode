@@ -80,14 +80,14 @@ F05b 的[提案](../../openspec/changes/archive/2026-12-26-add-project-instructi
 
 ## 中期候选与进入条件
 
-下表保留原排期编号，已交付功能单列状态。F07 验收时发现的 Responses 完成帧冲突已[独立修复并复验](../../openspec/changes/archive/2026-12-26-fix-openai-completion-metadata/verification.md)。F10 已完成两种 Linux 架构的前台执行验收。后续平台扩展、MCP 和后台进程分别按实际需求排期。
+下表保留原排期编号，已交付功能单列状态。F07 验收时发现的 Responses 完成帧冲突已[独立修复并复验](../../openspec/changes/archive/2026-12-26-fix-openai-completion-metadata/verification.md)。F10 已完成两种 Linux 架构的前台执行验收。F12 已支持将一条获准命令转入后台。其余平台扩展与 MCP 单独推进。
 
 | 顺序 | 功能 | 优先级 / 成本 | 最小可验收结果 |
 |---|---|---|---|
 | 12 | [F07 渐进式 Patch 展示](../../openspec/changes/archive/2026-12-26-add-progressive-patch-preview/design.md) | 已验收归档 | [任务](../../openspec/changes/archive/2026-12-26-add-progressive-patch-preview/tasks.md)和[验收记录](../../openspec/changes/archive/2026-12-26-add-progressive-patch-preview/verification.md)覆盖两家生成进度、可撤下的片段和正式交接。缓冲响应可直接交接。沿用完整解码、Hook 改写和审批，不依赖 F09 的分支与恢复 |
-| 13 | [F10 Linux 安全命令执行](../usage.md#linux-执行条件) | 已实现 | 非特权 amd64、arm64 上逐次批准离线前台命令，核实隔离、取消、后代清理、双流和恢复。缺少条件时拒绝执行。Hook、后台命令、子进程 PTY 和宿主 Git 审阅保持关闭。 |
+| 13 | [F10 Linux 安全命令执行](../usage.md#linux-执行条件) | 已实现 | 非特权 amd64、arm64 上逐次批准离线前台命令，核实隔离、取消、后代清理、双流和恢复。缺少条件时拒绝执行。Hook 进程、子进程 PTY 和宿主 Git 审阅保持关闭。 |
 | 14 | F11 MCP 本地 stdio | 高 / 高 | 受信启动、握手和动态发现，稳定工具目录与缓存隔离，实际调用、权限、结果预算、断开和清理。远程传输与 Elicitation 另议 |
-| 15 | F12 后台命令与进程控制 | 中高 / 高 | 先建立进程身份、输出上限、取消和唯一清理责任，再扩展 PTY、stdin 和任务视图 |
+| 15 | [F12 后台命令与进程控制](../usage.md#把已批准的命令转入后台) | 已实现 | 满足条件后由用户按 Ctrl+B 交接一次，`/ps` 查看状态、输出和单项停止。两家模型各只收到原调用的一份回执。保留超时、退出清理与恢复，不开放 PTY、stdin、自动交接或跨会话接管。 |
 | 16 | F13 前台受限 Subagent | 中高 / 很高 | 只读探索和审阅，独立线程、历史、预算、取消、唯一完成信封、恢复与启动和停止 Hook |
 | 17 | F14 后台 Subagent | 中 / 很高 | 前台路径稳定后引入并行、完成通知、任务管理和协作，验证父子退出与重复交付 |
 

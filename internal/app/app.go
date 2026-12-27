@@ -180,6 +180,7 @@ func assembleChatModel(ctx context.Context, resources *chatResources) (tui.Model
 		WithInputHistory(resources.history).
 		WithTranscriptQueries(resources.identity.ThreadID, resources.transcriptQueries).
 		WithTurnReview(resources.latestLocalTurn).
+		WithCommandControl(os.Getenv("TMUX") != "").
 		WithWorkspaceDiffQueries(resources.roots.review()).
 		WithFileQueries(resources.fileSource), nil
 }

@@ -9,6 +9,7 @@ import (
 
 // ToolHistoryObserver 接收已成功 Sync 且已 finalize 的事实，消费者仅更新内存投影。
 type ToolHistoryObserver interface {
+	CommandFinished(uint64, session.CommandOutcome) error
 	NativeCommitted(uint64, []session.ToolHistoryEntry) error
 	RejectedBatchCommitted(uint64, uint64, session.ToolBatchRejectedPayload) error
 	ToolStarted(tool.InvocationID, tool.ExecutionAdmission) error

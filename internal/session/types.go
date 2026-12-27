@@ -61,6 +61,7 @@ const (
 	EventToolCallReady            EventKind = "tool_call_ready"
 	EventToolApprovalDecided      EventKind = "tool_approval_decided"
 	EventToolExecutionStarted     EventKind = "tool_execution_started"
+	EventBackgroundExecFinished   EventKind = "background_exec_finished"
 	EventToolCallResult           EventKind = "tool_call_result"
 	EventTurnCompleted            EventKind = "turn_completed"
 	EventTurnFailed               EventKind = "turn_failed"
@@ -375,5 +376,5 @@ type recordPayload interface {
 		TurnInputsPayload | promptSubmitPlanWire | PromptSubmitDecision | promptSubmitClosure |
 		SessionMetaPayload | ThreadMetaPayload | ThreadForkedPayload | sessionTitleUpdatedPayload | TurnStartedPayload | NativeCommitPayload |
 		SampleUsagePayload | ToolBatchRejectedPayload | ToolCallReadyPayload | ToolExecutionStartedPayload |
-		ToolApprovalDecidedPayload | ToolCallResultPayload | TurnCompletedPayload | TurnFailedPayload
+		ToolApprovalDecidedPayload | ToolCallResultPayload | BackgroundExecFinished | TurnCompletedPayload | TurnFailedPayload
 }

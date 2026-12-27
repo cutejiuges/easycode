@@ -24,6 +24,7 @@ func ExecRestoreResults(t *testing.T) []NamedResult {
 		exit                      int
 		known, timeout, cancelled bool
 	}{
+		{"background", tool.ResultBackgrounded, "user_backgrounded", 0, false, false, false},
 		{"root", tool.ResultSuccess, "ok", 0, true, false, false},
 		{"zero", tool.ResultSuccess, "ok", 0, true, false, false},
 		{"nonzero", tool.ResultSuccess, "ok", 2, true, false, false},
@@ -47,6 +48,8 @@ func ExecRestoreResults(t *testing.T) []NamedResult {
 		invocation, _ := tool.NewExecInvocation(id, call)
 		text := "frozen " + test.name + "\n你好\n"
 		switch test.code {
+		case "user_backgrounded":
+			text = tool.BackgroundReceipt
 		case "hook_denied":
 			text = "Hook project:check stopped process.exec: hook_denied. Detailed hook output was not recorded."
 		case "hook_outcome_uncertain":

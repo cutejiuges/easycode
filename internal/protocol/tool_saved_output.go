@@ -58,6 +58,9 @@ func (v ToolOutputInfo) Validate() error {
 	return nil
 }
 func validateTerminalSaving(p ToolTerminalPayload) error {
+	if p.Status == "backgrounded" && (p.Stdout.Summary.Status != "not_needed" || p.Stderr.Summary.Status != "not_needed") {
+		return errors.New("background receipt contains saved output")
+	}
 	for _, entry := range []struct {
 		source  ToolOutputSource
 		info    ToolOutputInfo

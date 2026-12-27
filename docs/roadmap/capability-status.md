@@ -46,7 +46,7 @@
 | 文本搜索 | `Grep` / `Grep` | 有界逐行 RE2、上下文和输出模式，搜索原文可按策略保存 |
 | 局部修改 | `Edit` / custom `apply_patch` | 更新一个已有 UTF-8 文件，或[经单次审批排他创建](../usage.md#用编辑工具新建文件)。可纠正输入整批不执行，每轮至多纠正一次。交互聊天可看[生成进度与片段](../usage.md#查看生成中的修改草稿)，服务缓冲时可能直接交接。完整候选、批准和原子替换独立于草稿。无任意多文件 patch |
 | 整文件写入 | `Write` / `Write` | 新建或整文件覆盖，输入最多 1 MiB；覆盖需先前已交付完整 Read；同 sample 读取不能预授权覆盖 |
-| 前台命令 | `Bash` / `exec_command` | Darwin、Linux amd64/arm64，非 login `/bin/sh`、最小环境、工作区写入/禁网沙箱、单次批准、取消/超时/有界输出；不提供 PTY、write_stdin 或后台任务 |
+| 受限命令 | `Bash` / `exec_command` | Darwin、Linux amd64/arm64，非登录 `/bin/sh`、最小环境、工作区写入、禁网、单次批准、取消、超时和有界输出。交互聊天可用 [Ctrl+B 和 `/ps`](../usage.md#把已批准的命令转入后台)，不提供子进程 PTY 或 `write_stdin` |
 | 保存输出读取 | `ReadArtifact` / `ReadArtifact` | 当前线程已授权 artifact 的有界 raw 范围；不产生 Write 的读取资格 |
 | 本地技能正文 | `Skill` / `Skill` | 只读加载主文档/同来源资源；主文档/资源各 64 KiB，最终包装正文 128 KiB，受共享 sample/turn 预算约束；不执行脚本或提升权限 |
 | 结构化提问 | `AskUserQuestion` / `request_user_input` | 1–4 题，单选/多选/其他文字/说明/明确跳过及复核；exclusive 但不需权限批准；headless 返回 `user_input_unavailable`，恢复不重问 |
@@ -128,13 +128,13 @@ SessionStart 在新根线程首轮使用 `startup`，在成功创建并进入分
 | 平台/范围 | 实际边界 |
 | --- | --- |
 | Darwin | 当前真实命令/Hook 沙箱、文件发布、PTY/TUI 与完整 `make verify` 的主要验收平台 |
-| Linux | 支持 Unix 配置、Session 和文件工具。amd64、arm64 在[隔离条件](../usage.md#linux-执行条件)满足时支持前台命令，其余架构无命令适配。Hook 进程和 `/diff` 未启用。验证范围见[专项验收](../testing.md#linux-前台命令验收) |
+| Linux | 支持 Unix 配置、Session 和文件工具。amd64、arm64 在[隔离条件](../usage.md#linux-执行条件)满足时支持前台启动与手动转后台，其余架构无命令适配。Hook 进程和 `/diff` 未启用。验证范围见[专项验收](../testing.md#linux-前台命令验收) |
 | Windows 等 | 缺少等价安全 opener 的运行路径明确失败关闭；全库 Windows 静态检查仍有与 main 相同的既有诊断，交叉编译单一 adapter 不表示完整质量门或功能支持 |
 | 跨平台承诺 | 任意脱离子孙进程、通用沙箱、后台任务和全平台发布矩阵尚未完成；每项平台结果以对应 change 验收记录为准 |
 
 ## 后续能力与审阅入口
 
-P6 已提供本地 Skills、15 种命令 Hook、显式插件目录和手动 Hook 重载。MCP、插件脚本执行、marketplace、安装和自动热加载仍是后续目标。P7 Subagent 和 P8 telemetry 的批准占位尚未接入 Runtime/app。`doctor` 已提供离线检查，`provider probe` 已支持显式在线检查。同线程原地换模、后台任务和通用迁移尚未交付。
+P6 已提供本地 Skills、15 种命令 Hook、显式插件目录和手动 Hook 重载。MCP、插件脚本执行、marketplace、安装和自动热加载仍是后续目标。P7 Subagent 和 P8 telemetry 的批准占位尚未接入 Runtime/app。`doctor` 已提供离线检查，`provider probe` 已支持显式在线检查。同线程原地换模、通用后台任务和通用迁移尚未交付。
 
 - [快速开始](../../README.md) · [使用与配置](../usage.md) · [本地命令 Hooks](../hooks.md)
 - 长期目标及剩余验收：[产品 Roadmap](product-roadmap.md)。

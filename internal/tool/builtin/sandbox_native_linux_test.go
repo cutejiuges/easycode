@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"easycode/internal/executor/process"
 	"easycode/internal/tool"
@@ -39,7 +40,7 @@ func TestLinuxStopBeforePreparation(t *testing.T) {
 				}
 			}
 			return false
-		})
+		}, func() { t.Error("unreleased shell reported ready") }, func() {})
 		_, wait := h.Wait()
 		_ = h.Stdout().Close()
 		_ = h.Stderr().Close()
@@ -71,6 +72,7 @@ func TestLinuxNativeForeground(t *testing.T) {
 	if err != nil || checks != 0 {
 		t.Fatal("source check during construction", err)
 	}
+	started := 0
 	run := func(script string, ms int, stop bool) tool.InvocationResult {
 		input, err := tool.NewExecInput(script, "src", ms)
 		if err != nil {
@@ -84,11 +86,11 @@ func TestLinuxNativeForeground(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		return executor.Execute(ctx, candidate, func(p tool.ExecProgress) {
+		return executor.Execute(ctx, candidate, tool.ExecObserver{Ready: func(time.Time) { started++ }, Progress: func(p tool.ExecProgress) {
 			if stop && strings.Contains(p.Recent(), "ready") {
 				cancel()
 			}
-		})
+		}})
 	}
 	t.Setenv("BASH_ENV", root+"/src/.profile")
 	if err := os.WriteFile(root+"/src/.profile", []byte("touch profile-loaded"), 0600); err != nil {
@@ -100,7 +102,7 @@ func TestLinuxNativeForeground(t *testing.T) {
  echo stdout; echo stderr >&2; exit 125`, 10000, false)
 	code, known := res.ExecMetadata().ExitCode()
 	b, e := os.ReadFile(root + "/src/marker")
-	if res.Status() != tool.ResultSuccess || !known || code != 125 || e != nil || string(b) != "checked\n" || res.ExecMetadata().Stdout().ObservedBytes() != 7 || res.ExecMetadata().Stderr().ObservedBytes() != 7 {
+	if started != 1 || res.Status() != tool.ResultSuccess || !known || code != 125 || e != nil || string(b) != "checked\n" || res.ExecMetadata().Stdout().ObservedBytes() != 7 || res.ExecMetadata().Stderr().ObservedBytes() != 7 {
 		t.Fatalf("command outcome %v %q %v %v", res.Code(), b, e, res.Preview().Text())
 	}
 	res = run("test ! -e /tmp/private && test ! -e profile-loaded && test -e marker", 10000, false)
