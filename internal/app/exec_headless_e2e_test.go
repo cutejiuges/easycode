@@ -13,7 +13,8 @@ func writeExecCommandSample(writer io.Writer, family domain.ProviderFamily, comm
 	encoded, _ := json.Marshal(struct {
 		Command string `json:"command"`
 		Timeout int    `json:"timeout_ms"`
-	}{command, timeout})
+		Workdir string `json:"workdir"`
+	}{command, timeout, "."})
 	arguments := string(encoded)
 	if family == domain.ProviderOpenAI {
 		_, _ = io.WriteString(writer, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-exec\"}}\n\n")

@@ -35,6 +35,9 @@ func (key transcriptPageKey) mainBody() bool {
 }
 
 func (b *transcriptBrowser) protected(key transcriptPageKey) bool {
+	if key.kind == transcriptBodyPage && key == b.bodyRange {
+		return true
+	}
 	switch key.kind {
 	case transcriptReviewPage:
 		return true
@@ -70,7 +73,7 @@ func (b *transcriptBrowser) resultExtras(keys []transcriptPageKey) []transcriptP
 func (b *transcriptBrowser) slot(key transcriptPageKey, priority transcriptPagePriority, keep ...transcriptPageKey) int {
 	// 主线只有一个当前窗口。即使缓存未满，也用新快照替换旧窗口。
 	for i, p := range b.cache {
-		if p.key == key || key.mode == protocol.TranscriptMain && p.key.mode == protocol.TranscriptMain {
+		if p.key == key || key.kind == transcriptListPage && p.key.kind == transcriptListPage && key.mode == protocol.TranscriptMain && p.key.mode == protocol.TranscriptMain {
 			return i
 		}
 	}
@@ -81,6 +84,14 @@ func (b *transcriptBrowser) slot(key transcriptPageKey, priority transcriptPageP
 	}
 	if !b.cache.full() {
 		return len(b.cache)
+	}
+	for i, p := range b.cache {
+		if p.key.kind == transcriptAdjacentPage {
+			return i
+		}
+	}
+	if key.kind == transcriptAdjacentPage {
+		return -1
 	}
 	fallback := -1
 	for i, p := range b.cache {
@@ -143,7 +154,7 @@ func (b *transcriptBrowser) install(p cachedTranscriptPage, priority transcriptP
 func (b *transcriptBrowser) discard(matches func(cachedTranscriptPage) bool) {
 	var kept transcriptPages
 	for i, p := range b.cache {
-		if !matches(p) {
+		if !matches(p) || p.key.kind == transcriptListPage && p.key.mode == protocol.TranscriptMain && p.key == b.mainListKey {
 			if kept != nil {
 				kept = append(kept, p)
 			}

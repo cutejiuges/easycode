@@ -42,7 +42,7 @@ func NewBinding(components Components) (Binding, error) {
 			"Searches UTF-8 text files in the local workspace using deterministic line-oriented RE2 semantics."),
 		{installed: components.PreparePatch != nil && components.Patch != nil, facades: buildPatchFacades},
 		structuredCapability(CapabilityWrite, components.PrepareWrite != nil && components.Write != nil, buildWriteSchema,
-			"Creates or overwrites one UTF-8 workspace file with exact content after approval. Overwriting requires a complete Read delivered in an earlier sample; truncated or same-sample reads do not qualify. Missing parent directories are created atomically. Use Edit or apply_patch for partial changes."),
+			"Creates or overwrites one UTF-8 workspace file with exact content after approval. Overwriting requires a complete Read delivered in an earlier sample; truncated or same-sample reads do not qualify. Missing parent directories are created atomically. Prefer this tool for new files. Use the edit tool for partial changes."),
 		structuredCapability(CapabilityExec, components.PrepareExec != nil && components.Exec != nil, buildExecSchema,
 			"Runs a foreground command after one-time approval, with workspace writes, no network, bounded output and timeout."),
 		structuredCapability(CapabilityReadArtifact, components.ReadArtifact != nil, buildArtifactSchema,

@@ -128,6 +128,76 @@ func (session *fakeChatSession) ResolveApproval(_ context.Context, turnID domain
 	return nil
 }
 
+func TestCreateOnlyApprovalReview(t *testing.T) {
+	p, err := protocol.NewWriteCreateApprovalPresentation(strings.Repeat("+新行\n", 30)+"+末尾\n\\ No newline at end of file\n", 230, 31, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.WriteCreate.Source = "apply_patch"
+	o := approvalOverlay{selected: 1, request: protocol.ToolApprovalRequestedPayload{Presentation: &p, Reason: "Create only. Never overwrite existing files.", RelativePath: strings.Repeat("很长", 12) + "末端.cpp", Capability: "fs.write", Decisions: []protocol.ApprovalDecision{protocol.ApprovalAllowOnce, protocol.ApprovalDeny}}}
+	m := snapshotIdleModel(t)
+	m.approval = &o
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 42, Height: 18})
+	first := m.View()
+	if !strings.Contains(first, "末端.cpp") || !strings.Contains(first, "> No") || strings.Contains(first, "session") || strings.Contains(first, "┌") || !strings.Contains(first, "EasyCode") {
+		t.Fatal(first)
+	}
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 30, Height: 18})
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if o.submitted || !strings.Contains(m.View(), "Approval disabled") {
+		t.Fatal("tiny approval accepted")
+	}
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 42, Height: 18})
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEnd})
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 52, Height: 19})
+	if !strings.Contains(m.View(), "No newline at end of file") {
+		t.Fatal(m.View())
+	}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	if decision, _ := o.confirm(); decision != protocol.ApprovalAllowOnce {
+		t.Fatal("wrong approval")
+	}
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil {
+		t.Fatal("duplicate approval")
+	}
+}
+
+func TestInlineFileApprovalNeedsVisibleSelection(t *testing.T) {
+	chat := snapshotIdleModel(t)
+	chat.history.appendDelta(protocol.AssistantTextDeltaPayload{Text: "recent answer"})
+	chat.editor.composer = composerWithText(t, "draft")
+	ev := mustApprovalRequested(t)
+	chat = updateModel(t, chat, RuntimeEventMsg{Event: ev})
+	shell, _ := resumeTestShell(chat)
+	shell = shell.WithTerminalFrames(true)
+	writer := shell.ModelPageOutput(&strings.Builder{})
+	shell = pickerUpdate(shell, tea.WindowSizeMsg{Width: 78, Height: 22})
+	if v := shell.View(); !strings.Contains(v, "recent answer") || !strings.Contains(v, "> No") || strings.Contains(v, "draft") {
+		t.Fatal(v)
+	}
+	if _, err := writer.Write([]byte(shell.View())); err != nil {
+		t.Fatal(err)
+	}
+	shell = pickerKey(shell, tea.KeyUp)
+	shell = pickerKey(shell, tea.KeyEnter)
+	if shell.chat.approval.submitted {
+		t.Fatal("early Enter accepted")
+	}
+	shell = pickerKey(shell, tea.KeyDown)
+	if _, err := writer.Write([]byte(shell.View())); err != nil {
+		t.Fatal(err)
+	}
+	shell = pickerKey(shell, tea.KeyEnter)
+	if !shell.chat.approval.submitted {
+		t.Fatal(shell.View())
+	}
+	m := updateModel(t, *shell.chat, approvalDeniedMsg(t, ev.TurnID))
+	m = updateModel(t, m, RuntimeEventMsg{Event: ev})
+	if next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil || next.(Model).approval != nil || next.(Model).editor.composer.text != "draft" {
+		t.Fatal("replayed request or repeated Enter escaped approval")
+	}
+}
+
 func TestApprovalFeedbackEscapeAndResolutionLifecycle(t *testing.T) {
 	session := &fakeChatSession{}
 	model := NewModel(testOperations{context.Background()}, "test", session)
@@ -608,7 +678,9 @@ func TestOrderedTurnScopeAndSingleSubscription(t *testing.T) {
 	if m.history.patch.stream.Pending() || m.history.sampleIndex != 1 {
 		t.Fatal("sample commit retained a draft or advanced the cursor incorrectly")
 	}
-	deliver(planReviewTurnItem(t, "run", ref, mustExecApproval(t)))
+	approval := mustExecApproval(t)
+	deliver(planReviewTurnItem(t, "run", ref, readyCommand(t, approval)))
+	deliver(planReviewTurnItem(t, "run", ref, approval))
 	running, _ := protocol.NewTurnEffortActive(ref.Sample.TurnID, "running", p.Selected, 0, false)
 	p.Active = &running
 	deliver(statusUpdate(t, m, p, nil))

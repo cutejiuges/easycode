@@ -63,6 +63,14 @@ func NewSampleUsageDraft(turnID domain.TurnID, usage domain.SampleUsage) (Record
 	return encodeDraft(EventSampleUsage, "", turnID, payload)
 }
 
+// NewToolBatchRejectedDraft 不创建任何可执行的工具调用。
+func NewToolBatchRejectedDraft(turn domain.TurnID, payload ToolBatchRejectedPayload) (RecordDraft, error) {
+	if err := payload.validate(turn); err != nil {
+		return RecordDraft{}, err
+	}
+	return encodeDraft(EventToolBatchRejected, "", turn, payload)
+}
+
 // NewToolCallReadyDraft 创建完整参数已经durable前待写入的调用事实。
 func NewToolCallReadyDraft(turnID domain.TurnID, invocation tool.Invocation, sampleIndex uint32, callIndex uint32) (RecordDraft, error) {
 	if err := validateTurnID(turnID); err != nil {
@@ -112,7 +120,11 @@ func NewToolCallReadyDraft(turnID domain.TurnID, invocation tool.Invocation, sam
 		}
 	case tool.CapabilityWrite:
 		value, _ := invocation.Write()
-		payload.WriteInput = &WriteInputPayload{FilePath: value.Input().FilePath(), Content: value.Input().Content()}
+		if input := value.Input(); input.CreateOnly() {
+			payload.CreateInput = &CreateInputPayload{Source: input.Source(), FilePath: input.FilePath(), Content: input.Content()}
+		} else {
+			payload.WriteInput = &WriteInputPayload{FilePath: input.FilePath(), Content: input.Content()}
+		}
 	case tool.CapabilityPatch:
 		value, _ := invocation.Patch()
 		input := value.Input()
@@ -312,7 +324,7 @@ func validateDraftPlacement(draft RecordDraft) error {
 			return fmt.Errorf("thread fork draft placement is invalid")
 		}
 	case EventPromptSubmitHookPlanned, EventPromptSubmitHookDecided, EventPromptSubmitHookClosed,
-		EventTurnStopHookPlanned, EventTurnStopHookDecided, EventToolPostHookPlanned, EventToolPostHookCompleted, EventToolHookGatePlanned, EventHookExecutionStarted, EventHookExecutionFinished, EventToolHookGateDecided, EventTurnInputsCommitted, EventTurnStarted, EventProviderNativeCommit, EventSampleUsage, EventToolCallReady,
+		EventTurnStopHookPlanned, EventTurnStopHookDecided, EventToolPostHookPlanned, EventToolPostHookCompleted, EventToolHookGatePlanned, EventHookExecutionStarted, EventHookExecutionFinished, EventToolHookGateDecided, EventTurnInputsCommitted, EventTurnStarted, EventProviderNativeCommit, EventSampleUsage, EventToolBatchRejected, EventToolCallReady,
 		EventToolApprovalDecided, EventToolExecutionStarted, EventToolCallResult, EventTurnCompleted, EventTurnFailed:
 		if draft.parentThreadID != "" || !draft.turnID.Valid() {
 			return fmt.Errorf("turn draft placement is invalid")

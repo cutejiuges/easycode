@@ -74,6 +74,23 @@ func DecodeSampleUsagePayload(record Record) (SampleUsagePayload, error) {
 	return payload, nil
 }
 
+func (p ToolBatchRejectedPayload) validate(turn domain.TurnID) error {
+	sample := domain.AssistantSampleReference{TurnID: turn, SampleIndex: p.SampleIndex}
+	if err := sample.Validate(); err != nil {
+		return err
+	}
+	return tool.ValidateRejectedCalls(p.Provider, p.Calls)
+}
+
+// DecodeToolBatchRejectedPayload 严格检查成员、索引和封闭的错误模板。
+func DecodeToolBatchRejectedPayload(record Record) (ToolBatchRejectedPayload, error) {
+	p, err := decodeKnownPayload[ToolBatchRejectedPayload](record, EventToolBatchRejected)
+	if err != nil {
+		return ToolBatchRejectedPayload{}, err
+	}
+	return p, p.validate(record.TurnID)
+}
+
 // DecodeToolCallReadyPayload 严格解码并验证tool_call_ready payload。
 func DecodeToolCallReadyPayload(record Record) (ToolCallReadyPayload, error) {
 	payload, err := decodeKnownPayload[ToolCallReadyPayload](record, EventToolCallReady)
@@ -106,7 +123,7 @@ func (payload ToolCallReadyPayload) Domain() (tool.Invocation, error) {
 	if !payload.InvocationID.Valid() || !payload.ProviderCallID.Valid() || !payload.WireKind.Valid() || payload.SampleIndex >= 16 || payload.CallIndex >= 64 {
 		return tool.Invocation{}, fmt.Errorf("tool call ready payload is invalid")
 	}
-	if payload.Capability != tool.CapabilityWrite && payload.WriteInput != nil {
+	if payload.Capability != tool.CapabilityWrite && (payload.WriteInput != nil || payload.CreateInput != nil) {
 		return tool.Invocation{}, fmt.Errorf("unexpected Write input")
 	}
 	var ready tool.ReadyCall
@@ -211,10 +228,16 @@ func (payload ToolCallReadyPayload) Domain() (tool.Invocation, error) {
 		}
 		ready, err = tool.NewPatchReadyCall(payload.ProviderCallID, payload.WireKind, input)
 	case tool.CapabilityWrite:
-		if payload.WireKind != tool.WireStructured || payload.WriteInput == nil || payload.ReadInput != nil || payload.GlobInput != nil || payload.GrepInput != nil || payload.PatchInput != nil {
+		if (payload.CreateInput == nil) == (payload.WriteInput == nil) || payload.ReadInput != nil || payload.GlobInput != nil || payload.GrepInput != nil || payload.PatchInput != nil {
 			return tool.Invocation{}, fmt.Errorf("invalid Write input union")
 		}
-		input, inputErr := tool.NewWriteInput(payload.WriteInput.FilePath, payload.WriteInput.Content)
+		var input tool.WriteInput
+		var inputErr error
+		if c := payload.CreateInput; c != nil {
+			input, inputErr = tool.NewCreateInput(c.Source, c.FilePath, c.Content)
+		} else {
+			input, inputErr = tool.NewWriteInput(payload.WriteInput.FilePath, payload.WriteInput.Content)
+		}
 		if inputErr != nil {
 			return tool.Invocation{}, inputErr
 		}
@@ -224,6 +247,9 @@ func (payload ToolCallReadyPayload) Domain() (tool.Invocation, error) {
 	}
 	if err != nil {
 		return tool.Invocation{}, fmt.Errorf("tool call ready identity is invalid: %w", err)
+	}
+	if ready.WireKind() != payload.WireKind {
+		return tool.Invocation{}, fmt.Errorf("tool input wire mismatch")
 	}
 	return tool.NewInvocation(payload.InvocationID, ready)
 }
@@ -501,6 +527,9 @@ func decodeKnownRecord(record Record) error {
 		return err
 	case EventSampleUsage:
 		_, err := DecodeSampleUsagePayload(record)
+		return err
+	case EventToolBatchRejected:
+		_, err := DecodeToolBatchRejectedPayload(record)
 		return err
 	case EventToolCallReady:
 		_, err := DecodeToolCallReadyPayload(record)

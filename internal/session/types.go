@@ -57,6 +57,7 @@ const (
 	EventTurnStarted              EventKind = "turn_started"
 	EventProviderNativeCommit     EventKind = "provider_native_commit"
 	EventSampleUsage              EventKind = "sample_usage"
+	EventToolBatchRejected        EventKind = "tool_batch_rejected"
 	EventToolCallReady            EventKind = "tool_call_ready"
 	EventToolApprovalDecided      EventKind = "tool_approval_decided"
 	EventToolExecutionStarted     EventKind = "tool_execution_started"
@@ -183,6 +184,13 @@ type ExecInputPayload struct {
 	TimeoutMillis int    `json:"timeout_ms"`
 }
 
+// ToolBatchRejectedPayload 完整记录没有进入执行流程的同一组调用。
+type ToolBatchRejectedPayload struct {
+	Provider    domain.ProviderFamily `json:"provider"`
+	SampleIndex uint32                `json:"sample_index"`
+	Calls       []tool.RejectedCall   `json:"calls"`
+}
+
 // ToolCallReadyPayload 保存执行前已经durable的完整调用事实。
 type ToolCallReadyPayload struct {
 	TaskInput         *tool.TaskInput           `json:"task_input,omitempty"`
@@ -199,8 +207,16 @@ type ToolCallReadyPayload struct {
 	GlobInput         *GlobInputPayload         `json:"glob_input,omitempty"`
 	GrepInput         *GrepInputPayload         `json:"grep_input,omitempty"`
 	PatchInput        *PatchInputPayload        `json:"patch_input,omitempty"`
+	CreateInput       *CreateInputPayload       `json:"create_input,omitempty"`
 	WriteInput        *WriteInputPayload        `json:"write_input,omitempty"`
 	ExecInput         *ExecInputPayload         `json:"exec_input,omitempty"`
+}
+
+// CreateInputPayload 保留编辑入口独占新建的原始调用约束。
+type CreateInputPayload struct {
+	Source   tool.FacadeID `json:"source"`
+	FilePath string        `json:"file_path"`
+	Content  string        `json:"content"`
 }
 
 // ToolApprovalDecidedPayload 保存批准决定的durable关联事实。
@@ -358,6 +374,6 @@ type recordPayload interface {
 		domain.HookRunResult | PostCompactHookClosedPayload | sessionStartPlanWire | SessionStartFinishedPayload | SessionStartClosedPayload |
 		TurnInputsPayload | promptSubmitPlanWire | PromptSubmitDecision | promptSubmitClosure |
 		SessionMetaPayload | ThreadMetaPayload | ThreadForkedPayload | sessionTitleUpdatedPayload | TurnStartedPayload | NativeCommitPayload |
-		SampleUsagePayload | ToolCallReadyPayload | ToolExecutionStartedPayload |
+		SampleUsagePayload | ToolBatchRejectedPayload | ToolCallReadyPayload | ToolExecutionStartedPayload |
 		ToolApprovalDecidedPayload | ToolCallResultPayload | TurnCompletedPayload | TurnFailedPayload
 }

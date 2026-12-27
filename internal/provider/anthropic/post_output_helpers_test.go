@@ -11,7 +11,7 @@ import (
 
 func testNativeInvocation(t *testing.T, item NativeItem, id tool.InvocationID, callID tool.ProviderCallID) tool.Invocation {
 	t.Helper()
-	ready, err := testsupport.ToolCatalog(t).DecodeReadyCall(domain.ProviderAnthropic, item.Name, callID, item.Input)
+	ready, err := testsupport.ToolCatalog(t).DecodeReadyCall(domain.ProviderAnthropic, item.Name, tool.WireStructured, callID, item.Input)
 	if err != nil {
 		t.Fatal(err)
 	}

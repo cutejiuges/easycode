@@ -1,14 +1,18 @@
 package tui
 
 import (
-	"easycode/internal/protocol"
 	"slices"
 	"strings"
 	"unicode/utf8"
 	"unsafe"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"easycode/internal/protocol"
 )
 
 type markdownViewKey struct {
+	thinking   bool
 	planReview bool
 	reasoning  reasoningKey
 	cursor     protocol.TranscriptCursor
@@ -36,6 +40,7 @@ type markdownViewCache struct {
 }
 
 func newMarkdownViewCache() markdownViewCache { return markdownViewCache{parser: newMarkdownParser()} }
+
 func (c *markdownViewCache) prepare(key markdownViewKey, source string, width int, final bool) []markdownRow {
 	index := -1
 	for i := range c.entries {
@@ -98,7 +103,15 @@ func markdownLayoutRows(layout markdownLayout, source string, width int) []markd
 	}
 	return markdownRawRows(source, width, "Markdown unavailable · display budget · Ctrl+O/r for raw text")
 }
-func (model *transcriptState) prepareMarkdownView(screenWidth, viewportHeight int, planOpen, streaming bool) {
+
+func (m *Model) prepareChatRows() {
+	m.history.prepareMarkdownView(m.widthOrDefault(), m.transcriptHeight(), m.planReview.open, m.state == stateStreaming, m.liveThinking())
+}
+
+func (model *transcriptState) prepareMarkdownView(screenWidth, viewportHeight int, planOpen, streaming bool, live *reasoningPreview) {
+	if model.holdScreen(viewportHeight) {
+		return
+	}
 	previousBytes := cap(model.markdown.lines)*16 + cap(model.reading.anchors)*int(unsafe.Sizeof(transcriptAnchor{}))
 	for _, line := range model.markdown.lines {
 		previousBytes += len(line)
@@ -115,6 +128,24 @@ func (model *transcriptState) prepareMarkdownView(screenWidth, viewportHeight in
 	baseExternal := model.markdown.externalBytes
 	model.markdown.externalBytes += previousBytes
 	messages := model.visibleTranscript()
+	if page, ok := model.browser.cache.lookup(model.browser.bodyRange); ok && page.key.kind == transcriptBodyPage {
+		for i := range messages {
+			m := &messages[i]
+			if m.cursor == page.key.cursor {
+				m.text = page.body.Text
+				m.more = false
+				m.rangeText = true
+				m.sourceStart = int(page.body.Offset)
+				if page.body.NextOffset < page.body.TotalBytes {
+					messages = messages[:i+1]
+				}
+				if page.body.Offset > 0 {
+					messages = messages[i:]
+				}
+				break
+			}
+		}
+	}
 	if model.main.handoff != nil {
 		messages = model.transcript
 	}
@@ -129,9 +160,9 @@ func (model *transcriptState) prepareMarkdownView(screenWidth, viewportHeight in
 	keyFor := func(index int, message transcriptMessage) markdownViewKey {
 		key := markdownViewKey{cursor: message.cursor}
 		if !key.cursor.Valid() {
-			key.generation = model.main.generation
 			key.local = message.local
 			if key.local == 0 {
+				key.generation = model.main.generation + 1
 				key.local = uint64(index + 1)
 			}
 		}
@@ -141,7 +172,7 @@ func (model *transcriptState) prepareMarkdownView(screenWidth, viewportHeight in
 	candidates := make(map[markdownViewKey]bool)
 	preferred := model.reading.anchor.key
 	for i, message := range messages {
-		if message.role != "Assistant" || message.activity != nil || message.excerpt {
+		if message.role != "Assistant" || message.activity != nil || message.excerpt || message.rangeText {
 			continue
 		}
 		if _, complete := model.assistantBody(message); !complete {
@@ -160,6 +191,9 @@ func (model *transcriptState) prepareMarkdownView(screenWidth, viewportHeight in
 	for _, anchor := range model.reading.visibleAnchors(viewportHeight) {
 		if _, ok := candidates[anchor.key]; ok {
 			candidates[anchor.key] = true
+			if model.reading.detached && len(selected) < 4 {
+				selected[anchor.key] = true
+			}
 		}
 	}
 	for _, entry := range model.markdown.entries {
@@ -191,25 +225,98 @@ func (model *transcriptState) prepareMarkdownView(screenWidth, viewportHeight in
 		lines = append(lines, row.text)
 		anchors = append(anchors, row.anchor)
 	}
-	var group []transcriptMessage
-	flush := func() {
-		rendered := renderTranscript(group, screenWidth)
-		lines = append(lines, rendered...)
-		key := markdownViewKey{}
-		if len(group) > 0 {
-			key.cursor = group[0].cursor
+	color := model.markdown.color
+	var regions []foldRegion
+	emitThought := func(key foldKey, host markdownViewKey, label, body string, more bool) {
+		host.thinking = true
+		rows := model.folds.thought(key, label, body, more, screenWidth, color)
+		regions = append(regions, foldRegion{key, len(lines), len(lines) + len(rows)})
+		for i, line := range rows {
+			lines = append(lines, line)
+			anchors = append(anchors, transcriptAnchor{key: host, subline: i})
 		}
-		for range rendered {
-			anchors = append(anchors, transcriptAnchor{key: key})
-		}
-		group = nil
 	}
-	for index, message := range messages {
-		if message.activity != nil || message.role != "Assistant" {
-			group = append(group, message)
+	for index := 0; index < len(messages); index++ {
+		message := messages[index]
+		if t := message.thinking; t != nil {
+			emitThought(foldKey{cursor: t.Cursor}, keyFor(index, message), "Thought · "+reasoningSourceLabel(t.Source)+" · saved", t.Text, t.More)
+		}
+		if message.activity != nil {
+			last := index
+			if toolGroup(message) {
+				for last+1 < len(messages) && messages[last+1].thinking == nil && toolGroup(messages[last+1]) && messages[last+1].prompt.Cursor == message.prompt.Cursor {
+					last++
+				}
+			}
+			key := foldKey{call: message.activity.InvocationID}
+			rows := model.folds.tools(key, messages[index:last+1], screenWidth, color)
+			if key.call != "" {
+				regions = append(regions, foldRegion{key, len(lines), len(lines) + len(rows)})
+			}
+			for i, line := range rows {
+				if i == 0 && toolGroup(message) {
+					suffix := ""
+					if index == 0 && model.main.older {
+						suffix += " · ↑ more"
+					}
+					if last == len(messages)-1 && model.main.newer {
+						suffix += " · ↓ more"
+					}
+					if suffix != "" {
+						line = truncateRunes(line, screenWidth-ansi.StringWidth(suffix)) + truncateRunes(suffix, screenWidth)
+					}
+				}
+				lines = append(lines, line)
+				anchors = append(anchors, transcriptAnchor{key: keyFor(index, message), through: messages[last].cursor, invocation: message.activity.InvocationID, subline: i})
+			}
+			index = last
 			continue
 		}
-		flush()
+		style := styleMessage(message, screenWidth, color)
+		width := max(1, screenWidth-len(style.indent))
+		if message.role != "Assistant" || message.rangeText {
+			key := keyFor(index, message)
+			firstLine := true
+			raw := message.text
+			if message.role != "Assistant" && message.role != "User" {
+				raw = message.role + ": " + raw
+			}
+			emit := func(offset int, s string) {
+				if len(anchors) > 0 && anchors[len(anchors)-1].key == key {
+					anchors[len(anchors)-1].end = message.sourceStart + offset
+				}
+				lines = append(lines, style.line(s, firstLine))
+				firstLine = false
+				anchors = append(anchors, transcriptAnchor{key: key, inputID: message.inputID, source: message.sourceStart + offset, end: message.sourceStart + len(raw)})
+			}
+			if message.rangeText || len(raw) > 4096 {
+				anchor := model.reading.rawAnchor(key, message.sourceStart)
+				limit := max(256, viewportHeight*4)
+				rows, first, count := rawWindow(raw, width, len(raw)*6+1, limit+1, anchor, limit/2)
+				if first > 0 && len(rows) > 0 {
+					firstLine = false
+				}
+				end := len(raw)
+				if first+len(rows) < count {
+					end = rows[len(rows)-1].source
+					rows = rows[:len(rows)-1]
+				}
+
+				for _, r := range rows {
+					emit(r.source, r.text)
+				}
+				if len(rows) > 0 {
+					anchors[len(anchors)-1].end = message.sourceStart + end
+				}
+			} else {
+				walkMarkdownRaw(raw, width, func(int, int) bool { return true }, emit)
+			}
+			if message.more {
+				lines = append(lines, truncateRunes("  … Ctrl+O for full text", screenWidth))
+				anchors = append(anchors, transcriptAnchor{key: key, source: message.sourceStart + len(raw)})
+			}
+			continue
+		}
 		key := keyFor(index, message)
 		model.markdown.lines = lines
 		model.markdown.externalBytes = baseExternal + previousBytes + cap(anchors)*int(unsafe.Sizeof(transcriptAnchor{}))
@@ -249,28 +356,27 @@ func (model *transcriptState) prepareMarkdownView(screenWidth, viewportHeight in
 			if message.excerpt {
 				remaining := markdownMemoryLimit - model.markdown.cost().bytes
 				height := max(viewportHeight, (remaining-6*len(excerpt))/192)
-				anchor := -1
-				if model.reading.detached && model.reading.anchor.key == key {
-					anchor = max(0, model.reading.anchor.source-message.sourceStart)
-				}
+				anchor := model.reading.rawAnchor(key, message.sourceStart)
 				var first int
-				body, first = markdownRawWindow(excerpt, max(1, screenWidth-2), len(excerpt)*6+1, height, anchor)
+				body, first, _ = rawWindow(excerpt, width, len(excerpt)*6+1, height, anchor, height/2)
 				if first > 0 {
 					notice = "Streaming excerpt · display budget · Ctrl+O after commit"
 				}
 				body = append([]markdownRow{{text: notice}}, body...)
 			} else {
-				body = markdownRawRows(excerpt, max(1, screenWidth-2), notice)
-				if complete && !selected[key] && len(body) > 4 {
+				body = markdownRawRows(excerpt, width, notice)
+				if complete && !selected[key] && len(body) <= 4 && excerpt == text {
+					body = body[1:]
+				} else if complete && !selected[key] && len(body) > 4 {
 					body = body[:4]
 				}
 			}
 		} else {
-			body = model.markdown.prepare(key, text, max(1, screenWidth-2), !streaming || message.cursor.Valid() || index != len(messages)-1)
+			body = model.markdown.prepare(key, text, width, !streaming || message.cursor.Valid() || index != len(messages)-1)
 		}
 		// 派生行已就绪，组合前另行预留主线字符串、锚点及两个数组可能增长的容量。
 		rowCount := len(body) + 1
-		projection := rowCount * 4
+		projection := rowCount*len(style.indent) + len(style.first) + 16
 		if len(lines)+rowCount > cap(lines) {
 			projection += max(2*cap(lines), len(lines)+rowCount) * 16
 		}
@@ -288,26 +394,24 @@ func (model *transcriptState) prepareMarkdownView(screenWidth, viewportHeight in
 			anchors = append(anchors, transcriptAnchor{key: key, source: message.sourceStart})
 		}
 		for i, row := range body {
-			prefix := "  "
-			if i == 0 {
-				prefix = "● "
+			if i > 0 {
+				anchors[len(anchors)-1].end = message.sourceStart + row.source
 			}
-			lines = append(lines, prefix+row.text)
-			anchors = append(anchors, transcriptAnchor{key, message.sourceStart + row.source})
+			lines = append(lines, style.line(row.text, i == 0))
+			anchors = append(anchors, transcriptAnchor{key: key, source: message.sourceStart + row.source, end: message.sourceStart + len(text), subline: i})
 		}
 	}
-	flush()
+	if p := live; p != nil {
+		emitThought(foldKey{temp: p.key}, markdownViewKey{reasoning: p.key}, model.reasoning.status+" · "+reasoningSourceLabel(p.source), p.text, p.offset > 0)
+	}
+	model.folds.install(regions, model.main.handoff == nil && !model.main.awaitingProjection && model.main.request == nil)
 	model.markdown.lines = lines
 	model.markdown.externalBytes = baseExternal + cap(anchors)*int(unsafe.Sizeof(transcriptAnchor{}))
-	model.reading.restore(anchors)
-	if len(messages) > 0 {
-		last := messages[len(messages)-1]
-		key := keyFor(len(messages)-1, last)
-		if model.reading.detached && (key != model.reading.lastKey || len(last.text) != model.reading.lastLength) {
-			model.reading.newContent = true
-		}
-		model.reading.lastKey = key
-		model.reading.lastLength = len(last.text)
+	if model.main.handoff != nil && model.reading.detached {
+		model.reading.anchors = anchors
+		model.reading.scroll = 0
+	} else {
+		model.reading.restore(anchors)
 	}
 	model.protectVisibleBodies(viewportHeight)
 }
@@ -333,7 +437,7 @@ func (model *transcriptState) protectVisibleBodies(viewportHeight int) {
 // WithMarkdownColor 由宿主显式注入样式选择，不读取环境或探测终端。
 func (model Model) WithMarkdownColor(enabled bool) Model {
 	model.history.markdown.color = enabled
-	model.history.prepareMarkdownView(model.widthOrDefault(), model.transcriptHeight(), model.planReview.open, model.state == stateStreaming)
+	model.prepareChatRows()
 	return model
 }
 

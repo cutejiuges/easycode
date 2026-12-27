@@ -158,8 +158,8 @@ func NewReadArtifactInput(id ArtifactID, offset, limit uint64) (ReadArtifactInpu
 
 // DecodeReadArtifactInput 严格解码并仅对缺失字段设置默认值。
 func DecodeReadArtifactInput(data []byte) (ReadArtifactInput, error) {
-	if len(data) == 0 || len(data) > 1024 {
-		return ReadArtifactInput{}, errors.New("invalid ReadArtifact input size")
+	if len(data) > 1024 {
+		return ReadArtifactInput{}, hintSize
 	}
 	wire := struct {
 		ID     ArtifactID `json:"artifact_id"`

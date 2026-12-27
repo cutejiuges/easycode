@@ -33,13 +33,47 @@ func taskScenarioCall(family domain.ProviderFamily, clear bool) writeScenarioCal
 	return writeScenarioCall{"update_plan", `{"plan":[{"step":"检查中文代码","status":"in_progress"},{"step":"验证结果","status":"pending"}]}`}
 }
 
+func checkDeclaredParameters(props map[string]json.RawMessage, required []string, strict bool) error {
+	if strict && len(props) != len(required) {
+		return fmt.Errorf("optional strict parameters")
+	}
+	for k, raw := range props {
+		if strict && !slices.Contains(required, k) {
+			return fmt.Errorf("missing required field %s", k)
+		}
+		var field struct {
+			Items      json.RawMessage            `json:"items"`
+			Properties map[string]json.RawMessage `json:"properties"`
+			Required   []string                   `json:"required"`
+			Additional *bool                      `json:"additionalProperties"`
+		}
+		if err := codec.Unmarshal(raw, &field); err != nil {
+			return err
+		}
+		if field.Items != nil {
+			if err := codec.Unmarshal(field.Items, &field); err != nil {
+				return err
+			}
+		}
+		if field.Properties != nil {
+			if field.Additional == nil || *field.Additional {
+				return fmt.Errorf("nested tool object is not closed")
+			}
+			if err := checkDeclaredParameters(field.Properties, field.Required, strict); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // validateTaskServiceSchema 在返回 SSE 之前验证真实请求，拒绝服务器无法表达的 strict 组合。
 func validateTaskServiceSchema(family domain.ProviderFamily, body []byte) error {
 	type schema struct {
 		Type                 string                     `json:"type"`
 		Required             []string                   `json:"required"`
 		Properties           map[string]json.RawMessage `json:"properties"`
-		AdditionalProperties bool                       `json:"additionalProperties"`
+		AdditionalProperties *bool                      `json:"additionalProperties"`
 	}
 	var request struct {
 		Tools []struct {
@@ -59,6 +93,17 @@ func validateTaskServiceSchema(family domain.ProviderFamily, body []byte) error 
 	}
 	found := false
 	for _, facade := range request.Tools {
+		if family == domain.ProviderOpenAI && facade.Type == "function" {
+			want := facade.Name == "Write" || facade.Name == "request_user_input"
+			if facade.Strict == nil || *facade.Strict != want || facade.Parameters.AdditionalProperties == nil || *facade.Parameters.AdditionalProperties {
+				return fmt.Errorf("invalid function schema mode for %s", facade.Name)
+			}
+			if err := checkDeclaredParameters(facade.Parameters.Properties, facade.Parameters.Required, want); err != nil {
+				return err
+			}
+		} else if facade.Strict != nil {
+			return fmt.Errorf("unexpected strict field")
+		}
 		if facade.Name != name {
 			continue
 		}
@@ -88,7 +133,7 @@ func validateTaskServiceSchema(family domain.ProviderFamily, body []byte) error 
 				return fmt.Errorf("Anthropic facade contains strict")
 			}
 		}
-		if spec.Type != "object" || spec.AdditionalProperties || len(spec.Required) != 1 || spec.Required[0] != field {
+		if spec.Type != "object" || spec.AdditionalProperties == nil || *spec.AdditionalProperties || len(spec.Required) != 1 || spec.Required[0] != field {
 			return fmt.Errorf("task root schema is invalid")
 		}
 		var array struct {
@@ -96,7 +141,7 @@ func validateTaskServiceSchema(family domain.ProviderFamily, body []byte) error 
 			MaxItems int    `json:"maxItems"`
 			Items    schema `json:"items"`
 		}
-		if err := codec.Unmarshal(spec.Properties[field], &array); err != nil || array.Type != "array" || array.MaxItems != 20 || array.Items.Type != "object" || array.Items.AdditionalProperties {
+		if err := codec.Unmarshal(spec.Properties[field], &array); err != nil || array.Type != "array" || array.MaxItems != 20 || array.Items.Type != "object" || array.Items.AdditionalProperties == nil || *array.Items.AdditionalProperties {
 			return fmt.Errorf("task items schema is invalid")
 		}
 		for _, required := range []string{"status", map[domain.ProviderFamily]string{domain.ProviderOpenAI: "step", domain.ProviderAnthropic: "content"}[family]} {
@@ -112,6 +157,18 @@ func validateTaskServiceSchema(family domain.ProviderFamily, body []byte) error 
 		return fmt.Errorf("task catalog is incomplete")
 	}
 	return nil
+}
+
+func TestDeclaredSchemaRequiresNestedFieldsAndExplicitMode(t *testing.T) {
+	body := readAppTestFile(t, "../provider/openai/testdata/responses_request.golden.json")
+	requireNoError(t, validateTaskServiceSchema(domain.ProviderOpenAI, body))
+	if validateTaskServiceSchema(domain.ProviderOpenAI, bytes.Replace(body, []byte(`,"strict":false`), nil, 1)) == nil {
+		t.Fatal("absent mode accepted")
+	}
+	nested := map[string]json.RawMessage{"q": json.RawMessage(`{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"}},"additionalProperties":false}}`)}
+	if checkDeclaredParameters(nested, []string{"q"}, true) == nil {
+		t.Fatal("optional nested field accepted in strict mode")
+	}
 }
 
 // taskCLIResult 保存真实 CLI 的输出及退出状态。

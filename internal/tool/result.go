@@ -191,7 +191,7 @@ func (result InvocationResult) WriteMetadata() WriteResultMetadata { return resu
 
 // ValidateResultFields 核对不依赖 Provider 调用身份的公共字段。能力专属元数据由各类型校验。
 func ValidateResultFields(id InvocationID, capability CapabilityID, wire ProviderWireKind, status ResultStatus, code string, preview ModelPreview, budget ResultBudgetMetadata, pre *PreFeedbackSection) error {
-	if !id.Valid() || !wire.Valid() || capability != CapabilityPatch && wire != WireStructured {
+	if !id.Valid() || !wire.Valid() || capability != CapabilityPatch && capability != CapabilityWrite && wire != WireStructured {
 		return errors.New("tool result identity or wire kind is invalid")
 	}
 	if !status.Valid() || code == "" || !validResultCode(code) || status == ResultSuccess && code != "ok" {

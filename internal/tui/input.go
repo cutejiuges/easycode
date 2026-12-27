@@ -207,13 +207,9 @@ func (model inputQueue) layoutInputs(space int, editable bool) (inputLayout, int
 	}
 	var layout inputLayout
 	available := space - 1
-	if available >= 2 && editable {
+	if editable {
 		layout.queued = model.hasQueuedInput()
 		layout.returned = model.firstInput(protocol.InputReturned) >= 0
-		if layout.queued || layout.returned {
-			available--
-			space--
-		}
 	}
 	layout.visible = min(available, len(model.inputs))
 	space -= layout.visible
@@ -253,7 +249,7 @@ func (layout inputLayout) hint(width int, shortcuts, selecting, empty bool) stri
 	return strings.Join(short, " ")
 }
 
-func (model inputQueue) renderInputs(layout inputLayout, width int, shortcuts, selecting, empty bool) string {
+func (model inputQueue) renderInputs(layout inputLayout, width int) string {
 	var view strings.Builder
 	line := func(text string) {
 		view.WriteString(ansi.Truncate(text, max(1, width), "…"))
@@ -274,9 +270,6 @@ func (model inputQueue) renderInputs(layout inputLayout, width int, shortcuts, s
 	}
 	if layout.summary {
 		line(fmt.Sprintf("%d more inputs", len(model.inputs)-layout.visible))
-	}
-	if layout.queued || layout.returned {
-		line(layout.hint(width, shortcuts, selecting, empty))
 	}
 	return view.String()
 }

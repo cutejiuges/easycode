@@ -56,6 +56,14 @@ func TestSteeringInputsPreviewCommitRestoreAndRequestEquivalence(t *testing.T) {
 		{Type: "message", Role: "assistant", Phase: "commentary", Content: []ContentPart{{Type: "output_text", Text: "checking"}}},
 		{Type: "function_call", CallID: "call-read", Name: "Read", Arguments: `{ "file_path": "a" }`},
 	}}
+	for phase, want := range map[string]domain.AssistantPresentation{"final_answer": domain.AssistantAnswer, "": domain.AssistantNeutral, "other": domain.AssistantNeutral} {
+		message := sample.Outputs[1]
+		message.Phase = phase
+		items, err := appendSampleTranscript(nil, nativeHistoryEntry{TurnID: turnID, Outputs: []NativeItem{sample.Outputs[1], message}}, 1)
+		if err != nil || len(items) != 2 || items[1].Presentation != want || items[0].Text != items[1].Text || items[1].Position.Item != 1 {
+			t.Fatal(items, err)
+		}
+	}
 	conversation.history.Append(sample)
 	steering := testsupport.InputAssociation(t, turnID, domain.InputSteering, 1, ids[1:])
 	if candidate, err := conversation.PrepareUserInputs(steering, values[1:]); err == nil {
@@ -97,7 +105,7 @@ func TestSteeringInputsPreviewCommitRestoreAndRequestEquivalence(t *testing.T) {
 	}
 	restored := restoredValue.(*Conversation)
 	liveTranscript := testsupport.RestoredTranscript(t, conversation, restored)
-	if len(liveTranscript.Items) != 6 || liveTranscript.Items[1].Kind != domain.TranscriptReasoning || liveTranscript.Items[3].Kind != domain.TranscriptCall || liveTranscript.Items[4].InputID != ids[1] || liveTranscript.Items[5].InputID != ids[2] || liveTranscript.Items[4].Position.Entry != 3 || liveTranscript.Items[4].TurnID != turnID {
+	if len(liveTranscript.Items) != 6 || liveTranscript.Items[2].Presentation != domain.AssistantProgress || liveTranscript.Items[1].Kind != domain.TranscriptReasoning || liveTranscript.Items[3].Kind != domain.TranscriptCall || liveTranscript.Items[4].InputID != ids[1] || liveTranscript.Items[5].InputID != ids[2] || liveTranscript.Items[4].Position.Entry != 3 || liveTranscript.Items[4].TurnID != turnID {
 		t.Fatalf("steering transcript order changed: %#v", liveTranscript)
 	}
 

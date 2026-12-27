@@ -186,7 +186,7 @@ func (tg *toolGroup) decideApproval(ctx context.Context, emit Emitter, request t
 		return approvalResolution{}, err
 	}
 	state := tg.toolCalls[request.InvocationID()]
-	forced := state != nil && state.pre != nil && domain.HookRequiresReview(state.pre.Finished)
+	forced := request.CreateSource() != "" || state != nil && state.pre != nil && domain.HookRequiresReview(state.pre.Finished)
 	if forced && policy == tool.PolicyAllow {
 		policy = tool.PolicyAsk
 	}

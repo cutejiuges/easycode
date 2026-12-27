@@ -22,7 +22,7 @@ import (
 
 func TestWriteSSEChunksCancellationEOFAndLimitsPrecedeSideEffects(t *testing.T) {
 	for _, family := range []domain.ProviderFamily{domain.ProviderOpenAI, domain.ProviderAnthropic} {
-		for _, scenario := range []string{"random-chunks", "one-byte", "half-packet", "ready-without-terminal", "cancel-partial", "invalid-input", "oversize-input", "aggregate-limit"} {
+		for _, scenario := range []string{"random-chunks", "one-byte", "half-packet", "ready-without-terminal", "unclosed-create", "hard-peer", "cancel-partial", "invalid-input", "oversize-input", "aggregate-limit"} {
 			t.Run(string(family)+"/"+scenario, func(t *testing.T) {
 				root := t.TempDir()
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -58,12 +58,19 @@ func TestWriteSSEChunksCancellationEOFAndLimitsPrecedeSideEffects(t *testing.T) 
 						return
 					}
 					var buffer bytes.Buffer
-					serveWriteScenarioSample(&buffer, family, 1, calls)
+					switch scenario {
+					case "unclosed-create":
+						writeStreamingPatchFixture(&buffer, family, "create", func(int) bool { return true })
+					case "hard-peer":
+						serveWriteScenarioSample(&buffer, family, 1, []writeScenarioCall{{"Write", `{"file_path":"./x","content":"x"}`}, {"Read", `{"file_path":"PRIVATE_MARKER","limit":-1}`}})
+					default:
+						serveWriteScenarioSample(&buffer, family, 1, calls)
+					}
 					body := buffer.Bytes()
 					switch scenario {
 					case "half-packet", "cancel-partial":
 						body = body[:len(body)/2]
-					case "ready-without-terminal":
+					case "ready-without-terminal", "unclosed-create":
 						if family == domain.ProviderOpenAI {
 							body = body[:bytes.LastIndex(body, []byte("data: {\"type\":\"response.completed\""))]
 						} else {
@@ -123,6 +130,12 @@ func TestWriteSSEChunksCancellationEOFAndLimitsPrecedeSideEffects(t *testing.T) 
 						completed++
 					case protocol.EventTurnFailed:
 						failed++
+						if scenario == "hard-peer" {
+							p, err := protocol.DecodeTurnFailed(event)
+							if err != nil || !strings.Contains(p.Message, "Read") || strings.Contains(p.Message, "PRIVATE_MARKER") {
+								t.Fatal("lost safe peer diagnostic")
+							}
+						}
 					}
 				}
 				if err := control.Shutdown(context.Background()); err != nil {
@@ -136,7 +149,7 @@ func TestWriteSSEChunksCancellationEOFAndLimitsPrecedeSideEffects(t *testing.T) 
 						t.Fatalf("有效 chunk 流丢失字节/结果 %q %v %d/%d/%d", data, err, approvals, completed, failed)
 					}
 				} else {
-					if approvals != 0 || completed != 0 || failed != 1 {
+					if approvals != 0 || completed != 0 || failed != 1 || samples.Load() != 1 {
 						t.Fatalf("无效流进入批准 %d/%d/%d", approvals, completed, failed)
 					}
 					entries, err := os.ReadDir(root)

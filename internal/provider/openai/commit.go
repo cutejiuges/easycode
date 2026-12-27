@@ -271,7 +271,7 @@ func validateOutputItem(item NativeItem) error {
 			}
 		}
 		if item.Name == "Write" {
-			if _, err := tool.DecodeWriteInput([]byte(item.Arguments)); err != nil {
+			if _, err := tool.DecodeNativeCall(domain.ProviderOpenAI, item.Name, tool.WireStructured, tool.ProviderCallID(item.CallID), []byte(item.Arguments)); err != nil && !tool.IsCorrectable(err) {
 				return fmt.Errorf("invalid native Write input")
 			}
 		}
@@ -283,7 +283,7 @@ func validateOutputItem(item NativeItem) error {
 		if item.ID == "" || item.CallID == "" || item.Name != "apply_patch" || item.Input == "" || len(item.Input) > tool.MaxPatchInputBytes {
 			return fmt.Errorf("OpenAI custom tool call item is invalid")
 		}
-		if _, err := tool.ParseOpenAIApplyPatchInput([]byte(item.Input)); err != nil {
+		if _, err := tool.DecodeNativeCall(domain.ProviderOpenAI, item.Name, tool.WireCustomFreeform, tool.ProviderCallID(item.CallID), []byte(item.Input)); err != nil && !tool.IsCorrectable(err) {
 			return fmt.Errorf("OpenAI custom tool call input is invalid")
 		}
 	}

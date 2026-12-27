@@ -217,10 +217,10 @@ def run_case(binary, temporary, family, output):
             terminal.submit("question cancelled during resume review")
             verify_review(terminal, "resume")
             terminal.send(b"\x03")
+            terminal.expect("! turn was cancelled")
+            terminal.expect("  user_cancelled")
             terminal.expect("SessionStart (resume) · Cancelled")
-            terminal.expect("Error: user_cancelled: turn was cancelled")
             terminal.quit()
-
         assert len(server.requests) == 6
         startup, manual, resumed, auto, continued, denied = (wire_text(item, family) for item in server.requests)
         verify_order(startup, hook_context("startup"), STARTUP)

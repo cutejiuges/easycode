@@ -86,7 +86,7 @@ class Terminal:
                 continue
             activity = self.expect(" · idle", " · turn", " · compacting", timeout=remaining)
             self.send(b"\x1b")
-            self.expect("Enter: send", timeout=remaining)
+            self.expect("Ctrl+J newline", timeout=remaining)
             if activity == " · idle":
                 return
 
@@ -262,8 +262,10 @@ def run_case(binary, temporary, family, output):
             terminal.expect("Default · Shift+Tab: switch mode")
             terminal.submit("Normal setup")
             terminal.expect("Create file")
-            terminal.send(b"\x1b[A\r")
-            terminal.expect("● Initial change complete")
+            terminal.send(b"\x1b[A")
+            terminal.expect("> Yes, allow creating and overwriting files this session")
+            terminal.send(b"\r")
+            terminal.expect("* Answer  ## Initial change complete" if family == "openai" else "* ## Initial change complete")
             assert (workspace / "prior.txt").read_text() == "prior ordinary change"
             terminal.set_mode("/plan", "Plan mode")
             assert len(server.requests) == 2
@@ -282,7 +284,7 @@ def run_case(binary, temporary, family, output):
             terminal.send(b"\r")
             terminal.expect("Review")
             terminal.send(b"\r")
-            terminal.expect("● Plan draft")
+            terminal.expect("* Answer  ## Plan draft" if family == "openai" else "* ## Plan draft")
             terminal.quit()
 
         path, = (home / ".easycode" / "sessions").rglob("*.jsonl")
@@ -322,8 +324,10 @@ def run_case(binary, temporary, family, output):
             terminal.send(b"\x1b[A\r")
             terminal.expect("Create file")
             assert not (workspace / "implemented.txt").exists()
-            terminal.send(b"\x1b[A\x1b[A\r")
-            terminal.expect("● Implementation complete")
+            terminal.send(b"\x1b[A\x1b[A")
+            terminal.expect("> Yes, allow once")
+            terminal.send(b"\r")
+            terminal.expect("* Answer  ## Implementation complete" if family == "openai" else "* ## Implementation complete")
             terminal.quit()
         after = path.read_bytes()
         with capture_terminal(resumed, workspace, env, output / f"{family}-implemented-resume.pty") as terminal:

@@ -103,7 +103,7 @@ def run_case(binary, root, name, steps, expected, no_color=False, entrypoint=Non
             os.write(master, b"/context\r")
             state = wait_for((" · idle", " · turn", " · compact"))
             os.write(master, b"\x1b")
-            wait_for("> |")
+            wait_for("Send a follow-up…")
             if state == " · idle":
                 return
         raise RuntimeError("conversation never became idle")
@@ -196,11 +196,11 @@ def main():
                 ("send", b"\x1b"), ("wait", "All directories"),
                 ("send", b"\r"), ("wait", "Created in:"),
                 ("send", b"\x1b[6~"), ("wrapped", "easycode --config <PATH> --resume {foreign}"),
-                ("send", b"\x03"), ("wait", "Resume cancelled"), ("wait", "> /resum|e"),
+                ("send", b"\x03"), ("wait", "Resume cancelled"), ("wait", "/resume"), ("wait", "\x1b[10;9H"),
                 ("send", b"\x05"), ("send", " {foreign}\r"),
                 ("wrapped", "easycode --config <PATH> --resume {foreign}"), ("send", b"\x1b"),
                 ("resize", (28, 100)),
-                ("wait", "> /resume {foreign}|"),
+                ("wait", "/resume {foreign}"),
                 ("send", b"\x7f" * len(" 00000000-0000-0000-0000-000000000000") + b"\r"),
                 ("wait", "Current directory"),
                 ("send", "{target}"), ("wait", "> {target}"), ("send", b"\r"),
@@ -235,7 +235,7 @@ def main():
                 ("send", "/branch Unswitched\r"), ("branch_recovery", None),
                 ("send", b"\x1b"),
                 ("wait", "Branch created. Open it with /resume {branch}"),
-                ("wait", "> /branch Unswitched|"),
+                ("wait", "/branch Unswitched"),
                 ("signal", signal.SIGTERM),
             ], 130, no_color=True, entrypoint="chat"),
             run_case(binary, root, "rewind_cancel_and_submit_edited_draft", [
@@ -243,12 +243,12 @@ def main():
                 ("wait", "Current"),
                 ("send", b"\x1b[A\r"), ("wait", "Branch before this prompt"),
                 ("send", b"\x1b"), ("wait", "Current"),
-                ("send", b"\x1b"), ("wait", "> /rew|"),
+                ("send", b"\x1b"), ("wait", "/rew"),
                 ("send", "ind\r"), ("wait", "Current"),
                 ("send", b"\x1b[A\r"), ("wait", "Branch before this prompt"),
                 ("send", b"\x1b[B\r\r\r"), ("wait", "Return to source: /resume {source}"),
                 ("send", b"\r\r\r"), ("wait", "Send unchanged"),
-                ("send", b"\x1b"), ("wait", "rewind fixture prompt|"),
+                ("send", b"\x1b"), ("wait", "rewind fixture prompt"),
                 ("send", " revised\r"), ("wait", "answer-5"),
                 ("idle_chat", None),
                 ("send", "/resume {source}\r"), ("wait", "Resumed session {source}"),
@@ -258,7 +258,7 @@ def main():
                 ("lock", None), ("reset_target_artifacts", None),
                 ("send", "/resume {target}\r"), ("wait", "Resuming session"), ("target_recovery", None),
                 ("send", b"\r\r\x1b[200~blocked-handoff-paste\n\x1b[201~"),
-                ("send", b"\x1b"), ("wait", "Resume cancelled"), ("wait", "> /resume {target}|"),
+                ("send", b"\x1b"), ("wait", "Resume cancelled"), ("wait", "/resume {target}"),
                 ("reset_target_artifacts", None),
                 ("send", b"\r"), ("wait", "Resuming session"), ("target_recovery", None),
                 ("signal", signal.SIGTERM),

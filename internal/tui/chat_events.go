@@ -3,6 +3,7 @@ package tui
 import (
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
+	"easycode/internal/tool"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -32,6 +33,16 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 
 	terminal := false
 	switch event.Kind {
+	case protocol.EventFileCorrectionStarted:
+		p, err := protocol.DecodeFileCorrectionStarted(event)
+		if err == nil && event.TurnID == model.activeTurnID && p.SampleIndex == model.history.sampleIndex {
+			model.correctingInput = true
+		}
+		return model, nil
+	case protocol.EventTurnStarted, protocol.EventTurnCompleted, protocol.EventTurnFailed, protocol.EventTranscriptCommitted, protocol.EventAssistantTextDelta, protocol.EventAssistantReasoning, protocol.EventPatchDraftUpdated:
+		model.correctingInput = false
+	}
+	switch event.Kind {
 	case protocol.EventPatchDraftUpdated:
 		model.projectPatchDraft(event)
 		return model, nil
@@ -57,7 +68,7 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 		next, mainCmd := model.replaceMain(payload.Sequence)
 		return next, tea.Batch(detailCmd, mainCmd)
 	case protocol.EventToolReady, protocol.EventToolStarted, protocol.EventToolProgress, protocol.EventToolTerminal:
-		read, problem := model.history.applyTool(event, model.activeTurnID)
+		read, problem := model.applyTool(event)
 		if problem != "" {
 			model.errorSummary = problem
 		}
@@ -70,6 +81,7 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 		}
 		model.rememberCommittedPlanInput(payload)
 		model.history.appendInput(payload)
+		model.history.livePrompt = protocol.TranscriptPrompt{InputID: payload.InputID, TurnID: event.TurnID, Text: tool.ActivityText(payload.Text, 256)}
 		if r := &model.history.review; r.turn == event.TurnID && !r.readable {
 			r.readable = true
 			r.dirty = r.open
@@ -127,7 +139,12 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 			return model, nil
 		}
 		model.planReview.terminal = ""
+		model.failureCode, model.failureMessage = payload.Code, payload.Message
 		model.errorSummary = payload.Code + ": " + payload.Message
+		if payload.Code == "turn_failed" && payload.Message == "file_correction_exhausted" {
+			model.failureMessage = "File input correction limit reached. No tools ran in this batch."
+			model.errorSummary = model.failureMessage
+		}
 		if err := model.history.resolveSample(payload); err != nil {
 			model.errorSummary = "stream_protocol_error: invalid sample resolution"
 		}
@@ -158,31 +175,9 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 			model.question = nil
 		}
 	case protocol.EventToolApprovalRequested:
-		payload, err := protocol.DecodeToolApprovalRequested(event)
-		if err != nil || !event.TurnID.Valid() || model.approval != nil || model.question != nil || model.hookTrust != nil ||
-			(model.activeTurnID != "" && model.activeTurnID != event.TurnID) {
-			model.errorSummary = "stream_protocol_error: invalid approval request event"
-			return model.requestTurnCancellation(model.activeTurnID)
-		}
-		model.effort.clearFeedback()
-		model.approval = &approvalOverlay{request: payload, turnID: event.TurnID, selected: 2}
-		if payload.Capability == "process.exec" {
-			model.approval.selected = 1
-		}
+		return model.openApproval(event)
 	case protocol.EventToolApprovalResolved:
-		payload, err := protocol.DecodeToolApprovalResolved(event)
-		if err != nil {
-			model.errorSummary = "stream_protocol_error: invalid approval resolution event"
-			return model, nil
-		}
-		if model.approval != nil && model.approval.request.RequestID == payload.RequestID {
-			if !model.approval.matches(event.TurnID, payload) {
-				model.errorSummary = "stream_protocol_error: approval resolution identity mismatch"
-				return model, nil
-			}
-			model.revokeDecision()
-			model.approval = nil
-		}
+		return model.resolveApproval(event)
 	}
 	if terminal {
 		model.history.patch = patchDraft{}
@@ -200,6 +195,8 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 		model.dismissTrust()
 		model.promptHookActivity = nil
 		model.approval = nil
+		model.previousCommand = commandReceipt{}
+		model.lastFileDecision = protocol.ToolApprovalResolvedPayload{}
 		model.activeTurnID = ""
 		model.activeTurnScope = chatScope{}
 		model.clearTurnStop()

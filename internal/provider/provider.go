@@ -371,6 +371,7 @@ func (envelope NativeCommitEnvelope) Clone() (NativeCommitEnvelope, error) {
 
 // PreparedSample 封装一次已校验增量及其恰好一次的纯内存 finalizer。
 type PreparedSample struct {
+	rejection preparedRejection
 	asyncExtension
 	presentation domain.SamplePresentation
 	envelope     NativeCommitEnvelope

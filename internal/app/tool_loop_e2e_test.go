@@ -16,6 +16,7 @@ import (
 	"easycode/internal/config"
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
+	"easycode/internal/provider"
 	"easycode/internal/secret"
 	"easycode/internal/session"
 )
@@ -162,6 +163,187 @@ func TestInteractivePatchDenyFeedbackAndConflictForBothProviders(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestFileToolIntentAndCorrection(t *testing.T) {
+	for _, tc := range []struct {
+		family                    domain.ProviderFamily
+		scenario, content, output string
+	}{
+		{domain.ProviderOpenAI, "create", "中文\n\n+x \nnew\n", "custom_tool_call_output"},
+		{domain.ProviderAnthropic, "create", "new", "tool_result"},
+		{domain.ProviderOpenAI, "correct", "", "patch_context_header"},
+		{domain.ProviderAnthropic, "exhausted", "", "edit_replace_all_create"},
+	} {
+		t.Run(string(tc.family)+tc.scenario, func(t *testing.T) {
+			ctx := t.Context()
+			root, data := t.TempDir(), filepath.Join(t.TempDir(), "sessions")
+			var recorder requestRecorder
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n, _ := recorder.record(t, r)
+				w.Header().Set("Content-Type", "text/event-stream")
+				if tc.scenario == "exhausted" && n < 2 {
+					serveWriteScenarioSample(w, tc.family, n+1, []writeScenarioCall{{"Edit", `{"file_path":"x","new_string":"marker","old_string":"","replace_all":true}`}, {"TodoWrite", `{"todos":[]}`}})
+					return
+				}
+				if n == 0 {
+					writeStreamingPatchFixture(w, tc.family, tc.scenario, func(int) bool { return true })
+					return
+				}
+				serveWriteScenarioSample(w, tc.family, n+1, nil)
+			}))
+			defer server.Close()
+			cfg := config.Config{Provider: config.Provider{Family: tc.family, BaseURL: server.URL, APIKey: secret.New("fixture"), Model: "fixture-model"}}
+			res := mustOpenChatResourcesWithHooks(t, ctx, cfg, dataPaths{sessionRoot: data}, "", false, root, chatResourceHooks{interactiveApprovals: true})
+			control := mustStartTUIControlSession(t, ctx, res)
+			events, err := submitInteractiveFixture(t, control, ctx, "Create a file")
+			requireNoError(t, err)
+			approved, corrections, failed := 0, 0, false
+			for ev := range events {
+				switch ev.Kind {
+				case protocol.EventToolApprovalRequested:
+					p, err := protocol.DecodeToolApprovalRequested(ev)
+					if err != nil || tc.content == "" || len(p.Decisions) != 2 || p.Decisions[1] != protocol.ApprovalDeny || p.Presentation.Kind != protocol.PresentationWriteCreate {
+						t.Fatal("unexpected approval", err)
+					}
+					approved++
+					requireNoError(t, control.ResolveApproval(ctx, ev.TurnID, p, protocol.ApprovalAllowOnce, ""))
+				case protocol.EventTurnFailed:
+					p, _ := protocol.DecodeTurnFailed(ev)
+					if tc.scenario != "exhausted" || p.Message != "file_correction_exhausted" {
+						t.Error(p.Message)
+					}
+					failed = true
+				case protocol.EventFileCorrectionStarted:
+					corrections++
+				}
+			}
+			if failed != (tc.scenario == "exhausted") || (tc.content == "" && corrections != 1) || (tc.content != "" && corrections != 0) {
+				t.Fatal("wrong correction limit or terminal")
+			}
+			query := protocol.TranscriptListQuery{ThreadID: res.identity.ThreadID, Mode: protocol.TranscriptMain, Limit: 50}
+			before, err := res.transcriptQueries.ListTranscript(ctx, query)
+			requireNoError(t, err)
+			journal, err := res.service.repository.JournalPath(res.identity.ThreadID)
+			requireNoError(t, err)
+			saved := readAppTestFile(t, journal)
+			calls := recorder.snapshot()
+			next, err := submitInteractiveFixture(t, control, ctx, "verify continuation")
+			requireNoError(t, err)
+			for e := range next {
+				if e.Kind == protocol.EventTurnFailed {
+					t.Fatal("live continuation failed")
+				}
+			}
+			requireNoError(t, control.Shutdown(ctx))
+			closeAppTestResources(t, res)
+			writeAppTestFile(t, journal, saved, 0600)
+			if len(calls) != 2 || !bytes.Contains(calls[1], []byte(tc.output)) {
+				t.Fatalf("unexpected requests %d", len(calls))
+			}
+			if tc.content != "" {
+				if approved != 1 || string(readAppTestFile(t, filepath.Join(root, "new.go"))) != tc.content {
+					t.Fatal("creation mismatch")
+				}
+			} else if !bytes.Contains(calls[1], []byte("batch_not_executed")) || bytes.Contains(readAppTestFile(t, journal), []byte("tool_call_ready")) {
+				t.Fatal("partial execution")
+			}
+			restored := mustOpenChatResources(t, ctx, cfg, data, string(res.identity.ThreadID), root)
+			after, err := restored.transcriptQueries.ListTranscript(ctx, query)
+			requireNoError(t, err)
+			if len(after.Items) != len(before.Items) {
+				t.Fatal("changed transcript size")
+			}
+			count := 0
+			for i, item := range after.Items {
+				if item.Kind == domain.TranscriptNotRun {
+					count++
+					if item.Text != before.Items[i].Text || item.Cursor != before.Items[i].Cursor || item.Activity != (protocol.ToolActivityPayload{}) || strings.Contains(item.Text, "marker") {
+						t.Fatal("invalid restored rejection")
+					}
+				}
+			}
+			if count != map[string]int{"correct": 2, "exhausted": 4}[tc.scenario] {
+				t.Fatal("unexpected rejected item count", count)
+			}
+			if len(recorder.snapshot()) != 3 {
+				t.Fatal("restore issued a request")
+			}
+			submitAppTurn(t, restored, "verify continuation")
+			closeAppTestResources(t, restored)
+			sent := recorder.snapshot()
+			if len(sent) != 4 || !bytes.Equal(sent[2], sent[3]) {
+				t.Fatal("next request differs after recovery", len(sent))
+			}
+			assertRequestFingerprintEqual(t, sent[2], sent[3])
+			if tc.scenario == "correct" {
+				writeAppTestFile(t, journal, saved, 0600)
+				loaded, plan := loadToolLoopPlan(t, data, res.identity.ThreadID)
+				if len(plan.Tools) != 0 || len(plan.SampleUsages) != 2 {
+					t.Fatal("unexecuted tools or usage counted incorrectly")
+				}
+				assertRejectedRestoreEvidence(t, plan)
+				for i, r := range loaded.Records {
+					if r.EventKind != session.EventToolBatchRejected {
+						continue
+					}
+					if loaded.Records[i-2].EventKind != session.EventProviderNativeCommit || loaded.Records[i-1].EventKind != session.EventSampleUsage || loaded.Records[i+1].EventKind != session.EventProviderNativeCommit {
+						t.Fatal("split feedback batch")
+					}
+					writeJournalPrefix(t, journal, readAppTestFile(t, journal), r.Sequence+1)
+				}
+				tail := mustOpenChatResources(t, ctx, cfg, data, string(res.identity.ThreadID), root)
+				closeAppTestResources(t, tail)
+				if !bytes.Contains(readAppTestFile(t, journal), []byte("session_interrupted")) {
+					t.Fatal("missing local interruption")
+				}
+			}
+			if len(recorder.snapshot()) != 4 {
+				t.Fatal("unexpected recovery request")
+			}
+		})
+	}
+}
+
+func assertRejectedRestoreEvidence(t *testing.T, plan session.ReplayPlan) {
+	t.Helper()
+	meta := plan.SessionMetadata
+	reader, err := defaultPreviewDependencies().history(meta.Provider, meta.ProviderWire)
+	requireNoError(t, err)
+	check := func() error {
+		records, err := orderedRestoreRecords(t.Context(), plan)
+		if err != nil {
+			return err
+		}
+		_, err = reader.ProjectStoredHistory(t.Context(), provider.HistorySource{ThreadID: plan.Identity.ThreadID, Family: meta.Provider, Wire: meta.ProviderWire, Model: meta.Model}, records, nil)
+		return err
+	}
+	requireNoError(t, check())
+	for i, item := range plan.NativeCommits {
+		if item.Role != domain.NativeCommitSample || item.Rejected == nil {
+			continue
+		}
+		calls := item.Rejected.Calls
+		first := calls[0]
+		calls[0].Reason = "unknown"
+		if check() == nil {
+			t.Fatal("forged reason accepted")
+		}
+		calls[0] = first
+		calls[0], calls[1] = calls[1], calls[0]
+		if check() == nil {
+			t.Fatal("reordered peer accepted")
+		}
+		calls[0], calls[1] = calls[1], calls[0]
+		body := plan.NativeCommits[i+1].Commit.Payload
+		plan.NativeCommits[i+1].Commit.Payload = bytes.Replace(body, []byte("No tools ran"), []byte("All tools ran"), 1)
+		if check() == nil {
+			t.Fatal("forged native feedback accepted")
+		}
+		plan.NativeCommits[i+1].Commit.Payload = body
+		return
+	}
+	t.Fatal("missing rejection")
 }
 
 func TestToolLoopCrashPointsReconcileLocallyForBothProviders(t *testing.T) {
@@ -371,6 +553,12 @@ func writeStreamingPatchFixture(w io.Writer, family domain.ProviderFamily, scena
 		if family == domain.ProviderOpenAI {
 			id, call := fmt.Sprintf("ctc-%d", i+1), []string{"call-patch", "call-later"}[i]
 			prefix, suffix := "*** Begin Patch\n*** Update File: main.go\n@@\n-old\n", "+"+next+"\n*** End Patch\n"
+			switch scenario {
+			case "create":
+				prefix = "*** Begin Patch\n*** Add File: new.go\n+中文\n+\n++x \n"
+			case "correct":
+				prefix = strings.Replace(prefix, "@@", "@@ int demo", 1)
+			}
 			frame(`{"type":"response.output_item.added","output_index":%d,"item":{"type":"custom_tool_call","id":%q,"call_id":%q,"name":"apply_patch"}}`, i, id, call)
 			const delta = `{"type":"response.custom_tool_call_input.delta","item_id":%q,"output_index":%d,"delta":%q}`
 			frame(delta, id, i, prefix)
@@ -383,13 +571,20 @@ func writeStreamingPatchFixture(w io.Writer, family domain.ProviderFamily, scena
 		} else {
 			frame(`{"type":"content_block_start","index":%d,"content_block":{"type":"tool_use","id":%q,"name":"Edit","input":{}}}`, i, []string{"toolu-edit", "toolu-later"}[i])
 			const delta = `{"type":"content_block_delta","index":%d,"delta":{"type":"input_json_delta","partial_json":%q}}`
-			frame(delta, i, `{"file_path":"main.go","old_string":"old",`)
+			if scenario == "create" {
+				frame(delta, i, `{"file_path":"new.go","old_string":"",`)
+			} else {
+				frame(delta, i, `{"file_path":"main.go","old_string":"old",`)
+			}
 			if i == 0 && !proceed(0) {
 				return
 			}
 			frame(delta, i, `"new_string":"`+next+`"}`)
 			frame(`{"type":"content_block_stop","index":%d}`, i)
 		}
+	}
+	if scenario == "correct" {
+		writeOpenAIFunctionCall(w, 1, "read1", "peer", "Read", `{"file_path":"main.go"}`)
 	}
 	if !proceed(1) || scenario == "lost terminal" {
 		return

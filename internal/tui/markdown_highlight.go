@@ -10,6 +10,8 @@ type highlightLanguage uint8
 
 const (
 	highlightPlain highlightLanguage = iota
+	highlightC
+	highlightCpp
 	highlightGo
 	highlightJSON
 	highlightPython
@@ -75,6 +77,10 @@ func codeLanguage(info string) highlightLanguage {
 		return highlightPlain
 	}
 	switch strings.ToLower(fields[0]) {
+	case "c":
+		return highlightC
+	case "cpp", "cc", "c++", "cxx":
+		return highlightCpp
 	case "go", "golang":
 		return highlightGo
 	case "json":
@@ -295,7 +301,7 @@ func (s *highlightScanner) number() {
 	for s.pos < len(s.source) && s.failure == highlightOK {
 		c := s.at(s.pos)
 		valid := c >= '0' && c <= '9' && c-'0' < base || base == 16 && (c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F')
-		if valid || c == '_' {
+		if valid || c == '_' || (s.language == highlightC || s.language == highlightCpp) && c == '\'' {
 			s.pos++
 			continue
 		}
@@ -316,12 +322,32 @@ func (s *highlightScanner) number() {
 		break
 	}
 	c := s.at(s.pos)
+	if s.language == highlightC || s.language == highlightCpp {
+		for n := 0; n < 3; n++ {
+			switch s.at(s.pos) {
+			case 'U', 'u', 'l', 'L', 'f', 'F', 'z', 'Z':
+				s.pos++
+			default:
+				return
+			}
+		}
+		return
+	}
 	if s.language == highlightGo && c == 'i' || s.language == highlightPython && (c == 'j' || c == 'J') || (s.language == highlightJS || s.language == highlightTS) && c == 'n' {
 		s.pos++
 	}
 }
 func highlightWord(language highlightLanguage, word string) bool {
 	switch language {
+	case highlightC, highlightCpp:
+		switch word {
+		case "alignas", "alignof", "auto", "bool", "break", "case", "char", "const", "constexpr", "continue", "default", "do", "double", "else", "enum", "extern", "false", "float", "for", "goto", "if", "inline", "int", "long", "nullptr", "register", "return", "short", "signed", "sizeof", "static", "static_assert", "struct", "switch", "thread_local", "true", "typedef", "union", "unsigned", "void", "volatile", "while":
+			return true
+		case "_Alignas", "_Alignof", "_Atomic", "_Bool", "_Complex", "_Generic", "_Imaginary", "_Noreturn", "_Static_assert", "_Thread_local", "restrict", "typeof", "typeof_unqual":
+			return language == highlightC
+		case "and", "and_eq", "asm", "bitand", "bitor", "catch", "char8_t", "char16_t", "char32_t", "class", "compl", "concept", "consteval", "constinit", "const_cast", "co_await", "co_return", "co_yield", "decltype", "delete", "dynamic_cast", "explicit", "export", "friend", "mutable", "namespace", "new", "noexcept", "not", "not_eq", "operator", "or", "or_eq", "private", "protected", "public", "reinterpret_cast", "requires", "static_cast", "template", "this", "throw", "try", "typeid", "typename", "using", "virtual", "wchar_t", "xor", "xor_eq":
+			return language == highlightCpp
+		}
 	case highlightGo:
 		switch word {
 		case "break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for", "func", "go", "goto", "if", "import", "interface", "map", "package", "range", "return", "select", "struct", "switch", "type", "var", "true", "false", "nil":

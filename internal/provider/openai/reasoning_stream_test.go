@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"easycode/internal/domain"
 	"easycode/internal/protocol"
 	"easycode/internal/provider"
 	"easycode/internal/provider/transport"
@@ -92,5 +93,40 @@ func TestReasoningRejectsConflictsAndUnknownReferences(t *testing.T) {
 		if _, err := r.reduce(transport.SSEEvent{Data: frame}); err == nil {
 			t.Fatal("accepted invalid frame", frame)
 		}
+	}
+}
+
+func TestTextPositionUsesRealPartAndOrdinal(t *testing.T) {
+	r, _ := reasoningFrames(t,
+		`{"type":"response.output_text.delta","item_id":"a","output_index":4,"content_index":1,"delta":"abc"}`,
+		`{"type":"response.output_item.done","output_index":4,"item":{"type":"message","role":"assistant","id":"a","content":[{"type":"output_text","text":"中"},{"type":"output_text","text":"abc"}]}}`,
+		`{"type":"response.output_text.delta","item_id":"b","output_index":8,"content_index":0,"delta":"abc"}`,
+		`{"type":"response.output_item.done","output_index":8,"item":{"type":"message","role":"assistant","id":"b","content":[{"type":"output_text","text":"abc"}]}}`)
+	p, err := r.presentation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range [][3]uint64{{1, 0, 4}, {3, 1, 0}, {4, 1, 1}} {
+		item, offset, ok := p.Text().Locate(row[0])
+		if !ok || item != row[1] || offset != row[2] {
+			t.Fatal("wrong native text position", p.Text())
+		}
+	}
+	r.items[1].Content[0].Text = "abd"
+	p, err = r.presentation()
+	if err != nil || p.Text().State != domain.TextUnavailable {
+		t.Fatal("changed output was mapped")
+	}
+	missing, _ := reasoningFrames(t, `{"type":"response.output_text.delta","delta":"abc"}`, `{"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","id":"a","content":[{"type":"output_text","text":"abc"}]}}`)
+	p, err = missing.presentation()
+	if err != nil || p.Text().State != domain.TextUnavailable || p.Text().LiveBytes != 3 {
+		t.Fatal("guessed identity for incomplete delta", err)
+	}
+	var tracker provider.TextTracker
+	for i := 0; i <= domain.MaxTextRanges; i++ {
+		tracker.Add(provider.TextPart{Index: i}, "x")
+	}
+	if overflow := tracker.Resolve(nil); overflow.State != domain.TextUnavailable || overflow.LiveBytes != domain.MaxTextRanges+1 {
+		t.Fatal("tracking overflow", overflow.State)
 	}
 }

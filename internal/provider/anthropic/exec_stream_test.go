@@ -12,7 +12,9 @@ import (
 )
 
 func TestExecSSEChunkingAndRejectedSamples(t *testing.T) {
-	testToolSSESampleModes(t, "Bash", `{"command":"printf '你好'","workdir":"src","timeout_ms":1000}`, []string{`{"command":"printf '`, `你好`, `'","workdir":"src","timeout_ms":1000}`}, tool.CapabilityExec, func(call tool.ReadyCall) bool { return call.ExecInput().Command() == "printf '你好'" })
+	testToolSSESampleModes(t, "Bash", `{"command":"printf '你好'","workdir":".","timeout_ms":1000}`, []string{`{"command":"printf '`, `你好`, `'","workdir":".","timeout_ms":1000}`}, tool.CapabilityExec, func(call tool.ReadyCall) bool {
+		return call.ExecInput().Workdir() == "" && call.ExecInput().Command() == "printf '你好'"
+	})
 }
 
 func TestTaskSSEChunkingAndRejectedSamples(t *testing.T) {
@@ -25,12 +27,20 @@ func testToolSSESampleModes(t *testing.T, name, input string, parts []string, ca
 	t.Helper()
 	testsupport.CheckToolSSE(t, domain.ProviderAnthropic, capability, check, func(t *testing.T, mode string) []string {
 		count := 1
-		if mode == "duplicate" {
+		if mode == "duplicate" || mode == "mixed" {
 			count = 2
 		}
 		events := []string{`{"type":"message_start","message":{"id":"msg-exec","model":"fixture-model"}}`}
 		for index := 0; index < count; index++ {
-			events = append(events, fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":{"type":"tool_use","id":"call-exec","name":%q,"input":{}}}`, index, name))
+			callID := "call-exec"
+			parts := parts
+			if index == 1 && mode == "mixed" {
+				callID = "call-bad"
+				input := `{"command":"private-marker","workdir":"./src"}`
+				parts = []string{input}
+			}
+
+			events = append(events, fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":{"type":"tool_use","id":%q,"name":%q,"input":{}}}`, index, callID, name))
 			for _, part := range parts {
 				events = append(events, fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":{"type":"input_json_delta","partial_json":%s}}`, index, quoteExecJSON(t, part)))
 			}

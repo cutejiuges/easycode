@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"easycode/internal/domain"
+	"easycode/internal/fault"
 	"easycode/internal/protocol"
 	"easycode/internal/provider"
 	"easycode/internal/provider/transport"
@@ -32,7 +33,7 @@ func CheckToolSSE(t *testing.T, family domain.ProviderFamily, capability tool.Ca
 	}
 	cases := []streamCase{{"valid", 1}, {"partial", 1}}
 	if capability == tool.CapabilityExec {
-		cases = append(cases, []streamCase{{"valid", 17}, {"duplicate", 1}, {"early-terminal", 1}, {"cancelled", 1}}...)
+		cases = append(cases, []streamCase{{"valid", 17}, {"mixed", 17}, {"duplicate", 1}, {"early-terminal", 1}, {"cancelled", 1}}...)
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprintf("%s/%d", tc.mode, tc.chunk), func(t *testing.T) {
@@ -84,6 +85,16 @@ func CheckToolSSE(t *testing.T, family domain.ProviderFamily, capability tool.Ca
 					continue
 				}
 				terminals++
+				if mode == "mixed" {
+					summary := fault.Project(event.Error())
+					name := "exec_command"
+					if family == domain.ProviderAnthropic {
+						name = "Bash"
+					}
+					if summary.Code != fault.CodeStreamProtocol || summary.Message != "Invalid "+name+` workdir. Use "." for root or "src" for a subdirectory. Omit the "./" prefix.` {
+						t.Fatalf("mixed sample: %v", summary)
+					}
+				}
 				if mode != "valid" {
 					if event.Kind() == provider.StreamEventCompleted || event.PreparedSample() != nil {
 						t.Fatal("invalid tool sample committed")

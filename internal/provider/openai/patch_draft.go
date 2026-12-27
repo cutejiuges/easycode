@@ -11,6 +11,7 @@ import (
 
 const (
 	patchBegin  = "*** Begin Patch"
+	patchAdd    = "*** Add File: "
 	patchTarget = "*** Update File: "
 	patchHunk   = "@@"
 	patchEnd    = "*** End Patch"
@@ -23,15 +24,16 @@ const (
 	expectTarget
 	expectHunk
 	inHunk
+	inAdd
 	afterEnd
 )
 
 // patchDraft 不持有原文。scanned 只推进新增字节，start 指向未闭合行。
 type patchDraft struct {
-	view            provider.PatchDraft
-	phase           patchPhase
-	start, scanned  int
-	hasOld, changed bool
+	view                 provider.PatchDraft
+	phase                patchPhase
+	start, scanned       int
+	hasOld, changed, add bool
 }
 
 func newPatchDraft(index uint32) *patchDraft {
@@ -84,7 +86,14 @@ func (d *patchDraft) possiblePrefix(line string) bool {
 	case expectBegin:
 		return strings.HasPrefix(patchBegin, line)
 	case expectTarget:
-		return strings.HasPrefix(patchTarget, line) || (len(line) <= len(patchTarget)+protocol.MaxPatchDraftPathBytes && strings.HasPrefix(line, patchTarget))
+		for _, head := range [...]string{patchTarget, patchAdd} {
+			if strings.HasPrefix(head, line) || len(line) <= len(head)+protocol.MaxPatchDraftPathBytes && strings.HasPrefix(line, head) {
+				return true
+			}
+		}
+		return false
+	case inAdd:
+		return line[0] == '+' || d.changed && strings.HasPrefix(patchEnd, line)
 	case expectHunk:
 		return strings.HasPrefix(patchHunk, line)
 	case inHunk:
@@ -104,18 +113,32 @@ func (d *patchDraft) line(line string) bool {
 		d.phase = expectTarget
 		return line == patchBegin
 	case expectTarget:
-		path, ok := strings.CutPrefix(line, patchTarget)
+		head := patchTarget
+		d.phase = expectHunk
+		if strings.HasPrefix(line, patchAdd) {
+			d.phase = inAdd
+			head = patchAdd
+			d.add = true
+		}
+		path, ok := strings.CutPrefix(line, head)
 		if !ok || len(path) > protocol.MaxPatchDraftPathBytes || strings.TrimSpace(path) != path || !protocol.ValidPatchDraftPath(path) {
 			return false
 		}
-		d.view.Target(d.start+len(patchTarget), d.start+len(line))
-		d.phase = expectHunk
+		d.view.Target(d.start+len(head), d.start+len(line))
 		return true
 	case expectHunk:
 		d.phase = inHunk
 		return line == patchHunk
+	case inAdd:
+		if line == patchEnd {
+			d.phase = afterEnd
+			return d.changed
+		}
+		if !strings.HasPrefix(line, "+") {
+			return false
+		}
 	case afterEnd:
-		return line == ""
+		return !d.add && line == ""
 	}
 	if line == patchHunk || line == patchEnd {
 		if !d.changed || !d.hasOld {

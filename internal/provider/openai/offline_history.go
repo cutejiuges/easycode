@@ -29,7 +29,7 @@ func nativeReplayCodec() provider.NativeReplayCodec[nativeHistoryEntry, NativeIt
 	return provider.NativeReplayCodec[nativeHistoryEntry, NativeItem]{
 		Name: "OpenAI", PendingUnavailable: pendingCallsUnavailable, Decode: decodeNativeCommit, Encode: encodeNativeCommit,
 		SessionStart: entrySessionStartContext,
-		ReadyFacts:   validateNativeReadyFacts, ToolOutputs: toolOutputsEntry,
+		Rejection:    rejectedOutputs, ReadyFacts: validateNativeReadyFacts, ToolOutputs: toolOutputsEntry,
 		ResultFacts:      validateRestoredOutputs,
 		CompactionSource: nativeCompactionSourceChecked, DecodeCheckpoint: decodeCheckpoint,
 		DecodeImported: importedSummaryCodec().DecodeImported,

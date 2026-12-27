@@ -36,27 +36,32 @@ type submissionFailedMsg struct {
 }
 
 type eventStreamClosedMsg struct{}
-type approvalSubmitErrorMsg struct {
-	requestID string
-	turn      domain.TurnID
-	err       error
-}
 
 type transcriptMessage struct {
-	admitted     bool
-	hook         *protocol.HookActivityPayload
-	postSequence uint64
-	unfinished   bool
-	local        uint64
-	sourceStart  int
-	cursor       protocol.TranscriptCursor
-	more         bool
-	excerpt      bool
-	activity     *protocol.ToolActivityPayload
-	preview      string
-	saving       string
-	role         string
-	text         string
+	thinking                 *protocol.TranscriptThinking
+	command                  string
+	commandMore, previewMore bool
+	presentation             domain.AssistantPresentation
+	notes                    protocol.TranscriptResultNotes
+	prompt                   protocol.TranscriptPrompt
+	inputID                  domain.InputID
+	textBytes                uint64
+	rangeText, truncatedText bool
+	admitted                 bool
+	hook                     *protocol.HookActivityPayload
+	postSequence             uint64
+	unfinished               bool
+	local                    uint64
+	sourceStart              int
+	cursor                   protocol.TranscriptCursor
+	more                     bool
+	excerpt                  bool
+	activity                 *protocol.ToolActivityPayload
+	approval                 protocol.ApprovalDecision
+	preview                  string
+	saving                   string
+	role                     string
+	text                     string
 }
 
 type turnState uint8
@@ -77,16 +82,19 @@ type Model struct {
 	outputs    <-chan protocol.ControlItem
 	scope      chatScope
 
-	state           turnState
-	errorSummary    string
-	activeTurnID    domain.TurnID
-	activeTurnScope chatScope
-	activeRequest   protocol.RequestID
-	idleTurn        domain.TurnID
-	reminder        reminder
-	turnStop        *operationHandle
-	interruptNext   bool
-	quitRequested   bool
+	state                        turnState
+	errorSummary                 string
+	failureCode, failureMessage  string
+	mouseEnabled, mouseSupported bool
+	hardwareCaret, estimate      bool
+	activeTurnID                 domain.TurnID
+	activeTurnScope              chatScope
+	activeRequest                protocol.RequestID
+	idleTurn                     domain.TurnID
+	reminder                     reminder
+	turnStop                     *operationHandle
+	interruptNext                bool
+	quitRequested                bool
 
 	handoffEnabled      bool
 	handoffIntent       *chatHandoffIntent
@@ -96,12 +104,15 @@ type Model struct {
 	handoffNoticeScroll int
 	selectionNotice     string
 
-	history   transcriptState
-	editor    editorState
-	queue     inputQueue
-	approval  *approvalOverlay
-	question  *questionOverlay
-	hookTrust *hookTrustOverlay
+	history          transcriptState
+	editor           editorState
+	queue            inputQueue
+	approval         *approvalOverlay
+	previousCommand  commandReceipt
+	lastFileDecision protocol.ToolApprovalResolvedPayload
+	approvalEnter    time.Time
+	question         *questionOverlay
+	hookTrust        *hookTrustOverlay
 
 	help        helpState
 	diff        workspaceDiff
@@ -120,6 +131,7 @@ type Model struct {
 
 	stopCommit                *protocol.StopHookCommittedPayload
 	stopStatus                string
+	correctingInput           bool
 	promptHookActivity        *protocol.HookActivityPayload
 	sessionStart              sessionStartView
 	sessionStartStatus        string
@@ -170,8 +182,13 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	var key chatKey
 	refresh := true
 	switch value := message.(type) {
+	case tea.MouseMsg:
+		return model.readPointer(value)
 	case tea.KeyMsg:
 		model.selectionNotice = ""
+		if model.repeatedApprovalEnter(value, time.Now()) {
+			return model, nil
+		}
 		key.msg = value
 		next, cmd = model.handleKey(&key)
 	case statusWatchFailed:
@@ -204,6 +221,12 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cmd = model.readDetail(read)
 		next = model
+	case navigationReply:
+		if !model.history.acceptNavigation(value) {
+			return model, nil
+		}
+		cmd = model.finishNavigation(value)
+		next = model
 	case mainTranscriptReply:
 		if value.generation != model.history.main.generation || model.history.main.request == nil {
 			return model, nil
@@ -230,7 +253,7 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	} else if model.history.review.open && !updated.history.review.open {
 		// 缓存命中不会再有补读回执，归还主线时先恢复可见排版，不触发输入补全。
 		updated.history.main.resumeHydration()
-		updated.history.prepareMarkdownView(updated.widthOrDefault(), updated.transcriptHeight(), updated.planReview.open, updated.state == stateStreaming)
+		updated.prepareChatRows()
 		projection = updated.scheduleHydration()
 	} else if model.focus() == focusComposer || updated.focus() == focusComposer {
 		updated.history.syncVisibleBodies(model.transcriptHeight(), updated.transcriptHeight())
@@ -244,12 +267,23 @@ func (model *Model) refreshChatProjection(message tea.Msg) tea.Cmd {
 	// 只有产生新输入或新正文的动作可以启动检索，尺寸与本地回执只重排。
 	allowReads := false
 	switch message.(type) {
-	case tea.KeyMsg, protocol.ControlItem, RuntimeEventMsg, mainTranscriptReply, transcriptHydration, transcriptReply:
+	case tea.KeyMsg, navigationReply, protocol.ControlItem, RuntimeEventMsg, mainTranscriptReply, transcriptHydration, transcriptReply:
 		allowReads = true
 	}
-	model.prepareCompletion(allowReads)
-	model.history.prepareMarkdownView(model.widthOrDefault(), model.transcriptHeight(), model.planReview.open, model.state == stateStreaming)
+	_, moving := message.(navigationReply)
+	if k, ok := message.(tea.KeyMsg); ok {
+		moving = navigationKey(k)
+	}
+	model.prepareCompletion(allowReads && !moving)
+	height := model.transcriptHeight()
+	k, key := message.(tea.KeyMsg)
+	if key && (k.Type == tea.KeyPgUp || k.Type == tea.KeyPgDown) && model.focus() == focusComposer && model.history.canReuseRows(height) {
+		model.history.protectVisibleBodies(height)
+	} else {
+		model.prepareChatRows()
+	}
 	model.history.prepareMarkdownDetail(model.widthOrDefault(), model.heightOrDefault())
+	model.history.layoutDetail(model.widthOrDefault(), model.heightOrDefault(), model.turnStop != nil)
 	model.preparePlanReview()
 	if model.help.surface == helpShortcuts && !model.shortcutsAvailable() {
 		model.help = helpState{}
@@ -258,10 +292,10 @@ func (model *Model) refreshChatProjection(message tea.Msg) tea.Cmd {
 		return nil
 	}
 	cmd := model.scheduleHydration()
-	if model.history.main.awaitingProjection && !model.history.main.hydrating {
+	if model.history.main.awaitingProjection && !model.history.main.hydrating && model.history.main.move.handle == nil {
 		model.history.main.awaitingProjection = false
 		model.history.main.handoff = nil
-		model.history.prepareMarkdownView(model.widthOrDefault(), model.transcriptHeight(), model.planReview.open, model.state == stateStreaming)
+		model.prepareChatRows()
 		cmd = tea.Batch(cmd, model.scheduleHydration())
 	}
 	return cmd
@@ -289,6 +323,10 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if model.activeTurnID == value.turn && model.turnStop != nil {
 			model.clearTurnStop()
 			model.errorSummary = "session_failed: interrupt unavailable"
+			if o := model.approval; o != nil {
+				o.submitted = true
+				o.note = "Stop failed · Esc retry"
+			}
 		}
 		return model, nil
 	case compactionCancelFailedMsg:
@@ -302,6 +340,9 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case hookResultMsg:
 		return model.receiveHookResult(value)
 	case tea.WindowSizeMsg:
+		if model.approval != nil {
+			model.approval.prepare(value.Width)
+		}
 		if !model.planReviewFits() {
 			model.planReview.implement = false
 		}
@@ -414,12 +455,8 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			model.question.receive(value)
 		}
 		return model, nil
-	case approvalSubmitErrorMsg:
-		if model.turnStop != nil || !model.approval.rejectDelivery(value) {
-			return model, nil
-		}
-
-		model.errorSummary = safeErrorSummary(value.err)
+	case approvalDelivery:
+		model.deliveredApproval(value)
 		return model, nil
 	case effortFailedMsg:
 		if model.effort.deliveryFailed(value.requestID) {

@@ -14,9 +14,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func writeCall(t *testing.T, path, content string) tool.WriteInvocation {
+func writeCall(t *testing.T, path, content string, source ...tool.FacadeID) tool.WriteInvocation {
 	t.Helper()
 	input, err := tool.NewWriteInput(path, content)
+	if len(source) > 0 {
+		input, err = tool.NewCreateInput(source[0], path, content)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,6 +87,24 @@ func assertNoStaging(t *testing.T, root string) {
 }
 
 func TestWriteCreationDoesNotReplaceCompetitors(t *testing.T) {
+	root := t.TempDir()
+	_, prepare, _, read := writeComponents(t, root)
+	writeBuiltinFixture(t, filepath.Join(root, "empty"), nil, 0600)
+	call := writeCall(t, "empty", "new", tool.FacadeAnthropicEdit)
+	var failure *WritePreparationError
+	if _, err := prepare.Prepare(t.Context(), call, readObservation(t, read, "empty")); !errors.As(err, &failure) || failure.Code() != "write_conflict" {
+		t.Fatal("complete read authorized overwrite", err)
+	}
+	// 只创建不需要打开正文，已有普通文件不应被覆盖权限和读取上限掩盖。
+	if err := os.Chmod(filepath.Join(root, "empty"), 0400); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepare.Prepare(t.Context(), call, tool.UnavailableReadObservation()); !errors.As(err, &failure) || failure.Code() != "write_conflict" {
+		t.Fatal("read-only target was not a creation conflict", err)
+	}
+	if _, err := prepare.Prepare(t.Context(), writeCall(t, "large", strings.Repeat("\t", tool.MaxApprovalDiffBytes/2), tool.FacadeOpenAIPatch), tool.UnavailableReadObservation()); !errors.As(err, &failure) || failure.Code() != "write_preview_too_large" {
+		t.Fatal("oversize preview admitted", err)
+	}
 	for _, tree := range []bool{false, true} {
 		for _, kind := range []string{"file", "empty-file", "directory", "symlink"} {
 			t.Run(kind+map[bool]string{false: "-file", true: "-tree"}[tree], func(t *testing.T) {
@@ -95,7 +116,7 @@ func TestWriteCreationDoesNotReplaceCompetitors(t *testing.T) {
 				if tree {
 					path = "a/b/file"
 				}
-				c, err := p.Prepare(context.Background(), writeCall(t, path, "owned"), tool.UnavailableReadObservation())
+				c, err := p.Prepare(context.Background(), writeCall(t, path, "owned", tool.FacadeOpenAIPatch), tool.UnavailableReadObservation())
 				if err != nil {
 					t.Fatal(err)
 				}

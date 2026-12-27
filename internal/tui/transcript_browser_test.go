@@ -334,9 +334,9 @@ func TestTranscriptReadingPagePrecedesPrefetch(t *testing.T) {
 		t.Fatal("superseded list became selectable")
 	}
 	m = updateModel(t, m, m.readDetail(fresh)())
-	m.history.openTranscriptBrowser()
+	m.history.openTranscriptBrowser(protocol.TranscriptCursor{})
 	b.invalidateCall(id, protocol.TranscriptResult, false)
-	if m.history.refreshChangedList(protocol.TranscriptCursor{}) != nil || m.history.openTranscriptBrowser() == nil {
+	if m.history.refreshChangedList(protocol.TranscriptCursor{}) != nil || m.history.openTranscriptBrowser(protocol.TranscriptCursor{}) == nil {
 		t.Fatal("closed transcript re-used the stale list")
 	}
 }
@@ -497,7 +497,7 @@ func TestTranscriptStopsAtNewestPage(t *testing.T) {
 	m = reasoningUIComplete(t, m, 0, "note")
 	m, _ = browserKey(t, m, tea.KeyUp)
 	m, _ = browserKey(t, m, tea.KeyUp)
-	sample := protocol.SampleCommitPayload{ItemCount: 2, Bindings: []domain.ReasoningBinding{{Item: 1, Source: domain.ReasoningOpenAISummary, Availability: domain.ReasoningReadable}}}
+	sample := protocol.SampleCommitPayload{Text: domain.UnlocatedText(0), ItemCount: 2, Bindings: []domain.ReasoningBinding{{Item: 1, Source: domain.ReasoningOpenAISummary, Availability: domain.ReasoningReadable}}}
 	if _, err := m.history.commitSample(protocol.TranscriptCommittedPayload{Sequence: 6, Origin: protocol.TranscriptCommitSample, Sample: &sample}); err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -114,6 +115,12 @@ func interactiveCleanupOutcome(outcome Outcome, cleanupErr error) Outcome {
 
 func runPickerTerminal(runCtx context.Context, cancel context.CancelFunc, options Options, owner *pickerOwner, model tui.StartupModel) (outcome Outcome) {
 	owner.Start(runCtx)
+	input, interactive := terminalInput(options.Input, options.Output)
+	if interactive {
+		termName := os.Getenv("TERM")
+		mouse := termName != "" && (os.Getenv("TMUX") == "" || strings.HasPrefix(termName, "screen") || strings.HasPrefix(termName, "tmux"))
+		model = model.WithTerminalFrames(mouse)
+	}
 	output := &pickerOutput{target: model.ModelPageOutput(options.Output), cancel: cancel}
 	var terminalOutput io.Writer = output
 	if file, ok := options.Output.(term.File); ok {
@@ -122,7 +129,10 @@ func runPickerTerminal(runCtx context.Context, cancel context.CancelFunc, option
 	// 进程信号由调用方的 context 统一处理，避免事件循环退出后 Bubble Tea 的信号处理器阻塞。
 	programOptions := []tea.ProgramOption{tea.WithContext(runCtx), tea.WithOutput(terminalOutput), tea.WithoutSignalHandler()}
 	if options.Input != nil {
-		programOptions = append(programOptions, tea.WithInput(options.Input))
+		programOptions = append(programOptions, tea.WithInput(input))
+	}
+	if interactive {
+		programOptions = append(programOptions, tea.WithReportFocus())
 	}
 	final, err := tea.NewProgram(model, programOptions...).Run()
 	cancelled := runCtx.Err() != nil

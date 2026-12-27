@@ -1,10 +1,12 @@
 package tui
 
 import (
-	"easycode/internal/domain"
 	"fmt"
 	"strings"
 
+	"github.com/charmbracelet/x/ansi"
+
+	"easycode/internal/domain"
 	"easycode/internal/protocol"
 )
 
@@ -13,114 +15,270 @@ type toolActivityState struct {
 	activity protocol.ToolActivityPayload
 }
 
-// renderTranscript 只处理当前有界展示材料，相邻正常读取和搜索合并，异常打断分组。
-func renderTranscript(messages []transcriptMessage, width int) []string {
-	var lines []string
-	files := make(map[string]struct{})
-	searches, calls := 0, 0
-	flush := func() {
-		if calls == 0 {
-			return
-		}
-		lines = append(lines, fmt.Sprintf("● Read %d files · %d searches", len(files), searches))
-		clear(files)
-		searches, calls = 0, 0
-	}
-	for _, message := range messages {
-		a := message.activity
-		if a != nil && message.saving == "" && a.Status == "success" && (a.Tool == protocol.ToolRead || a.Tool == protocol.ToolGlob || a.Tool == protocol.ToolGrep) {
-			calls++
-			if a.Tool == protocol.ToolRead {
-				files[a.Target] = struct{}{}
-			} else {
-				searches++
-			}
-			continue
-		}
-		flush()
-		if a == nil {
-			body := message.role + ": " + commandDisplayText(message.text)
-			if message.more {
-				body += " … [Ctrl+O for full text]"
-			}
-			lines = append(lines, wrapApprovalDiff(body, width)...)
-			continue
-		}
-		title := "● " + string(a.Tool) + "(" + commandDisplayText(a.Summary) + ")"
-		if a.Status != "success" {
-			title += " · " + a.Status
-		}
-		if a.ExitKnown && a.ExitCode != 0 {
-			title += fmt.Sprintf(" · exit %d", a.ExitCode)
-		}
-		if a.Code != "" && a.Code != "ok" {
-			title += " · " + a.Code
-		}
-		if h := message.hook; h != nil && h.State != "continue" {
-			label := string(h.State)
-			if h.Reference.Event.Post() {
-				switch h.State {
-				case protocol.HookActivityCompleted:
-					label = "checks passed"
-					if h.Code != domain.HookOK {
-						label = "checks failed"
-					}
-				case protocol.HookActivitySkipped:
-					label = "checks skipped"
-				case protocol.HookActivityChecking:
-					label = "checking"
-				default:
-					label = "checks " + label
-				}
-			} else {
-				label = "check " + label
-			}
-			title += " · " + label
-		}
-		lines = append(lines, wrapApprovalDiff(title, width)...)
-		if h := message.hook; h != nil {
-			if h.Reference.Event == domain.HookPreToolUse && h.PreInput.Kind() != protocol.PreInputNone {
-				label := "Saved candidate · not selected · tool not admitted"
-				if h.PreInput.Kind() == protocol.PreInputSelected {
-					label = "Effective input selected · ordinary permission applies"
-					if message.admitted {
-						label = "Effective input selected · execution attempt admitted"
-					}
-				}
-				if h.PreInput.Kind() == protocol.PreInputRejected {
-					label = "Candidate rejected · tool not executed"
-				}
-				lines = append(lines, wrapApprovalDiff("  "+label+" · Ctrl+O: original and candidates", width)...)
-			}
-			if h.Reference.Event.Post() && (h.State == protocol.HookActivityCompleted || h.State == protocol.HookActivitySkipped) {
-				lines = append(lines, wrapApprovalDiff("  "+string(h.Reference.Event)+" checks: "+string(h.Code)+" · Ctrl+O: details", width)...)
-			} else {
-				lines = append(lines, wrapApprovalDiff(fmt.Sprintf("  %s check %s:%s · %s · timeout %ds · stdout %d bytes · stderr %d bytes", h.Reference.Event, h.Reference.Source, h.Reference.ID, h.State, h.Reference.TimeoutSeconds, h.StdoutBytes, h.StderrBytes), width)...)
-				if h.State != "checking" {
-					lines = append(lines, wrapApprovalDiff("  Raw hook output was not recorded.", width)...)
-				}
-			}
-		}
+// toolGroup 只合并相邻且没有额外状态的成功读取，异常或检查形成独立块。
+func toolGroup(a transcriptMessage) bool {
+	return a.activity != nil && a.saving == "" && a.notes == (protocol.TranscriptResultNotes{}) && !a.activity.Truncated && a.hook == nil && a.activity.Status == "success" && (a.activity.Tool == protocol.ToolRead || a.activity.Tool == protocol.ToolGlob || a.activity.Tool == protocol.ToolGrep)
+}
 
-		if message.saving != "" {
-			lines = append(lines, wrapApprovalDiff("  "+message.saving, width)...)
+func toolColor(a protocol.ToolActivityPayload) string {
+	switch a.Status {
+	case "success":
+		if a.ExitKnown && a.ExitCode != 0 {
+			return "1;31"
 		}
-		body := message.preview
-		if body == "" {
-			body = a.Recent
+		return "32"
+	case "waiting", "running":
+		return "2"
+	case "cancelled", "denied":
+		return "1;33"
+	default:
+		if a.Code == "timed_out" {
+			return "1;33"
 		}
-		if body != "" {
-			output := wrapApprovalDiff(commandDisplayText(strings.TrimSuffix(body, "\n")), max(1, width-2))
-			count := min(3, len(output))
-			for _, line := range output[:count] {
-				lines = append(lines, "  "+line)
+		return "1;31"
+	}
+}
+
+func readCount(group []transcriptMessage) string {
+	files := make(map[string]struct{})
+	searches := 0
+	for _, m := range group {
+		if m.activity.Tool == protocol.ToolRead {
+			files[m.activity.Target] = struct{}{}
+		} else {
+			searches++
+		}
+	}
+	var parts []string
+	if n := len(files); n == 1 {
+		parts = append(parts, "Read 1 file")
+	} else if n > 1 {
+		parts = append(parts, fmt.Sprintf("Read %d files", n))
+	}
+	if searches == 1 {
+		if len(parts) == 0 {
+			return "Searched once"
+		}
+		parts = append(parts, "1 search")
+	} else if searches > 1 {
+		parts = append(parts, fmt.Sprintf("%d searches", searches))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func toolStatus(m transcriptMessage) string {
+	a := m.activity
+	var labels []string
+	if m.approval == protocol.ApprovalAllowOnce {
+		labels = append(labels, "Allowed once")
+	}
+	if a.Status != "success" || a.Tool == protocol.ToolShell {
+		labels = append(labels, activityOutcome(*a))
+	}
+	switch a.Code {
+	case "", "ok", "approval_denied", "user_aborted", "timed_out", "cancelled":
+	default:
+		labels = append(labels, a.Code)
+	}
+	title := strings.Join(labels, " · ")
+	if h := m.hook; h != nil && h.State != "continue" {
+		label := string(h.State)
+		if h.Reference.Event.Post() {
+			switch h.State {
+			case protocol.HookActivityCompleted:
+				label = "checks passed"
+				if h.Code != domain.HookOK {
+					label = "checks failed"
+				}
+			case protocol.HookActivitySkipped:
+				label = "checks skipped"
+			case protocol.HookActivityChecking:
+				label = "checking"
+			default:
+				label = "checks " + label
 			}
-			if len(output) > count {
-				lines = append(lines, "  … Ctrl+O for details")
+		} else {
+			label = "check " + label
+		}
+		if title != "" {
+			title += " · "
+		}
+		title += label
+	}
+
+	return title
+}
+
+// 先按宽度安排状态和目标，再给每一行独立着色。避免长命令把拒绝和非零退出推到屏外。
+func toolHeader(group []transcriptMessage, width int, color, expanded bool) []string {
+	m := group[0]
+	a := *m.activity
+	marker := roleMarker(color, "+", "◆")
+	failure := a.Status == "success" && a.ExitKnown && a.ExitCode != 0 || a.Status != "success" && hasToolResult(a)
+	if failure {
+		marker = "! "
+	}
+	if width < 3 {
+		marker = ""
+	}
+	indent := strings.Repeat(" ", ansi.StringWidth(marker))
+	space := max(1, width-len(indent))
+	tone := toolColor(a)
+	marker = styled(color, tone, marker)
+	summary := strings.NewReplacer("\t", "\\t", "\n", " ↵ ").Replace(commandDisplayText(a.Summary))
+	if toolGroup(m) {
+		label := readCount(group)
+		if !expanded && len(group) == 1 && ansi.StringWidth(label+"  "+summary) <= space {
+			label = styled(color, "1", label) + "  " + summary
+		} else {
+			label = styled(color, "1", label)
+		}
+		return []string{truncateRunes(marker+label, width)}
+	}
+	name := string(a.Tool)
+	status := toolStatus(m)
+	suffix := ""
+	if status != "" {
+		suffix = " · " + styled(color, tone, status)
+	}
+	action := styled(color, "1", name)
+	// 展开时完整命令或文件目标已独占正文，标题只保留动作与结果。
+	bodyShowsInput := expanded && (a.Tool == protocol.ToolShell && m.command != "" || (a.Tool == protocol.ToolWrite || a.Tool == protocol.ToolPatch || a.Tool == protocol.ToolRead) && a.Target != "")
+	label := action
+	if !bodyShowsInput {
+		label += "(" + summary + ")"
+	}
+	if ansi.StringWidth(label+suffix) <= space {
+		return []string{marker + label + suffix}
+	}
+	// 正常命令仍保留 Shell(命令) 的入口。异常优先保留状态。
+	var lines []string
+	if !bodyShowsInput && status != "" && (!failure && a.Status == "success" && space >= ansi.StringWidth(name+"(…)") && ansi.StringWidth(status) <= space) {
+		lines = []string{marker + action + "(" + truncateRunes(summary, space-ansi.StringWidth(name)-2) + ")", indent + styled(color, tone, status)}
+	} else {
+		title := name
+		if status != "" {
+			title += " · " + status
+		}
+		for i, row := range wrapApprovalDiff(title, space) {
+			prefix := indent
+			if i == 0 {
+				prefix = marker
+			}
+			if strings.HasPrefix(row, name) {
+				row = action + styled(color, tone, row[len(name):])
+			} else {
+				row = styled(color, tone, row)
+			}
+			lines = append(lines, prefix+row)
+		}
+		if bodyShowsInput {
+			return lines
+		}
+		rows := wrapApprovalDiff(summary, space)
+		if a.Tool == protocol.ToolShell && len(rows) > 1 {
+			rows = []string{truncateRunes(summary, space)}
+		}
+		for _, row := range rows {
+			lines = append(lines, indent+row)
+		}
+	}
+	return lines
+}
+
+func renderTools(group []transcriptMessage, width int, color bool) []string {
+	return presentToolGroup(group, width, color, false)
+}
+
+func presentToolGroup(group []transcriptMessage, width int, color, expanded bool) []string {
+	lines := toolHeader(group, width, color, expanded)
+	message := group[0]
+	if toolGroup(message) {
+		if expanded {
+			for _, item := range group {
+				lines = append(lines, inlineText(string(item.activity.Tool)+"  "+item.activity.Summary, width, color, "1")...)
+				lines = append(lines, previewLines(item, width, color, true)...)
+				if item.previewMore {
+					lines = append(lines, foldMore(width, color))
+				}
+				if len(lines) > maxFoldRows {
+					break
+				}
+			}
+		}
+		return lines
+	}
+	if expanded {
+		a := message.activity
+		if a.Tool == protocol.ToolShell {
+			dir := a.Workdir
+			if dir == "" {
+				dir = "."
+			}
+			scope := "In " + dir
+			if a.ElapsedMillis > 0 {
+				scope += fmt.Sprintf(" · %d ms", a.ElapsedMillis)
+			}
+			lines = append(lines, inlineText(scope, width, color, "2")...)
+			if message.command != "" {
+				lines = append(lines, inlineText("$ "+message.command, width, color, "36")...)
+				if message.commandMore {
+					lines = append(lines, foldMore(width, color))
+				}
+			}
+		} else if a.Target != "" && a.Tool != protocol.ToolReadArtifact {
+			lines = append(lines, inlineText("Target  "+a.Target, width, color, "2")...)
+		}
+	}
+	if h := message.hook; h != nil {
+		if h.Reference.Event == domain.HookPreToolUse && h.PreInput.Kind() != protocol.PreInputNone {
+			label := "Saved candidate · not selected · tool not admitted"
+			if h.PreInput.Kind() == protocol.PreInputSelected {
+				label = "Effective input selected · ordinary permission applies"
+				if message.admitted {
+					label = "Effective input selected · execution attempt admitted"
+				}
+			}
+			if h.PreInput.Kind() == protocol.PreInputRejected {
+				label = "Candidate rejected · tool not executed"
+			}
+			lines = append(lines, wrapApprovalDiff("  "+label+" · Ctrl+O: original and candidates", width)...)
+		}
+		if h.Reference.Event.Post() && (h.State == protocol.HookActivityCompleted || h.State == protocol.HookActivitySkipped) {
+			lines = append(lines, wrapApprovalDiff("  "+string(h.Reference.Event)+" checks: "+string(h.Code)+" · Ctrl+O: details", width)...)
+		} else {
+			lines = append(lines, wrapApprovalDiff(fmt.Sprintf("  %s check %s:%s · %s · timeout %ds · stdout %d bytes · stderr %d bytes", h.Reference.Event, h.Reference.Source, h.Reference.ID, h.State, h.Reference.TimeoutSeconds, h.StdoutBytes, h.StderrBytes), width)...)
+			if h.State != "checking" {
+				lines = append(lines, wrapApprovalDiff("  Raw hook output was not recorded.", width)...)
 			}
 		}
 	}
-	flush()
+
+	a := message.activity
+	if expanded || message.hook != nil || a.Status != "success" || a.ExitKnown && a.ExitCode != 0 || a.StderrBytes > 0 || a.Truncated || message.saving != "" {
+		lines = append(lines, previewLines(message, width, color, expanded)...)
+	}
+	if message.previewMore && message.activity.Status != "denied" && message.activity.Code != "user_aborted" {
+		lines = append(lines, foldMore(width, color))
+	}
+	var notices []string
+	if message.saving != "" {
+		notices = append(notices, message.saving)
+	}
+	if message.activity.Truncated || message.notes.ModelShortened {
+		notices = append(notices, "Model saw a shortened result")
+	}
+	if message.notes.CoverageIncomplete {
+		notices = append(notices, "Search range was limited")
+	}
+	if message.notes.SummaryOnly {
+		notices = append(notices, "Summary only · no saved diff")
+	}
+	for _, notice := range notices {
+		for _, row := range wrapApprovalDiff("  "+notice, width) {
+			lines = append(lines, styled(color, "33", row))
+		}
+	}
 	return lines
 }
 

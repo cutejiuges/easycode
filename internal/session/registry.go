@@ -70,6 +70,8 @@ func descriptorByKind(kind EventKind) (Descriptor, bool) {
 			Kind:        EventSampleUsage,
 			Cardinality: CardinalityMany, Placement: PlacementActiveTurn,
 		}, true
+	case EventToolBatchRejected:
+		return Descriptor{Kind: EventToolBatchRejected, Cardinality: CardinalityMany, Placement: PlacementActiveTurn}, true
 	case EventToolCallReady:
 		return Descriptor{
 			Kind:        EventToolCallReady,

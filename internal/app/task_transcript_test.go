@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"easycode/internal/codec"
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
 	"easycode/internal/session"
@@ -95,7 +96,7 @@ func TestTranscriptSuffixPreservesCursorAndRejectsInvalidBatch(t *testing.T) {
 	ctx := context.Background()
 	thread := domain.ThreadID("01900000-0000-7000-8000-000000000001")
 	turn := domain.TurnID("01900000-0000-7000-8000-000000000003")
-	text, err := domain.NewTranscriptAssistant(domain.TranscriptPosition{}, turn, "repeat")
+	text, err := domain.NewTranscriptAssistant(domain.TranscriptPosition{}, turn, "repeat", domain.AssistantProgress)
 	requireNoError(t, err)
 	projector := &taskTranscriptProjector{view: domain.TranscriptView{Provider: domain.ProviderOpenAI, Items: []domain.TranscriptItem{text}}, end: 1}
 	catalog := mustAppToolCatalog(t)
@@ -106,6 +107,7 @@ func TestTranscriptSuffixPreservesCursorAndRejectsInvalidBatch(t *testing.T) {
 	projector.end = 2 // 无可见条目的工具 outputs 仍消耗一个原生位置。
 	requireNoError(t, q.NativeCommitted(4, nil))
 	text.Position.Entry = 2
+	text.Presentation = domain.AssistantAnswer
 	anchor, err := domain.NewTranscriptCall(domain.TranscriptPosition{Entry: 2, Item: 1}, turn, "call-3", "update_plan")
 	requireNoError(t, err)
 	projector.view.Items = append(projector.view.Items, text, anchor)
@@ -135,8 +137,35 @@ func TestTranscriptSuffixPreservesCursorAndRejectsInvalidBatch(t *testing.T) {
 	want, restoredErr := restored.ListTranscript(ctx, query)
 	if err != nil || restoredErr != nil || len(live.Items) != 3 || !reflect.DeepEqual(live, want) ||
 		live.Items[0].Cursor != (protocol.TranscriptCursor{Sequence: 6, Item: 1}) ||
-		live.Items[1].Text != live.Items[2].Text || live.Items[1].Cursor == live.Items[2].Cursor {
+		live.Items[1].Presentation != domain.AssistantAnswer || live.Items[2].Presentation != domain.AssistantProgress || live.Items[1].Text != live.Items[2].Text || live.Items[1].Cursor == live.Items[2].Cursor {
 		t.Fatalf("live and restored cursors differ: %+v, %+v, %v, %v", live, want, err, restoredErr)
+	}
+	first := protocol.TranscriptListQuery{Mode: protocol.TranscriptMain, ThreadID: thread, Limit: 1, FromStart: true}
+	start, err := q.ListTranscript(ctx, first)
+	if err != nil || len(start.Items) != 1 || start.Items[0].Presentation != domain.AssistantProgress || start.Items[0].Cursor != live.Items[2].Cursor || start.NextBefore.Valid() {
+		t.Fatal("filtered first message", err)
+	}
+	wire, err := codec.MarshalStable(start.Items[0])
+	requireNoError(t, err)
+	var decoded protocol.TranscriptListItem
+	requireNoError(t, decoded.UnmarshalJSON(wire))
+	for _, bad := range []string{`"presentation":null`, `"presentation":"final_answer"`, `"phase":"commentary"`} {
+		if decoded.UnmarshalJSON([]byte(strings.Replace(string(wire), `"presentation":"progress"`, bad, 1))) == nil {
+			t.Fatal("invalid presentation accepted", bad)
+		}
+	}
+	anchor.Presentation = domain.AssistantAnswer
+	if anchor.Validate() == nil {
+		t.Fatal("accepted assistant label on call")
+	}
+	first.Before = start.Items[0].Cursor
+	if first.Validate() == nil {
+		t.Fatal("conflicting start selectors")
+	}
+	first.FromStart, first.Newer, first.Limit = false, true, 2
+	forward, err := q.ListTranscript(ctx, first)
+	if err != nil || len(forward.Items) != 2 || forward.Items[0].Cursor != live.Items[0].Cursor || forward.Items[1].Cursor != live.Items[1].Cursor || forward.NextBefore != live.Items[1].Cursor {
+		t.Fatal("adjacent items in one commit", err)
 	}
 	query.Before, query.Newer = live.Items[0].Cursor, true
 	empty, err := q.ListTranscript(ctx, query)
@@ -157,7 +186,7 @@ func TestTurnChangeSnapshotAcrossPages(t *testing.T) {
 	var facts []session.ToolHistoryEntry
 	// 历史正文与压缩边界不占用本轮位置。
 	for i := range 150 {
-		text, _ := domain.NewTranscriptAssistant(domain.TranscriptPosition{Entry: uint64(i)}, domain.TurnID(thread), "history")
+		text, _ := domain.NewTranscriptAssistant(domain.TranscriptPosition{Entry: uint64(i)}, domain.TurnID(thread), "history", domain.AssistantNeutral)
 		projector.view.Items = append(projector.view.Items, text)
 		commits = append(commits, session.NativeCommitRecord{Sequence: uint64(2*i + 1)})
 	}
@@ -271,5 +300,12 @@ func TestTurnChangeSnapshotAcrossPages(t *testing.T) {
 	query.TurnID = domain.TurnID(thread)
 	if read(0).Total != 0 {
 		t.Fatal("empty turn inherited history")
+	}
+}
+
+func TestTranscriptRangeSeams(t *testing.T) {
+	text := strings.Repeat("x", 65535) + "e\u0301" + strings.Repeat("中", 24000)
+	if textBoundary(text, 65536, false) != 65535 || textBoundary(text, 65536, true) != 65538 {
+		t.Fatal("split grapheme")
 	}
 }

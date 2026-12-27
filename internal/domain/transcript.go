@@ -19,6 +19,7 @@ const (
 	TranscriptImportedSummary     TranscriptKind = "imported_summary"
 	TranscriptCompaction          TranscriptKind = "compaction"
 	TranscriptAssistant           TranscriptKind = "assistant"
+	TranscriptNotRun              TranscriptKind = "not_run"
 	TranscriptCall                TranscriptKind = "call"
 	TranscriptReasoning           TranscriptKind = "reasoning"
 )
@@ -30,23 +31,38 @@ type TranscriptPosition struct {
 	Item  uint64 `json:"item"`
 }
 
+// AssistantPresentation 只描述已提交正文的展示用途，不能用于判断轮是否完成。
+type AssistantPresentation string
+
+const (
+	AssistantNeutral  AssistantPresentation = ""
+	AssistantProgress AssistantPresentation = "progress"
+	AssistantAnswer   AssistantPresentation = "answer"
+)
+
+// ValidFor 限制非中性分类只能用于助手正文。
+func (p AssistantPresentation) ValidFor(k TranscriptKind) bool {
+	return p == AssistantNeutral || k == TranscriptAssistant && (p == AssistantProgress || p == AssistantAnswer)
+}
+
 // TranscriptItem 只包含允许展示的内容与调用关联；调用名称仅用于核验身份。
 type TranscriptItem struct {
-	Prompt       *PromptReceipt       `json:"prompt_context,omitempty"`
-	Async        *AsyncHookContext    `json:"async_hook_context,omitempty"`
-	Files        FileAttachments      `json:"files,omitempty,omitzero"`
-	HookSource   *HookMessageSource   `json:"hook_source,omitempty"`
-	SessionStart *SessionStartContext `json:"session_start,omitempty"`
-	Reasoning    *ReasoningBody       `json:"reasoning,omitempty"`
-	Skill        SkillAttachment      `json:"skill,omitempty,omitzero"`
-	HasSkill     bool                 `json:"has_skill,omitempty"`
-	Kind         TranscriptKind       `json:"kind"`
-	Position     TranscriptPosition   `json:"position"`
-	TurnID       TurnID               `json:"turn_id"`
-	InputID      InputID              `json:"input_id"`
-	Text         string               `json:"text"`
-	CallID       string               `json:"call_id"`
-	CallName     string               `json:"call_name"`
+	Presentation AssistantPresentation `json:"presentation,omitempty"`
+	Prompt       *PromptReceipt        `json:"prompt_context,omitempty"`
+	Async        *AsyncHookContext     `json:"async_hook_context,omitempty"`
+	Files        FileAttachments       `json:"files,omitempty,omitzero"`
+	HookSource   *HookMessageSource    `json:"hook_source,omitempty"`
+	SessionStart *SessionStartContext  `json:"session_start,omitempty"`
+	Reasoning    *ReasoningBody        `json:"reasoning,omitempty"`
+	Skill        SkillAttachment       `json:"skill,omitempty,omitzero"`
+	HasSkill     bool                  `json:"has_skill,omitempty"`
+	Kind         TranscriptKind        `json:"kind"`
+	Position     TranscriptPosition    `json:"position"`
+	TurnID       TurnID                `json:"turn_id"`
+	InputID      InputID               `json:"input_id"`
+	Text         string                `json:"text"`
+	CallID       string                `json:"call_id"`
+	CallName     string                `json:"call_name"`
 }
 
 // NewTranscriptUser 构造保留原始空白的用户正文投影。
@@ -56,8 +72,8 @@ func NewTranscriptUser(position TranscriptPosition, turn TurnID, input InputID, 
 }
 
 // NewTranscriptAssistant 构造不含私有推理的可见文本段。
-func NewTranscriptAssistant(position TranscriptPosition, turn TurnID, text string) (TranscriptItem, error) {
-	v := TranscriptItem{Kind: TranscriptAssistant, Position: position, TurnID: turn, Text: text}
+func NewTranscriptAssistant(position TranscriptPosition, turn TurnID, text string, presentation AssistantPresentation) (TranscriptItem, error) {
+	v := TranscriptItem{Kind: TranscriptAssistant, Position: position, TurnID: turn, Text: text, Presentation: presentation}
 	return v, v.Validate()
 }
 
@@ -75,6 +91,9 @@ func NewTranscriptReasoning(position TranscriptPosition, turn TurnID, body Reaso
 
 // Validate 拒绝未知种类、无效身份和跨种类字段，不改变正文。
 func (v TranscriptItem) Validate() error {
+	if !v.Presentation.ValidFor(v.Kind) {
+		return errors.New("invalid assistant presentation")
+	}
 	if (v.Prompt != nil) != (v.Kind == TranscriptPromptContext) || (v.Async != nil) != (v.Kind == TranscriptAsyncHookContext) {
 		return errors.New("unexpected transcript hook context")
 	}
@@ -134,6 +153,10 @@ func (v TranscriptItem) Validate() error {
 		if v.InputID != "" || v.CallID != "" || v.CallName != "" {
 			return errors.New("invalid transcript assistant")
 		}
+	case TranscriptNotRun:
+		if v.InputID != "" || v.Text == "" || len(v.Text) > 512 || v.CallID != "" || v.CallName != "" {
+			return errors.New("invalid unexecuted transcript item")
+		}
 	case TranscriptCall:
 		if v.InputID != "" || v.Text != "" || !validTranscriptIdentity(v.CallID) || !validTranscriptIdentity(v.CallName) {
 			return errors.New("invalid transcript call")
@@ -154,6 +177,9 @@ func DecodeTranscriptItem(data []byte) (TranscriptItem, error) {
 	fields, err := codec.ObjectMembers(data)
 	if err != nil {
 		return TranscriptItem{}, errors.New("invalid transcript encoding")
+	}
+	if _, present := fields["presentation"]; present && codec.ValidateObjectFields(data, "presentation") != nil {
+		return TranscriptItem{}, errors.New("invalid assistant presentation")
 	}
 	var position TranscriptPosition
 	if err := codec.DecodeObject(fields["position"], &position, "entry", "item"); err != nil {

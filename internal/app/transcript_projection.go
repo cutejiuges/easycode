@@ -11,6 +11,8 @@ import (
 )
 
 type transcriptNode struct {
+	thinking   *inlineReasoning
+	prompt     protocol.TranscriptPrompt
 	compaction *compactionTranscript
 	imported   *domain.ContextSummary
 	cursor     protocol.TranscriptCursor
@@ -30,7 +32,7 @@ type transcriptAppend struct {
 }
 
 // joinTranscript 只连接新投影与其 ready 事实，历史索引只用于按身份查找。
-func (q *transcriptQueries) joinTranscript(view domain.TranscriptView, start uint64, sequences []uint64, entries []*session.ToolHistoryEntry) (transcriptAppend, error) {
+func (q *transcriptQueries) joinTranscript(view domain.TranscriptView, start uint64, sequences []uint64, entries []*session.ToolHistoryEntry, rejected map[uint64]*session.ToolBatchRejectedPayload) (transcriptAppend, error) {
 	if view.Provider != q.family || view.Validate() != nil {
 		return transcriptAppend{}, errors.New("invalid native transcript projection")
 	}
@@ -83,7 +85,8 @@ func (q *transcriptQueries) joinTranscript(view domain.TranscriptView, start uin
 		case domain.TranscriptCall:
 			key := transcriptCallKey{sequence, tool.ProviderCallID(item.CallID)}
 			entry := anchors[key]
-			if entry == nil {
+			group := rejected[sequence]
+			if (entry == nil) == (group == nil) {
 				return transcriptAppend{}, errors.New("transcript call anchor is missing or duplicated")
 			}
 			if callIndex == 0 {
@@ -94,6 +97,24 @@ func (q *transcriptQueries) joinTranscript(view domain.TranscriptView, start uin
 				sampleIndex, callTurn = next, item.TurnID
 				suffix.samples[item.TurnID] = next + 1
 			}
+			if group != nil {
+				if group.Provider != view.Provider || item.TurnID != callTurn || group.SampleIndex != sampleIndex || int(callIndex) >= len(group.Calls) {
+					return transcriptAppend{}, errors.New("invalid rejected call position")
+				}
+				call := group.Calls[callIndex]
+				if call.ID != key.call || call.Name != item.CallName || call.Index != callIndex {
+					return transcriptAppend{}, errors.New("invalid rejected call identity")
+				}
+				node.item = domain.TranscriptItem{Position: item.Position, TurnID: item.TurnID, Kind: domain.TranscriptNotRun, Text: "Not run · " + call.Name + " · " + call.Preview}
+				if err := node.item.Validate(); err != nil {
+					return transcriptAppend{}, err
+				}
+				callIndex++
+				if int(callIndex) == len(group.Calls) {
+					delete(rejected, sequence)
+				}
+				break
+			}
 			if entry.SampleIndex != sampleIndex {
 				return transcriptAppend{}, errors.New("transcript sample order mismatch")
 			}
@@ -101,7 +122,7 @@ func (q *transcriptQueries) joinTranscript(view domain.TranscriptView, start uin
 				return transcriptAppend{}, errors.New("transcript call order mismatch")
 			}
 			facade := q.facades[item.CallName]
-			if facade.Capability() != entry.Invocation.Capability() || facade.WireKind() != entry.Invocation.WireKind() {
+			if !facade.MatchesInvocation(entry.Invocation) {
 				return transcriptAppend{}, errors.New("transcript call capability mismatch")
 			}
 			callIndex++
@@ -110,7 +131,7 @@ func (q *transcriptQueries) joinTranscript(view domain.TranscriptView, start uin
 		}
 		suffix.nodes = append(suffix.nodes, node)
 	}
-	if len(anchors) != 0 {
+	if len(anchors) != 0 || len(rejected) != 0 {
 		return transcriptAppend{}, errors.New("tool fact has no native transcript anchor")
 	}
 	return suffix, nil
@@ -120,9 +141,13 @@ func (q *transcriptQueries) bindTranscript(projector provider.TranscriptProjecto
 	if projector == nil || catalog.Validate() != nil {
 		return errors.New("transcript projector is required")
 	}
+	rejected := make(map[uint64]*session.ToolBatchRejectedPayload)
 	sequences := make([]uint64, len(commits))
 	for i, commit := range commits {
 		sequences[i] = commit.Sequence
+		if commit.Role == domain.NativeCommitSample && commit.Rejected != nil {
+			rejected[commit.Sequence] = commit.Rejected
+		}
 	}
 	view, end, err := projector.ProjectTranscriptFrom(0)
 	if err != nil {
@@ -142,7 +167,7 @@ func (q *transcriptQueries) bindTranscript(projector provider.TranscriptProjecto
 	if err != nil {
 		return err
 	}
-	initial, err := q.joinTranscript(view, 0, sequences, entries)
+	initial, err := q.joinTranscript(view, 0, sequences, entries, rejected)
 	if err != nil {
 		return err
 	}
@@ -164,26 +189,31 @@ func (q *transcriptQueries) bindTranscript(projector provider.TranscriptProjecto
 		nodes = append(q.nodes.restored, nodes...)
 	}
 	q.nodes.restored = nodes
-	q.mainNodes.restored, err = indexTranscript(q.thread, &q.changes, q.nodes.restored, 0, false)
+	q.mainNodes.restored, err = indexTranscript(q.thread, &q.changes, q.nodes.restored, 0, false, protocol.TranscriptPrompt{})
 	return err
 }
 
 // NativeCommitted 由唯一 Runtime owner 在 finalize 后发布一个原生提交与对应 ready 批次。
 func (q *transcriptQueries) NativeCommitted(sequence uint64, ready []session.ToolHistoryEntry) error {
-	return q.nativeBatchCommitted([]uint64{sequence}, ready)
+	return q.nativeBatchCommitted([]uint64{sequence}, ready, nil)
 }
 
 // StopFeedbackCommitted 一次发布一或两个已原子 finalize 的原生位置。
 func (q *transcriptQueries) StopFeedbackCommitted(sequences []uint64) error {
-	return q.nativeBatchCommitted(sequences, nil)
+	return q.nativeBatchCommitted(sequences, nil, nil)
 }
 
 // NativeBatchCommitted 将已原子提交的上下文和适用的真实输入位置一次发布。
 func (q *transcriptQueries) NativeBatchCommitted(sequences []uint64) error {
-	return q.nativeBatchCommitted(sequences, nil)
+	return q.nativeBatchCommitted(sequences, nil, nil)
 }
 
-func (q *transcriptQueries) nativeBatchCommitted(batch []uint64, ready []session.ToolHistoryEntry) error {
+// RejectedBatchCommitted 一次接纳相邻的采样和原生反馈，不生成执行或结果锚点。
+func (q *transcriptQueries) RejectedBatchCommitted(sample, output uint64, p session.ToolBatchRejectedPayload) error {
+	return q.nativeBatchCommitted([]uint64{sample, output}, nil, map[uint64]*session.ToolBatchRejectedPayload{sample: &p})
+}
+
+func (q *transcriptQueries) nativeBatchCommitted(batch []uint64, ready []session.ToolHistoryEntry, rejected map[uint64]*session.ToolBatchRejectedPayload) error {
 	q.mu.Lock()
 	unavailable := q.closed || q.invalid
 	q.mu.Unlock()
@@ -204,12 +234,16 @@ func (q *transcriptQueries) nativeBatchCommitted(batch []uint64, ready []session
 	if err != nil {
 		return err
 	}
-	suffix, err := q.joinTranscript(view, start, batch, entries)
+	suffix, err := q.joinTranscript(view, start, batch, entries, rejected)
 	if err != nil {
 		return err
 	}
 	changes := q.changes
-	mainIndices, err := indexTranscript(q.thread, &changes, suffix.nodes, q.nodes.len(), true)
+	var prompt protocol.TranscriptPrompt
+	if n := q.nodes.len(); n > 0 {
+		prompt = q.nodes.at(n - 1).prompt
+	}
+	mainIndices, err := indexTranscript(q.thread, &changes, suffix.nodes, q.nodes.len(), true, prompt)
 	if err != nil {
 		return err
 	}
@@ -259,11 +293,52 @@ func (q *transcriptQueries) prepareTranscriptTools(facts []session.ToolHistoryEn
 	return entries, nil
 }
 
+// inlineReasoning 只引用通过领域校验的公开正文。查询时才在锁外读取有界范围。
+type inlineReasoning struct {
+	cursor protocol.TranscriptCursor
+	body   *domain.ReasoningBody
+	more   bool
+}
+
+// 每次采样最多附着一个摘要。优先关联其后的首个可见项，末尾的思考跟随最后一项。
+func bindThinking(nodes []transcriptNode) {
+	var current *inlineReasoning
+	var host *transcriptNode
+	for i := range nodes {
+		n := &nodes[i]
+		switch n.item.Kind {
+		case domain.TranscriptReasoning:
+			if b := n.item.Reasoning; b != nil && b.Availability() == domain.ReasoningReadable {
+				current = &inlineReasoning{n.cursor, b, current != nil}
+			}
+		case domain.TranscriptCall, domain.TranscriptAssistant, domain.TranscriptNotRun:
+			if host == nil || current == nil || host.cursor.Before(current.cursor) {
+				host = n
+			}
+		}
+	}
+	if host != nil {
+		host.thinking = current
+	}
+}
+
 // indexTranscript 在一次遍历中保留主线位置与最近本地回合的工具位置。
-func indexTranscript(thread domain.ThreadID, changes *turnChangeIndex, nodes []transcriptNode, start int, live bool) ([]int, error) {
+func indexTranscript(thread domain.ThreadID, changes *turnChangeIndex, nodes []transcriptNode, start int, live bool, prompt protocol.TranscriptPrompt) ([]int, error) {
 	result := make([]int, 0, len(nodes))
+	first := 0
 	for index := range nodes {
 		node := &nodes[index]
+		if index+1 == len(nodes) || nodes[index+1].cursor.Sequence != node.cursor.Sequence {
+			bindThinking(nodes[first : index+1])
+			first = index + 1
+		}
+		if node.compaction != nil || node.imported != nil {
+			prompt = protocol.TranscriptPrompt{}
+		}
+		if node.item.Kind == domain.TranscriptUser {
+			prompt = protocol.TranscriptPrompt{Cursor: node.cursor, InputID: node.item.InputID, TurnID: node.item.TurnID, Text: tool.ActivityText(node.item.Text, 256)}
+		}
+		node.prompt = prompt
 		if err := changes.observe(thread, node, start+index, live); err != nil {
 			return nil, err
 		}

@@ -122,7 +122,7 @@ func (p NativeInputPreparation[E]) PrepareAsyncContext(value domain.AsyncHookCon
 }
 
 // PrepareSample 将可选的续轮预览和采样提交绑定到原有流的同一所有者。
-func (p NativeInputPreparation[E]) PrepareSample(entry E, envelope NativeCommitEnvelope, usage domain.SampleUsage, receipt domain.RequestReceipt, presentation domain.SamplePresentation, commitState, discard func(), ready ...tool.ReadyCall) (*PreparedSample, error) {
+func (p NativeInputPreparation[E]) PrepareSample(entry E, rejection *NativeRejection[E], envelope NativeCommitEnvelope, usage domain.SampleUsage, receipt domain.RequestReceipt, presentation domain.SamplePresentation, commitState, discard func(), ready ...tool.ReadyCall) (*PreparedSample, error) {
 	if commitState == nil {
 		return nil, fmt.Errorf("native sample commit callback is required")
 	}
@@ -131,8 +131,26 @@ func (p NativeInputPreparation[E]) PrepareSample(entry E, envelope NativeCommitE
 		p.publish(entries)
 	}
 	entries := []E{entry}
+	var rejected preparedRejection
+	if rejection != nil {
+		if len(ready) != 0 || len(rejection.calls) == 0 || int(presentation.ItemCount()) < len(rejection.calls) {
+			return nil, fmt.Errorf("invalid rejected sample")
+		}
+		out, err := p.Encode(rejection.output)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, rejection.output)
+		window := p.History.ActiveSnapshot()
+		if err = p.appendCandidate(&window, entries); err != nil {
+			return nil, err
+		}
+		rejected = preparedRejection{calls: rejection.calls, peers: rejection.peers, output: out}
+	}
 	sample, err := NewPreparedSample(envelope, usage, receipt, presentation, func() { publish(entries) }, discard, ready...)
-	if err == nil && len(ready) == 0 {
+	if err == nil && rejection != nil {
+		sample.rejection = rejected
+	} else if err == nil && len(ready) == 0 {
 		sample.asyncExtension = p.extend(entries, true, sample.resolution, publish)
 	}
 	return sample, err

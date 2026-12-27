@@ -1,0 +1,285 @@
+## MODIFIED Requirements
+
+### Requirement: Compile a text-only Responses request
+
+本要求关于原生历史、工具、推理、缓存和模式的编译规则 SHALL 适用于会话操作。独立主动探测的固定输入与最小字段由 `provider/connectivity-probe` 单独约束，MUST NOT 用于会话、续写或摘要。
+
+系统 SHALL向解析后的`responses` endpoint发送OpenAI Responses请求。请求 MUST包含model、可选临时项目指令context item、完整native input、`stream=true`、`store=false`以及当前操作冻结的已声明 Tool Catalog 编译出的稳定 tools 数组。所有真实用户输入 SHALL 已独立提交到 native history，编译仅按原生顺序回放，不额外追加当前正文、合成 user 或空消息。
+
+项目指令context item SHALL位于native history和真实当前输入之前，保持独立且不进入native history。当前冻结目录中所有结构化入口 SHALL 按 tool/invocation-loop 声明 function 并发送对应的显式 strict 布尔值。已声明的 `apply_patch` SHALL 编译为唯一 custom freeform tool。名称、description、wire kind 和定义均来自该不可变 catalog snapshot。完整逻辑请求 MUST NOT 使用 previous_response_id；只有满足 provider/openai-websocket 契约的连接内 wire 派生可携带该字段及增量 input。HTTP/SSE 保持 stream=true，WebSocket create 省略 transport 专属 stream 字段，两者均保持 store=false。启用 thread 缓存策略时 SHALL 添加稳定 prompt_cache_key，omit 时完全省略。请求不得声明后台进程、write_stdin、其他未实现 custom/parallel tools，并继续请求保留 encrypted reasoning。普通请求 SHALL 按 provider/reasoning-control 编译显式 reasoning.effort、reasoning.summary 及输出上限；HTTP 与 WebSocket 派生 MUST 保留相同逻辑设置，省略新字段时维持原请求 bytes。Authorization secret、项目指令正文、workspace绝对路径、candidate fingerprint、实际环境和动态调用/approval identity MUST NOT进入错误、日志或普通fixture。
+
+Write 的稳定 schema/description SHALL 来自同一不可变 catalog；文件存在性、Read 证据、候选内容、目录清单、命令输入和批准状态不得注入稳定工具定义。
+
+#### Scenario: Compile the first turn
+- **WHEN** 普通模式下的空会话收到用户输入且 catalog 包含当前 OpenAI facades
+- **THEN** 请求input包含真实用户item，tools 包含稳定排序的九个 function 和一个 custom apply_patch，显式 strict 与实际可省略字段相符，并启用stream、禁用store
+
+#### Scenario: Compile the first turn without project instructions
+- **WHEN** 项目指令为空
+- **THEN** input不生成空context item，当前tools仍按稳定定义声明
+
+#### Scenario: Compile a later turn from native history
+- **WHEN** native history包含function/custom calls及匹配outputs
+- **THEN** 下一请求按原顺序回放这些items并直接继续sampling，不从RuntimeEvent、扁平Message或合成user item重建
+
+#### Scenario: Deterministic request compilation
+- **WHEN** model、catalog、规划指令、项目指令、native history、冻结推理/输出设置、缓存策略和绑定 ThreadID 相同
+- **THEN** 完整 canonical bytes 和 fingerprint 完全相同，cwd、mtime、invocation 和 approval identity 不参与；ThreadID 仅在显式 thread key 模式影响 key 字段，不改变内容分段 fingerprint
+
+#### Scenario: Keep Write catalog bytes stable
+- **WHEN** 相同 catalog 下改变 workspace 内容、Read observation 或 Write grant
+- **THEN** tools canonical bytes 与 tool catalog fingerprint 保持一致
+
+每条追加输入 SHALL 保持独立用户消息，InputID/turn identity 不得进入 wire 或内容 fingerprint。 每条为独立 user input_text item，位于全部匹配 function/custom outputs 之后，InputID 不得冒充 Provider item ID。
+
+#### Scenario: Compile ordered steering inputs
+- **WHEN** 整组工具 outputs 后提交两条自动输入再请求下一 sample
+- **THEN** 两条用户消息按 admission 顺序各出现一次，calls/outputs 配对和 opaque reasoning 保持原样；恢复与不中断请求 canonical bytes/fingerprint 相同
+
+#### Scenario: Omit optional cache and transport fields by default
+- **WHEN** 普通模式采用默认 omit/http_sse 配置且所有新增推理/输出字段省略
+- **THEN** 既有 HTTP 请求 bytes 不变，无 instructions、prompt_cache_key 或 previous_response_id
+
+#### Scenario: Request reasoning without changing native inputs
+- **WHEN** 显式 effort high 与 summary auto 配置合法
+- **THEN** 顶层 reasoning 精确包含这两个字段，input、tools 和 include 不增加合成内容，store=false
+
+Plan Mode 的普通采样 SHALL 使用原样的本机固定规划指令作为 Responses 顶层 `instructions`，并使用同一操作冻结的 Read、Glob、Grep、ReadArtifact、Skill、`request_user_input` 和 `update_plan` 七项定义。HTTP 与 WebSocket create SHALL 使用相同的规划指令与目录快照。规划指令 SHALL 独立于项目指令，并只随本次请求发送。完整逻辑 `input` 继续按原顺序回放原生历史，保留 call/output、phase 及 opaque reasoning。普通模式 MUST 省略 `instructions` 并使用原有完整目录。独立摘要 SHALL 使用既有完整工具定义、专用摘要提示和实际请求预算，保持 `tool_choice=none`，并省略普通 Plan Mode 的 `instructions`。
+
+规划指令与当前已声明工具定义 SHALL 参与完整逻辑请求的确定性内容与属性比较。当存活连接中上一已提交普通请求的属性与当前请求因进出 Plan Mode 而不同时，WebSocket SHALL 按 provider/openai-websocket 发送 full create，并记录 `request_properties_changed`。若中间模式选择未发出实际请求，选回原模式且实际属性、原生前缀及连接资格均相同，选择行为本身 MUST NOT 使已有增量资格失效。
+
+#### Scenario: Compile Plan Mode for both Responses transports
+- **WHEN** 同一 Plan Mode 普通采样由 HTTP 或 WebSocket 编译
+- **THEN** 顶层 `instructions` 和七项已声明定义相同，完整逻辑 `input` 中原生调用、结果、phase 和 encrypted reasoning 保持
+- **THEN** 规划指令没有进入项目指令 context item 或原生提交，transport 字段仍按现有契约派生
+
+#### Scenario: Send a full create when sampled mode properties change
+- **WHEN** 同一连接已提交普通模式样本，之后在 Plan Mode 发出请求并提交成功样本，随后再回到普通模式发出请求
+- **THEN** 两次属性变化后的首个请求都是 full create，无 `previous_response_id`，并报告 `request_properties_changed`
+- **THEN** 原生历史完整回放，thread 缓存 key 策略保持
+
+#### Scenario: Preserve eligible continuation after an unsampled switch
+- **WHEN** 已完成可续写的普通样本，用户切换进入 Plan Mode 并回到普通模式，中间未发送请求，下一请求满足原有增量资格
+- **THEN** 下一请求仍使用该已提交样本的 `previous_response_id` 与正确后缀，快照不因未采样的模式选择产生重置
+
+#### Scenario: Keep ordinary Plan instructions out of a summary
+- **WHEN** Plan Mode 发出独立摘要请求，随后恢复普通采样
+- **THEN** 摘要请求使用既有完整目录与摘要提示，省略 `instructions` 并禁止工具选择，摘要格式与窗口替换保持既有语义
+- **THEN** 下一普通请求按摘要后的 full create 规则发送，并恢复 Plan 规划指令与七项工具定义
+
+#### Scenario: Separate diagnostic input from a real user turn
+
+- **WHEN** 相同配置先显式探测，再以启用 thread key 和推理摘要的会话正式发送输入
+- **THEN** 探测没有工具、历史、缓存 key、推理设置或续写身份。HTTP 与 WebSocket 共用探测输出限额，均遵守较低的显式普通上限。正式请求仍保有本次会话的完整声明、加密推理请求和配置策略，输入中没有探测内容，未沿用探测连接
+
+#### Scenario: Validate explicit modes on every request that carries a tool catalog
+- **WHEN** 编译带工具目录的普通、规划、续写或摘要请求，并派生 HTTP 与 WebSocket 请求
+- **THEN** 递归检查数组成员和所有对象。默认模式有七个显式 false、两个显式 true 和一个无该字段的 custom，规划模式有六个显式 false 与一个显式 true。每项策略来自冻结目录，false 不被省略
+- **THEN** 未声明工具的独立探测仍无工具字段，服务端拒绝时不重发、不改写工具列表或协议
+
+### Requirement: Reduce supported Responses stream events
+
+系统 SHALL以单个Responses sample状态机归并事件：有效`response.created`先建立唯一response ID；text delta继续投影文本；完成的output items按wire顺序保存；只有身份匹配、已知输出项完整且完成元数据一致的首个 `response.completed` 才能作为成功终态。
+
+Responses HTTP SSE 与 WebSocket 的 `response.completed.response` 中，`status` SHALL 缺失或为字符串 `completed`，`error` 与 `incomplete_details` SHALL 各自缺失或为 JSON null。显式 `status: null`、错类型、其他状态及任一非 null 的错误或未完成详情 MUST 判为协议冲突，不能仅凭事件名确认成功。无需提供这些可选字段，未知扩展仍按原有规则处理。
+
+普通及 Plan 采样遇到上述冲突 MUST 保留现有取消优先级。若未因取消收口，须以唯一 `stream_protocol_error` 结束。两种结果均不得交付已准备的成功样本、提交该样本的原生输出或用量、安装其缓存与连接续写基线、触发该样本的工具流程、Stop 或计划审阅。不得回显原始错误内容或重发已发送请求。探测与独立摘要须拒绝同类矛盾终态，保留各自失败分类。
+
+function call SHALL从原生function-call item及arguments delta/done事件归并；custom apply_patch SHALL从`custom_tool_call` item及`response.custom_tool_call_input.delta/done`归并。两类调用均须保留非空call ID、名称、wire kind和完整input。只有item完成、input完整且通过匹配facade strict decoder后才能产生typed ready call；partial input或patch draft不得产生approval、executor I/O或durable ready fact。重复call ID、未知tool、wire kind与facade不匹配、冲突item identity、无法完整分类或超限的 input、重复terminal、terminal后事件或identity冲突 MUST作为stream protocol failure。
+
+Write SHALL 严格归并完整 structured 参数，未知/重复字段、null、非法编码、尾随内容和超限输入按协议错误拒绝；不得根据 delta 预读文件或产生审批。
+
+普通 HTTP SSE 在接纳成功终态之前 SHALL 核对本请求 transport 已接收的完整帧。终态之后已接收的 Responses 数据帧 MUST 被交给当前归并规则判为协议错误，不能当成可忽略的 cleanup 数据。已接收范围 SHALL 有可确定的有限边界，合法终态的收口无需等待远端 EOF。WebSocket 继续沿用 response identity 和连接生命周期契约，已发送的生成请求不因失败向 HTTP 重发。
+
+普通 message SHALL 与其他已知输出项共同校验非空的已提供 item ID、已提供的 output index 和完成身份。已观察到的开始项必须在成功终态前唯一完成。合法的只有完成项的消息可归并，现行 wire 允许缺少相应 ID 或 index 的情形仍受支持。冲突或重复完成 MUST 使本次 sample 失败。原生样本保存与恢复 SHALL 拒绝同一成功样本中的冲突已知 item ID，保持合法输出的原生 wire 次序和 opaque 内容。
+
+Responses HTTP 和 WebSocket SHALL 按安全解码后的 `type:"error"` 识别 Provider 失败，支持它在 created 前到达。SSE 是否附带事件名不得改变该结果。任何已收到的 Provider 错误不产生 prepared success，独立摘要沿用其失败边界，已发送生成请求不得重试到另一传输，诊断不暴露原始错误字段。
+
+#### Scenario: Reject contradictory or unfinished known messages
+
+- **WHEN** 普通消息身份与已有已知项冲突、同一消息再次完成，或成功终态到达时仍有未完成的普通消息
+- **THEN** 样本仅以协议失败收口，未提交 usage 或原生输出
+- **THEN** 合法的只完成项及其 wire 顺序保持
+
+#### Scenario: End a Responses stream on a typed provider error
+
+- **WHEN** HTTP data-only、带显式事件名的 SSE 或 WebSocket 收到 `type:"error"`
+- **THEN** 产生稳定的失败，当前生成不落成功样本，后续未提交帧不得恢复成功
+
+#### Scenario: Establish one response identity
+- **WHEN** 服务端首先发送非空ID的`response.created`
+- **THEN** reducer固定唯一sample identity并拒绝第二个created
+
+#### Scenario: Stream assistant text
+- **WHEN** 活动response发送多个output text deltas
+- **THEN** 系统按接收顺序投影文本
+
+#### Scenario: Preserve completed native items
+- **WHEN** response完成message、reasoning、function-call或custom-tool-call item
+- **THEN** 已知字段和受控opaque扩展按wire顺序保留在OpenAI包内
+
+#### Scenario: Complete only on response.completed
+- **WHEN** 首个身份匹配、全部已知输出项完整、其余校验通过的 `response.completed` 省略三项元数据，或提供 `status=completed` 和两个 null 值
+- **THEN** Provider产生且只产生一次completed terminal
+
+#### Scenario: Reject contradictory completion after a complete tool item
+- **WHEN** 已收齐合法工具输入与输出项，响应身份匹配，但 `response.completed` 含失败状态或非 null 的 `error`，即使同时提供有效用量
+- **THEN** 已显示的草稿随失败清除，不交付调用或发起工具审批、Hook、执行。原有已提交历史不变，失败的 WebSocket 连接失去续写资格，下一次显式请求使用完整输入
+
+#### Scenario: Reject ambiguous success without a tool
+- **WHEN** 已收到正文或完整计划，但 `response.completed` 单独提供非 null 的 `incomplete_details`、非法类型的状态、显式 null 状态或未完成状态
+- **THEN** 不能生成成功样本、可审阅计划、Stop 候选或成功摘要。即使已投影增量也不能覆盖失败结论
+
+#### Scenario: Reject a conflicting completion identity
+- **WHEN** completed/failed/incomplete identity缺失或与created冲突
+- **THEN** Provider产生stream protocol failure且不提交staging
+
+#### Scenario: Reject illegal event order
+- **WHEN** 受支持事件在created前或任一terminal后到达
+- **THEN** reducer返回stream protocol failure且不产生第二terminal
+
+#### Scenario: Surface failed and incomplete responses
+- **WHEN** identity匹配的`response.failed`或`response.incomplete`到达
+- **THEN** Provider产生唯一失败terminal且错误不含请求正文或敏感header
+
+#### Scenario: Ignore unknown well-formed event
+- **WHEN** 活动response发送当前切片未知但格式正确的event
+- **THEN** Provider不panic、不伪造call或完成事件并继续等待terminal
+
+#### Scenario: Complete an apply_patch custom call
+- **WHEN** custom tool input跨多个delta到达并以完整合法单文件Update File patch完成
+- **THEN** custom item 按 wire 顺序保留，响应合法完成后 prepared sample 产生匹配的 typed Patch ready call
+
+#### Scenario: Complete a Read function call
+- **WHEN** function call arguments跨多个delta到达并以完整合法Read输入完成
+- **THEN** output item按wire顺序保留且prepared sample产生匹配typed Read ready call
+
+#### Scenario: Reject partial tool input
+- **WHEN** `response.completed`到达时function arguments或custom input 仍不完整或不符合可执行及封闭纠错两类契约
+- **THEN** Provider以协议错误失败且不提交native sample或ready call
+
+#### Scenario: Reject partial function arguments
+- **WHEN** `response.completed`到达时function arguments仍不完整或schema非法
+- **THEN** Provider以协议错误失败且不提交native sample或ready call
+
+#### Scenario: Complete a structured Write
+- **WHEN** Write 参数跨随机 chunk、半包与 UTF-8 边界到达，并以合法原生 terminal 完成
+- **THEN** 保留原始调用身份/参数，产生一个匹配 fs.write 的 ready call
+
+#### Scenario: Interrupt partial Write input
+- **WHEN** content 未完成时 stream 被取消或断开
+- **THEN** staging 丢弃，没有 ready、approval、文件读取或写入
+
+Responses reasoning SHALL 按 provider/reasoning-display 的默认增量、段完成快照与完整 item 接受矩阵处理，不协商 sequential_cutoff。summary parts 在 Provider 内独立关联并仅发布有序前缀，完成快照与已知文字一致，raw reasoning 不展示。合法 item-only 路径在私有 reducer 中归并 native item，同时产生有界且有序的 Started/Completed 序列。相同重复段完成幂等，已关闭已知 item 的迟到 text.done/part.done 在 Provider 边界丢弃；未知引用、错误 index、冲突文字或关闭后新 delta 失败。这些已知语义不适用“未知且格式正确事件忽略”的分支，内部非法事件不得被忽略。
+
+#### Scenario: Assemble nonsequential summary parts before publication
+- **WHEN** 后段先有文字，前段随后结束或由完整 item 确认为空
+- **THEN** 共享事件按真实段序发布确定前缀，最终展示与 native 投影一致，native items 仍保持 wire 完成顺序
+
+#### Scenario: Distinguish completion-only and stale completion
+- **WHEN** 完整 reasoning item 首次提供 summary，随后该已关闭项的迟到 done 到达
+- **THEN** 前者只形成一份正文，后者不产生内部事件、不改变 native、不挂接其他活动 item
+
+#### Scenario: Reject a terminal followed by an already received Responses frame
+- **WHEN** 同一 HTTP SSE 请求的匹配 completed 后另一个 Responses 数据帧已进入 transport 接收边界
+- **THEN** 唯一终态为 stream protocol failure，既有 durable 历史不被改写，当前 sample 不产生 prepared success
+
+#### Scenario: Close a completed HTTP stream without waiting for EOF
+- **WHEN** 服务端发送合法 completed 并保持连接打开，收口时没有已接收尾帧
+- **THEN** 系统收口传输并发布一次合法终态，归并无需等待该连接被服务端关闭
+
+#### Scenario: Delay rejection until completion is verified
+- **WHEN** 合法的单项完成帧包含完整可纠正的文件参数，随后出现冲突终态或本次接收范围内的非法尾帧
+- **THEN** 整批按协议失败，无原生提交、工具输出、模型纠错或续写基线
+
+### Requirement: Native history commits transactionally
+
+系统 SHALL 保持原生 message/item 边界与字段。用户输入独立 prepare、Sync、finalize 为 user_inputs。sample staging 仅保存完成模型输出、metadata、raw usage 与互斥的可执行调用组或整批未执行证据（无工具时两者均无），合法 Provider terminal 后形成 prepared sample；失败、取消、timeout、协议错误或 EOF 丢弃本 sample staging，但不得删除先前已提交的用户输入。
+
+系统 SHALL 按原调用顺序及实际 wire 编码结果和整批未执行反馈。结构化函数包括 `Write` 使用 `function_call_output`。原生 `apply_patch` 的创建、更新及未执行反馈均使用 `custom_tool_call_output`。每项必须匹配前一 sample 尚未闭合的 call ID 和 wire kind 并包含冻结模型 preview。整批未执行的 output 字符串沿用现有状态、代码和内容结构，状态为 `error`，代码与冻结原因一致。approval request/decision不得成为OpenAI native item；只有最终工具结果或与原调用配对的整批未执行反馈进入 Provider history。tool-output entry只有在Session commit durable后才能进入Conversation history。
+
+Write 的完整调用参数与冻结结果 SHALL 无损保存和恢复；Read observation/approval 展示不是 native item，不得影响已提交 native history。
+
+#### Scenario: Commit a successful turn
+- **WHEN** response完成function calls与一个custom apply_patch call
+- **THEN** 全部 output items 和 usage 按 wire 顺序进入 sample native commit，用户 item 已独立提交且不重复保存
+
+#### Scenario: Discard a partial failed turn
+- **WHEN** 已收到文本、tool input delta或output item后sample失败
+- **THEN** 当前sample staging不进入history且下一请求不包含部分输出
+
+#### Scenario: Preserve reasoning data without rendering it
+- **WHEN** completed原生items包含reasoning summary或encrypted content
+- **THEN** Provider无损保留opaque reasoning且TUI展示选择不改变后续请求
+
+#### Scenario: Commit matching heterogeneous outputs
+- **WHEN** Read与Patch results已durable
+- **THEN** result codec按call index生成匹配call ID和wire kind的function/custom outputs并在durable finalizer后进入history
+
+#### Scenario: Commit matching function outputs
+- **WHEN** Read、Glob或Grep results已durable
+- **THEN** result codec生成匹配call IDs的function outputs并在durable finalizer后进入history
+
+#### Scenario: Commit a continuation without a synthetic user item
+- **WHEN** tool-output entry已提交且下一Responses sample完成最终output items
+- **THEN** sample entry只提交原生outputs和usage，不复制tool outputs或构造空user item
+
+#### Scenario: Reject mismatched outputs
+- **WHEN** output call ID缺失、重复、wire kind错误或与未闭合calls不匹配
+- **THEN** tool-output entry构造或恢复失败且history不被部分修改
+
+#### Scenario: Reject mismatched function outputs
+- **WHEN** function output call ID缺失、重复或与未闭合function calls不匹配
+- **THEN** tool-output entry构造或恢复失败且history不被部分修改
+
+#### Scenario: Restore Write native history without reexecution
+- **WHEN** 恢复含 Write 调用及冻结 function_call_output 的原生历史
+- **THEN** 下一请求 canonical bytes、native item 顺序与 fingerprint 和不中断路径一致
+- **THEN** opaque reasoning/signature/phase 保持既有无损契约，workspace I/O 次数为零
+
+#### Scenario: Preserve the custom call after preparing a file creation
+- **WHEN** 结构化 Write 与单个自定义添加分别得到结果或作为同批调用未执行
+- **THEN** 每个输出匹配原始 call ID、原生类型与顺序，创建不改名为 Write，未执行组无虚构审批或用户输入
+
+### Requirement: Advertised capabilities match implemented behavior
+
+OpenAI Provider SHALL只声明已经完整实现并通过测试的能力。Read/Glob/Grep/Write function tools以及custom apply_patch的request编译、stream归并、native persistence/restore和result codec全部存在后，function tools和custom tools SHALL准确报告可用；其他 custom tools、parallel tool calls 和 raw reasoning 的未实现能力 MUST 保持 unsupported。显式 effort/summary 只有在 provider/reasoning-control 的完整实现及验收成立后才能启用。PromptCacheKey 只有在 key 编译、原生流归并、持久化/恢复和 golden 全部验证后且 thread 策略开启时才能声明；PreviousResponse 只有在 WebSocket 全链路及故障/恢复验证完成、websocket_auto 开启且未发生会话级 HTTP 回退时才能声明。禁用策略或未实现能力不得用空策略置为 true。
+
+Write SHALL 只有在 request、stream、native persistence/restore、result codec 与 golden 全部存在后可用；`apply_patch` 仅可在相应闭环完备时声明单文件更新和单文件排他添加。不得声明其他补丁操作或未完成能力。
+
+#### Scenario: Inspect capabilities after initialization
+- **WHEN** Runtime查询OpenAI capabilities
+- **THEN** streaming、原生保留、function tools和custom apply_patch准确报告可用
+- **THEN** parallel tools及其他延期能力保持false或unsupported
+
+#### Scenario: Distinguish configured transport from a fallback
+- **WHEN** websocket_auto 会话在发送生成请求前安全回退到 HTTP
+- **THEN** 有效 PreviousResponse 为 false，缓存 key 的有效能力仍按独立配置判断，快照解释回退
+
+EncryptedReasoning SHALL 只声明已实现的原生保留；ReasoningSummary 明确表示本实例主动编译 summary 请求的已完成路径，仅在显式配置 summary 且 request/stream/native persistence/restore/golden 全部实现后为 true，否则为 false；这不是任意 endpoint 的支持保证。RawReasoning 仍为 false。被动接收并展示允许 summary 不等于主动请求或服务端必支持，不新增空能力位、占位策略或按模型名称推断。
+
+#### Scenario: Read a returned summary without advertising request support
+- **WHEN** 未显式配置 summary，但服务端自行返回 summary_text 与 encrypted_content
+- **THEN** 只展示允许文字，ReasoningSummary/RawReasoning 保持 false，原请求、include、缓存及 transport 字段不变
+
+#### Scenario: Advertise an explicitly configured summary path
+- **WHEN** OpenAI summary auto 已配置且完整编译、流、恢复和 golden 验收通过
+- **THEN** ReasoningSummary 为 true，显示开关或正文缺失不改变它；RawReasoning 为 false
+
+## ADDED Requirements
+
+### Requirement: Responses advertises a deterministic single file patch language
+
+Responses HTTP 和 WebSocket SHALL 共用一套声明、语法和判定。`Write` 是通用整文件入口。`apply_patch` 在同一声明中区分已有文件精确更新与独立添加。工具声明、稳定顺序、规范字节与缓存指纹须反映可用操作，不能包含动态路径、权限、时间或模型特例。
+
+单文件添加 MUST 依次为单独的 `*** Begin Patch` 行、`*** Add File: ` 加无首尾空白的规范相对路径、一行或多行以 `+` 开头的数据和单独的 `*** End Patch` 行。仅允许 UTF-8、LF、无 NUL，结束标记后至多一个 LF。每条数据恰好去掉首个 `+` 并附加一个 LF，空数据行、额外加号、缩进和尾空格无损保留。不得隐式修剪、展开转义、解包 Markdown 或拼接第二个操作。零数据行不代表空文件。空文件及不带末尾换行的内容可通过 Write 明确提供。
+
+完整但超出可执行子集的输入仅在 tool/invocation-loop 指定的条件下 SHALL 提供整批未执行反馈。其余不符合语法的输入须按协议错误处理，采用不回显内容的稳定英文分类。
+
+#### Scenario: Add literal lines across transport fragments
+- **WHEN** 单文件添加含跨分片中文、仅一个加号的空行、`++x ` 和 `+*** End Patch` 数据
+- **THEN** 两种传输均按原始内容生成同一只创建输入，每行保留准确字节及一个 LF，完整终态前无副作用
+
+#### Scenario: Fail closed on ambiguous creation
+- **WHEN** 添加缺少数据、未经前缀标记、包含 CR、混入第二个操作或原生 input 完成值与增量不符
+- **THEN** 无 ready、无纠错输出、无目标访问，安全错误说明拒绝类别

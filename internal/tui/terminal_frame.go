@@ -1,0 +1,190 @@
+package tui
+
+import (
+	"strconv"
+	"sync/atomic"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"easycode/internal/protocol"
+)
+
+// 屏幕坐标从零开始，行区间不含下界之后的首个不可见行。
+type screenArea struct{ left, top, right, bottom int }
+
+func (a screenArea) contains(x, y int) bool {
+	return x >= a.left && x < a.right && y >= a.top && y < a.bottom
+}
+
+type terminalGeometry struct {
+	scope                 chatScope
+	width, height         int
+	focus                 chatFocus
+	body                  screenArea
+	latest, question      screenArea
+	prompt                protocol.TranscriptCursor
+	detail                bool
+	approvalPage          uint64
+	foldRevision          uint64
+	foldFirst, foldMarker int
+	controls              bool
+	blurred               bool
+}
+
+type terminalFrame struct {
+	terminalGeometry
+	epoch, serial, stableSince uint64
+	x, y                       int
+	caret                      bool
+}
+
+type terminalExchange struct {
+	planned, shown atomic.Pointer[terminalFrame]
+}
+
+type terminalState struct {
+	mouse             mouseMode
+	exchange          *terminalExchange
+	frame             terminalFrame
+	measured, blurred bool
+}
+
+// WithTerminalFrames 只在交互终端装配。初始尺寸只供估排。
+func (m StartupModel) WithTerminalFrames(mouse bool) StartupModel {
+	m.terminal.mouse.supported = mouse
+	m.terminal.exchange = &terminalExchange{}
+	return m
+}
+
+const chatFramePrefix = "\x1b_easycode:chat:"
+
+func (t terminalState) stamp() string {
+	if t.exchange == nil || !t.measured || t.frame.serial == 0 {
+		return ""
+	}
+	return chatFramePrefix + strconv.FormatUint(t.frame.serial, 10) + modelPageEnd
+}
+
+// Update 在所有局部按键、异步回执及换绑路径汇合后发布不可变布局。
+func (m StartupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	before := m.approvalFrame()
+	if before.owner != nil {
+		shown := m.terminal.measured && !m.terminal.blurred && m.presentation.page != 0 && m.presentation.shown.Load() == m.presentation.page
+		if shown && before.full {
+			p := m.chat.approvalPanel()
+			if !p.disabled && p.scroll <= before.owner.exec.pathSeen {
+				before.owner.exec.pathSeen = max(before.owner.exec.pathSeen, min(before.owner.exec.pathLines, p.scroll+p.area.bottom-p.area.top))
+			}
+		}
+		if key, ok := msg.(tea.KeyMsg); ok && key.Type == tea.KeyEnter && !key.Paste && !shown && !before.submitted {
+			before.owner.note = "Wait for selection · Enter"
+			m.presentation.page++
+			if m.terminal.exchange != nil {
+				m.planFrame(false)
+			}
+			return m, nil
+		}
+	}
+	t := &m.terminal
+	reset := false
+	var extra tea.Cmd
+	switch v := msg.(type) {
+	case mouseSwitched:
+		t.mouse.enabled = bool(v)
+		t.mouse.switching = false
+	case tea.MouseMsg:
+		if t.exchange == nil || !m.acceptPointer(v) {
+			return m, nil
+		}
+	case tea.KeyMsg:
+		if !v.Paste && !v.Alt && v.Type == tea.KeyCtrlCloseBracket && t.mouse.supported {
+			if !m.canToggleMouse() || !t.measured {
+				return m, nil
+			}
+			t.mouse.paused = !t.mouse.paused
+			t.mouse.press = nil
+		}
+	case tea.WindowSizeMsg:
+		t.measured = v.Width > 0 && v.Height > 0
+		reset = true
+	case tea.FocusMsg:
+		t.blurred = false
+	case tea.BlurMsg:
+		t.blurred = true
+	case tea.ResumeMsg:
+		t.measured = false
+		t.blurred = false
+		reset = true
+		extra = tea.WindowSize()
+	}
+	next, cmd := m.update(msg)
+	updated := next.(StartupModel)
+	after := updated.approvalFrame()
+	if after.owner != nil && (reset || before != after || updated.presentation.page == 0) {
+		updated.presentation.page++
+	}
+	if updated.terminal.exchange == nil {
+		return updated, cmd
+	}
+	updated.planFrame(reset)
+	mode := updated.mouseCommand()
+	return updated, tea.Batch(cmd, extra, mode)
+}
+
+func (m *StartupModel) planFrame(reset bool) {
+	t := &m.terminal
+	last := t.frame
+	frame := terminalFrame{serial: last.serial + 1, epoch: last.epoch}
+	if m.phase == shellChat && m.chat != nil && t.measured && !m.closing {
+		chat := *m.chat
+		chat.mouseSupported = t.mouse.supported && t.measured
+		chat.mouseEnabled = chat.mouseSupported && !t.mouse.paused
+		m.chat = &chat
+		c := m.chat
+		frame.terminalGeometry = terminalGeometry{width: m.width, height: m.height, scope: c.scope, focus: c.focus(), blurred: t.blurred}
+		if frame.focus == focusComposer {
+			layout := c.auxiliaryLayout(c.editor.candidateRows())
+			frame.body = layout.body
+			start, end := c.history.reading.visibleRange(len(c.history.markdown.lines), layout.transcriptRows)
+			frame.body.bottom = frame.body.top + end - start
+			if len(c.visibleFolds(layout)) != 0 {
+				frame.foldFirst, frame.foldMarker, frame.foldRevision = start, layout.marker, c.history.folds.revision
+			}
+			if layout.marker >= 0 {
+				frame.body.bottom++
+			}
+			frame.latest, frame.question, frame.prompt = layout.latest, layout.question, layout.prompt
+			frame.controls = c.editor.candidateRows() == 0 && c.help.surface != helpShortcuts && c.workMode.pending == nil
+			frame.caret = c.chatComposerEditable() && !t.blurred && m.width >= 4 && m.height > 1
+			frame.x, frame.y = layout.caretX, layout.caretY
+			screen := screenArea{0, 0, m.width, m.height}
+			frame.caret = frame.caret && screen.contains(frame.x, frame.y)
+		}
+		if frame.focus == focusApproval {
+			p := c.approvalPanel()
+			frame.approvalPage = m.presentation.page
+			frame.body = p.area
+			frame.controls = !p.disabled && !c.approval.editing && !c.approval.submitted && p.count > p.area.bottom-p.area.top
+		}
+		if frame.focus == focusTranscript {
+			frame.controls = true
+			frame.detail = c.history.browser.detail
+			frame.body = c.history.detailArea(m.width, m.height, c.turnStop != nil)
+		}
+	}
+	if reset || frame.terminalGeometry != last.terminalGeometry {
+		frame.epoch++
+		t.mouse.press = nil
+	}
+	// 渲染器可以合并连续的流式刷新。只在绘制位置与命中区域连续相同时复用描述。
+	frame.stableSince = frame.serial
+	if frame.epoch == last.epoch && frame.caret == last.caret && frame.x == last.x && frame.y == last.y && last.stableSince != 0 {
+		frame.stableSince = last.stableSince
+	}
+	t.frame = frame
+	if frame.width > 0 {
+		t.exchange.planned.Store(&frame)
+	} else {
+		t.exchange.planned.Store(nil)
+	}
+}

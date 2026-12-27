@@ -105,7 +105,9 @@ def smoke(binary, family, repo, output_dir):
         assert_absent(workspace)
         send(b"third\r")
         wait("Create file", "next-effective-candidate")
-        send(b"\x1b[A\x1b[A\r")
+        send(b"\x1b[A\x1b[A")
+        wait("> Yes, allow once", "visible-allow-once")
+        send(b"\r")
         wait("answer-6", "approved-effective-write")
         expected = "界\nline\x1b[31m\n"
         if (workspace / "terminal-effective").read_text() != expected:

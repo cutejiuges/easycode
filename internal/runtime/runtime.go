@@ -341,6 +341,10 @@ func (runtime *Runtime) emitFailure(emit Emitter, turnID domain.TurnID, err erro
 	event, buildErr := protocol.NewTurnFailed(string(code), message, cancelled)
 	if state != nil {
 		event, buildErr = protocol.NewTurnSampleFailed(string(code), message, cancelled, state.resolution)
+		if buildErr != nil {
+			// 超长外部错误不能挤掉已提交的终态，使用接纳前已核验的有界摘要。
+			event, buildErr = protocol.NewTurnSampleFailed("turn_failed", "turn failed", cancelled, state.resolution)
+		}
 	}
 	if buildErr != nil {
 		return

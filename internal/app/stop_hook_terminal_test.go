@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -35,7 +36,7 @@ type stopTerminalModel struct {
 }
 
 func (m stopTerminalModel) Init() tea.Cmd { return m.model.Init() }
-func (m stopTerminalModel) View() string  { return m.model.View() }
+func (m stopTerminalModel) View() string  { return strings.TrimSuffix(m.model.View(), "\n") }
 func (m stopTerminalModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.model.Update(message)
 	m.model = next

@@ -98,7 +98,7 @@ func TestSteeringInputsPreviewCommitRestoreAndRequestEquivalence(t *testing.T) {
 	}
 	restored := restoredValue.(*Conversation)
 	liveTranscript := testsupport.RestoredTranscript(t, conversation, restored)
-	if len(liveTranscript.Items) != 7 || liveTranscript.Items[1].Kind != domain.TranscriptReasoning || liveTranscript.Items[2].Kind != domain.TranscriptReasoning || liveTranscript.Items[4].Kind != domain.TranscriptCall || liveTranscript.Items[5].InputID != ids[1] || liveTranscript.Items[6].InputID != ids[2] || liveTranscript.Items[5].Position.Entry != 3 || liveTranscript.Items[5].TurnID != turnID {
+	if len(liveTranscript.Items) != 7 || liveTranscript.Items[3].Kind != domain.TranscriptAssistant || liveTranscript.Items[3].Presentation != domain.AssistantNeutral || liveTranscript.Items[1].Kind != domain.TranscriptReasoning || liveTranscript.Items[2].Kind != domain.TranscriptReasoning || liveTranscript.Items[4].Kind != domain.TranscriptCall || liveTranscript.Items[5].InputID != ids[1] || liveTranscript.Items[6].InputID != ids[2] || liveTranscript.Items[5].Position.Entry != 3 || liveTranscript.Items[5].TurnID != turnID {
 		t.Fatalf("steering transcript order changed: %#v", liveTranscript)
 	}
 

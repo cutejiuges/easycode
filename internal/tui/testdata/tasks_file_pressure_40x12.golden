@@ -1,12 +1,12 @@
-EasyCode test
-
 
 [queued] queued input
-Close list to edit queue
   @src/a.go [file]
 > @src/b.go [file]
+  @src/c.go [file]
+  @src/d.go [file]
+  @src/e.go [file]
 2/5 · Tab/Enter: fill · Esc: close
 > inspect @sr|
-> next draft row
-> 第三行草稿
-Enter: send | Alt+Enter/Ctrl+J: newline
+  next draft row
+  第三行草稿
+Enter accept  Esc close

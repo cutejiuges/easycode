@@ -101,7 +101,20 @@ func (batch *sampleBatch) consumeProviderStream(
 			}
 			semantic = bound
 		}
-		if ctx.Err() == nil || keepOnCancel {
+		deliver := ctx.Err() == nil || keepOnCancel
+		if semantic.Kind == protocol.EventAssistantTextDelta {
+			p, err := protocol.DecodeAssistantTextDelta(semantic)
+			if err != nil || batch.presentation == nil {
+				firstErr = fault.New(fault.CodeStreamProtocol, "invalid text sample")
+				cancel()
+				continue
+			}
+			batch.presentation.received += uint64(len(p.Text))
+			if deliver {
+				batch.presentation.delivered += uint64(len(p.Text))
+			}
+		}
+		if deliver {
 			emit(runtime.decorate(semantic, turnID))
 		}
 	}
@@ -144,6 +157,11 @@ func (batch *sampleBatch) runProviderSample(ctx context.Context, turnID domain.T
 	case stream == nil:
 		err = fault.New(fault.CodeStreamProtocol, "provider returned a nil stream")
 	default:
+		if batch.correcting && ctx.Err() == nil {
+			if event, buildErr := protocol.NewFileCorrectionStarted(index); buildErr == nil {
+				batch.op.emit(runtime.decorate(event, turnID))
+			}
+		}
 		terminal, err = batch.consumeProviderStream(ctx, cancelStream, stream, batch.op.emit, turnID)
 	}
 	request.endNetwork()

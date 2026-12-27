@@ -67,6 +67,17 @@ func (facade Facade) WireKind() ProviderWireKind     { return facade.wireKind }
 func (facade Facade) InputSchema() []byte            { return facade.schema.Bytes() }
 func (facade Facade) FreeformFormat() FreeformFormat { return facade.format }
 
+// MatchesInvocation 使用真实来源核对入口，创建和普通写入不能互换。
+func (facade Facade) MatchesInvocation(inv Invocation) bool {
+	if facade.WireKind() != inv.WireKind() {
+		return false
+	}
+	if w, ok := inv.Write(); ok && w.Input().CreateOnly() {
+		return w.Input().Source() == facade.ID()
+	}
+	return facade.Capability() == inv.Capability()
+}
+
 func (facade Facade) clone() Facade {
 	facade.schema = facade.schema.Clone()
 	return facade
@@ -80,7 +91,7 @@ func (facade Facade) validate() error {
 		if facade.serverSchema != ServerSchemaNotApplicable {
 			return errors.New("inapplicable server schema mode")
 		}
-	} else if facade.serverSchema == ServerSchemaNotApplicable {
+	} else if facade.serverSchema == ServerSchemaNotApplicable || facade.serverSchema != serverSchemaMode(facade.family, facade.wireKind, facade.capability) {
 		return errors.New("function server schema mode is required")
 	}
 	wantName, wantID := facadeIdentity(facade.family, facade.capability)
@@ -92,7 +103,7 @@ func (facade Facade) validate() error {
 		if !facade.format.zero() || facade.schema.Len() == 0 {
 			return errors.New("structured tool facade definition is invalid")
 		}
-		return facade.schema.Validate(maxCatalogBytes)
+		return facade.checkParameters()
 	case WireCustomFreeform:
 		if facade.schema.Len() != 0 || facade.format.kind != "grammar" || facade.format.syntax != "lark" || facade.format.definition == "" || len(facade.format.definition) > maxCatalogBytes {
 			return errors.New("custom tool facade definition is invalid")
@@ -345,8 +356,8 @@ func buildPatchFacades() ([]Facade, error) {
 		return nil, err
 	}
 	return []Facade{
-		{id: FacadeAnthropicEdit, family: domain.ProviderAnthropic, name: "Edit", description: "Edits one existing UTF-8 workspace file after showing the exact diff for approval.", capability: CapabilityPatch, wireKind: WireStructured, schema: editSchema},
-		{id: FacadeOpenAIPatch, family: domain.ProviderOpenAI, name: "apply_patch", description: "The `apply_patch` tool edits one existing file. This is a FREEFORM tool, so do not wrap the patch in JSON.", capability: CapabilityPatch, wireKind: WireCustomFreeform, format: FreeformFormat{kind: "grammar", syntax: "lark", definition: applyPatchGrammar()}},
+		{id: FacadeAnthropicEdit, family: domain.ProviderAnthropic, name: "Edit", description: "Replace exact text in one UTF-8 workspace file. An explicitly empty old_string with nonempty new_string and no replace_all requests creation only, with approval. Never overwrites an existing file in creation mode. Prefer Write for new files.", capability: CapabilityPatch, wireKind: WireStructured, schema: editSchema},
+		{id: FacadeOpenAIPatch, family: domain.ProviderOpenAI, name: "apply_patch", description: "Send one raw LF patch without JSON. Update File requires a bare @@ and exact existing lines. Add File requires + on every line, appends LF per line and needs approval. It never overwrites. Prefer Write for a new file, especially empty files or text without a final LF.", capability: CapabilityPatch, wireKind: WireCustomFreeform, format: FreeformFormat{kind: "grammar", syntax: "lark", definition: applyPatchGrammar()}},
 	}, nil
 }
 
@@ -382,8 +393,8 @@ func buildWriteSchema() (codec.CanonicalJSON, error) {
 func buildEditSchema() (codec.CanonicalJSON, error) {
 	return codec.MarshalCanonical(editInputSchema{
 		Type: "object", Properties: editInputSchemaProperties{
-			FilePath:   stringSchemaProperty{Type: "string", Description: "Workspace-relative path to an existing UTF-8 file"},
-			OldString:  stringSchemaProperty{Type: "string", Description: "Non-empty exact text to replace"},
+			FilePath:   stringSchemaProperty{Type: "string", Description: "Canonical workspace-relative UTF-8 file path without a leading ./"},
+			OldString:  stringSchemaProperty{Type: "string", Description: "Exact text to replace, or an explicit empty string for creation only"},
 			NewString:  stringSchemaProperty{Type: "string", Description: "Replacement text"},
 			ReplaceAll: booleanSchemaProperty{Type: "boolean", Description: "Replace every exact match instead of requiring exactly one"},
 		}, Required: []string{"file_path", "old_string", "new_string"}, AdditionalProperties: false,
@@ -391,13 +402,17 @@ func buildEditSchema() (codec.CanonicalJSON, error) {
 }
 
 func applyPatchGrammar() string {
-	return "start: begin update hunk+ end LF?\n" +
-		"begin: \"*** Begin Patch\" LF\n" +
-		"update: \"*** Update File: \" path LF\n" +
-		"hunk: \"@@\" LF hunk_line+\n" +
-		"hunk_line: (\" \" | \"-\" | \"+\") line LF\n" +
-		"end: \"*** End Patch\"\n" +
-		"path: /[^\\r\\n]+/\nline: /[^\\r\\n]*/\nLF: \"\\n\""
+	return `start: begin (update hunk+ | add add_line+) end LF?
+begin: "*** Begin Patch" LF
+update: "*** Update File: " path LF
+add: "*** Add File: " path LF
+add_line: "+" line? LF
+hunk: "@@" LF hunk_line+
+hunk_line: (" " | "-" | "+") line? LF
+end: "*** End Patch"
+path: /[^\r\n]+/
+line: /[^\r\n]+/
+LF: "\n"`
 }
 
 func buildReadSchema() (codec.CanonicalJSON, error) {
@@ -414,7 +429,7 @@ func buildGlobSchema() (codec.CanonicalJSON, error) {
 	return codec.MarshalCanonical(globInputSchema{
 		Type: "object", Properties: globInputSchemaProperties{
 			Pattern: stringSchemaProperty{Type: "string", Description: "Workspace-relative glob pattern; ** matches complete path segments"},
-			Path:    stringSchemaProperty{Type: "string", Description: "Optional workspace-relative directory to search"},
+			Path:    stringSchemaProperty{Type: "string", Description: "Workspace-relative search directory. Omit or use . for the root, use src for a subdirectory"},
 			Limit:   integerSchemaProperty{Type: "integer", Description: "Maximum number of matches", Minimum: 1, Maximum: maxSearchLimit},
 		}, Required: []string{"pattern"}, AdditionalProperties: false,
 	}, maxCatalogBytes)
@@ -424,7 +439,7 @@ func buildGrepSchema() (codec.CanonicalJSON, error) {
 	return codec.MarshalCanonical(grepInputSchema{
 		Type: "object", Properties: grepInputSchemaProperties{
 			Pattern:         stringSchemaProperty{Type: "string", Description: "Line-oriented Go RE2 regular expression"},
-			Path:            stringSchemaProperty{Type: "string", Description: "Optional workspace-relative directory to search"},
+			Path:            stringSchemaProperty{Type: "string", Description: "Workspace-relative search directory. Omit or use . for the root, use src for a subdirectory"},
 			Glob:            stringSchemaProperty{Type: "string", Description: "Optional workspace-relative glob filter"},
 			OutputMode:      enumSchemaProperty{Type: "string", Description: "Result shape", Enum: []string{string(GrepOutputContent), string(GrepOutputFilesWithMatches), string(GrepOutputCount)}},
 			CaseInsensitive: booleanSchemaProperty{Type: "boolean", Description: "Use case-insensitive matching"},
@@ -595,13 +610,28 @@ func (snapshot CatalogSnapshot) AdvertisesPatch(family domain.ProviderFamily, na
 	return err == nil && selected.capability == CapabilityPatch && selected.wireKind == wire
 }
 
+var errFacadeWire = errors.New("tool wire does not match facade")
+
+// IsFacadeWireMismatch 表示匹配的工具名称与实际调用类型不一致。
+func IsFacadeWireMismatch(err error) bool { return errors.Is(err, errFacadeWire) }
+
 // DecodeReadyCall 按当前 snapshot 的 facade 解码模型参数为封闭联合。
-func (snapshot CatalogSnapshot) DecodeReadyCall(family domain.ProviderFamily, name string, callID ProviderCallID, arguments []byte) (ReadyCall, error) {
+func (snapshot CatalogSnapshot) DecodeReadyCall(family domain.ProviderFamily, name string, wire ProviderWireKind, callID ProviderCallID, arguments []byte) (ReadyCall, error) {
 	selected, err := snapshot.advertisedFacade(family, name)
 	if err != nil {
 		return ReadyCall{}, err
 	}
-	return decodeFacadeInput(selected.family, selected.capability, selected.wireKind, callID, arguments)
+	if selected.wireKind != wire {
+		return ReadyCall{}, errFacadeWire
+	}
+	if !callID.Valid() {
+		return ReadyCall{}, errors.New("invalid tool call ID")
+	}
+	call, err := decodeFacadeInput(selected.family, selected.capability, wire, callID, arguments)
+	if err != nil && !IsCorrectable(err) {
+		return ReadyCall{}, safeInputError(selected, err)
+	}
+	return call, err
 }
 
 // decodeFacadeInput 由目录解码及原生调用核验共用，不创建执行绑定。
@@ -666,17 +696,10 @@ func decodeFacadeInput(family domain.ProviderFamily, capability CapabilityID, wi
 		}
 		return NewWriteReadyCall(callID, input)
 	case CapabilityPatch:
-		var input PatchInput
-		var decodeErr error
 		if wireKind == WireStructured {
-			input, decodeErr = DecodeAnthropicEditInput(arguments)
-		} else {
-			input, decodeErr = ParseOpenAIApplyPatchInput(arguments)
+			return decodeEdit(callID, arguments)
 		}
-		if decodeErr != nil {
-			return ReadyCall{}, decodeErr
-		}
-		return NewPatchReadyCall(callID, wireKind, input)
+		return decodePatch(callID, arguments)
 	default:
 		return ReadyCall{}, errors.New("tool facade capability is unsupported")
 	}

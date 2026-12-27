@@ -7,31 +7,6 @@ import (
 	"easycode/internal/domain"
 )
 
-// ServerSchemaMode 区分 function 的服务端约束，不影响本地严格解码。
-type ServerSchemaMode string
-
-const (
-	ServerSchemaNotApplicable ServerSchemaMode = "not_applicable"
-	ServerSchemaStrict        ServerSchemaMode = "strict"
-	ServerSchemaBestEffort    ServerSchemaMode = "best_effort"
-)
-
-func (v ServerSchemaMode) Valid() bool {
-	return v == ServerSchemaNotApplicable || v == ServerSchemaStrict || v == ServerSchemaBestEffort
-}
-
-func (facade Facade) ServerSchemaMode() ServerSchemaMode { return facade.serverSchema }
-
-func serverSchemaMode(family domain.ProviderFamily, wire ProviderWireKind, capability CapabilityID) ServerSchemaMode {
-	if family != domain.ProviderOpenAI || wire != WireStructured {
-		return ServerSchemaNotApplicable
-	}
-	if capability == CapabilityTaskProgress {
-		return ServerSchemaBestEffort
-	}
-	return ServerSchemaStrict
-}
-
 func taskFacadeProfile(family domain.ProviderFamily) (TaskProfile, error) {
 	switch family {
 	case domain.ProviderAnthropic:

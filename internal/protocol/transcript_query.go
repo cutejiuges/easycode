@@ -30,16 +30,17 @@ const (
 
 // TranscriptListQuery 的零 Before 指向最新逻辑页。
 type TranscriptListQuery struct {
-	Mode     TranscriptListMode `json:"mode"`
-	ThreadID domain.ThreadID    `json:"thread_id"`
-	Before   TranscriptCursor   `json:"before"`
-	Newer    bool               `json:"newer"`
-	Through  uint64             `json:"through"`
-	Limit    uint32             `json:"limit"`
+	Mode      TranscriptListMode `json:"mode"`
+	ThreadID  domain.ThreadID    `json:"thread_id"`
+	Before    TranscriptCursor   `json:"before"`
+	FromStart bool               `json:"from_start"`
+	Newer     bool               `json:"newer"`
+	Through   uint64             `json:"through"`
+	Limit     uint32             `json:"limit"`
 }
 
 func (q TranscriptListQuery) Validate() error {
-	if (q.Mode != TranscriptMain && q.Mode != TranscriptDetail) || !q.ThreadID.Valid() || q.Limit == 0 || q.Limit > 50 || (q.Before.Sequence == 0 && q.Before.Item != 0) {
+	if q.FromStart && (q.Mode != TranscriptMain || q.Before.Valid() || q.Newer) || (q.Mode != TranscriptMain && q.Mode != TranscriptDetail) || !q.ThreadID.Valid() || q.Limit == 0 || q.Limit > 50 || (q.Before.Sequence == 0 && q.Before.Item != 0) {
 		return errors.New("invalid transcript list query")
 	}
 	return nil
@@ -58,22 +59,45 @@ func (n TranscriptResultNotes) ValidFor(tool ToolName) bool {
 		(!n.SummaryOnly || tool == ToolPatch || tool == ToolWrite)
 }
 
+// TranscriptPrompt 是同轮最近一次真实提问的短引用，不包含附件。
+type TranscriptPrompt struct {
+	Cursor  TranscriptCursor `json:"cursor"`
+	InputID domain.InputID   `json:"input_id"`
+	TurnID  domain.TurnID    `json:"turn_id"`
+	Text    string           `json:"text"`
+}
+
+// TranscriptThinking 仅包含同一采样中可公开展示的思考片段，不占独立主线位置。
+type TranscriptThinking struct {
+	Cursor TranscriptCursor       `json:"cursor"`
+	Source domain.ReasoningSource `json:"source"`
+	Text   string                 `json:"text"`
+	More   bool                   `json:"more"`
+}
+
 // TranscriptListItem 只携带短摘要，完整正文必须通过范围查询获取。
 type TranscriptListItem struct {
-	SessionStartSource domain.SessionStartSource `json:"session_start_source,omitempty"`
-	Files              domain.FileSummary        `json:"files"`
-	HookSource         *domain.HookMessageSource `json:"hook_source,omitempty"`
-	StopHook           *StopHookCommittedPayload `json:"stop_hook,omitempty"`
-	Reasoning          *ReasoningSummaryPayload  `json:"reasoning,omitempty"`
-	PostHook           *HookActivityPayload      `json:"post_hook,omitempty"`
-	PreHook            *HookActivityPayload      `json:"pre_hook,omitempty"`
-	ExecutionAdmitted  bool                      `json:"execution_admitted"`
-	DetailSequence     uint64                    `json:"detail_sequence"`
-	CompactionID       domain.CompactionID       `json:"compaction_id,omitempty"`
-	Preview            string                    `json:"preview"`
-	Stdout             ToolOutputSummary         `json:"stdout"`
-	Stderr             ToolOutputSummary         `json:"stderr"`
-	Search             ToolOutputSummary         `json:"search"`
+	Thinking           *TranscriptThinking          `json:"thinking,omitempty"`
+	Command            string                       `json:"command,omitempty"`
+	CommandMore        bool                         `json:"command_more,omitempty"`
+	PreviewMore        bool                         `json:"preview_more,omitempty"`
+	Presentation       domain.AssistantPresentation `json:"presentation,omitempty"`
+	Prompt             TranscriptPrompt             `json:"prompt"`
+	TextBytes          uint64                       `json:"text_bytes"`
+	SessionStartSource domain.SessionStartSource    `json:"session_start_source,omitempty"`
+	Files              domain.FileSummary           `json:"files"`
+	HookSource         *domain.HookMessageSource    `json:"hook_source,omitempty"`
+	StopHook           *StopHookCommittedPayload    `json:"stop_hook,omitempty"`
+	Reasoning          *ReasoningSummaryPayload     `json:"reasoning,omitempty"`
+	PostHook           *HookActivityPayload         `json:"post_hook,omitempty"`
+	PreHook            *HookActivityPayload         `json:"pre_hook,omitempty"`
+	ExecutionAdmitted  bool                         `json:"execution_admitted"`
+	DetailSequence     uint64                       `json:"detail_sequence"`
+	CompactionID       domain.CompactionID          `json:"compaction_id,omitempty"`
+	Preview            string                       `json:"preview"`
+	Stdout             ToolOutputSummary            `json:"stdout"`
+	Stderr             ToolOutputSummary            `json:"stderr"`
+	Search             ToolOutputSummary            `json:"search"`
 	TranscriptResultNotes
 	Cursor   TranscriptCursor      `json:"cursor"`
 	Kind     domain.TranscriptKind `json:"kind"`
@@ -109,7 +133,7 @@ func (v *TranscriptListItem) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range []string{"pre_hook", "post_hook"} {
+	for _, name := range []string{"pre_hook", "post_hook", "presentation", "thinking"} {
 		if _, present := members[name]; present {
 			if err := codec.ValidateObjectFields(data, name); err != nil {
 				return err
@@ -126,6 +150,27 @@ func (v *TranscriptListItem) UnmarshalJSON(data []byte) error {
 }
 
 func (v TranscriptListItem) Validate() error {
+	if p := v.Thinking; p != nil {
+		if (v.Kind != domain.TranscriptAssistant && v.Kind != domain.TranscriptCall && v.Kind != domain.TranscriptNotRun) ||
+			p.Cursor.Sequence != v.Cursor.Sequence || p.Cursor == v.Cursor || !p.Source.Valid() || len(p.Text) == 0 || len(p.Text) > 4096 || !utf8.ValidString(p.Text) {
+			return errors.New("invalid inline reasoning")
+		}
+	}
+	if (v.Command != "" || v.CommandMore) && (v.Kind != domain.TranscriptCall || v.Activity.Tool != ToolShell || len(v.Command) == 0 || len(v.Command) > 4096 || !utf8.ValidString(v.Command)) {
+		return errors.New("invalid command preview")
+	}
+	if v.PreviewMore && (v.Kind != domain.TranscriptCall || v.Preview == "") {
+		return errors.New("invalid result preview")
+	}
+	if !v.Presentation.ValidFor(v.Kind) {
+		return errors.New("invalid assistant presentation")
+	}
+	if p := v.Prompt; p != (TranscriptPrompt{}) && (v.Kind != domain.TranscriptAssistant && v.Kind != domain.TranscriptCall && v.Kind != domain.TranscriptNotRun || !p.Cursor.Valid() || !p.Cursor.Before(v.Cursor) || !p.InputID.Valid() || p.TurnID != v.TurnID || len(p.Text) > 256 || !utf8.ValidString(p.Text)) {
+		return errors.New("invalid main prompt reference")
+	}
+	if v.TextBytes != 0 && (v.Kind != domain.TranscriptUser && v.Kind != domain.TranscriptAssistant || v.TextBytes < uint64(len(v.Text)) || !v.More && v.TextBytes != uint64(len(v.Text))) {
+		return errors.New("invalid main text size")
+	}
 	if v.Files.Validate() != nil || v.Kind != domain.TranscriptUser && v.Files.Total() != 0 {
 		return errors.New("invalid transcript file summary")
 	}
@@ -229,6 +274,10 @@ func (v TranscriptListItem) Validate() error {
 		if v.InputID != "" || v.Activity != (ToolActivityPayload{}) {
 			return errors.New("invalid assistant transcript item")
 		}
+	case domain.TranscriptNotRun:
+		if v.InputID != "" || v.Text == "" || len(v.Text) > 512 || v.More || v.Activity != (ToolActivityPayload{}) {
+			return errors.New("invalid unexecuted transcript item")
+		}
 	case domain.TranscriptCall:
 		if v.InputID != "" || v.Text != "" || v.More {
 			return errors.New("invalid call transcript item")
@@ -284,16 +333,17 @@ func NewTranscriptListPage(p TranscriptListPage) (TranscriptListPage, error) {
 type TranscriptBodySource string
 
 const (
-	TranscriptText      TranscriptBodySource = "text"
-	TranscriptInput     TranscriptBodySource = "input"
-	TranscriptResult    TranscriptBodySource = "result"
-	TranscriptPostHooks TranscriptBodySource = "post_hooks"
-	TranscriptPreHooks  TranscriptBodySource = "pre_hooks"
-	TranscriptStopHooks TranscriptBodySource = "stop_hooks"
+	TranscriptMainUserText TranscriptBodySource = "main_user_text"
+	TranscriptText         TranscriptBodySource = "text"
+	TranscriptInput        TranscriptBodySource = "input"
+	TranscriptResult       TranscriptBodySource = "result"
+	TranscriptPostHooks    TranscriptBodySource = "post_hooks"
+	TranscriptPreHooks     TranscriptBodySource = "pre_hooks"
+	TranscriptStopHooks    TranscriptBodySource = "stop_hooks"
 )
 
 func (s TranscriptBodySource) Valid() bool {
-	return s == TranscriptText || s == TranscriptInput || s == TranscriptResult || s == TranscriptPostHooks || s == TranscriptPreHooks || s == TranscriptStopHooks
+	return s == TranscriptMainUserText || s == TranscriptText || s == TranscriptInput || s == TranscriptResult || s == TranscriptPostHooks || s == TranscriptPreHooks || s == TranscriptStopHooks
 }
 
 // StopHookQueryTarget 把详情读取绑定到保存的计划与精确答复身份。

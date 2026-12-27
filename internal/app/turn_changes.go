@@ -68,7 +68,7 @@ func (q *transcriptQueries) ListTurnChanges(ctx context.Context, query protocol.
 		if err := ctx.Err(); err != nil {
 			return protocol.TurnChangePage{}, err
 		}
-		call, rewritten, err := transcriptToolItem(q.thread, row.cursor, row.entry)
+		call, rewritten, err := transcriptToolItem(q.thread, row.cursor, row.entry, false)
 		if err != nil {
 			return protocol.TurnChangePage{}, err
 		}

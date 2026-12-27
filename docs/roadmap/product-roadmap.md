@@ -1,5 +1,9 @@
 # EasyCode 产品与工程 Roadmap
 
+`fix-responses-patch-creation` 已实现[单文件创建与一次纠错](../usage.md#用编辑工具新建文件)。同一入口按完整内容决定操作，跨协议复用写入、审批和恢复。搜索目录支持单独的点号，服务端工具声明与可省略字段保持一致，错误反馈和展示不按模型名分支。
+
+命令确认与聊天展示已接入现有回翻窗口。审批按本轮调用编号，过程说明、答复、真实推理和非零退出分别展示。原生 Ghostty 窗口验收仍待完成。见[当前能力](capability-status.md)和[交互说明](../usage.md#交互与帮助)。
+
 [F08 命名模型配置](feature-development-plan.md#第三迭代--工作区审阅与模型选择)已支持在启动、诊断、探测和交互新建会话时选择目标。常规恢复需要服务相同。协议和模型相同但服务改变时，用户可以通过 `/model` 审阅并单独授权创建独立分支。[F09 跨协议摘要分支](../usage.md#跨协议使用摘要)支持复用已有压缩终答或单独授权源端生成，审阅全文后再发布。见[配置指南](../usage.md#配置多个目标)与[当前边界](capability-status.md#配置存储与平台)。
 
 2026-12-26 归档 [F05a 常驻状态与上下文压力](feature-development-plan.md)。输入区显示当前操作和下一次的推理设置，窗口估算按有效输入上限显示已用比例。[使用说明](../usage.md#查看会话状态和用量) · [刷新与布局](../architecture/overall-architecture.md#输入区常驻状态) · [双协议验收](../../openspec/changes/archive/2026-12-26-add-context-status-line/verification.md)
@@ -198,7 +202,7 @@ make verify
 - 已完成双 Provider 共享 `StreamEvent` 的封闭构造与纯内存验证；Runtime 在消费端协议错误时取消派生 context并同步排空到 producer 关闭，AgentLoop 只在前一 stream 清理完成后启动下一 turn。
 - 已完成双 Provider 的 committed-only 文本 `HistoryProjector`：投影保留 turn 边界和可见文本，但不暴露 thinking/signature、redacted thinking、reasoning summary、encrypted content、phase、usage 或未知扩展，也不参与后续请求编译。
 - Anthropic 当前声明 streaming、thinking-signature 原生保留与 structured tools（含 Edit/Write/Bash），OpenAI 当前声明 streaming、encrypted reasoning 原生保留、function tools（含 Write/exec_command）与 custom freeform apply_patch。P2 已落地 completed-sample usage、原生历史 footprint、JSONL Session、resume/headless 和 ContextPlanner；P3 已补充 Read/Glob/Grep/Patch/Write/Exec Tool Loop 与 approval，后续已交付通用工具主线/详情、CachePlanner、三态 usage/cache UI、prompt cache key 与可选 WebSocket `previous_response_id`；被动 thinking/summary 阅读已由 P5 独立切片交付；启动冻结的推理配置、Anthropic thinking 计量和同源请求证据已实现；成本、effort 之外的运行中推理切换和通用自动重试仍未实现。
-- TUI 只消费 typed RuntimeEvent 和 ChatSession facade；已提供 Patch diff/Write、Exec approval overlay、命令进度和 Ctrl+O 历史列表与分页详情，多行 composer、字素编辑、显式 decoded paste 和有界历史；助手流式 Markdown 已接入，本地 `/cache`、`/context`、`/compact`、`/skills`、`/hooks`、`/plugins` 已接入，通用 permission 面板仍待实现；启动 session picker 已于 2026-11-04 接入。
+- TUI 只消费 typed RuntimeEvent 和 ChatSession facade；已提供 Patch diff/Write、Exec approval overlay、命令进度和 Ctrl+O 历史列表与分页详情，底部多行编辑区、字素编辑、粘贴、跨页回看、置顶提问、未读提示和终端选字切换；助手流式 Markdown 已接入，本地 `/cache`、`/context`、`/compact`、`/skills`、`/hooks`、`/plugins` 已接入，通用 permission 面板仍待实现；启动 session picker 已于 2026-11-04 接入。
 
 2026-11-19，App 统一绑定协议身份、在线工厂和离线读取策略，Runtime 消费已绑定的强类型操作。两家在保持独立原生 codec、reducer 与 transport 策略的前提下复用窗口、采样、摘要和回放。该重构沿用现有 Provider、存储格式及交互能力。[Provider Kernel](../architecture/overall-architecture.md#5-provider-kernel)
 
@@ -503,7 +507,7 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 
 ### 9.0 当前进度（2026-12-26）
 
-已实现多行/字素输入、同轮追加与返还、流式 Markdown 与代码/表格/原文阅读、紧凑工具主线及 Ctrl+O 分页详情、完整 Patch/Write/Exec 审批、结构化问卷、Hook 信任、上下文与缓存面板、输入区常驻状态、会话状态与用量面板、本轮修改审阅、当前任务清单、启动和聊天内恢复选择器、新建会话及会话分支。用 [`/changes`](../usage.md#审阅本轮修改和命令) 审阅本轮工具调用，在 macOS 上用 [`/diff`](../usage.md#查看工作区-git-差异) 只读查看当前工作区的 Git 差异。完整的本地命令和 Skill 入口见[当前能力清单](capability-status.md#用户入口)。命令/Skill 首词补全和被动 thinking/summary 活动提示及 Ctrl+O 阅读已交付。启动推理配置、会话内 effort 与 `/context` 设置已实现。其他推理字段切换、后台任务 UI、费用面板和缓存诊断的常驻展示仍属后续目标。
+已实现多行/字素输入、同轮追加与返还、流式 Markdown 与代码/表格/原文阅读、主线思考与工具开合、Ctrl+O 分页详情、输入区 Patch/Write/Exec 审批、结构化问卷、Hook 信任、上下文与缓存面板、输入区常驻状态、会话状态与用量面板、本轮修改审阅、当前任务清单、启动和聊天内恢复选择器、新建会话及会话分支。用 [`/changes`](../usage.md#审阅本轮修改和命令) 审阅本轮工具调用，在 macOS 上用 [`/diff`](../usage.md#查看工作区-git-差异) 只读查看当前工作区的 Git 差异。完整的本地命令和 Skill 入口见[当前能力清单](capability-status.md#用户入口)。命令/Skill 首词补全和被动 thinking/summary 活动提示及 Ctrl+O 阅读已交付。启动推理配置、会话内 effort 与 `/context` 设置已实现。其他推理字段切换、后台任务 UI、费用面板和缓存诊断的常驻展示仍属后续目标。
 
 交互帮助沿用首词补全目录，`/help` 分页列出实际可用的快捷键、命令和手动技能。空输入时可用 `?` 速查，继续输入即收起。浏览期间保留活动回合，问卷、Hook 信任和工具审批仍优先。帮助仅供查阅，命令执行仍从聊天输入区发起。
 
@@ -527,10 +531,10 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 2026-09-19 已先交付验证 RuntimeEvent 边界的薄切片；2026-10-11 又交付了与 Patch candidate 精确关联的 diff approval overlay，包含默认 No、一次/本 Runtime session 允许、拒绝反馈、小窗口滚动、按键隔离和固定 snapshot。它不改变 P5 的完整范围，2026-10-28 已补充多行 composer、字素编辑、显式 decoded paste、有界 recall 与提交拒绝恢复。本地 slash commands、通用工具主线/详情、Markdown 与启动 resume picker 已有各自切片；命令/Skill 首词补全由 `add-command-and-skill-completion` 交付；被动 thinking/summary 阅读已由 `add-reasoning-transcript` 交付；启动推理配置已由 `add-provider-reasoning-controls` 交付。历史分支支持当前线程段的已收口回合切点，effort 之外的运行中推理切换仍是后续目标。
 
 - composer、多行输入、paste 保护、历史、补全和 slash command。
-- assistant commentary/final、thinking/reasoning 折叠。
+- 过程说明和正式回答保持可读，真实可读思考、命令与结果可在主线展开或收起。
 - tool use/result、并行工具组、Bash 实时输出。
-- Edit/apply_patch 已支持有限增删片段、完整候选审批和最终结果。
-- permission 与 AskUser overlay 已交付独立切片；MCP elicitation overlay 留待独立设计。
+- Edit/apply_patch 已支持单文件更新和排他创建、有限增删片段、完整候选审批和最终结果。
+- 普通文件和命令审批接管输入位置，AskUser 保留专用问卷。MCP elicitation 留待独立设计。
 - Ctrl+C、Esc、Ctrl+D 和终端恢复。
 - [输入区常驻行](../usage.md#查看会话状态和用量)已显示模式、Provider、模型、当前与下次 effort 及上下文压力。任务区因布局隐藏时可补位显示模型报告的进度。缓存详情仍通过 `/cache` 查询，费用展示另行规划。
 - 会话恢复与分支选择器。用 `/model current` 或 `/status` 核对当前设置。空闲时用 `/model` 或 `/model 名称` 确认新建空白会话，沿用工作区，重新建立历史、临时权限、用量及推理设置。
@@ -882,7 +886,7 @@ P5 的助手阅读切片覆盖流式消息、已提交主线和历史正文。Pg
 
 ## 2026-11-08 推理展示切片
 
-`add-reasoning-transcript` 接入双 Provider 被动推理阅读：主线仅保留当前活动/等待保存提示，Ctrl+O 查看允许正文或 unavailable；已保存推理不占主线 50 项窗口。Started/Delta/Completed、输入/sample 提交来源、纯内存 native ordinal 绑定与 typed failure resolution 保持阅读身份和真实保存状态。活动缓冲共享 64 KiB/50 项，全文按原文分页；同一高频事件分类在 publication 生产和 AgentLoop 消费两侧复用 committed 快照。
+`add-reasoning-transcript` 接入双 Provider 被动推理阅读：主线显示活动和等待保存状态，`align-inline-chat-interactions` 增加可读片段的原位开合。Ctrl+O 查看允许正文或 unavailable。已保存推理不占主线 50 项窗口。Started/Delta/Completed、输入/sample 提交来源、纯内存 native ordinal 绑定与 typed failure resolution 保持阅读身份和真实保存状态。活动缓冲共享 64 KiB/50 项，全文按原文分页；同一高频事件分类在 publication 生产和 AgentLoop 消费两侧复用 committed 快照。
 
 交付不包含主动 thinking/effort/budget/summary 请求、sequential_cutoff、raw reasoning、外部推理 JSON 事件或 fork。两家当前 native/Session/checkpoint 格式和恢复/缓存语义保持不变；该切片不代表完整 P5。验证见[归档验收记录](../../openspec/changes/archive/2026-11-08-add-reasoning-transcript/verification.md)，本地入口为 `scripts/reasoning-smoke.py`、`internal/app/reasoning_e2e_test.go` 以及两家 `reasoning_restore_test.go`；真实 PTY 证据限 Darwin。
 

@@ -11,12 +11,7 @@ func ValidateNativeCallInput(original Invocation, family domain.ProviderFamily, 
 	if original.Validate() != nil || !family.Valid() || original.ProviderCallID() != callID || original.WireKind() != wire {
 		return errors.New("native call identity mismatch")
 	}
-	expectedName, _ := facadeIdentity(family, original.Capability())
-	expectedWire := facadeWireKind(family, original.Capability())
-	if name != expectedName || wire != expectedWire {
-		return errors.New("native call facade mismatch")
-	}
-	ready, err := decodeFacadeInput(family, original.Capability(), wire, callID, arguments)
+	ready, err := DecodeNativeCall(family, name, wire, callID, arguments)
 	if err != nil {
 		return errors.New("invalid native call input")
 	}

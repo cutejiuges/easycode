@@ -13,6 +13,7 @@ import (
 
 // NativeCommitRecord 将通过 lifecycle 校验的 opaque commit 与顺序绑定。
 type NativeCommitRecord struct {
+	Rejected     *ToolBatchRejectedPayload
 	SessionStart *SessionStartRestoreEvidence
 	Feedback     *domain.StopFeedback
 	ToolOutputs  []tool.ModelOutput

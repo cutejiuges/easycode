@@ -8,6 +8,16 @@ import (
 	"easycode/internal/tool"
 )
 
+func rejectedOutputs(entry nativeHistoryEntry) (*provider.NativeRejection[nativeHistoryEntry], error) {
+	return provider.PrepareRejection(domain.ProviderAnthropic, toolUses(entry.Assistant.Content), nativeCallEvidence, func(calls []tool.RejectedCall) (nativeHistoryEntry, error) {
+		items := make([]NativeItem, len(calls))
+		for i, c := range calls {
+			items[i] = NativeItem{Type: blockTypeToolResult, ToolUseID: string(c.ID), IsError: true, Content: c.Preview}
+		}
+		return nativeHistoryEntry{Kind: nativeHistoryToolOutputs, TurnID: entry.TurnID, ToolOutputs: nativeMessage{Role: roleUser, Content: items}}, nil
+	})
+}
+
 func prepareToolOutputs(window nativeWindowSnapshot, results []tool.ModelOutput) (nativeHistoryEntry, error) {
 	turn, calls, err := provider.PendingNativeCalls(window, nativeSequenceRules(), pendingCallsUnavailable)
 	if err != nil {

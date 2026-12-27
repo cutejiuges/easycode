@@ -23,7 +23,7 @@ func TestReasoningFailureClosesOpenBlocksAndCommitChecksMapping(t *testing.T) {
 	if state.Accept(p) != nil {
 		t.Fatal("next sample state not reusable")
 	}
-	presentation, _ := domain.NewSamplePresentation(1, []domain.ReasoningBinding{{Block: 0, Item: 0, Source: p.Source, Availability: domain.ReasoningUnavailable}})
+	presentation, _ := domain.NewSamplePresentation(1, []domain.ReasoningBinding{{Block: 0, Item: 0, Source: p.Source, Availability: domain.ReasoningUnavailable}}, domain.UnlocatedText(0))
 	commit, _ := NewSampleTranscriptCommitted(5, 4, presentation)
 	cp, _ := DecodeTranscriptCommitted(commit)
 	if state.Commit(*cp.Sample) == nil {

@@ -88,17 +88,6 @@ func (handle *unixWorkspaceHandle) openWritePath(relative string, hooks workspac
 				return nil, err
 			}
 			p.ancestors = append(p.ancestors, evidence)
-		} else {
-			state, err := readFileSnapshot(file)
-			if err != nil {
-				return nil, err
-			}
-			if state.mode&0o7000 != 0 || state.mode&0o444 == 0 || state.mode&0o222 == 0 {
-				return nil, errTargetNotReadable
-			}
-			if state.size > maxReadFileBytes {
-				return nil, errTargetTooLarge
-			}
 		}
 	}
 	return p, nil
@@ -115,16 +104,26 @@ func directoryEvidence(file *os.File, path string) (tool.DirectoryEvidence, erro
 	return tool.NewDirectoryEvidence(path, uint64(stat.Dev), uint64(stat.Ino), uint32(stat.Mode&0o7777))
 }
 
-func (p *unixWritePath) inspect(ctx context.Context) (writeInspection, error) {
+func (p *unixWritePath) inspect(ctx context.Context, createOnly bool) (writeInspection, error) {
 	state := writeInspection{operation: tool.WriteCreate, ancestors: append([]tool.DirectoryEvidence(nil), p.ancestors...), directories: append([]string(nil), p.directories...)}
 	if p.target == nil {
 		return state, nil
 	}
-	state.operation = tool.WriteOverwrite
 	before, err := readFileSnapshot(p.target)
 	if err != nil {
 		return state, err
 	}
+	// 句柄已确认为普通文件。只创建到此即冲突，无需检查覆盖资格或读取内容。
+	if createOnly {
+		return state, errWriteConflict
+	}
+	if before.mode&0o7000 != 0 || before.mode&0o444 == 0 || before.mode&0o222 == 0 {
+		return state, errTargetNotReadable
+	}
+	if before.size > maxReadFileBytes {
+		return state, errTargetTooLarge
+	}
+	state.operation = tool.WriteOverwrite
 	content, code, _ := readBounded(ctx, p.target)
 	if code != "" {
 		if ctx.Err() != nil {
@@ -164,7 +163,7 @@ func (p *unixWritePath) revalidate(ctx context.Context, c tool.WriteCandidate) (
 			resultErr = errors.Join(resultErr, errWriteUncertain)
 		}
 	}()
-	state, err := fresh.inspect(ctx)
+	state, err := fresh.inspect(ctx, c.Operation() == tool.WriteCreate)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
