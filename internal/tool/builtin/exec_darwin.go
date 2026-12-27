@@ -30,7 +30,7 @@ type darwinProcessLauncher struct {
 
 var errChildNotReaped = errors.New("command child was not reaped")
 
-func newPlatformProcessLauncher(workspace *Workspace, environment CommandEnvironment) processLauncher {
+func newPlatformProcessLauncher(workspace *Workspace, environment CommandEnvironment, _ func(context.Context, *os.File) error) processLauncher {
 	return &darwinProcessLauncher{workspace: workspace, environment: environment}
 }
 
@@ -277,7 +277,7 @@ func (p *darwinProcess) Stdin() io.WriteCloser {
 }
 func (p *darwinProcess) Stdout() io.ReadCloser { return p.out }
 func (p *darwinProcess) Stderr() io.ReadCloser { return p.errout }
-func (p *darwinProcess) ObserveExit() error {
+func (p *darwinProcess) ObserveExit(context.Context, func() bool) error {
 	var events [1]unix.Kevent_t
 	for {
 		count, err := unix.Kevent(p.queue, nil, events[:], nil)

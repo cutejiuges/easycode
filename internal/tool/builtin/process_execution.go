@@ -43,6 +43,15 @@ func (execution *ProcessExecution) Notifications() <-chan struct{} { return exec
 // Progress 返回已存储的不可变快照，不读取时钟或执行I/O。
 func (execution *ProcessExecution) Progress() tool.ExecProgress { return execution.progress.snapshot() }
 
+func startFailureCode(err error) string {
+	for _, kind := range []process.Failure{process.Unsupported, process.SandboxUnavailable, process.UnsafeLayout} {
+		if errors.Is(err, kind) {
+			return string(kind)
+		}
+	}
+	return string(process.StartFailed)
+}
+
 // Run 接收一次执行，取消后仍持有所有goroutine并等待清理。
 func (execution *ProcessExecution) Run(ctx context.Context) tool.InvocationResult {
 	execution.mu.Lock()
@@ -82,26 +91,33 @@ func (execution *ProcessExecution) Run(ctx context.Context) tool.InvocationResul
 	}
 	owned := owner.Run(ctx)
 	if owned.StartError != nil {
-		if errors.Is(owned.StartError, process.Unsupported) {
-			return failed(tool.ResultError, "unsupported_platform")
+		switch {
+		case errors.Is(owned.StartError, process.CleanupUnknown):
+			return failed(tool.ResultOutcomeUncertain, "process_cleanup_uncertain")
+		case errors.Is(owned.StartError, context.Canceled), errors.Is(owned.StartError, context.DeadlineExceeded):
+			return failed(tool.ResultCancelled, "cancelled")
+		default:
+			return failed(tool.ResultError, startFailureCode(owned.StartError))
 		}
-		if errors.Is(owned.StartError, process.SandboxUnavailable) {
-			return failed(tool.ResultError, "sandbox_unavailable")
-		}
-		return failed(tool.ResultError, "process_start_failed")
 	}
 	if !owned.Started {
 		return failed(tool.ResultCancelled, "cancelled")
 	}
 	cancelled, timedOut, uncertain := owned.Cancelled, owned.TimedOut, owned.Uncertain
 	drainExpired := owned.DrainExpired
-	sandboxFailed := errors.Is(owned.WaitError, process.SandboxUnavailable)
+	notStarted := owned.WaitError != nil && !errors.Is(owned.WaitError, process.ConfirmedStop)
 	stdout := outWriter.buffer.Snapshot()
 	stderr := errWriter.buffer.Snapshot()
 
 	execution.progress.update(nil, false, max(0, execution.clock.Now().Sub(started).Milliseconds()))
 	uncertain = uncertain || drainExpired || owned.StdoutError != nil || owned.StderrError != nil
-	if sandboxFailed && !uncertain {
+	// 未启动回执与实际用户输出不可能同时成立，矛盾时保留输出并报告不确定。
+	uncertain = uncertain || notStarted && (stdout.Stats().ObservedBytes() != 0 || stderr.Stats().ObservedBytes() != 0)
+	if notStarted && !uncertain {
+		// 出口已确认两流 EOF，空流也要由持有预留的捕获器结算。
+		if capture != nil {
+			capture.Finish(true, true, false)
+		}
 		// 基础设施错误不冒充用户命令退出，也不回传可能含宿主路径的sandbox诊断。
 		if cancelled {
 			return failed(tool.ResultCancelled, "cancelled")
@@ -109,7 +125,7 @@ func (execution *ProcessExecution) Run(ctx context.Context) tool.InvocationResul
 		if timedOut {
 			return failed(tool.ResultError, "timed_out")
 		}
-		return failed(tool.ResultError, "sandbox_unavailable")
+		return failed(tool.ResultError, startFailureCode(owned.WaitError))
 	}
 	status, code := tool.ResultSuccess, "ok"
 	if cancelled {

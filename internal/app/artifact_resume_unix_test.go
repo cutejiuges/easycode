@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin || (linux && (amd64 || arm64) && linux_sandbox)
 
 package app
 
@@ -51,6 +51,8 @@ func TestArtifactResumeKeepsNativeRequestAndReadOnlyHistory(t *testing.T) {
 			ctx := context.Background()
 			root, workspace := privateAppTempDir(t), privateAppTempDir(t)
 			writeAppTestFile(t, filepath.Join(workspace, "README.md"), []byte("workspace read"), 0o600)
+			// 在工程中固定双端一致的输出，避免依赖发行版经 /etc/alternatives 选择的 awk。
+			writeAppTestFile(t, filepath.Join(workspace, "payload.txt"), bytes.Repeat([]byte("0123456789"), 1_700_000), 0o600)
 			var count atomic.Int32
 			requests := make(chan []byte, 10)
 			pattern := regexp.MustCompile(`artifact_id: ([a-f0-9]{32})`)
@@ -66,7 +68,7 @@ func TestArtifactResumeKeepsNativeRequestAndReadOnlyHistory(t *testing.T) {
 					if family == domain.ProviderAnthropic {
 						name = "Bash"
 					}
-					calls = []writeScenarioCall{{name, `{"command":"/usr/bin/awk 'BEGIN {for (i=0;i<1700000;i++) printf \"0123456789\"}'; printf warning >&2"}`}}
+					calls = []writeScenarioCall{{name, `{"command":"cat payload.txt; printf warning >&2"}`}}
 				case 2:
 					match := pattern.FindSubmatch(body)
 					if len(match) != 2 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -19,6 +20,9 @@ type CommandEnvironment struct {
 
 // OpenCommandEnvironment 在应用生命周期中显式读取宿主环境。
 func OpenCommandEnvironment() CommandEnvironment {
+	if runtime.GOOS == "linux" {
+		return CommandEnvironment{executable: "/proc/self/exe", entries: linuxCommandEnvironment()}
+	}
 	environment := filterCommandEnvironment(os.Environ())
 	environment.executable, _ = os.Executable()
 	return environment
@@ -49,6 +53,11 @@ func filterCommandEnvironment(source []string) CommandEnvironment {
 	return CommandEnvironment{entries: entries}
 }
 
+// Linux 的辅助进程和命令都不能接受调用者的加载器、代理或用户启动设置。
+func linuxCommandEnvironment() []string {
+	return []string{"GIT_PAGER=cat", "GIT_TERMINAL_PROMPT=0", "GOCACHE=/tmp/go-build", "HOME=/tmp/home", "LANG=C", "LC_ALL=C", "NO_COLOR=1", "PAGER=cat", "PATH=/usr/local/go/bin:/usr/bin:/bin", "TERM=dumb", "TMPDIR=/tmp"}
+}
+
 // ExecPlanner 在内存中冻结命令候选，不进行目录或进程操作。
 type ExecPlanner struct {
 	shell       tool.ShellProfile
@@ -59,8 +68,17 @@ type ExecPlanner struct {
 // NewExecPlanner 创建首版固定前台命令策略。
 func NewExecPlanner() *ExecPlanner {
 	shell, _ := tool.NewShellProfile("posix-sh-nonlogin", "/bin/sh")
-	environment, _ := tool.NewEnvironmentPolicy("minimal-command-environment", []string{"PATH", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_NUMERIC"})
-	sandbox, _ := tool.NewSandboxProfile("darwin-workspace-offline", false, true)
+	sandboxID, environmentID := "unsupported-command", "no-command-environment"
+	var inherit []string
+	switch runtime.GOOS {
+	case "linux":
+		sandboxID, environmentID = "linux-workspace-offline", "linux-minimal-command-environment"
+	case "darwin":
+		sandboxID, environmentID = "darwin-workspace-offline", "minimal-command-environment"
+		inherit = []string{"PATH", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_NUMERIC"}
+	}
+	environment, _ := tool.NewEnvironmentPolicy(environmentID, inherit)
+	sandbox, _ := tool.NewSandboxProfile(sandboxID, false, true)
 	return &ExecPlanner{shell: shell, environment: environment, sandbox: sandbox}
 }
 
@@ -77,11 +95,11 @@ type ExecExecutor struct {
 }
 
 // NewExecExecutor 纯内存构造命令执行器。
-func NewExecExecutor(workspace *Workspace, environment CommandEnvironment, renderer tool.ExecOutputRenderer, outputStore tool.CommandOutputStore) (*ExecExecutor, error) {
-	if workspace == nil || workspace.handle == nil || len(environment.entries) == 0 || renderer == nil || outputStore == nil {
+func NewExecExecutor(workspace *Workspace, environment CommandEnvironment, renderer tool.ExecOutputRenderer, outputStore tool.CommandOutputStore, checkSource func(context.Context, *os.File) error) (*ExecExecutor, error) {
+	if workspace == nil || workspace.handle == nil || len(environment.entries) == 0 || renderer == nil || outputStore == nil || checkSource == nil {
 		return nil, errors.New("command workspace and environment are required")
 	}
-	return &ExecExecutor{launcher: newPlatformProcessLauncher(workspace, CommandEnvironment{entries: append([]string(nil), environment.entries...), executable: environment.executable}), renderer: renderer, outputStore: outputStore}, nil
+	return &ExecExecutor{launcher: newPlatformProcessLauncher(workspace, CommandEnvironment{entries: append([]string(nil), environment.entries...), executable: environment.executable}, checkSource), renderer: renderer, outputStore: outputStore}, nil
 }
 
 // Execute 持有唯一执行owner直到最终清理；progress回调只在宿主路径调用。

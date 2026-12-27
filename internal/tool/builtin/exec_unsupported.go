@@ -1,10 +1,15 @@
-//go:build !darwin
+//go:build !darwin && (!linux || (!amd64 && !arm64))
 
 package builtin
 
-import "easycode/internal/executor/process"
+import (
+	"context"
+	"os"
 
-func newPlatformProcessLauncher(*Workspace, CommandEnvironment) processLauncher {
+	"easycode/internal/executor/process"
+)
+
+func newPlatformProcessLauncher(*Workspace, CommandEnvironment, func(context.Context, *os.File) error) processLauncher {
 	return unsupportedProcessLauncher{}
 }
 

@@ -45,6 +45,8 @@ type Config struct {
 	ProfileSource    ProfileSource
 	Explicit         bool
 	ContextBudget    contextplan.Budget
+	sourcePath       string
+	sourceInfo       os.FileInfo
 	compactionOutput optionalUint64
 	autoCompact      optionalBool
 	cachePolicy      domain.CachePolicy
@@ -52,6 +54,7 @@ type Config struct {
 }
 
 type fileConfig struct {
+	opened         os.FileInfo
 	single         Config
 	profiles       Profiles
 	secretDeclared bool
@@ -81,8 +84,21 @@ func Load(selection Selection) (Config, error) {
 // LoadInteractive 同时交付冻结的活动配置和交互可选的本地声明。
 func LoadInteractive(selection Selection) (Config, Profiles, error) {
 	cfg, profiles, _, err := loadConfig(selection, platformConfigFileOpener{}, os.Getenv)
+	if err == nil && runtime.GOOS == "linux" {
+		path, e := filepath.Abs(cfg.sourcePath)
+		if e != nil {
+			return Config{}, Profiles{}, fault.New(fault.CodeInvalidConfiguration, "configuration location is unavailable")
+		}
+		cfg.sourcePath = path
+		for _, item := range profiles.items {
+			item.cfg.sourcePath, item.cfg.sourceInfo = path, cfg.sourceInfo
+		}
+	}
 	return cfg, profiles, err
 }
+
+// SourceFileIdentity 供宿主隔离已选配置，不重新读取文件或暴露配置内容。
+func (cfg Config) SourceFileIdentity() (string, os.FileInfo) { return cfg.sourcePath, cfg.sourceInfo }
 
 // LoadProvider 在一次完整启动校验中同时取得有效目标和无凭据的检查结论。
 func LoadProvider(selection Selection) (Provider, Inspection, error) {
@@ -115,6 +131,7 @@ func loadConfig(selection Selection, opener configFileOpener, getenv func(string
 	if err != nil {
 		return Config{}, Profiles{}, report, err
 	}
+	cfg.sourcePath, cfg.sourceInfo = resolved, values.opened
 	return cfg, values.profiles, report, nil
 }
 
@@ -192,6 +209,7 @@ func loadFileWithOpener(path string, explicit bool, opener configFileOpener, sta
 			"configuration file permissions must be user-private; run chmod 600",
 		)
 	}
+	decoded.opened = info
 	return decoded, true, nil
 }
 

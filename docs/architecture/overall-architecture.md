@@ -595,7 +595,7 @@ Runtime 为每次 Provider stream 创建派生 context，逐项验证事件、�
 
 完整设计、参考工程取舍、恢复语义和分 change 推进顺序见 [Tool 系统架构设计](tool-system.md)。本章只保留总体架构必须遵守的边界。
 
-本章同时描述已实现的 P3 基线与长期目标。当前 `internal/tool` 与 `internal/tool/builtin` 已由 Runtime/app 真实消费，提供 Read、Glob、Grep、需批准的单文件 Patch/Write、Darwin 前台 Exec、ReadArtifact、Skill、Question 与 Task；未在能力分期中明确标记已实现的其他内容仍是目标，不得由接口或文档描述推断为可用。
+本章同时描述已实现的 P3 基线与长期目标。当前 `internal/tool` 与 `internal/tool/builtin` 已由 Runtime/app 真实消费，提供 Read、Glob、Grep、需批准的单文件 Patch/Write、Darwin 和 Linux amd64/arm64 前台 Exec、ReadArtifact、Skill、Question 与 Task；未在能力分期中明确标记已实现的其他内容仍是目标，不得由接口或文档描述推断为可用。
 
 ### 8.1 分层
 
@@ -661,7 +661,7 @@ fs.patch
 
 ### 8.5 能力分期
 
-P3 当前已实现 Read、Glob、Grep、Anthropic structured Edit/OpenAI custom freeform apply_patch、Anthropic Bash/OpenAI exec_command、双 Provider structured Write、durable approval/ledger、最多 8 路只读并发、Patch/Write/Exec 独占屏障、有序结果提交和本地恢复补偿。Patch 限于一个已有 UTF-8 工作区常规文件，在 Unix 使用 descriptor-relative 重验与同目录原子替换；其他平台失败关闭。Write 的 structured facade 支持原子创建/整文件覆盖：覆盖要求先前已回传的完整 Read，新目录链通过私有树和 no-replace 发布；审批展示区分 create/overwrite，独立 Write grant 不在 resume 恢复。详见 [Tool 已实现边界](tool-system.md#101-write-已实现边界)。Exec 限于 Darwin 前台 non-login `/bin/sh`：每次单独批准、最小环境、workspace 写入、禁止网络、确定性头尾输出、原进程组清理与唯一最终 Wait；非 Darwin 返回 `unsupported_platform`，不降级。`setsid` 等脱离组后代不属于保证清理范围，但仍受继承的 sandbox 限制；输出收口不确定时 poison Runtime。详细预算与测试边界见 [Tool 系统架构](tool-system.md#93-进程工具)。write_stdin、PTY/后台进程控制、全工具 artifact、跨能力通用 sandbox 和跨平台等价执行仍按独立 change 增加。
+P3 当前已实现 Read、Glob、Grep、Anthropic structured Edit/OpenAI custom freeform apply_patch、Anthropic Bash/OpenAI exec_command、双 Provider structured Write、durable approval/ledger、最多 8 路只读并发、Patch/Write/Exec 独占屏障、有序结果提交和本地恢复补偿。Patch 限于一个已有 UTF-8 工作区常规文件，在 Unix 使用 descriptor-relative 重验与同目录原子替换；其他平台失败关闭。Write 的 structured facade 支持原子创建/整文件覆盖：覆盖要求先前已回传的完整 Read，新目录链通过私有树和 no-replace 发布；审批展示区分 create/overwrite，独立 Write grant 不在 resume 恢复。详见 [Tool 已实现边界](tool-system.md#101-write-已实现边界)。Darwin 和 Linux amd64/arm64 的前台 Exec 使用 non-login `/bin/sh`，逐次批准，最小环境，工作区可写，禁止网络。Darwin 监督原进程组，脱离组的后代仍继承隔离。Linux 由独立 PID 空间首进程管理后代，宿主以 pidfd 持有身份。无适配构建返回 `unsupported_platform`，隔离条件不足返回 `sandbox_unavailable`。输出或回收无法确认时封闭 Runtime。详细预算与测试边界见 [Tool 系统架构](tool-system.md#93-进程工具)。write_stdin、PTY/后台进程控制、全工具 artifact、跨能力通用 sandbox 和跨平台等价执行仍按独立 change 增加。
 
 已接入本地 Skill、本地 Plugin 技能与原生 Hook 声明、15 种命令 Hook。MCP 和其他扩展属于 P6 后续范围，真实子代理及配对 Hook 属于 P7，完整跨平台 sandbox 矩阵属于 P8。尚未交付的能力不暴露 schema、event kind、facade 或 capability flag。
 
@@ -936,7 +936,7 @@ Session 的 compaction_started/completed/failed 具有强类型 scope（manual�
 
 同步门禁在 exclusive 屏障内、候选准备前冻结计划并 Sync。AgentLoop 接受真实触发时的信任响应。用户、项目和原生插件均默认拒绝，授权只在本 Runtime 的 Session 和工作区内生效，按来源 revision 与声明指纹隔离。headless 匹配同步 Pre 时以 `hook_trust_required` 关闭，无匹配不增添门禁记录。
 
-Exec 与 Hook 共用 `executor/process.Owner`，由窄 launcher/handle/clock 注入平台策略，保持独立业务结果、输出与 artifact 策略。Darwin Hook adapter 复用目录 FD、内部 helper、kqueue 注册后放行的启动屏障，采用工作区只读、禁网及最小环境；不存在未受限 fallback。Owner 同时持有 stdin writer、双流 reader、退出观察、原组清理和直接 Wait，Done 只在 owned 清理结束后关闭。此保证不等价于任意脱离子孙进程容器。
+Exec 与 Hook 共用 `executor/process.Owner`，由窄 launcher/handle/clock 注入平台策略，保持独立业务结果、输出与 artifact 策略。Darwin Hook adapter 复用目录 FD、内部 helper、kqueue 注册后放行的启动屏障，采用工作区只读、禁网及最小环境；不存在未受限 fallback。Owner 同时持有 stdin writer、双流 reader、退出观察、原组清理和直接 Wait，Done 只在 owned 清理结束后关闭。Linux 仅将[前台命令](tool-system.md#linux-前台命令隔离)接入同一 Owner。Hook 进程和宿主 Git 审阅仍限 Darwin。
 
 Session 当前词汇增加 `tool_hook_gate_planned`、`hook_execution_started`、`hook_execution_finished`、`tool_hook_gate_decided`。计划与 started 各自单批；最后成功 finished/gate 同批，终止 finished/gate/result 同批，信任拒绝 gate/result 同批。计划没有 command，结果没有 stdout/stderr/reason、PID 或环境。恢复先消费冻结计划：未开始/成功前缀补取消；started 无 finished 补 Hook 不确定和目标工具 cancelled；不把 Hook started 当作目标工具 started。恢复从 frozen results 补齐原生 outputs，最后关闭旧 turn，不加载配置、询问信任或执行脚本；当前快照随后只服务未来调用。
 

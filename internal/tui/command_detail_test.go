@@ -215,3 +215,33 @@ func TestCommandInterruptKeepsDraftBlockedUntilTurnCleanupTerminal(t *testing.T)
 func snapshotCommandID(model Model) string {
 	return model.history.browser.queries.(snapshotTranscriptQueries).item.Activity.InvocationID
 }
+
+func TestCommandResultGuidanceUsesOnlyRecordedOutcome(t *testing.T) {
+	for _, tc := range []struct{ status, code, note string }{
+		{"error", "unsupported_platform", "The build used"},
+		{"error", "sandbox_unavailable", "Check host isolation support."},
+		{"error", "unsafe_storage_layout", "Keep private storage"},
+		{"error", "process_start_failed", "The command could not start."},
+		{"outcome_uncertain", "process_cleanup_uncertain", "Command outcome unknown."},
+	} {
+		m, _ := commandDetailModel(t, true, tc.status, tc.code, false)
+		m, list := browserKey(t, m, tea.KeyCtrlO)
+		m = updateModel(t, m, list())
+		m, read := browserKey(t, m, tea.KeyEnter)
+		m = updateModel(t, m, read())
+		if strings.Count(m.View(), tc.note) != 1 {
+			t.Fatal(m.View())
+		}
+		m.history.toolActivities = nil
+		if strings.Count(m.View(), tc.note) != 1 {
+			t.Fatal("restored result changed")
+		}
+		m, read = browserKey(t, m, tea.KeyLeft)
+		if read != nil {
+			m = updateModel(t, m, read())
+		}
+		if strings.Contains(m.View(), tc.note) || !strings.Contains(m.View(), "full command first line") {
+			t.Fatal("wrong input", m.View())
+		}
+	}
+}

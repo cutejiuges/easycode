@@ -139,7 +139,7 @@ func openChatResourcesWithHooks(
 		return nil, err
 	}
 	extensions, skillSource := hooks.environment.chatSources()
-	toolBinding, err := bindChatTools(roots, tools, reader, skillSource, builtin.OpenCommandEnvironment(), hooks)
+	toolBinding, err := bindChatTools(roots, tools, reader, skillSource, builtin.OpenCommandEnvironment(), hooks, commandSources(roots.layout, applicationConfig, paths.catalogPath))
 	if err != nil {
 		return nil, err
 	}

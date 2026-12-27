@@ -2,6 +2,22 @@
 
 > 本文按事件发生时记录事实，不作为当前功能清单。版本数字、工具数量、平台验收和当时未实现项需结合后续条目与[当前能力清单](capability-status.md)阅读；当前内部格式没有 canary/schema_version 等版本门禁。
 
+## Ubuntu 的命令启动限制与工具路径要分开排查
+
+2026-12-27 在 Ubuntu 24.04.4 LTS 实测，构建支持命令执行，但默认 AppArmor 策略拒绝了非特权账号的身份映射。系统 Bubblewrap 也无法完成最小启动。只给受保护的程序副本临时授权后，普通账号成功执行。参见[主机检查步骤](../usage.md#linux-执行条件)。
+
+另一次 Shell 已经运行，两家协议却都缺少大输出引用。原因是测试使用的 `/usr/bin/awk` 经 `/etc/alternatives/awk` 跳转到 `/usr/bin/mawk`，中间目录在沙箱内不可见。[恢复测试](../../internal/app/artifact_resume_unix_test.go)改为在私有临时工程生成固定内容并用 `cat` 输出。保留 17,000,000 字节、保存前缀、流间隔离和恢复等价断言，未扩大系统读根。
+
+## Linux 取消不能抢在准备帧之前
+
+2026-12-27 合入主线后，在[真实 Linux 进程测试](../../internal/tool/builtin/sandbox_native_linux_test.go)中先接纳取消，再运行观察者，复现了停止帧被当作准备参数读取。另一次在复核期间用 pidfd 确认强停，迟到的写入失败仍把结果改成不确定。[控制通道](../../internal/tool/builtin/sandbox_control_linux.go)现在保证准备和放行的写入顺序，放行前拒绝启动，放行后只转发一次停止。停止请求的发送结果不能代替最终等待和双流收口证据。
+
+## Linux 切换挂载空间后要重新取得来源
+
+2026-12-27 在 F10 验证中，父端保留的目录句柄仍指向原挂载空间。辅助进程必须在新空间无跟随地重新打开来源，比对设备号、inode 和类型，再核对当前空间挂载关系并克隆。先取得所有克隆再覆盖 `/tmp`，否则宿主临时目录下的工作区会变得不可见。PID 空间与原有 proc 挂载并存时，通过 `/proc/self/ns` 检查自身，直接拼接空间内 PID 1 可能读到挂载方的首进程。参见[目录与挂载](../../internal/tool/builtin/sandbox_mount_linux.go)和[启动交接](../../internal/tool/builtin/sandbox_init_linux.go)。
+
+一次性镜像还复现了 `/usr/local/go` 保留打包者属主的问题。目录即使没有写权限也不满足系统所有权要求。保持相同代码和非特权调用身份，仅在镜像构造阶段按系统工具链安装该目录后，正向验收恢复通过。不要通过信任任意属主或放宽隔离条件处理该问题。
+
 ## 主线展开与审批的显示边界
 
 主线、详情和本轮修改共享工具投影。只在主线请求附加有界命令和结果省略标记。否则本轮修改移除预览后，残留的省略标记会让长命令的审阅页校验失败。已保存的思考也要与仍在运行的 Thinking 区分，交接只用真实绑定。
@@ -1120,7 +1136,7 @@ App 的工具和 Stop 历史由同一实现提供，掩盖了恢复时把 Stop �
 - 状态：已解决（`add-command-execution`）
 - 现象与根因：容量 1 的进度通知会合并中间帧；把近期输出拼成“完整结果”既不可靠，也会使 UI 和模型看到不同字节。只有两行摘要则无法检查长命令与截断结果。
 - 修复方案：Ctrl+O 详情复用批准中的完整命令，运行时显示有界近期输出，终态只接收 result 成功 Sync 后的 typed preview（UTF-8、至多 256 KiB）。完整预览禁止出现在 started/progress；外部 headless JSONL 不新增命令事件。当前无 artifact，省略部分不可恢复，必须保留截断标记。
-- 回归测试：`internal/protocol/tool_activity_test.go`、`internal/tui/command_detail_test.go`、`internal/app/exec_interactive_darwin_test.go`；覆盖事件 kind/预算、窄屏/滚动/resize、取消期间键盘路由和真实双 Provider 结果展示。
+- 回归测试：`internal/protocol/tool_activity_test.go`、`internal/tui/command_detail_test.go`、`internal/app/exec_interactive_unix_test.go`；覆盖事件 kind/预算、窄屏/滚动/resize、取消期间键盘路由和真实双 Provider 结果展示。
 - 后续行动：完整输出 artifact 必须另行定义存储、权限、清理与恢复语义；不能让 UI 展开操作触发磁盘读取或重跑命令。
 
 ## 7. P4 缓存与上下文强化

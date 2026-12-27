@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -192,9 +193,16 @@ func TestDoctorOfflineReport(t *testing.T) {
 		check(strings.Fields(arg), 2, "Usage")
 	}
 	check([]string{"--help"}, 0, "offline")
-	check(nil, 0, "default file missing", "openai / responses", "Output limit     not sent", "window_not_configured", "easycode provider probe", "same --config")
+	cmdBuild, hookBuild := "unsupported", "unsupported"
+	if runtime.GOOS == "darwin" {
+		cmdBuild, hookBuild = "supported", "supported"
+	} else if runtime.GOOS == "linux" && (runtime.GOARCH == "arm64" || runtime.GOARCH == "amd64") {
+		cmdBuild = "supported"
+	}
+	build := fmt.Sprintf("Command sandbox  %s\nHook process     %s\n", cmdBuild, hookBuild)
+	check(nil, 0, build, "Build support only. Permissions and execution not tested.", "default file missing", "openai / responses", "Output limit     not sent", "window_not_configured", "easycode provider probe", "same --config")
 	t.Setenv("EASYCODE_BASE_URL", "private")
-	check(nil, 1, "openai / responses", "failed (environment)", "not checked (environment)", "invalid_configuration")
+	check(nil, 1, build, "openai / responses", "failed (environment)", "not checked (environment)", "invalid_configuration")
 	t.Setenv("EASYCODE_BASE_URL", server.URL)
 	if entries, err := os.ReadDir(home); err != nil || len(entries) > 0 || calls.Load() != 0 {
 		t.Fatal(entries, err, calls.Load())

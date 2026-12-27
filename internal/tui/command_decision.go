@@ -42,8 +42,35 @@ func (r commandReceipt) status() string {
 	return label
 }
 
+// 命令回执、活动和详情只解释已记录的结果，不根据当前平台重新推测。
+func commandFailure(a protocol.ToolActivityPayload) (label, guidance string) {
+	if a.Tool != protocol.ToolShell {
+		return "", ""
+	}
+	if a.Status == "outcome_uncertain" {
+		return "Outcome uncertain", "Command outcome unknown. Inspect the workspace before continuing."
+	}
+	if a.Status != "error" || a.ExitKnown {
+		return "", ""
+	}
+	switch a.Code {
+	case "unsupported_platform":
+		return "Unsupported build", "The build used for this request did not support shell commands."
+	case "sandbox_unavailable":
+		return "Sandbox unavailable", "Check host isolation support."
+	case "unsafe_storage_layout":
+		return "Unsafe storage layout", "Keep private storage and configuration outside command-visible paths."
+	case "process_start_failed":
+		return "Start failed", "The command could not start. Check the working directory and shell availability."
+	}
+	return "", ""
+}
+
 // 进程正常收尾不保证退出码为零。
 func activityOutcome(a protocol.ToolActivityPayload) string {
+	if label, _ := commandFailure(a); label != "" {
+		return label
+	}
 	switch a.Status {
 	case "outcome_uncertain":
 		return "Outcome uncertain"

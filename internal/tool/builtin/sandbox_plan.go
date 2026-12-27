@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 
@@ -24,14 +25,19 @@ func NewSandboxPlanner() *SandboxPlanner { return &SandboxPlanner{} }
 
 // Plan 不访问文件系统；调用方必须在显式启动阶段提供实际打开描述符的路径。
 func (*SandboxPlanner) Plan(candidate tool.ExecCandidate, workspaceRoot string) (SandboxPlan, error) {
-	if candidate.Validate() != nil || candidate.Shell().ID() != "posix-sh-nonlogin" || candidate.Shell().Executable() != "/bin/sh" ||
-		candidate.Sandbox().Revision() != "darwin-workspace-offline" || candidate.Sandbox().NetworkAllowed() || !candidate.Sandbox().WriteWorkspace() ||
-		candidate.Environment().Revision() != "minimal-command-environment" ||
+	fixed := NewExecPlanner()
+	if candidate.Validate() != nil || candidate.Shell() != fixed.shell ||
+		candidate.Sandbox() != fixed.sandbox ||
+		!candidate.Environment().Equal(fixed.environment) ||
 		!filepath.IsAbs(workspaceRoot) || filepath.Clean(workspaceRoot) != workspaceRoot || !utf8.ValidString(workspaceRoot) || strings.ContainsRune(workspaceRoot, 0) {
 		return SandboxPlan{}, process.SandboxUnavailable
 	}
+	temp, cache := workspaceRoot, filepath.Join(workspaceRoot, ".cache", "go-build")
+	if runtime.GOOS == "linux" {
+		temp, cache = "/tmp", "/tmp/go-build"
+	}
 	return SandboxPlan{
-		root: workspaceRoot, workdir: candidate.Invocation().Input().Workdir(), temporary: workspaceRoot, cache: filepath.Join(workspaceRoot, ".cache", "go-build"),
+		root: workspaceRoot, workdir: candidate.Invocation().Input().Workdir(), temporary: temp, cache: cache,
 		revision: candidate.Sandbox().Revision(), candidateFingerprint: candidate.Fingerprint(),
 		readRoots:  CommandReadRoots(workspaceRoot),
 		writeRoots: []string{workspaceRoot},
@@ -40,6 +46,9 @@ func (*SandboxPlanner) Plan(candidate tool.ExecCandidate, workspaceRoot string) 
 
 // CommandReadRoots 返回当前命令策略的读取根；布局检查与实际 sandbox 共用此策略。
 func CommandReadRoots(workspaceRoot string) []string {
+	if runtime.GOOS == "linux" {
+		return []string{"/bin", "/usr/bin", "/lib", "/usr/lib", "/lib64", "/usr/lib64", "/usr/libexec", "/usr/include", "/usr/share", "/usr/local/go", workspaceRoot}
+	}
 	return []string{"/System", "/usr", "/bin", "/sbin", "/Library", "/Applications", "/opt/homebrew", "/private/etc", "/dev", workspaceRoot}
 }
 

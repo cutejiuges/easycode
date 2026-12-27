@@ -12,9 +12,9 @@
 |---|---|---|
 | P0–P1 工程与双 Provider | 严格 JSON 配置、单目标环境覆盖与命名整项选择，Responses 与 Messages 原生请求、流式响应和恢复 | 空 HOME 下能区分命令错误和配置缺失。离线检查和显式联网探测分别验证配置与最小生成 |
 | P2 会话 | JSONL、独占租约、可重建 Catalog、命名、预览、恢复、原生分支和跨协议摘要分支 | 选择器与离线列表已支持全范围元数据检索，完整 ID 可直达。首次打开、刷新和离线续页仍需全存储协调 |
-| P3 编程工具 | 十项工具、完整候选审批、有序结果、受控输出和 Darwin 前台命令 | 生成中可见临时修改草稿。`/changes` 按调用展示本轮结果。`/diff` 按 Git 来源展示工作区差异 |
+| P3 编程工具 | 十项工具、完整候选审批、有序结果、受控输出和 Darwin、Linux amd64/arm64 前台命令 | 生成中可见临时修改草稿。`/changes` 按调用展示本轮结果。`/diff` 按 Git 来源展示工作区差异 |
 | P4–P5 上下文与 TUI | 原生历史、压缩、缓存诊断、交互帮助、计划审阅、任务进度、状态面板与常驻行 | 常驻行复用模式行与任务投影，显示上下文压力、模型和设置。同协议同模型跨服务须独立授权，跨协议只可审阅并单独授权摘要分支 |
-| P6–P8 扩展、子代理与发布 | 本地 Skill、Plugin、15 种命令 Hook 及工程质量门 | MCP、Subagent 尚无真实执行。Linux 命令和 Hook 仍拒绝执行，Windows 还有存储与配置限制。平台发布前需要原生验证 |
+| P6–P8 扩展、子代理与发布 | 本地 Skill、Plugin、15 种命令 Hook 及工程质量门 | MCP、Subagent 尚无真实执行。Linux 的 Hook 进程和宿主 Git 审阅仍关闭，Windows 还有存储与配置限制。平台发布前需要原生验证 |
 
 ## 第一迭代 · 从首次启动到本轮审阅
 
@@ -80,12 +80,12 @@ F05b 的[提案](../../openspec/changes/archive/2026-12-26-add-project-instructi
 
 ## 中期候选与进入条件
 
-下表保留原排期编号，已交付功能单列状态。F07 验收时发现的 Responses 完成帧冲突已[独立修复并复验](../../openspec/changes/archive/2026-12-26-fix-openai-completion-metadata/verification.md)。若近期转向更广泛的开源发布，将 F10 提到 F04 后。Linux、MCP 和后台进程分别按实际需求排期，彼此没有统一的串行前置。
+下表保留原排期编号，已交付功能单列状态。F07 验收时发现的 Responses 完成帧冲突已[独立修复并复验](../../openspec/changes/archive/2026-12-26-fix-openai-completion-metadata/verification.md)。F10 已完成两种 Linux 架构的前台执行验收。后续平台扩展、MCP 和后台进程分别按实际需求排期。
 
 | 顺序 | 功能 | 优先级 / 成本 | 最小可验收结果 |
 |---|---|---|---|
 | 12 | [F07 渐进式 Patch 展示](../../openspec/changes/archive/2026-12-26-add-progressive-patch-preview/design.md) | 已验收归档 | [任务](../../openspec/changes/archive/2026-12-26-add-progressive-patch-preview/tasks.md)和[验收记录](../../openspec/changes/archive/2026-12-26-add-progressive-patch-preview/verification.md)覆盖两家生成进度、可撤下的片段和正式交接。缓冲响应可直接交接。沿用完整解码、Hook 改写和审批，不依赖 F09 的分支与恢复 |
-| 13 | F10 Linux 安全命令执行 | 高 / 高 | 在原生 Linux 环境验证隔离、批准、取消、进程清理和输出。命令与 Hook 分别声明支持范围，缺失安全能力时拒绝执行 |
+| 13 | [F10 Linux 安全命令执行](../usage.md#linux-执行条件) | 已实现 | 非特权 amd64、arm64 上逐次批准离线前台命令，核实隔离、取消、后代清理、双流和恢复。缺少条件时拒绝执行。Hook、后台命令、子进程 PTY 和宿主 Git 审阅保持关闭。 |
 | 14 | F11 MCP 本地 stdio | 高 / 高 | 受信启动、握手和动态发现，稳定工具目录与缓存隔离，实际调用、权限、结果预算、断开和清理。远程传输与 Elicitation 另议 |
 | 15 | F12 后台命令与进程控制 | 中高 / 高 | 先建立进程身份、输出上限、取消和唯一清理责任，再扩展 PTY、stdin 和任务视图 |
 | 16 | F13 前台受限 Subagent | 中高 / 很高 | 只读探索和审阅，独立线程、历史、预算、取消、唯一完成信封、恢复与启动和停止 Hook |

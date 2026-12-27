@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -64,6 +65,11 @@ func NewEnvironmentPolicy(revision string, allowed []string) (EnvironmentPolicy,
 }
 
 func (policy EnvironmentPolicy) Revision() string { return policy.revision }
+
+// Equal 同时核对审批策略身份与实际允许继承的名称集合。
+func (policy EnvironmentPolicy) Equal(other EnvironmentPolicy) bool {
+	return policy.revision == other.revision && slices.Equal(policy.allowed, other.allowed)
+}
 
 func (policy EnvironmentPolicy) Validate() error {
 	if policy.revision == "" || len(policy.revision) > 128 || !utf8.ValidString(policy.revision) {
