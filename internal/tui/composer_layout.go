@@ -9,10 +9,12 @@ import (
 
 // composerPoint 使用连续值数组记录字素边界，不为每个字符分配对象。
 type composerPoint struct{ offset, column, display int32 }
+
 type composerRow struct {
 	first, last int
 	display     string
 }
+
 type composerLayout struct {
 	source string
 	width  int
@@ -73,9 +75,6 @@ func buildComposerLayout(text string, width int) *composerLayout {
 	for rest != "" {
 		var cluster string
 		cluster, rest, state = nextComposerCluster(rest, state)
-		if column >= width {
-			finish()
-		}
 		if cluster == "\n" {
 			layout.points = append(layout.points, composerPoint{int32(offset), int32(column), int32(line.Len())})
 			offset += len(cluster)
@@ -95,9 +94,6 @@ func buildComposerLayout(text string, width int) *composerLayout {
 		line.WriteString(shown)
 		column += cells
 		offset += len(cluster)
-	}
-	if column >= width {
-		finish()
 	}
 	layout.points = append(layout.points, composerPoint{int32(offset), int32(column), int32(line.Len())})
 	finish()
@@ -129,10 +125,6 @@ func (c composer) inputRows() int {
 	return min(len(c.layout.rows)-c.top, c.visibleRows())
 }
 
-func (c composer) showsHint() bool {
-	return c.height >= 5 && c.width >= 24
-}
-
 func (c composer) inputView(editable bool) string {
 	if c.width == 1 {
 		if editable {
@@ -159,23 +151,6 @@ func (c composer) inputView(editable bool) string {
 		} else {
 			result.WriteString(line)
 		}
-		result.WriteByte('\n')
-	}
-	return result.String()
-}
-
-const composerHint = "Enter: send | Alt+Enter/Ctrl+J: newline"
-
-func (c composer) view(editable bool) string {
-	var result strings.Builder
-	result.WriteString(c.inputView(editable))
-	if c.showsHint() {
-		end := c.top + c.inputRows()
-		hint := composerHint
-		if c.top > 0 || end < len(c.layout.rows) {
-			hint = fmt.Sprintf("Lines %d-%d/%d | %s", c.top+1, end, len(c.layout.rows), hint)
-		}
-		result.WriteString(hint[:min(len(hint), c.width)])
 		result.WriteByte('\n')
 	}
 	return result.String()

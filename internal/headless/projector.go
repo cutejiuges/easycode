@@ -105,6 +105,15 @@ func (projector *projector) project(event protocol.Event) (projection, error) {
 		}
 		_, err := protocol.DecodeUserInputCommitted(event)
 		return projection{}, err
+	case protocol.EventFileCorrectionStarted:
+		if err := projector.validateActiveTurn(event); err != nil {
+			return projection{}, err
+		}
+		p, err := protocol.DecodeFileCorrectionStarted(event)
+		if err != nil || p.SampleIndex != projector.sample {
+			return projection{}, fmt.Errorf("invalid correction sample")
+		}
+		return projection{}, nil
 	case protocol.EventPatchDraftUpdated:
 		if err := projector.validateActiveTurn(event); err != nil {
 			return projection{}, err

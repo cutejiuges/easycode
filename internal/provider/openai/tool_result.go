@@ -15,6 +15,24 @@ type functionOutputPayload struct {
 	Content string            `json:"content"`
 }
 
+func rejectedOutputs(entry nativeHistoryEntry) (*provider.NativeRejection[nativeHistoryEntry], error) {
+	return provider.PrepareRejection(domain.ProviderOpenAI, functionCalls(entry.Outputs), nativeCallEvidence, func(calls []tool.RejectedCall) (nativeHistoryEntry, error) {
+		items := make([]NativeItem, len(calls))
+		for i, c := range calls {
+			kind := "function_call_output"
+			if c.Wire == tool.WireCustomFreeform {
+				kind = "custom_tool_call_output"
+			}
+			payload, err := codec.MarshalStable(functionOutputPayload{Status: tool.ResultError, Code: string(c.Reason), Content: c.Preview})
+			if err != nil {
+				return nativeHistoryEntry{}, err
+			}
+			items[i] = NativeItem{Type: kind, CallID: string(c.ID), Output: string(payload)}
+		}
+		return nativeHistoryEntry{Kind: nativeHistoryToolOutputs, TurnID: entry.TurnID, ToolOutputs: items}, nil
+	})
+}
+
 func prepareToolOutputs(window nativeWindowSnapshot, results []tool.ModelOutput) (nativeHistoryEntry, error) {
 	turn, calls, err := provider.PendingNativeCalls(window, nativeSequenceRules(), pendingCallsUnavailable)
 	if err != nil {

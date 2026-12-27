@@ -73,10 +73,10 @@ func WriteLineCount(content string) int {
 
 // NewWriteInvocationResult 构造可持久化的 Write 结果，不持有候选证据。
 func NewWriteInvocationResult(v WriteInvocation, status ResultStatus, code string, preview ModelPreview, m WriteResultMetadata) (InvocationResult, error) {
-	if v.Validate() != nil || m.relativePath != v.input.filePath {
+	if v.Validate() != nil || v.input.CreateOnly() && m.operation == WriteOverwrite || m.relativePath != v.input.filePath {
 		return InvocationResult{}, errors.New("Write result does not match invocation")
 	}
-	r := InvocationResult{invocationID: v.invocationID, providerCallID: v.providerCallID, capability: CapabilityWrite, wireKind: WireStructured, status: status, code: code, preview: preview, writeMetadata: m}
+	r := InvocationResult{invocationID: v.invocationID, providerCallID: v.providerCallID, capability: CapabilityWrite, wireKind: v.input.wire(), status: status, code: code, preview: preview, writeMetadata: m}
 	return initializeResultBudget(r)
 }
 

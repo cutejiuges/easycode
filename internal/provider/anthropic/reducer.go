@@ -81,6 +81,8 @@ type reducerResult struct {
 
 // streamReducer 只属于单个 turn，按 block index 归并 Messages 事件。
 type streamReducer struct {
+	rejected        bool
+	text            provider.TextTracker
 	messageStarted  bool
 	completed       bool
 	blocks          map[int]*blockState
@@ -264,6 +266,7 @@ func (reducer *streamReducer) reduceBlockDelta(index *int, raw json.RawMessage) 
 		if delta.Text == "" {
 			return reducerResult{}, nil
 		}
+		reducer.text.Add(provider.TextPart{Index: *index}, delta.Text)
 		semantic, buildErr := protocol.NewAssistantTextDelta(delta.Text)
 		if buildErr != nil {
 			return reducerResult{}, fault.Wrap(fault.CodeStreamProtocol, "Anthropic text delta is invalid", buildErr)
@@ -329,12 +332,19 @@ func (reducer *streamReducer) reduceBlockStop(index *int) (reducerResult, error)
 		if callErr != nil {
 			return reducerResult{}, protocolError("Anthropic tool use ID is invalid")
 		}
-		ready, readyErr := reducer.catalog.DecodeReadyCall(domain.ProviderAnthropic, state.item.Name, callID, input)
-		if readyErr != nil {
+		ready, readyErr := reducer.catalog.DecodeReadyCall(domain.ProviderAnthropic, state.item.Name, tool.WireStructured, callID, input)
+		if tool.IsCorrectable(readyErr) {
+			reducer.rejected = true
+		} else if readyErr != nil {
+			if summary, ok := tool.InputSummary(readyErr); ok {
+				return reducerResult{}, protocolError(summary)
+			}
 			return reducerResult{}, protocolError("Anthropic ready call is invalid")
 		}
 		state.item.Input = input
-		state.ready = &ready
+		if !reducer.rejected {
+			state.ready = &ready
+		}
 		result.semantic, err = reducer.observeEdit(state, protocol.PatchDraftCollected)
 		if err != nil {
 			return reducerResult{}, err
@@ -438,6 +448,9 @@ func (reducer *streamReducer) assistantMessage() nativeMessage {
 }
 
 func (reducer *streamReducer) readyCalls() []tool.ReadyCall {
+	if reducer.rejected {
+		return nil
+	}
 	indexes := make([]int, 0, len(reducer.blocks))
 	for index, state := range reducer.blocks {
 		if state.ready != nil {
@@ -523,7 +536,15 @@ func (reducer *streamReducer) presentation() (domain.SamplePresentation, error) 
 		}
 		bindings[state.reasoningBlock] = binding
 	}
-	return domain.NewSamplePresentation(uint32(len(indexes)), bindings)
+	text := reducer.text.Resolve(func(part provider.TextPart) (uint32, uint64, string, bool) {
+		ordinal := sort.SearchInts(indexes, part.Index)
+		state := reducer.blocks[part.Index]
+		if state == nil || !state.stopped || state.item.Type != blockTypeText {
+			return 0, 0, "", false
+		}
+		return uint32(ordinal), 0, state.item.Text, true
+	})
+	return domain.NewSamplePresentation(uint32(len(indexes)), bindings, text)
 }
 
 // decodeThinkingUsage 对已知细分字段严格解码；缺失不擦除先前观测。

@@ -195,7 +195,7 @@ def run_case(binary, root, directory, family, no_color):
         key(b"\r", "enter")
         await_view("Source lines: 3; included: 2-3", "FILE_FROZEN_2")
         key(b"\x0f", "ctrl+o")
-        key(b"manual @manual.txt", contains="> manual @manual.txt|")
+        key(b"manual @manual.txt", contains="manual @manual.txt|")
         await_view("No matching files")
         queued_after = len(messages)
         key(b"\r", "enter")
@@ -204,7 +204,7 @@ def run_case(binary, root, directory, family, no_color):
         retracted_after = len(messages)
         key(b"\x1b", "esc")
         restored = await_ack(lambda m: m["kind"] == "retracted", after=retracted_after)
-        assert "> manual @manual.txt|" in restored["view"] and "MANUAL_FROZEN" not in restored["view"]
+        assert "manual @manual.txt|" in restored["view"] and "MANUAL_FROZEN" not in restored["view"]
         (workspace / "manual.txt").write_text("MANUAL_RESUBMIT\n")
         resubmitted_after = len(messages)
         key(b"\r", "enter")
@@ -224,7 +224,7 @@ def run_case(binary, root, directory, family, no_color):
         effort = second.get("reasoning", {}).get("effort") if family == "openai" else second.get("output_config", {}).get("effort")
         assert effort == "high"
         (workspace / "src/new.go").write_text("new file\n")
-        key(b"check @new", contains="> check @new|")
+        key(b"check @new", contains="check @new|")
         await_view("@src/new.go [file]")
         key(b"\x1b", "esc")
         (workspace / ".gitignore").write_text("manual.txt\nsrc/new.go\n")
@@ -234,9 +234,9 @@ def run_case(binary, root, directory, family, no_color):
         key(b"\x05", "ctrl+e")
         for _ in range(10):
             key(b"\x7f", "backspace")
-        key(b"stop @src/z.go", contains="> stop @src/z.go|")
+        key(b"stop @src/z.go", contains="stop @src/z.go|")
         await_view("Tab/Enter: fill")
-        key(b"\r", "enter", "> stop @src/z.go |")
+        key(b"\r", "enter", "stop @src/z.go |")
         key(b"\r", "enter")
         await_requests(3)
         key(b"\x03", "ctrl+c")

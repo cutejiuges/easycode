@@ -18,8 +18,16 @@ import (
 )
 
 func TestWriteRecoveryPairsEveryTailWithoutReplayingFilesOrGrants(t *testing.T) {
-	for _, family := range []domain.ProviderFamily{domain.ProviderOpenAI, domain.ProviderAnthropic} {
-		t.Run(string(family), func(t *testing.T) {
+	for _, scenario := range []struct {
+		family domain.ProviderFamily
+		add    bool
+	}{{domain.ProviderOpenAI, false}, {domain.ProviderAnthropic, false}, {domain.ProviderOpenAI, true}} {
+		family := scenario.family
+		name := string(family)
+		if scenario.add {
+			name += "-add"
+		}
+		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			dataRoot := filepath.Join(t.TempDir(), "sessions")
 			var mu sync.Mutex
@@ -40,6 +48,12 @@ func TestWriteRecoveryPairsEveryTailWithoutReplayingFilesOrGrants(t *testing.T) 
 					if currentRecovering {
 						calls = []writeScenarioCall{{"Write", `{"file_path":"new/a","content":"must-not-replay"}`}, {"Write", `{"file_path":"other/a","content":"must-ask-again"}`}}
 					} else {
+						if scenario.add {
+							var stream strings.Builder
+							writeStreamingPatchFixture(&stream, family, "create", func(int) bool { return true })
+							io.WriteString(w, strings.ReplaceAll(stream.String(), "new.go", "new/a"))
+							return
+						}
 						calls = []writeScenarioCall{{"Write", `{"file_path":"new/a","content":"original"}`}}
 					}
 				}
@@ -60,7 +74,11 @@ func TestWriteRecoveryPairsEveryTailWithoutReplayingFilesOrGrants(t *testing.T) 
 				if event.Kind == protocol.EventToolApprovalRequested {
 					p, err := protocol.DecodeToolApprovalRequested(event)
 					requireNoError(t, err)
-					requireNoError(t, control.ResolveApproval(context.Background(), event.TurnID, p, protocol.ApprovalAllowSession, ""))
+					decision := protocol.ApprovalAllowSession
+					if scenario.add {
+						decision = protocol.ApprovalAllowOnce
+					}
+					requireNoError(t, control.ResolveApproval(context.Background(), event.TurnID, p, decision, ""))
 				}
 				if event.Kind == protocol.EventTurnCompleted {
 					completed = true
@@ -128,7 +146,7 @@ func TestWriteRecoveryPairsEveryTailWithoutReplayingFilesOrGrants(t *testing.T) 
 					first := string(requests[before])
 					last := string(requests[len(requests)-1])
 					mu.Unlock()
-					if !strings.Contains(first, marker) {
+					if !strings.Contains(first, marker) || scenario.add && !strings.Contains(first, "custom_tool_call_output") {
 						t.Fatal("missing paired recovery output", marker)
 					}
 					if !strings.Contains(last, "write_requires_full_read") || !strings.Contains(last, "approval_required") {

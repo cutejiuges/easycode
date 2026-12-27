@@ -39,7 +39,7 @@ type editDraft struct {
 	view                     provider.PatchDraft
 	phase                    editPhase
 	seen, field              editField
-	oldLine                  bool
+	oldLine, replaceAll      bool
 	pos, start, end, decoded int
 	escape                   editEscape
 	literal                  string
@@ -55,7 +55,7 @@ func (r *streamReducer) observeEdit(state *blockState, stage protocol.PatchDraft
 		return nil, nil
 	}
 	input := state.content.String()
-	if !d.view.Invalid() && !d.advance(input) {
+	if r.rejected || !d.view.Invalid() && !d.advance(input) {
 		d.view.Withdraw()
 	}
 	return r.patchPublisher.Snapshot(&d.view, input, stage, time.Now(), decodeEditText)
@@ -108,6 +108,7 @@ func (d *editDraft) token(c rune) bool {
 			d.phase = editBoolean
 			switch c {
 			case 't':
+				d.replaceAll = true
 				d.literal = "rue"
 			case 'f':
 				d.literal = "alse"
@@ -123,7 +124,7 @@ func (d *editDraft) token(c rune) bool {
 		if c == '}' {
 			d.phase = editClosed
 			const required = editPath | editOld | editNew
-			return d.seen&required == required
+			return d.seen&required == required && (d.oldLine || !d.replaceAll)
 		}
 		d.phase = editKey
 		return c == ','
@@ -204,9 +205,6 @@ func (d *editDraft) closeString(input string) bool {
 		d.view.Target(d.start, end)
 	} else if d.start < end {
 		d.finishLine()
-	} else if d.field == editOld && !d.oldLine {
-		// 末行为空时，只有此前已确认过换行的旧串才非空。
-		return false
 	}
 	return true
 }

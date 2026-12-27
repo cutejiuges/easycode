@@ -114,9 +114,9 @@ func NewPatchReadyCall(providerCallID ProviderCallID, wireKind ProviderWireKind,
 	return newReadyCall(ReadyCall{providerCallID: providerCallID, capability: CapabilityPatch, wireKind: wireKind, patchInput: input.Clone()})
 }
 
-// NewWriteReadyCall 构造完整校验的 structured Write 调用。
+// NewWriteReadyCall 构造保留实际来源的写入调用。
 func NewWriteReadyCall(id ProviderCallID, input WriteInput) (ReadyCall, error) {
-	return newReadyCall(ReadyCall{providerCallID: id, capability: CapabilityWrite, wireKind: WireStructured, writeInput: input})
+	return newReadyCall(ReadyCall{providerCallID: id, capability: CapabilityWrite, wireKind: input.wire(), writeInput: input})
 }
 func (call ReadyCall) WriteInput() WriteInput { return call.writeInput }
 
@@ -214,7 +214,7 @@ func (call ReadyCall) Validate() error {
 			return errors.New("ready call has invalid Patch payload")
 		}
 	case CapabilityWrite:
-		if call.wireKind != WireStructured || call.readInput != (ReadInput{}) || call.globInput != (GlobInput{}) || call.grepInput != (GrepInput{}) || !call.patchInput.zero() || call.writeInput.Validate() != nil {
+		if call.wireKind != call.writeInput.wire() || call.readInput != (ReadInput{}) || call.globInput != (GlobInput{}) || call.grepInput != (GrepInput{}) || !call.patchInput.zero() || call.writeInput.Validate() != nil {
 			return errors.New("ready call has invalid Write payload")
 		}
 	default:
@@ -391,6 +391,9 @@ func (invocation Invocation) ProviderCallID() ProviderCallID {
 
 // WireKind 返回原Provider调用形态。
 func (invocation Invocation) WireKind() ProviderWireKind {
+	if invocation.capability == CapabilityWrite {
+		return invocation.write.input.wire()
+	}
 	if invocation.capability == CapabilityPatch {
 		return invocation.patch.wireKind
 	}

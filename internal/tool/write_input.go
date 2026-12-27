@@ -20,6 +20,7 @@ const (
 type WriteInput struct {
 	filePath string
 	content  string
+	source   FacadeID
 }
 
 // NewWriteInput 构造唯一当前写入输入。
@@ -31,26 +32,54 @@ func NewWriteInput(filePath, content string) (WriteInput, error) {
 func (input WriteInput) FilePath() string { return input.filePath }
 func (input WriteInput) Content() string  { return input.content }
 
+// NewCreateInput 绑定只创建入口。普通 Write 始终由 NewWriteInput 构造。
+func NewCreateInput(source FacadeID, path, content string) (WriteInput, error) {
+	if source != FacadeOpenAIPatch && source != FacadeAnthropicEdit {
+		return WriteInput{}, errors.New("invalid creation source")
+	}
+	input := WriteInput{filePath: path, content: content, source: source}
+	return input, input.Validate()
+}
+
+func (input WriteInput) Source() FacadeID { return input.source }
+func (input WriteInput) CreateOnly() bool { return input.source != "" }
+func (input WriteInput) wire() ProviderWireKind {
+	if input.source == FacadeOpenAIPatch {
+		return WireCustomFreeform
+	}
+	return WireStructured
+}
+
 // Validate 验证路径、精确文本和规范化输入预算。
 func (input WriteInput) Validate() error {
-	if validateWritePath(input.filePath) != nil || !utf8.ValidString(input.content) || strings.ContainsRune(input.content, 0) {
-		return errors.New("invalid Write input")
+	if input.source != "" && input.source != FacadeAnthropicEdit && input.source != FacadeOpenAIPatch {
+		return errors.New("invalid write source")
+	}
+	if validateWritePath(input.filePath) != nil {
+		return hintWrite
+	}
+	if !utf8.ValidString(input.content) || strings.ContainsRune(input.content, 0) {
+		return hintContent
 	}
 	if len(input.filePath)+len(input.content) > MaxWriteInputBytes {
-		return errors.New("Write input exceeds 1 MiB")
+		return hintSize
 	}
 	canonical, err := codec.MarshalStable(struct {
 		FilePath string `json:"file_path"`
 		Content  string `json:"content"`
 	}{input.filePath, input.content})
 	if err != nil || len(canonical) > MaxWriteInputBytes {
-		return errors.New("normalized Write input exceeds 1 MiB")
+		return hintSize
 	}
 	return nil
 }
 
+func hasDrivePrefix(path string) bool {
+	return len(path) > 1 && path[1] == ':' && (path[0] >= 'A' && path[0] <= 'Z' || path[0] >= 'a' && path[0] <= 'z')
+}
+
 func validateWritePath(path string) error {
-	if path == "" || len(path) > 4096 || !utf8.ValidString(path) || strings.Contains(path, "\\") {
+	if path == "" || hasDrivePrefix(path) || len(path) > 4096 || !utf8.ValidString(path) || strings.Contains(path, "\\") {
 		return errors.New("invalid Write path")
 	}
 	parts := strings.Split(path, "/")
@@ -72,8 +101,8 @@ func validateWritePath(path string) error {
 
 // DecodeWriteInput 拒绝重复、缺失、未知、null 和有损 Unicode 参数。
 func DecodeWriteInput(data []byte) (WriteInput, error) {
-	if len(data) == 0 || len(data) > MaxWriteInputBytes {
-		return WriteInput{}, errors.New("invalid WriteInput size")
+	if len(data) > MaxWriteInputBytes {
+		return WriteInput{}, hintSize
 	}
 	wire := struct {
 		FilePath string `json:"file_path"`
@@ -82,6 +111,13 @@ func DecodeWriteInput(data []byte) (WriteInput, error) {
 	if err := codec.DecodeObject(data, &wire, "file_path", "content"); err != nil {
 		return WriteInput{}, err
 	}
-	input := WriteInput{filePath: wire.FilePath, content: wire.Content}
-	return input, input.Validate()
+	path, reason := filePathCandidate(wire.FilePath)
+	input, err := NewWriteInput(path, wire.Content)
+	if err != nil {
+		return WriteInput{}, err
+	}
+	if reason != "" {
+		return WriteInput{}, fileProblem{reason, CapabilityWrite}
+	}
+	return input, nil
 }

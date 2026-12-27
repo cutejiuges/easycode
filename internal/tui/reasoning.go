@@ -302,6 +302,10 @@ func (m *transcriptState) upgradeReasoning(sample protocol.SampleCommitPayload, 
 		for _, binding := range sample.Bindings {
 			if binding.Block == preview.key.block {
 				preview.cursor = protocol.TranscriptCursor{Sequence: sequence, Item: uint64(binding.Item)}
+				m.folds.commit(preview.key, preview.cursor)
+				if anchor := &m.reading.anchor; anchor.key.thinking && anchor.key.reasoning == preview.key {
+					anchor.key = markdownViewKey{thinking: true, cursor: preview.cursor}
+				}
 				break
 			}
 		}

@@ -224,6 +224,7 @@ type ApprovalRequest struct {
 	fingerprint    CandidateFingerprint
 	diff           string
 	decisions      []ApprovalDecision
+	createSource   FacadeID
 	writeMetadata  WriteResultMetadata
 	directories    []string
 	execInput      ExecInput
@@ -317,6 +318,12 @@ func (request ApprovalRequest) Validate() error {
 		return errors.New("invalid Write approval presentation")
 	}
 	want := []ApprovalDecision{ApprovalAllowOnce, ApprovalAllowSession, ApprovalDeny}
+	if request.createSource != "" {
+		if request.capability != CapabilityWrite || request.writeMetadata.Operation() != WriteCreate || request.createSource != FacadeAnthropicEdit && request.createSource != FacadeOpenAIPatch {
+			return errors.New("invalid approval creation source")
+		}
+		want = []ApprovalDecision{ApprovalAllowOnce, ApprovalDeny}
+	}
 	if len(request.decisions) != len(want) {
 		return errors.New("approval request decisions are invalid")
 	}

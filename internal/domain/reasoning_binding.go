@@ -26,17 +26,18 @@ func (v ReasoningBinding) Validate() error {
 
 // SamplePresentation 是已校验、不可变的原生位置附属值，不进入模型请求。
 type SamplePresentation struct {
+	text     TextPresentation
 	items    uint32
 	bindings []ReasoningBinding
 }
 
 // EmptySamplePresentation 明确创建没有推理的当前 sample 附属值。
 func EmptySamplePresentation(items uint32) SamplePresentation {
-	return SamplePresentation{items: items, bindings: []ReasoningBinding{}}
+	return SamplePresentation{items: items, text: UnlocatedText(0), bindings: []ReasoningBinding{}}
 }
 
 // NewSamplePresentation 在复制前校验数量、唯一性及原生位置边界。
-func NewSamplePresentation(items uint32, bindings []ReasoningBinding) (SamplePresentation, error) {
+func NewSamplePresentation(items uint32, bindings []ReasoningBinding, text TextPresentation) (SamplePresentation, error) {
 	if len(bindings) > MaxReasoningNodes {
 		return SamplePresentation{}, errors.New("reasoning bindings exceed count limit")
 	}
@@ -53,11 +54,22 @@ func NewSamplePresentation(items uint32, bindings []ReasoningBinding) (SamplePre
 			return SamplePresentation{}, errors.New("sample presentation has missing blocks")
 		}
 	}
-	return SamplePresentation{items: items, bindings: append([]ReasoningBinding{}, bindings...)}, nil
+	if err := text.validate(items, positions); err != nil {
+		return SamplePresentation{}, err
+	}
+	text.Ranges = append([]TextRange{}, text.Ranges...)
+	return SamplePresentation{items: items, text: text, bindings: append([]ReasoningBinding{}, bindings...)}, nil
 }
 
 // ItemCount 返回该 sample 完整原生 item 数量。
 func (p SamplePresentation) ItemCount() uint32 { return p.items }
+
+// Text 返回文字坐标的独立副本。
+func (p SamplePresentation) Text() TextPresentation {
+	v := p.text
+	v.Ranges = append([]TextRange{}, v.Ranges...)
+	return v
+}
 
 // Bindings 返回不共享可变集合的绑定表。
 func (p SamplePresentation) Bindings() []ReasoningBinding {
@@ -69,7 +81,7 @@ func (p SamplePresentation) Validate() error {
 	if p.bindings == nil {
 		return errors.New("sample presentation is required")
 	}
-	_, err := NewSamplePresentation(p.items, p.bindings)
+	_, err := NewSamplePresentation(p.items, p.bindings, p.text)
 	return err
 }
 
@@ -78,5 +90,5 @@ func (p SamplePresentation) Clone() (SamplePresentation, error) {
 	if p.bindings == nil {
 		return SamplePresentation{}, errors.New("sample presentation is required")
 	}
-	return NewSamplePresentation(p.items, p.bindings)
+	return NewSamplePresentation(p.items, p.bindings, p.text)
 }

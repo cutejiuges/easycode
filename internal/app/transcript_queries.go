@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/rivo/uniseg"
+
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
 	"easycode/internal/session"
@@ -26,7 +28,7 @@ func (node transcriptNode) toolSnapshotLocked() session.ToolHistoryEntry {
 	return entry
 }
 
-func transcriptListItem(thread domain.ThreadID, node transcriptNode, entry session.ToolHistoryEntry) (protocol.TranscriptListItem, error) {
+func transcriptListItem(thread domain.ThreadID, node transcriptNode, entry session.ToolHistoryEntry, inline bool) (protocol.TranscriptListItem, error) {
 	if node.imported != nil {
 		return protocol.NewImportedSummaryTranscriptListItem(), nil
 	}
@@ -34,7 +36,7 @@ func transcriptListItem(thread domain.ThreadID, node transcriptNode, entry sessi
 		return protocol.TranscriptListItem{Cursor: node.cursor, Kind: domain.TranscriptCompaction, CompactionID: node.compaction.id, Text: "Conversation compacted", More: true}, nil
 	}
 
-	item := protocol.TranscriptListItem{Cursor: node.cursor, Kind: node.item.Kind, TurnID: node.item.TurnID, InputID: node.item.InputID, HookSource: node.item.HookSource}
+	item := protocol.TranscriptListItem{Cursor: node.cursor, Kind: node.item.Kind, Presentation: node.item.Presentation, TurnID: node.item.TurnID, InputID: node.item.InputID, HookSource: node.item.HookSource}
 	if item.HookSource != nil {
 		source := *item.HookSource
 		item.HookSource = &source
@@ -67,18 +69,20 @@ func transcriptListItem(thread domain.ThreadID, node transcriptNode, entry sessi
 		item.More = len(item.Text) < len(node.item.Text) || node.item.HasSkill || files.Total() > 0
 		return item, nil
 	}
-	call, _, err := transcriptToolItem(thread, node.cursor, entry)
+	call, _, err := transcriptToolItem(thread, node.cursor, entry, inline)
 	return call, err
 }
 
 // transcriptToolItem 从相同的生效输入投影摘要和改写标记，不从裁剪后的文本比较。
-func transcriptToolItem(thread domain.ThreadID, cursor protocol.TranscriptCursor, entry session.ToolHistoryEntry) (protocol.TranscriptListItem, bool, error) {
+func transcriptToolItem(thread domain.ThreadID, cursor protocol.TranscriptCursor, entry session.ToolHistoryEntry, inline bool) (protocol.TranscriptListItem, bool, error) {
 	item := protocol.TranscriptListItem{Cursor: cursor, Kind: domain.TranscriptCall, TurnID: entry.TurnID}
 	rewritten := false
 	item.DetailSequence = entry.DetailSequence
 	item.ExecutionAdmitted = entry.Admission.Sequence() != 0
 	item.Activity = tool.ProjectActivity(entry.Invocation)
+	selected := entry.Invocation
 	if g := entry.PreHooks; g != nil {
+		selected = tool.Invocation{}
 		if err := g.Validate(entry.Invocation); err != nil {
 			return protocol.TranscriptListItem{}, false, err
 		}
@@ -93,10 +97,16 @@ func transcriptToolItem(thread domain.ThreadID, cursor protocol.TranscriptCursor
 				return protocol.TranscriptListItem{}, false, err
 			}
 			if effective, ok := selection.EffectiveInvocation(); ok {
+				selected = effective
 				item.Activity = tool.ProjectActivity(effective)
 				rewritten = !effective.Equal(entry.Invocation)
 			}
 		}
+	}
+	if exec, ok := selected.Exec(); inline && ok {
+		command := exec.Input().Command()
+		item.Command = strings.Clone(tool.ActivityText(command, 4096))
+		item.CommandMore = len(item.Command) < len(command)
 	}
 	if g := entry.PostHooks; g != nil && entry.HasResult {
 		if branch, selected := g.SelectedBranch(); selected {
@@ -127,6 +137,7 @@ func transcriptToolItem(thread domain.ThreadID, cursor protocol.TranscriptCursor
 	if entry.HasResult {
 		r := entry.Result
 		item.Preview = tool.ActivityText(r.Preview().Text(), 4096)
+		item.PreviewMore = inline && len(item.Preview) < len(r.Preview().Text()) && r.Capability() != tool.CapabilityQuestion && r.Capability() != tool.CapabilitySkill
 		item.Activity.Status, item.Activity.Code = string(r.Status()), r.Code()
 		item.TranscriptResultNotes = transcriptResultNotes(r)
 		switch r.Capability() {
@@ -191,7 +202,9 @@ func (q *transcriptQueries) ListTranscript(ctx context.Context, query protocol.T
 		end = sort.Search(end, func(i int) bool { return at(i).cursor.Sequence > query.Through })
 	}
 	lower := 0
-	if query.Newer && query.Before.Valid() {
+	if query.FromStart {
+		end = min(end, int(query.Limit))
+	} else if query.Newer && query.Before.Valid() {
 		lower = sort.Search(end, func(i int) bool { return query.Before.Before(at(i).cursor) })
 		end = min(end, lower+int(query.Limit))
 	} else if query.Before.Valid() {
@@ -211,9 +224,24 @@ func (q *transcriptQueries) ListTranscript(ctx context.Context, query protocol.T
 	q.mu.Unlock()
 	items := make([]protocol.TranscriptListItem, len(selected))
 	for i, value := range selected {
-		item, err := transcriptListItem(q.thread, value.node, value.entry)
+		item, err := transcriptListItem(q.thread, value.node, value.entry, query.Mode == protocol.TranscriptMain)
 		if err != nil {
 			return protocol.TranscriptListPage{}, err
+		}
+		if query.Mode == protocol.TranscriptMain {
+			if p := value.node.thinking; p != nil {
+				page, err := p.body.ReadRange(0, 4096, false)
+				if err != nil {
+					return protocol.TranscriptListPage{}, err
+				}
+				item.Thinking = &protocol.TranscriptThinking{Cursor: p.cursor, Source: p.body.Source(), Text: page.Text, More: p.more || page.NextOffset < page.TotalBytes}
+			}
+			if item.Kind == domain.TranscriptAssistant || item.Kind == domain.TranscriptUser {
+				item.TextBytes = uint64(len(value.node.item.Text))
+			}
+			if (item.Kind == domain.TranscriptAssistant || item.Kind == domain.TranscriptCall || item.Kind == domain.TranscriptNotRun) && item.TurnID == value.node.prompt.TurnID {
+				item.Prompt = value.node.prompt
+			}
 		}
 		items[i] = item
 		if value.stop != nil {
@@ -282,6 +310,11 @@ func (q *transcriptQueries) ReadTranscriptBody(ctx context.Context, query protoc
 	text := ""
 	if query.Source == protocol.TranscriptStopHooks {
 		text = stopDetail(*stop)
+	} else if query.Source == protocol.TranscriptMainUserText {
+		if node.item.Kind != domain.TranscriptUser {
+			return protocol.TranscriptBodyPage{}, tool.ArtifactReadInvalidRange
+		}
+		text = node.item.Text
 	} else if node.tool == nil {
 		if query.Source != protocol.TranscriptText {
 			return protocol.TranscriptBodyPage{}, tool.ArtifactReadInvalidRange
@@ -405,6 +438,14 @@ func (q *transcriptQueries) ReadTranscriptBody(ctx context.Context, query protoc
 	for end > start && end < uint64(len(text)) && !utf8.RuneStart(text[end]) {
 		end--
 	}
+	// 主线优先在附近的自然行或字素边界分段，保留查询指定的接缝一侧。
+	if query.Limit == 64<<10 && (query.Source == protocol.TranscriptMainUserText || query.Source == protocol.TranscriptText && node.item.Kind == domain.TranscriptAssistant) {
+		if query.Backward && start > 0 {
+			start = textBoundary(text, start, true)
+		} else if !query.Backward && end < uint64(len(text)) {
+			end = textBoundary(text, end, false)
+		}
+	}
 	if end == start && end < uint64(len(text)) {
 		return protocol.TranscriptBodyPage{}, tool.ArtifactReadInvalidRange
 	}
@@ -422,4 +463,41 @@ func (q *transcriptQueries) ReadTranscriptBody(ctx context.Context, query protoc
 		TranscriptResultNotes: notes, DetailSequence: detailSequence,
 		Offset: start, NextOffset: end, TotalBytes: uint64(len(text)), Text: strings.Clone(text[start:end]),
 	})
+}
+
+// 只观察接缝附近。超过窗口的组合序列仍从已确认的 UTF-8 边界继续。
+func textBoundary(text string, cut uint64, backward bool) uint64 {
+	left, right := max(0, int(cut)-1024), min(len(text), int(cut)+1024)
+	for !utf8.RuneStart(text[left]) {
+		left++
+	}
+	for right < len(text) && !utf8.RuneStart(text[right]) {
+		right--
+	}
+	if backward {
+		if i := strings.IndexByte(text[cut:right], '\n'); i >= 0 && text[cut-1] != '\n' {
+			return cut + uint64(i+1)
+		}
+	} else if i := strings.LastIndexByte(text[left:cut], '\n'); i >= 0 {
+		return uint64(left + i + 1)
+	}
+	rest, state := text[left:right], -1
+	for rest != "" {
+		start := uint64(right - len(rest))
+		_, rest, _, state = uniseg.FirstGraphemeClusterInString(rest, state)
+		end := uint64(right - len(rest))
+		if start == cut || end == cut {
+			return cut
+		}
+		if start < cut && end > cut {
+			if backward && end < uint64(right) {
+				return end
+			}
+			if !backward && start > uint64(left) {
+				return start
+			}
+			break
+		}
+	}
+	return cut
 }

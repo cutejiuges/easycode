@@ -56,13 +56,8 @@ func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
 	case focusHookTrust:
 		return model.handleHookTrustKey(key)
 	case focusApproval:
-		switch model.approval.edit(key, model.approval.rewriteTooSmall(model.widthOrDefault(), model.heightOrDefault())) {
-		case decisionStop:
-			return model.requestTurnCancellation(model.approval.turnID)
-		case decisionSubmit:
-			return model, model.submitApproval()
-		}
-		return model, nil
+		press.local = true
+		return model.approvalKey(key)
 	case focusChanges:
 		press.local = true
 		return model.handleChangeKey(key)
@@ -116,9 +111,13 @@ func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
 		}
 		return model, nil
 	}
+	if focus == focusComposer && model.foldKeypress(key) {
+		press.local = true
+		return model, nil
+	}
 	if key.Type == tea.KeyCtrlO {
 		model.effort.clearFeedback()
-		read := model.history.openTranscriptBrowser()
+		read := model.history.openTranscriptBrowser(model.selectedFoldCursor())
 		return model, model.readDetail(read)
 	}
 	if focus == focusTranscript {
@@ -128,13 +127,23 @@ func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
 		if key.Type == tea.KeyCtrlC {
 			return model.handleCancelKey()
 		}
+		if model.heightOrDefault() <= 3 && key.Type != tea.KeyEsc {
+			return model, nil
+		}
 		read := model.history.handleTranscriptBrowserKey(key)
 		return model, model.readDetail(read)
 	}
-	if key.Type == tea.KeyPgUp || key.Type == tea.KeyPgDown {
-		model.effort.clearFeedback()
-		model.navigateTranscript(key)
+	if focus == focusComposer && model.mouseSupported && !key.Paste && !key.Alt && key.Type == tea.KeyCtrlCloseBracket && model.editor.candidateRows() == 0 {
+		model.toggleSelection()
 		return model, nil
+	}
+	if focus == focusComposer && navigationKey(key) {
+		if model.editor.candidateRows() > 0 {
+			return model, nil
+		}
+		model.effort.clearFeedback()
+		cmd := model.navigateTranscript(key)
+		return model, cmd
 	}
 	if key.Type == tea.KeyCtrlC {
 		return model.handleCancelKey()

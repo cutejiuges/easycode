@@ -120,7 +120,7 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 				t.Fatalf("final TUI lost completed command: %s", ui.View())
 			}
 			view := ui.View()
-			before, read, after := strings.Index(view, "Inspect inputs"), strings.Index(view, "Read 1 files"), strings.Index(view, "Inputs reviewed")
+			before, read, after := strings.Index(view, "Inspect inputs"), strings.Index(view, "Read 1 file"), strings.Index(view, "Inputs reviewed")
 			if before < 0 || read <= before || after <= read || strings.Count(view, "Inputs reviewed") != 1 {
 				t.Fatalf("interleaved Markdown projection: %s", view)
 			}

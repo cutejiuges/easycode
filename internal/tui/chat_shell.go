@@ -27,6 +27,7 @@ type StartupModel struct {
 	rewind                    rewindPicker
 	models                    modelPicker
 	presentation              modelPresentation
+	terminal                  terminalState
 	phase                     pickerPhase
 	request                   PickerRequest
 	awaiting                  bool
@@ -98,7 +99,7 @@ func (m *StartupModel) submitPicker(request PickerRequest) bool {
 }
 
 // Update 将键盘焦点交给且仅交给当前活动界面。
-func (m StartupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+func (m StartupModel) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	if m.closing {
 		return m, tea.Quit
 	}
@@ -132,6 +133,10 @@ func (m StartupModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.rewind.choice = rewindBack
 		}
 		if m.chat != nil && m.phase != shellRetiring {
+			return m.updateChat(v)
+		}
+	case tea.MouseMsg:
+		if m.phase == shellChat && m.chat != nil {
 			return m.updateChat(v)
 		}
 	case tea.KeyMsg:

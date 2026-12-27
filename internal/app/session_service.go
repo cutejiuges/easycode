@@ -413,14 +413,22 @@ func nativeRestoreRecords(ctx context.Context, records []session.NativeCommitRec
 		case domain.NativeCommitUserInputs:
 			restored, buildErr = provider.NewInputRestoreRecord(record.Inputs, commit)
 		case domain.NativeCommitSample:
-			restored, buildErr = provider.NewSampleRestoreRecord(record.TurnID, commit)
+			if record.Rejected != nil {
+				restored, buildErr = provider.NewRejectedRestoreRecord(record.TurnID, record.Role, commit, record.Rejected.Calls)
+			} else {
+				restored, buildErr = provider.NewSampleRestoreRecord(record.TurnID, commit)
+			}
 		case domain.NativeCommitHookFeedback:
 			if record.Feedback == nil {
 				return nil, fault.New(fault.CodeSessionCorruption, "missing stop feedback evidence")
 			}
 			restored, buildErr = provider.NewStopFeedbackRestoreRecord(*record.Feedback, commit)
 		case domain.NativeCommitToolOutputs:
-			restored, buildErr = provider.NewToolOutputRestoreRecord(record.TurnID, commit, record.ToolOutputs)
+			if record.Rejected != nil && len(record.ToolOutputs) == 0 {
+				restored, buildErr = provider.NewRejectedRestoreRecord(record.TurnID, record.Role, commit, record.Rejected.Calls)
+			} else {
+				restored, buildErr = provider.NewToolOutputRestoreRecord(record.TurnID, commit, record.ToolOutputs)
+			}
 		default:
 			return nil, fault.New(fault.CodeSessionCorruption, "unknown native commit role")
 		}

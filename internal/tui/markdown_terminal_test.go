@@ -107,7 +107,7 @@ func TestMarkdownTerminalHelper(t *testing.T) {
 	model.width = 80
 	model.height = 24
 	model.editor.composer.resize(80, 24)
-	model.history.prepareMarkdownView(model.widthOrDefault(), model.transcriptHeight(), model.planReview.open, model.state == stateStreaming)
+	model.prepareChatRows()
 	approval := mustApprovalRequested(t)
 	model.history.browser.thread = domain.ThreadID("01900000-0000-7000-8000-000000000001")
 	gate := make(chan struct{})

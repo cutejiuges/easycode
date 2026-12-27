@@ -145,7 +145,7 @@ func TestHeadlessProvidersPreserveResumeRequestAndOutputBoundaries(t *testing.T)
 			} else {
 				restored, _ = ui.Update(initial)
 			}
-			for _, visible := range []string{"User: first", "● answer-1", "User: second", "● answer-2"} {
+			for _, visible := range []string{"> first", "* answer-1", "> second", "* answer-2"} {
 				if !strings.Contains(restored.View(), visible) {
 					t.Fatalf("resumed transcript missing %q", visible)
 				}

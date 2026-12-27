@@ -11,7 +11,17 @@ func approvalPresentation(request tool.ApprovalRequest) (protocol.ApprovalPresen
 	}
 	m := request.WriteMetadata()
 	if m.Operation() == tool.WriteCreate {
-		return protocol.NewWriteCreateApprovalPresentation(request.Diff(), m.Bytes(), m.Lines(), request.Directories())
+		p, err := protocol.NewWriteCreateApprovalPresentation(request.Diff(), m.Bytes(), m.Lines(), request.Directories())
+		if err != nil {
+			return p, err
+		}
+		switch request.CreateSource() {
+		case tool.FacadeOpenAIPatch:
+			p.WriteCreate.Source = "apply_patch"
+		case tool.FacadeAnthropicEdit:
+			p.WriteCreate.Source = "Edit"
+		}
+		return p, p.Validate()
 	}
 	return protocol.NewWriteOverwriteApprovalPresentation(request.Diff(), m.Bytes(), m.Lines())
 }

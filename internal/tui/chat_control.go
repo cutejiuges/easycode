@@ -176,6 +176,10 @@ func (model Model) projectCommandItem(item protocol.ControlItem) (tea.Model, tea
 			}
 
 			model.refreshState()
+			if result.Status() == protocol.CommandStatusAccepted && (result.Disposition() == protocol.CommandDispositionStarting || result.Disposition() == protocol.CommandDispositionQueued) && model.history.reading.detached {
+				cmd := model.jumpHistory(latestPage, transcriptAnchor{})
+				return model, cmd, true
+			}
 			changed = true
 		case protocol.CommandRetractInputs:
 			if model.queue.retracting == nil {

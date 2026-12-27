@@ -191,6 +191,26 @@ func DecodeTurnCompleted(event Event) (TurnCompletedPayload, error) {
 	return payload, nil
 }
 
+// FileCorrectionStartedPayload 仅标识已经开启的同轮纠错采样，不携带模型参数。
+type FileCorrectionStartedPayload struct {
+	SampleIndex uint32 `json:"sample_index"`
+}
+
+func NewFileCorrectionStarted(index uint32) (Event, error) {
+	if index == 0 || index >= 16 {
+		return Event{}, fmt.Errorf("invalid correction sample")
+	}
+	return newEventWithPayload(EventFileCorrectionStarted, FileCorrectionStartedPayload{SampleIndex: index})
+}
+
+func DecodeFileCorrectionStarted(e Event) (FileCorrectionStartedPayload, error) {
+	var p FileCorrectionStartedPayload
+	if e.Kind != EventFileCorrectionStarted || !e.TurnID.Valid() || codec.UnmarshalRecord(e.Payload, &p) != nil || p.SampleIndex == 0 || p.SampleIndex >= 16 {
+		return FileCorrectionStartedPayload{}, fmt.Errorf("invalid correction event")
+	}
+	return p, nil
+}
+
 // NewToolApprovalRequested 创建绑定精确diff的批准请求事件。
 func NewToolApprovalRequested(payload ToolApprovalRequestedPayload) (Event, error) {
 	if err := validateApprovalRequested(payload); err != nil {
@@ -234,6 +254,9 @@ func validateApprovalRequested(payload ToolApprovalRequestedPayload) error {
 		return fmt.Errorf("tool approval request payload is invalid")
 	}
 	want := []ApprovalDecision{ApprovalAllowOnce, ApprovalAllowSession, ApprovalDeny}
+	if c := payload.Presentation.WriteCreate; c != nil && c.Source != "" {
+		want = []ApprovalDecision{ApprovalAllowOnce, ApprovalDeny}
+	}
 	if len(payload.Decisions) != len(want) {
 		return fmt.Errorf("tool approval decisions are invalid")
 	}

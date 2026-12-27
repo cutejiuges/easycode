@@ -28,7 +28,7 @@ type transcriptHydration struct {
 }
 
 func (item transcriptMessage) needsBody() bool {
-	return item.role == "Assistant" && item.more
+	return item.role == "Assistant" && item.more && !item.rangeText
 }
 
 // 详情和主线可按任意顺序到达。只记住当前窗口中已确认不能单页展示的回答。
@@ -134,7 +134,7 @@ func (main *mainTranscript) resetHydration() {
 }
 
 func (h *transcriptState) nextHydration(width, height int) (protocol.TranscriptCursor, *operationHandle) {
-	if h.browser.queries == nil || h.main.request != nil || h.main.hydrating || h.detailOpen {
+	if h.main.move.handle != nil || h.browser.queries == nil || h.main.request != nil || h.main.hydrating || h.detailOpen {
 		return protocol.TranscriptCursor{}, nil
 	}
 	visible := make(map[protocol.TranscriptCursor]bool)

@@ -11,8 +11,37 @@ import (
 	"easycode/internal/tool"
 )
 
+func TestCorrectionsRequireAdvertisedFacade(t *testing.T) {
+	full := testsupport.ToolCatalog(t)
+	plan, err := full.ForPlanMode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const patch = "*** Begin Patch\n*** Update File: x\n@@\n+x\n*** End Patch"
+	for _, tc := range []struct {
+		catalog tool.CatalogSnapshot
+		wire    tool.ProviderWireKind
+		name    string
+		retry   bool
+	}{
+		{full, tool.WireCustomFreeform, "apply_patch", true},
+		{plan, tool.WireCustomFreeform, "apply_patch", false},
+		{full, tool.WireStructured, "apply_patch", false},
+		{full, tool.WireCustomFreeform, "unknown", false},
+	} {
+		if _, err := tc.catalog.DecodeReadyCall(domain.ProviderOpenAI, tc.name, tc.wire, "id", []byte(patch)); err == nil || tool.IsCorrectable(err) != tc.retry {
+			t.Fatal("invalid correction admission", tc.name, err)
+		}
+	}
+}
+
 func TestExecSSEChunkingAndRejectedSamples(t *testing.T) {
-	testToolSSESampleModes(t, "exec_command", `{"command":"printf '你好'","workdir":"src","timeout_ms":1000}`, []string{`{"command":"printf '`, `你好`, `'","workdir":"src","timeout_ms":1000}`}, tool.CapabilityExec, func(call tool.ReadyCall) bool { return call.ExecInput().Command() == "printf '你好'" })
+	if _, err := testsupport.ToolCatalog(t).DecodeReadyCall(domain.ProviderOpenAI, "exec_command", tool.WireCustomFreeform, "id", []byte("{")); !tool.IsFacadeWireMismatch(err) {
+		t.Fatal("wire mismatch must precede input validation")
+	}
+	testToolSSESampleModes(t, "exec_command", `{"command":"printf '你好'","workdir":".","timeout_ms":1000}`, []string{`{"command":"printf '`, `你好`, `'","workdir":".","timeout_ms":1000}`}, tool.CapabilityExec, func(call tool.ReadyCall) bool {
+		return call.ExecInput().Workdir() == "" && call.ExecInput().Command() == "printf '你好'"
+	})
 }
 
 func TestTaskSSEChunkingAndRejectedSamples(t *testing.T) {
@@ -25,19 +54,27 @@ func testToolSSESampleModes(t *testing.T, name, input string, parts []string, ca
 	t.Helper()
 	testsupport.CheckToolSSE(t, domain.ProviderOpenAI, capability, check, func(t *testing.T, mode string) []string {
 		count := 1
-		if mode == "duplicate" {
+		if mode == "duplicate" || mode == "mixed" {
 			count = 2
 		}
 
 		events := []string{`{"type":"response.created","response":{"id":"resp-exec"}}`}
 		for index := 0; index < count; index++ {
+			callID := "call-exec"
+			input, parts := input, parts
+			if index == 1 && mode == "mixed" {
+				callID = "call-bad"
+				input = `{"command":"private-marker","workdir":"./src"}`
+				parts = []string{input}
+			}
+
 			id := fmt.Sprintf("fc-%d", index)
-			events = append(events, fmt.Sprintf(`{"type":"response.output_item.added","output_index":%d,"item":{"type":"function_call","id":%q,"call_id":"call-exec","name":%q}}`, index, id, name))
+			events = append(events, fmt.Sprintf(`{"type":"response.output_item.added","output_index":%d,"item":{"type":"function_call","id":%q,"call_id":%q,"name":%q}}`, index, id, callID, name))
 			for _, part := range parts {
 				events = append(events, fmt.Sprintf(`{"type":"response.function_call_arguments.delta","item_id":%q,"output_index":%d,"delta":%s}`, id, index, quoteExecJSON(t, part)))
 			}
 			if mode != "partial" && mode != "cancelled" {
-				events = append(events, fmt.Sprintf(`{"type":"response.function_call_arguments.done","item_id":%q,"output_index":%d,"arguments":%s}`, id, index, quoteExecJSON(t, input)), fmt.Sprintf(`{"type":"response.output_item.done","output_index":%d,"item":{"type":"function_call","id":%q,"call_id":"call-exec","name":%q,"arguments":%s}}`, index, id, name, quoteExecJSON(t, input)))
+				events = append(events, fmt.Sprintf(`{"type":"response.function_call_arguments.done","item_id":%q,"output_index":%d,"arguments":%s}`, id, index, quoteExecJSON(t, input)), fmt.Sprintf(`{"type":"response.output_item.done","output_index":%d,"item":{"type":"function_call","id":%q,"call_id":%q,"name":%q,"arguments":%s}}`, index, id, callID, name, quoteExecJSON(t, input)))
 			}
 		}
 		if mode != "partial" && mode != "cancelled" {

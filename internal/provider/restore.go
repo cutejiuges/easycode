@@ -10,6 +10,7 @@ import (
 
 // RestoreRecord 将 opaque 原生增量绑定到已校验的 turn 和提交角色。
 type RestoreRecord struct {
+	rejected       []tool.RejectedCall
 	feedback       *domain.StopFeedback
 	sessionStart   *SessionStartMetadata
 	async          *domain.AsyncHookDelivery
@@ -64,6 +65,19 @@ func NewAsyncRestoreRecord(delivery domain.AsyncHookDelivery, envelope NativeCom
 // NewSampleRestoreRecord 创建模型 sample 的恢复记录。
 func NewSampleRestoreRecord(turnID domain.TurnID, envelope NativeCommitEnvelope) (RestoreRecord, error) {
 	return newRestoreRecord(turnID, domain.NativeCommitSample, envelope)
+}
+
+// NewRejectedRestoreRecord 绑定同一组未执行调用的采样或反馈，拒绝与普通工具事实混用。
+func NewRejectedRestoreRecord(turn domain.TurnID, role domain.NativeCommitRole, envelope NativeCommitEnvelope, calls []tool.RejectedCall) (RestoreRecord, error) {
+	record, err := newRestoreRecord(turn, role, envelope)
+	if err != nil {
+		return RestoreRecord{}, err
+	}
+	if len(calls) == 0 {
+		return RestoreRecord{}, fmt.Errorf("missing rejected tool evidence")
+	}
+	record.rejected = slices.Clone(calls)
+	return record, record.Validate()
 }
 
 // NewToolOutputRestoreRecord 创建工具结果的恢复记录。
@@ -138,7 +152,11 @@ func (record RestoreRecord) Validate() error {
 			return fmt.Errorf("invalid hook feedback restore evidence")
 		}
 	}
-	if record.role == domain.NativeCommitToolOutputs {
+	if len(record.rejected) != 0 {
+		if record.role != domain.NativeCommitSample && record.role != domain.NativeCommitToolOutputs || len(record.readyCalls)+len(record.readyResults)+len(record.toolOutputs) > 0 || tool.ValidateRejectedCalls(record.envelope.Family(), record.rejected) != nil {
+			return fmt.Errorf("invalid rejected batch restore evidence")
+		}
+	} else if record.role == domain.NativeCommitToolOutputs {
 		if len(record.toolOutputs) == 0 {
 			return fmt.Errorf("tool output restore evidence is required")
 		}

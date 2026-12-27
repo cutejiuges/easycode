@@ -20,6 +20,8 @@ func (m Model) chatShortcuts() []helpShortcut {
 	keys := []helpShortcut{
 		{"Chat keys", "/", "Find commands and skills at the start of input", "Commands"},
 		{"", "Ctrl+C", "Stop work or quit when idle with empty input", interrupt},
+		{"", "PgUp/PgDn", "Older/newer messages", "Scroll chat"},
+		{"", "Ctrl+L", "Return to latest and follow new output", "Latest"},
 		{"", "@", "Mention a workspace file", "Mention files"},
 		{"", "$", "Find skills, even with the same command name", "Skills"},
 		{"", "?", "Toggle if hinted on empty input. Paste for ?", ""},
@@ -35,8 +37,20 @@ func (m Model) chatShortcuts() []helpShortcut {
 		{"", "Ctrl+R", "Take the first returned input", "Take returned"},
 		{"", "Ctrl+D", "Discard the first returned input", "Drop returned"},
 		{"Reading", "Ctrl+O", "Browse transcript details", "Transcript"},
-		{"", "PgUp/PgDn", "Scroll the conversation", "Scroll chat"},
+		{"", "Ctrl+Y", "Expand or collapse a tool or thinking in chat", "Fold"},
+		{"", "Alt+Up/Down", "Select a visible group. Click its heading to toggle", ""},
+		{"", "Ctrl+Home", "First message", "First"},
+		{"", "Ctrl+End", "Latest, like Ctrl+L", ""},
+		{"", "Ctrl+Up", "Shown question only. PgUp also works", "Question"},
+		{"", "Esc", "Detail to list to chat. Ctrl+O closes both", ""},
+		{"", "Down", "Older in list, later in text. Enter opens", ""},
+		{"", "PgUp/PgDn", "In details, scroll here before changing pages", ""},
+		{"", "New below", "First unread text marked when in view", ""},
+		{"", "Enter", "Accepted send or queue returns to latest", ""},
 		{"", "Ctrl+T", "Expand or collapse the task list when present", ""},
+	}
+	if m.mouseSupported {
+		keys = append(keys, helpShortcut{"", "Wheel", "One line over text. Click question or latest", ""}, helpShortcut{"", "Ctrl+]", "Pause to select in terminal. Keys still work", "Select text"}, helpShortcut{"", "Ctrl+]", "Resume mouse. Ctrl+L catches up on unread", ""})
 	}
 	if m.workMode.enabled {
 		keys = append(keys, helpShortcut{"Mode", "Shift+Tab", "Switch Plan mode when idle without suggestions", ""})

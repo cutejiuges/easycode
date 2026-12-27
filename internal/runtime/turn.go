@@ -24,6 +24,8 @@ type turnRun struct {
 	promptBudget   time.Duration
 	stopBudget     stopTurnBudget
 	asyncContinued bool
+	corrected      bool
+	correcting     bool
 }
 
 func (op *operation) runTurn(ctx context.Context, inputs []domain.UserInput, control turnInputControl) (resultErr error) {
@@ -69,7 +71,12 @@ func (tr *turnRun) acceptInputs(ctx context.Context, inputs []domain.UserInput) 
 	if tr.index == 0 && rejected != "" && len(inputs) == 0 {
 		return promptSubmitFailure(rejected)
 	}
-	if err := tr.op.prepareAutomaticSample(ctx, tr.id, tr.index, inputs, emit); err != nil {
+	// 当前摘要会替换整个活动窗口。纠错必须携带刚提交的原生配对，继续使用正常的请求预算检查。
+	var prepareErr error
+	if !tr.correcting {
+		prepareErr = tr.op.prepareAutomaticSample(ctx, tr.id, tr.index, inputs, emit)
+	}
+	if prepareErr != nil {
 		if tr.control != nil && len(inputs) > 0 {
 			reason := protocol.InputReasonFailed
 			if ctx.Err() != nil {
@@ -77,7 +84,7 @@ func (tr *turnRun) acceptInputs(ctx context.Context, inputs []domain.UserInput) 
 			}
 			tr.control.resolve(tr.id, inputs, protocol.InputReturned, reason)
 		}
-		return err
+		return prepareErr
 	}
 	var result inputCommitResult
 	if tr.index == 0 {
@@ -114,6 +121,7 @@ type sampleAction uint8
 const (
 	sampleComplete sampleAction = iota
 	sampleTools
+	sampleRejected
 	sampleStop
 	sampleAsync
 )
@@ -127,7 +135,8 @@ type sampleResult struct {
 func (tr *turnRun) runSamples(ctx context.Context) error {
 	r, emit := tr.op.session, tr.op.emit
 	for tr.index < maxSamplesPerTurn {
-		batch := sampleBatch{op: tr.op}
+		batch := sampleBatch{op: tr.op, correcting: tr.correcting}
+		tr.correcting = false
 		step, err := tr.sampleOnce(ctx, &batch)
 		if err != nil {
 			return tr.fail(ctx, err, batch.presentation)
@@ -163,17 +172,23 @@ func (tr *turnRun) runSamples(ctx context.Context) error {
 			if err := r.dispatchStop(ctx, tr.id, tr.index, wasActive); err != nil {
 				return tr.fail(ctx, err, nil)
 			}
-		case sampleTools:
-			if err := tr.executeCalls(ctx, step.group); err != nil {
+		case sampleRejected, sampleTools:
+			if step.action == sampleRejected {
+				if tr.corrected {
+					return tr.fail(ctx, fault.New(fault.CodeTurnFailed, "file_correction_exhausted"), nil)
+				}
+				tr.corrected, tr.correcting = true, true
+			} else if err := tr.executeCalls(ctx, step.group); err != nil {
 				return err
 			}
-			if tr.canContinue() {
-				tr.index++
-				if err := tr.afterTools(ctx); err != nil {
-					return tr.fail(ctx, err, nil)
-				}
-				continue
+			if !tr.canContinue() {
+				return tr.fail(ctx, fault.New(fault.CodeTurnFailed, "tool_loop_limit_exceeded"), nil)
 			}
+			tr.index++
+			if err := tr.afterTools(ctx); err != nil {
+				return tr.fail(ctx, err, nil)
+			}
+			continue
 		}
 		tr.index++
 	}
@@ -228,10 +243,17 @@ func (tr *turnRun) sampleOnce(ctx context.Context, batch *sampleBatch) (next sam
 		return next, err
 	}
 	batch.sample, batch.usage = sample, usage
-	if len(ready) > 0 {
-		if tr.identities.Count()+len(ready) > maxToolCallsPerTurn {
-			return next, fault.New(fault.CodeTurnFailed, "tool_loop_limit_exceeded")
-		}
+	rejected, output, err := sample.Rejection(tr.op.session.tools.Policy)
+	if err != nil {
+		return next, fault.New(fault.CodeTurnFailed, "tool call is denied")
+	}
+	if tr.identities.Count()+len(ready)+len(rejected) > maxToolCallsPerTurn {
+		return next, fault.New(fault.CodeTurnFailed, "tool_loop_limit_exceeded")
+	}
+	if len(rejected) > 0 {
+		next.action = sampleRejected
+		err = tr.commitRejectedSample(ctx, batch, rejected, output)
+	} else if len(ready) > 0 {
 		next.action = sampleTools
 		next.group, err = tr.commitCallSample(ctx, batch, ready)
 	} else {

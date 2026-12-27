@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -67,6 +68,9 @@ func TestWriteEndToEndCreateReadOverwriteAndVerify(t *testing.T) {
 					calls = []writeScenarioCall{{"Read", `{"file_path":"new/pkg/a"}`}, {"Read", `{"file_path":"empty"}`}}
 				case 3:
 					calls = []writeScenarioCall{{"Write", `{"file_path":"new/pkg/a","content":"完成\n"}`}, {"Write", `{"file_path":"empty","content":"filled"}`}}
+				case 5:
+					writeStreamingPatchFixture(writer, family, "create", func(int) bool { return true })
+					return
 				case 4:
 					calls = []writeScenarioCall{{"Read", `{"file_path":"new/pkg/a"}`}, {"Read", `{"file_path":"empty"}`}}
 				}
@@ -96,7 +100,14 @@ func TestWriteEndToEndCreateReadOverwriteAndVerify(t *testing.T) {
 					if p.Capability != "fs.write" || p.Presentation.Kind != protocol.PresentationWriteCreate {
 						t.Fatal("首次创建展示错误", p.Capability, p.Presentation.Kind)
 					}
-					if err := control.ResolveApproval(context.Background(), event.TurnID, p, protocol.ApprovalAllowSession, ""); err != nil {
+					decision := protocol.ApprovalAllowSession
+					if p.RelativePath == "new.go" {
+						if len(p.Decisions) != 2 || p.Presentation.WriteCreate.Source == "" {
+							t.Fatal("bypassed create-only review")
+						}
+						decision = protocol.ApprovalDeny
+					}
+					if err := control.ResolveApproval(context.Background(), event.TurnID, p, decision, ""); err != nil {
 						t.Fatal(err)
 					}
 				case protocol.EventTurnCompleted:
@@ -111,7 +122,7 @@ func TestWriteEndToEndCreateReadOverwriteAndVerify(t *testing.T) {
 			}
 			closeAppTestResources(t, resources)
 			captured := recorder.snapshot()
-			if approvals != 1 || !completed || len(captured) != 5 {
+			if approvals != 2 || !completed || len(captured) != 6 || !bytes.Contains(captured[5], []byte("approval_denied")) {
 				t.Fatalf("approvals=%d completed=%v requests=%d", approvals, completed, len(captured))
 			}
 			for path, want := range map[string]string{"new/pkg/a": "完成\n", "empty": "filled"} {
@@ -130,7 +141,7 @@ func TestWriteEndToEndCreateReadOverwriteAndVerify(t *testing.T) {
 					count++
 				}
 			}
-			if count != 8 {
+			if count != 9 {
 				t.Fatal("调用 ledger 数量错误", count)
 			}
 		})

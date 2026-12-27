@@ -21,7 +21,7 @@ func TestExecNativeResultsRestoreExactly(t *testing.T) {
 		t.Run(test.Name, func(t *testing.T) {
 			result := test.Result
 			preview := result.Preview()
-			history := testAssociatedHistory([]nativeHistoryEntry{testInputEntry(t, newUserMessage("test")), {Kind: nativeHistorySample, Assistant: nativeMessage{Role: roleAssistant, Content: []NativeItem{{Type: blockTypeThinking, Thinking: "private", Signature: "opaque-signature"}, {Type: blockTypeToolUse, ID: "call-exec", Name: "Bash", Input: json.RawMessage(`{"command":"printf '你好'","workdir":"src","timeout_ms":1000}`)}}}, Metadata: messageMetadata{ID: "msg-exec", Model: "fixture-model"}}})
+			history := testAssociatedHistory([]nativeHistoryEntry{testInputEntry(t, newUserMessage("test")), {Kind: nativeHistorySample, Assistant: nativeMessage{Role: roleAssistant, Content: []NativeItem{{Type: blockTypeThinking, Thinking: "private", Signature: "opaque-signature"}, {Type: blockTypeToolUse, ID: "call-exec", Name: "Bash", Input: json.RawMessage(test.Arguments)}}}, Metadata: messageMetadata{ID: "msg-exec", Model: "fixture-model"}}})
 			evidence := testModelOutputs(t, history, result)
 			output, err := prepareToolOutputsEntry(history, evidence)
 			if err != nil {
@@ -39,6 +39,9 @@ func TestExecNativeResultsRestoreExactly(t *testing.T) {
 			restored, _ := restoreToolHistory(t, uninterrupted, history, evidence)
 			sampling := testsupport.DefaultSamplingInput(t, instance.config.Inference)
 			first := testsupport.RestoredRequest(t, uninterrupted, restored, sampling)
+			if test.Name == "root" && !bytes.Contains(bytes.ReplaceAll(first.Bytes(), []byte{'\\'}, nil), []byte(`"workdir":"."`)) {
+				t.Fatal("native root alias lost")
+			}
 			if test.Name == "zero" || test.Name == "hook-denied" {
 				golden := "testdata/exec_continuation.golden.json"
 				if test.Name == "hook-denied" {

@@ -49,6 +49,14 @@ Exec/Hook 共享 `internal/executor/process` 的单次接收、stdin/双流、�
 
 后台前置只见原始 O，后台审批只观察真实待决请求，二者不能改变执行。同步前置反馈注明所检查入参与最终入参是否一致。异步前置和后置的受权上下文经独立 `async_hook_context` 交付，不挤占同步工具结果预算。真实成功与确定失败各用自己的后置分支，不能借反馈改写工具结果。
 
+### 文件与命令的确认及执行结果
+
+[审批区域](../../internal/tui/approval_view.go)在原聊天输入位置临时接收按键，文件、命令共用屏幕确认、拒绝反馈、一次投递和中断处理。文件审批只消费经过校验的完整 presentation，保持相对路径、有效候选和授权范围可审阅。命令全览和文件差异分别按自己的内容分页。未展示的新选择和连续回车不能提交决定。
+
+[命令确认区](../../internal/tui/command_approval.go)使用当前请求的最终候选，按当前轮的待审 invocation 校验归属。[最近一次决定](../../internal/tui/command_decision.go)及显示序号归当前挂载和轮持有。上一条命令获准后，只有同一调用的启动和终态才能更新执行状态。拒绝时工具终态可以先于决定回执到达。审批已交付、决定已解决、执行已开始、进程已退出是独立事实。
+
+选择、反馈、焦点或尺寸改变会使旧确认画面失效。终端只在整帧写完后确认显示代次。操作未进入宿主回调时才可再次选择，已经进入但结果未知时只允许等待或中断。命令预览按类型化退出状态着色，只有固定外框、双流字节边界和退出码均吻合时才省略重复页眉。展示逻辑不参与授权、执行、保存或请求编译。
+
 ## 命令输出存储与查询
 
 `artifact.read` 的两家 facade 都命名为 `ReadArtifact`。输入为不透明 `artifact_id`、raw-byte `offset` 和 `limit`，单页最多 65,536 bytes；它不接受文件路径，不生成工作区 Read 证据。当前目录稳定排序与 schema 估算包括十项工具。
@@ -261,6 +269,12 @@ fs.patch
 
 Facade 不执行工具，也不自行放宽 Capability 的安全约束。
 
+#### 工具入口与实际操作
+
+[工具目录](../../internal/tool/catalog.go)先检查当前模式声明的名称和 wire，再完整解码。目录冻结时递归检查对象、数组项、必需集合和额外字段策略。Responses 的 `Write`、`request_user_input` 使用 `strict:true`。`ReadArtifact`、`Read`、`Glob`、`Grep`、`Skill`、`exec_command`、`update_plan` 有可省略字段，显式使用 `strict:false`。custom 和 Messages 不携带 strict。默认十项和 Plan 七项共享同一声明，HTTP、WebSocket 和带工具摘要沿用各自目录，无工具探测不附带目录。服务端模式进入稳定指纹，本地一律拒绝非法字段和类型。只有模型原生的搜索目录与命令工作目录将单独的点号解作根，原生参数保持原样。
+
+[编辑解码](../../internal/tool/patch_decode.go)把单文件 `Add File` 和显式空旧串、非空新串且没有全局替换的 `Edit` 映射到只创建的 `fs.write`。编辑更新仍映射到 `fs.patch`。原始入口、wire 和调用 ID 决定原生输出与恢复证据，规范操作决定 Hook、权限及执行。`tool_call_ready` 的 `create_input` 保存来源、路径和内容，与普通 `write_input` 互斥。改写保留来源，`Write` 与通配匹配创建，两个更新别名继续匹配更新。预检从实际句柄识别已存在目标，禁止降级覆盖。候选指纹绑定只创建限制。必须单次人审，拒绝优先，会话授权、自动允许和委托均不能代批。审批通过并持久化后仍需原子排他发布。
+
 ### 5.3 Catalog 与 CatalogSnapshot
 
 `ToolCatalog` 在应用启动或显式刷新时组合 built-in 与未来扩展工具，并生成不可变 snapshot。每个 sampling 只绑定一个内容 fingerprint，至少包含：
@@ -367,10 +381,12 @@ draft update 可即时发布给 UI，但不进入 JSONL 高频事实流。任何
 durable turn_started
   -> Provider sample N
   -> validate PreparedSample
-  -> durable native_commit + sample_usage + tool_call_ready[]
-  -> execute calls
-  -> durable tool result/rejection/cancellation facts
-  -> append Provider-native tool outputs
+     ├─ 可执行组 durable provider_native_commit + sample_usage + tool_call_ready[]
+     │    -> execute calls
+     │    -> durable tool result/rejection/cancellation facts
+     │    -> append Provider-native tool outputs
+     └─ 未执行组 durable provider_native_commit + sample_usage + tool_batch_rejected + provider_native_commit
+          -> 已配对，跳过执行，纠错额度耗尽时结束本轮
   -> sampling safe point
   -> Provider sample N+1 或 durable turn terminal
 ```
@@ -446,14 +462,14 @@ headless 无交互宿主遇到 `ask` 时默认失败关闭。未来若支持预�
 
 #### 当前前台 Exec 契约
 
-- 输入：合法 UTF-8 command 至多 64 KiB；workdir 是 workspace 内相对目录；timeout 默认 120,000 ms，范围 1,000–600,000 ms。固定非交互、non-login `/bin/sh`，不提供任意 shell、PTY、stdin 写入或后台 handle。
+- 输入：合法 UTF-8 command 至多 64 KiB；workdir 是 workspace 内相对目录，模型省略、空串和完整的 `.` 统一为根，保留原生调用以核验恢复；timeout 默认 120,000 ms，范围 1,000–600,000 ms。固定非交互、non-login `/bin/sh`，不提供任意 shell、PTY、stdin 写入或后台 handle。
 - 权限：完整命令、相对目录、timeout 与能力摘要一起展示；仅 `allow_once/deny/abort`，不继承 Patch session grant。三种 headless 模式均拒绝需要交互的命令，不扩张外部 JSONL 事件词汇。
 - 环境：app 显式读取一次宿主环境，只保留 `PATH/LANG/LC_ALL/LC_CTYPE/LC_MESSAGES/LC_NUMERIC`，并确定覆盖 `NO_COLOR/TERM/PAGER/GIT_PAGER/GIT_TERMINAL_PROMPT`。Darwin 将 `HOME/TMPDIR` 固定到 workspace、`GOCACHE` 固定到 workspace 下 `.cache/go-build`；其他宿主变量（包括 API、Authorization、Cookie、代理和内部变量）不继承。
 - Sandbox：workdir 检查绑定实际 fd，系统只读资源与 workspace 可读，写入限定 workspace 和 `/dev/null`，网络禁用。系统 sandbox 不可用或初始化失败时失败关闭；初始化 stderr 不进入用户输出或 progress。
 - Owner：启动屏障保证退出观察建立后才运行命令；先非回收地观察 leader，再处理原进程组，最后唯一 `Wait`。取消/timeout 使用 TERM、250 ms 宽限、必要时 KILL、有界组收口及 1 s 输出排空；最终回收后不再向旧 PID/PGID 探测或发信号。阻塞的最终 Wait 仍由原 owner 持有，不能靠提前返回释放下一 turn。
 - 限制：保证原进程组清理，不承诺任意进程树或后台任务管理。`setsid`/脱离原组的后代可能继续存在，但仍继承 sandbox；保留输出管道导致排空超时则返回 `outcome_uncertain/output_cleanup_incomplete` 并 poison 当前 Runtime。关闭输出后脱离的进程不能据此检测，前台成功不等于任意后代已终止。
 - 输出：stdout/stderr 各保留 512 KiB 确定性头尾窗口，模型 preview 至多 256 KiB，固定 stdout 后 stderr 并保证 UTF-8；原始连续前缀按私有 artifact 策略保存。Session 冻结 preview/字节数/截断和退出 metadata，恢复不重新读取或截断。
-- TUI：普通命令摘要最多两行、160 code points；运行态只显示有界近期输出。`Ctrl+O` 打开完整 transcript 列表，Enter 进入可分页详情，完整命令复用批准信息，终态预览来自 result durable 后的 typed terminal payload；进度不进 Session。`Ctrl+C` 定向中断后保持取消中，直到 cleanup 与 turn terminal 完成才恢复输入。
+- TUI：命令标题使用 160 个码点以内的摘要，异常优先显示状态。展开时主线查询仅给出生效命令和结果的有界副本，运行态使用近期输出。整轮变更列表不携带正文和截断标记。`Ctrl+O` 打开完整 transcript 列表，Enter 进入可分页详情，完整命令复用批准信息，终态预览来自 result durable 后的 typed terminal payload；进度不进 Session。`Ctrl+C` 定向中断后保持取消中，直到 cleanup 与 turn terminal 完成才恢复输入。
 
 该切片选择 Exec 优先于整文件 Write，是为了补齐已有“读取/搜索 → Patch → 执行验证 → 总结”的真实闭环。Claude Code 2.1.88 的 Bash 批准、默认 No、命令摘要/展开详情指导产品交互；Codex `c248f6d48b` 的 unified_exec、Seatbelt 与进程 owner 分层指导内核边界。两者均只读参考：不引入 Claude Code 的流内提前副作用，也不提前复制 Codex 的 PTY/后台句柄；当前保留双 Provider 原生 call/output 语义，并以 durable started 作为执行接收点。具体证据和范围取舍见 `add-command-execution` 的 proposal/design。
 
@@ -491,6 +507,10 @@ Runtime 的观察表仅由 turn owner 操作，上限 1024，按输出提交顺�
 
 Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上核验权限，并从已打开的目录核对暂存项身份。Patch 另外复验 canonical 父目录及目标的 base evidence 后执行替换。发现暂存项身份不匹配时保留陌生目录项和正式目标，无法确认清理时报告结果不确定。
 
+[整批拒绝](../../internal/tool/rejection.go)只接受完整、安全且可明确分类的文件调用。原因限定为 `file_path_prefix`、`patch_context_header`、`patch_missing_base`、`edit_replace_all_create` 和 `file_no_change`。同伴为 `batch_not_executed`。未知入口、错误 wire、任一硬错误或重复 ID 都在采样提交前失败。已声明工具的参数错误仅投影固定英文指引。拒绝组按原生顺序生成错误输出，Responses 使用对应的 custom 或 function 输出，Messages 的每项 `tool_result` 标为错误。四条记录共同 Sync 并一次安装，不产生执行、审批、Hook 或任务记录。
+
+同轮至多一次纠错。拒绝成员占用 64 次调用总额，反馈每项至多 1 KiB，计入 512 KiB 样本与 2 MiB 回合预算。采样仍受 16 次上限约束。第二次拒绝组持久化后以 `turn_failed` 和 `file_correction_exhausted` 结束。恢复先从真实参数复核原因，再逐字节核对输出，覆盖检查点之前的历史。若已配对后缺终态，仅在本地闭合中断。展示使用独立的 `not_run` 条目，`file_correction_started` 仅在流打开后短暂显示。
+
 当前无版本的唯一结构中，`tool_call_ready` 保存必要 WriteInput，包括 content，`tool_call_result` 只保存冻结摘要与 operation/byte/line/created-directory metadata，不重复保存 base/final 文件或候选 diff。审批仍用 `tool_approval_decided`，执行仍用 `tool_execution_started`，不新增 Read observation record。恢复验证按连续只读组与独占屏障检查顺序，不能要求所有调用先 started 后 result。
 
 测试入口：`internal/tool/builtin/write_unix_test.go`、`internal/tool/builtin/write_crash_unix_test.go`、`internal/runtime/write_test.go`、两家 Provider 的 `restore_test.go`，以及 `internal/app/write_e2e_test.go`、`internal/app/write_resume_test.go`、`internal/app/write_stream_test.go`。macOS 已运行真实发布、竞争与进程崩溃测试。Linux arm64 已运行进程所有权及会话续写定向回归。Linux 和 Windows amd64 已交叉编译，发布和故障行为按实际运行平台记录。
@@ -500,6 +520,7 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 | 信息 | Session durable fact | RuntimeEvent | 说明 |
 | --- | --- | --- | --- |
 | Provider 原生 sample | 是 | 可投影摘要 | 下一请求与恢复事实 |
+| ToolBatchRejected | `tool_batch_rejected` | 无执行事件 | 每项保留原生身份、有序位置、原因、冻结反馈与字节数，不分配 invocation |
 | ToolCallReady | `tool_call_ready` | `tool_ready` | 副作用前置事实 |
 | 权限请求与决定 | 决定是；瞬时 UI 状态否 | 仅交互宿主 | 决定影响恢复，动画不影响 |
 | 执行开始 | `tool_execution_started`，先于对应执行 | `tool_started` | ledger 线性化点 |
@@ -536,7 +557,7 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 ### 13.1 P3 核心能力
 
 - Read、Glob、Grep 已实现强类型输入与结果、双 Provider facade、Unix 文件执行边界和最多 8 路有序并行。三项沿用工作区默认策略，完整合法调用归为允许。
-- Edit/structured patch 与 OpenAI `apply_patch` freeform facade：已实现单文件 Patch、批准及 Unix 原子替换。
+- Edit/structured patch 与 OpenAI `apply_patch` freeform facade：已实现单文件 Patch、批准及 Unix 原子替换。单文件创建走独立的只创建 Write 路径。
 - Write：已实现新文件/空文件/缺失父目录链创建、完整 Read 后覆盖、独立批准与强类型 create/overwrite 结果。
 - Exec：已实现 Darwin 前台执行、单次批准、sandbox、取消/timeout、输出预算、进度与详情；非 Darwin 失败关闭。
 - `write_stdin`、PTY、后台进程控制：待各自定义输入、授权和资源所有权后实现。
@@ -620,7 +641,7 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 
 ## 任务进度的当前边界
 
-`task.progress` 是第十项能力，两个 structured facade 为 `TodoWrite` 和 `update_plan`。`tool.TaskInput` 持有封闭来源 profile；`domain.TaskUpdate` 只持有规范任务和说明，`TaskProgressState` 为 none/clear/snapshot。OpenAI 的可选 explanation 使用显式服务端 `strict:false`，本地仍严格拒绝未知/null/重复字段；其余 function 仍严格，custom 省略 strict。模式属于稳定 Catalog 身份。
+`task.progress` 是第十项能力，两个 structured facade 为 `TodoWrite` 和 `update_plan`。`tool.TaskInput` 持有封闭来源 profile；`domain.TaskUpdate` 只持有规范任务和说明，`TaskProgressState` 为 none/clear/snapshot。OpenAI 的可选 explanation 使用显式服务端 `strict:false`，本地仍严格拒绝未知/null/重复字段；其余入口依照[各自声明](#工具入口与实际操作)选择模式。模式属于稳定 Catalog 身份。
 
 TaskExecutor 只构造完整候选，不持有当前清单。任务沿现有 exclusive strategy、ordered scheduler 和 budget ticket 提交，无普通 approval/grant 或 mutation Hook。成功确认最多 1 KiB，只含英文计数；完整 metadata 受规范 64 KiB 与实际 Session/native 编码预检。writer 接收成功结果前取消，复用同一 ticket 写唯一 cancelled；接收后等待确定 Sync。只有成功结果 Sync 后才安装真实 result sequence 的当前投影与通知，失败保留旧清单。
 

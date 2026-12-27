@@ -7,6 +7,10 @@ import (
 
 // markdownRawWindow 按原文偏移定位，仅物化可见行。极窄终端下无需为整页每个字素建立行对象。
 func markdownRawWindow(source string, width, first, height, anchor int) ([]markdownRow, int) {
+	rows, first, _ := rawWindow(source, width, first, height, anchor, 0)
+	return rows, first
+}
+func rawWindow(source string, width, first, height, anchor, above int) ([]markdownRow, int, int) {
 	width = max(1, width)
 	height = max(1, height)
 	count, position := 0, 0
@@ -18,12 +22,12 @@ func markdownRawWindow(source string, width, first, height, anchor int) ([]markd
 		return false
 	}, nil)
 	if anchor >= 0 {
-		first = position
+		first = position - above
 	}
 	first = min(max(0, first), max(0, count-height))
 	rows := make([]markdownRow, 0, min(height, count))
 	walkMarkdownRaw(source, width, func(row, offset int) bool { return row >= first && row < first+height }, func(offset int, text string) { rows = append(rows, markdownRow{text, offset}) })
-	return rows, first
+	return rows, first, count
 }
 func walkMarkdownRaw(source string, width int, selectRow func(int, int) bool, emit func(int, string)) {
 	row, origin, column := 0, 0, 0

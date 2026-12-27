@@ -97,13 +97,13 @@ def run_case(binary, root, no_color):
 
     try:
         await_ack(lambda m: m["kind"] == "ready")
-        key(b"/con", None, "> /con|")
+        key(b"/con", None, "/con|")
         dismissed = key(b"\x1b", "esc")
         assert "Up/Down: select" not in dismissed["view"]
         second = key(b"\x1b", "esc")
-        assert "> /con|" in second["view"] and not server.requests
+        assert "/con|" in second["view"] and not server.requests
         key(b"\t", "tab", "Up/Down: select")
-        key(b"\t", "tab", "> /context |")
+        key(b"\t", "tab", "/context |")
         key(b"\r", "enter")
         await_ack(lambda m: m["kind"] == "control" and "Context · committed snapshot" in m["view"])
         assert not server.requests
@@ -111,11 +111,11 @@ def run_case(binary, root, no_color):
         # 清空可能保留的本地命令草稿；每个退格都由确认消息同步。
         for _ in range(9):
             key(b"\x7f", "backspace")
-        key(b"$rev", None, "> $rev|")
+        key(b"$rev", None, "$rev|")
         # 空粘贴后仅移动光标，候选仍应可见。
         os.write(master, b"\x1b[200~\x1b[201~")
         key(b"\x1b[D", "left", "Up/Down: select")
-        key(b"\x1b[C", "right", "> $rev|")
+        key(b"\x1b[C", "right", "$rev|")
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 8, 0, 0))
         process.send_signal(signal.SIGWINCH)
         narrow = await_ack(lambda m: m["kind"] == "size" and m["width"] == 8)

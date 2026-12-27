@@ -17,10 +17,11 @@ const (
 
 // replayPosition 只保留当前采样点的后继和证据。工具结果齐备后仍须等待原生配对。
 type replayPosition struct {
-	phase   replayPhase
-	calls   []ReplayedToolCall
-	outputs ToolOutputState
-	stop    *ReplayedStop
+	rejected bool
+	phase    replayPhase
+	calls    []ReplayedToolCall
+	outputs  ToolOutputState
+	stop     *ReplayedStop
 }
 
 func (p replayPosition) canSample() bool {
@@ -51,6 +52,7 @@ type activeReplayTurn struct {
 	asyncContinued      bool
 	stopContinuations   uint8
 	stopFeedbackBytes   int
+	rejections          uint8
 	providerCallIDs     tool.TurnCallIDs
 	budget              *tool.ResultBudget
 	budgetTicket        *tool.ResultBudgetTicket
@@ -62,7 +64,7 @@ func (active *activeReplayTurn) nextSample() domain.AssistantSampleReference {
 
 // 工具后的输入准备需要两种额度。单纯采样和 Stop 的反馈不占用新的工具调用名额。
 func (active *activeReplayTurn) allowsAfterTools() bool {
-	return active.position.phase == pairedToolOutputs &&
+	return active.rejections < 2 && active.position.phase == pairedToolOutputs &&
 		active.providerCallIDs.Count() < tool.MaxBudgetCalls && active.nextSample().Validate() == nil
 }
 
@@ -91,7 +93,7 @@ func (active *activeReplayTurn) advanceSample(next replayPosition, sequence uint
 }
 
 func acceptSampleBatch(plan *replayAccumulator, active *activeReplayTurn, batch []Record, seenInvocations map[tool.InvocationID]struct{}) (bool, error) {
-	if !active.position.canSample() || len(batch) < 3 || batch[1].EventKind != EventSampleUsage {
+	if !active.position.canSample() || active.nextSample().Validate() != nil || active.rejections >= 2 || active.providerCallIDs.Count() >= tool.MaxBudgetCalls || len(batch) < 3 || batch[1].EventKind != EventSampleUsage {
 		return false, replayCorrupt("sample batch placement is invalid")
 	}
 	commit, err := DecodeNativeCommitPayload(batch[0])
@@ -107,6 +109,9 @@ func acceptSampleBatch(plan *replayAccumulator, active *activeReplayTurn, batch 
 		return false, replayCorrupt("sample_usage payload is invalid")
 	}
 	plan.recordSample(batch[0], commit, batch[1].Sequence, usage)
+	if batch[2].EventKind == EventToolBatchRejected {
+		return false, active.acceptRejected(plan, batch, commit)
+	}
 	if len(batch) == 3 {
 		last := batch[2]
 		switch last.EventKind {
@@ -133,6 +138,39 @@ func acceptSampleBatch(plan *replayAccumulator, active *activeReplayTurn, batch 
 		}
 	}
 	return false, active.acceptToolSample(plan, batch, seenInvocations)
+}
+
+func (active *activeReplayTurn) acceptRejected(plan *replayAccumulator, batch []Record, sample NativeCommitPayload) error {
+	if len(batch) != 4 || batch[3].EventKind != EventProviderNativeCommit {
+		return replayCorrupt("invalid rejected sample batch")
+	}
+	p, err := DecodeToolBatchRejectedPayload(batch[2])
+	if err != nil || p.SampleIndex != active.nextSampleIndex || p.Provider != sample.Provider {
+		return replayCorrupt("invalid rejection evidence")
+	}
+	out, err := DecodeNativeCommitPayload(batch[3])
+	if err != nil || out.Async != nil || out.Provider != p.Provider || out.Wire != sample.Wire {
+		return replayCorrupt("invalid rejected output")
+	}
+	for _, call := range p.Calls {
+		if !active.providerCallIDs.Register(call.ID) {
+			return replayCorrupt("provider call ID is duplicated")
+		}
+	}
+	if active.budget == nil {
+		active.budget = tool.NewResultBudget()
+	}
+	active.budget, err = active.budget.WithRejected(p.Calls)
+	if err != nil {
+		return replayCorrupt("invalid rejected result budget")
+	}
+	if plan.projectHistory {
+		plan.NativeCommits[len(plan.NativeCommits)-1].Rejected = &p
+	}
+	plan.recordNative(NativeCommitRecord{Sequence: batch[3].Sequence, TurnID: active.turnID, Role: domain.NativeCommitToolOutputs, Commit: out, Rejected: &p})
+	active.rejections++
+	active.advanceSample(replayPosition{phase: pairedToolOutputs, outputs: ToolOutputsPaired, rejected: true}, batch[3].Sequence)
+	return nil
 }
 
 func (active *activeReplayTurn) acceptContinuation(plan *replayAccumulator, record Record) error {
@@ -206,6 +244,9 @@ func (active *activeReplayTurn) classifyTurn() (TurnRecovery, error) {
 	case awaitingInitialInput, awaitingSample:
 		return InterruptedTail{TurnID: active.turnID, Sequence: active.startSequence}, nil
 	case awaitingToolOutputs, pairedToolOutputs:
+		if pos.rejected {
+			return InterruptedTail{TurnID: active.turnID, Sequence: active.startSequence}, nil
+		}
 		recovery, err := NewToolRecoveryPlan(active.turnID, active.nextSampleIndex, pos.calls, pos.outputs)
 		if err != nil {
 			return nil, replayCorrupt("tool recovery plan is invalid")

@@ -61,7 +61,7 @@ func (batch *sampleBatch) commitStopSample(ctx context.Context, turn domain.Turn
 		return err
 	}
 	batch.drafts = append(batch.drafts, planned)
-	records, err := batch.commitSampleBatch(ctx, "persist completion sample failed")
+	records, err := batch.commitSampleBatch(context.WithoutCancel(ctx), "persist completion sample failed")
 	if err != nil {
 		return err
 	}

@@ -160,10 +160,14 @@ func (r *markdownRenderer) flush(prefix string) {
 	putPrefix := func() {
 		if prefix != "" {
 			for _, c := range prefix {
-				if column >= r.width {
+				if column+2 >= r.width {
 					break
 				}
-				write(string(c))
+				if c == '│' {
+					write(styled(r.color, "2", string(c)))
+				} else {
+					write(string(c))
+				}
 				column++
 			}
 		}
@@ -256,6 +260,18 @@ func (r *markdownRenderer) flush(prefix string) {
 	r.runs = nil
 	r.runBytes = 0
 }
+
+// 内联样式只叠加一次，嵌套标记恢复父节点时不会遗留颜色。
+func combineStyle(parent, attribute string) string {
+	if parent == "" {
+		return attribute
+	}
+	if strings.Contains(";"+parent+";", ";"+attribute+";") {
+		return parent
+	}
+	return parent + ";" + attribute
+}
+
 func (r *markdownRenderer) inline(node ast.Node, style string) {
 	switch n := node.(type) {
 	case *ast.Text:
@@ -275,15 +291,15 @@ func (r *markdownRenderer) inline(node ast.Node, style string) {
 		r.add(string(n.Value), 0, style)
 		return
 	case *ast.CodeSpan:
-		style = "36"
+		style = combineStyle(style, "36")
 	case *ast.Emphasis:
 		if n.Level == 2 {
-			style = "1"
+			style = combineStyle(style, "1")
 		} else {
-			style = "3"
+			style = combineStyle(style, "3")
 		}
 	case *east.Strikethrough:
-		style = "9"
+		style = combineStyle(style, "9")
 	case *east.TaskCheckBox:
 		if n.IsChecked {
 			r.add("[x] ", 0, "")
@@ -372,8 +388,22 @@ func (r *markdownRenderer) block(node ast.Node, prefix string, depth int) {
 	switch n := node.(type) {
 	case *ast.Paragraph, *ast.TextBlock, *ast.Heading:
 		style := ""
-		if _, ok := node.(*ast.Heading); ok {
+		if heading, ok := node.(*ast.Heading); ok {
 			style = "1"
+			switch heading.Level {
+			case 1:
+				style = "1;4"
+			case 2:
+				style = "1;36"
+			}
+			mark := strings.Repeat("#", heading.Level) + " "
+			space := r.width - uniseg.StringWidth(prefix)
+			if len(mark)+2 > space {
+				mark = fmt.Sprintf("H%d ", heading.Level)
+			}
+			if len(mark)+2 <= space {
+				r.add(mark, source, style)
+			}
 		}
 		r.inline(node, style)
 		r.flush(prefix)

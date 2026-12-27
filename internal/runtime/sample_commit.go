@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 
 	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
@@ -15,6 +16,7 @@ import (
 // sampleBatch 将同一次采样的原生记录、用量和缓存观测绑定在一起。
 // 调用方只追加各自的回合终态、工具调用、异步上下文或 Stop 计划。
 type sampleBatch struct {
+	correcting   bool
 	op           *operation
 	presentation *samplePresentationState
 	sources      contextplan.CacheSources
@@ -54,8 +56,11 @@ func (batch *sampleBatch) prepare(turn domain.TurnID, extra int) error {
 // commitSampleBatch 在同一个提交点安装原生历史并累计观测。写入或安装失败都不能继续采样。
 func (batch *sampleBatch) commitSampleBatch(ctx context.Context, writeFailure string) ([]session.Record, error) {
 	r := batch.op.session
-	records, err := r.journal.AppendBatch(context.WithoutCancel(ctx), batch.drafts)
+	records, err := r.journal.AppendBatch(ctx, batch.drafts)
 	if err != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) && !r.journal.Poisoned() {
+			return nil, ctx.Err()
+		}
 		batch.sampleWriteFailed()
 		r.blockExecution()
 		return nil, fault.Wrap(fault.CodeSessionWrite, writeFailure, err)
@@ -118,7 +123,7 @@ func (batch *sampleBatch) commitFinalSample(
 		return fault.Wrap(fault.CodeStreamProtocol, "turn completion is invalid", err)
 	}
 	batch.drafts = append(batch.drafts, completedDraft)
-	records, err := batch.commitSampleBatch(ctx, "persist completed turn failed")
+	records, err := batch.commitSampleBatch(context.WithoutCancel(ctx), "persist completed turn failed")
 	if err != nil {
 		return err
 	}
@@ -131,6 +136,53 @@ func (batch *sampleBatch) commitFinalSample(
 	batch.op.publishTurnUsage(turnUsage)
 	batch.emitSampleCommit(turnID, records[0].Sequence)
 	batch.op.emit(runtime.decorate(completedEvent, turnID))
+	return nil
+}
+
+// commitRejectedSample 在同一批次内提交真实采样和对应反馈，不分配本地调用身份。
+func (tr *turnRun) commitRejectedSample(ctx context.Context, batch *sampleBatch, calls []tool.RejectedCall, out provider.NativeCommitEnvelope) error {
+	if batch.op.profile.WorkMode() == domain.WorkModePlan {
+		return fault.New(fault.CodeStreamProtocol, "tool call is not allowed in plan mode")
+	}
+	for _, call := range calls {
+		if !tr.identities.Register(call.ID) {
+			return fault.New(fault.CodeStreamProtocol, "duplicate provider call ID in turn")
+		}
+	}
+	budget, err := tr.resultBudget.WithRejected(calls)
+	if err != nil {
+		return fault.New(fault.CodeTurnFailed, "tool_loop_limit_exceeded")
+	}
+	if err = batch.prepare(tr.id, 2); err != nil {
+		return err
+	}
+	evidence := session.ToolBatchRejectedPayload{Provider: out.Family(), SampleIndex: tr.index, Calls: calls}
+	rejected, err := session.NewToolBatchRejectedDraft(tr.id, evidence)
+	if err != nil {
+		return fault.Wrap(fault.CodeStreamProtocol, "invalid rejected batch", err)
+	}
+	output, err := session.NewProviderNativeCommitDraft(tr.id, session.NativeCommitPayload{Provider: out.Family(), Wire: out.Wire(), Payload: out.Payload()})
+	if err != nil {
+		return fault.Wrap(fault.CodeStreamProtocol, "invalid rejected outputs", err)
+	}
+	batch.drafts = append(batch.drafts, rejected, output)
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	records, err := batch.commitSampleBatch(ctx, "persist rejected tool sample failed")
+	if err != nil {
+		return err
+	}
+	tr.resultBudget = budget
+	batch.op.publishCacheSnapshot()
+	r := batch.op.session
+	if r.toolHistory != nil {
+		if err = r.toolHistory.RejectedBatchCommitted(records[0].Sequence, records[3].Sequence, evidence); err != nil {
+			r.blockExecution()
+			return fault.Wrap(fault.CodeStreamProtocol, "rejected transcript projection failed", err)
+		}
+	}
+	batch.emitSampleCommit(tr.id, records[0].Sequence)
 	return nil
 }
 
@@ -196,7 +248,7 @@ func (tr *turnRun) commitCallSample(ctx context.Context, batch *sampleBatch, rea
 		invocations[index] = invocation
 		batch.drafts = append(batch.drafts, readyDraft)
 	}
-	records, err := batch.commitSampleBatch(ctx, "persist tool call sample failed")
+	records, err := batch.commitSampleBatch(context.WithoutCancel(ctx), "persist tool call sample failed")
 	if err != nil {
 		return nil, err
 	}

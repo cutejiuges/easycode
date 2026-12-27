@@ -55,7 +55,10 @@ func writeInputRewriteConfig(t *testing.T, workspace string, input domain.HookTo
 func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 	for _, family := range []domain.ProviderFamily{domain.ProviderOpenAI, domain.ProviderAnthropic} {
 		for _, capability := range []domain.HookCapability{domain.HookPatch, domain.HookWrite, domain.HookExec} {
-			for _, mode := range []string{"plain", "post", "deny", "missing-read", "symlink-swap", "base-conflict", "spawn-failure", "artifact"} {
+			for _, mode := range []string{"plain", "post", "create", "deny", "missing-read", "symlink-swap", "base-conflict", "spawn-failure", "artifact"} {
+				if mode == "create" && (family != domain.ProviderAnthropic || capability != domain.HookWrite) {
+					continue
+				}
 				if (mode == "missing-read" || mode == "symlink-swap" || mode == "base-conflict") && capability != domain.HookWrite || (mode == "spawn-failure" || mode == "artifact") && capability != domain.HookExec {
 					continue
 				}
@@ -84,7 +87,10 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 					}
 					outside := filepath.Join(t.TempDir(), "protected")
 					writeAppTestFile(t, outside, []byte("protected\n"), 0600)
-					writeInputRewriteConfig(t, workspace, input, mode == "post" || mode == "spawn-failure")
+					if mode == "create" {
+						requireNoError(t, os.Remove(filepath.Join(workspace, "effective.txt")))
+					}
+					writeInputRewriteConfig(t, workspace, input, mode == "post" || mode == "spawn-failure" || mode == "create")
 					var recorder requestRecorder
 					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						requestIndex, _ := recorder.record(t, r)
@@ -93,13 +99,15 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 						switch n {
 						case 1:
 							path := "effective.txt"
-							if mode == "missing-read" {
+							if mode == "missing-read" || mode == "create" {
 								path = "main.go"
 							}
 							serveWriteScenarioSample(w, family, 1, []writeScenarioCall{{"Read", `{"file_path":"` + path + `"}`}})
 						case 2:
 							var wire bytes.Buffer
-							if capability == domain.HookWrite {
+							if mode == "create" {
+								serveWriteScenarioSample(&wire, family, 2, []writeScenarioCall{{"Edit", `{"file_path":"written","old_string":"","new_string":"new"}`}})
+							} else if capability == domain.HookWrite {
 								serveWriteScenarioSample(&wire, family, 2, []writeScenarioCall{{"Write", `{"file_path":"written","content":"new"}`}})
 							} else {
 								serveHookToolSample(&wire, family, capability)
@@ -131,7 +139,7 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 						case protocol.EventPatchDraftUpdated:
 							draft, err := protocol.DecodePatchDraftUpdated(e)
 							requireNoError(t, err)
-							if capability != domain.HookPatch || draft.SampleIndex != 1 || approvals != 0 {
+							if capability != domain.HookPatch && mode != "create" || draft.SampleIndex != 1 || approvals != 0 {
 								t.Fatal("draft outside original patch sample")
 							}
 							if draft.Stage == protocol.PatchDraftCollected {
@@ -146,6 +154,9 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 							p, err := protocol.DecodeToolApprovalRequested(e)
 							if err != nil || p.InputRewrite.Kind() != protocol.PreInputSelected || !strings.Contains(p.Reason, "project:rewrite") {
 								t.Fatal("missing effective source review", err)
+							}
+							if mode == "create" && (len(p.Decisions) != 2 || p.Presentation.WriteCreate == nil || p.Presentation.WriteCreate.Source != "Edit" || !strings.Contains(p.Presentation.Text(), "+effective")) {
+								t.Fatal("create-only review bypassed or rewritten as overwrite")
 							}
 							if capability == domain.HookPatch && (!originalDraft || p.Presentation == nil || !strings.Contains(p.Presentation.Text(), "+effective\n")) {
 								t.Fatal("original draft and rewritten approval do not match their sources")
@@ -296,7 +307,7 @@ func TestInputRewriteBothProvidersRealEffectsAndOfflineRestore(t *testing.T) {
 						if changes.Commands != 1 || !strings.Contains(row.Call.Activity.Summary, "rewritten-marker") || mutated && (!row.Call.Activity.ExitKnown || row.Call.Activity.ExitCode != 7) {
 							t.Fatal("incorrect process outcome", row)
 						}
-					} else if row.Call.Activity.Target != "effective.txt" || row.Patch != nil && (row.Patch.Added != 1 || row.Patch.Removed != 1 || row.Patch.Replacements != 1) || row.Write != nil && (row.Write.Created || row.Write.Lines != 1) {
+					} else if row.Call.Activity.Target != "effective.txt" || row.Patch != nil && (row.Patch.Added != 1 || row.Patch.Removed != 1 || row.Patch.Replacements != 1) || row.Write != nil && (row.Write.Created != (mode == "create") || row.Write.Lines != 1) {
 						t.Fatal("incorrect mutation", row)
 					}
 					first, _ := json.Marshal(live)

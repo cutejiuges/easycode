@@ -103,7 +103,7 @@ def run_case(binary, root, workspace, family, output):
         terminal.wait("Rename session")
         terminal.wait(unused)
         terminal.send(b"\x1b")
-        terminal.wait("> /rename|")
+        terminal.wait("/rename")
         terminal.send(b"\r")
         terminal.wait("Rename session")
         terminal.send(b"\x7f" * len(unused))

@@ -20,6 +20,9 @@ func TestThinkingLifecycleWhitelistAndNativeSignature(t *testing.T) {
 		`{"type":"content_block_stop","index":4}`,
 		`{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"redacted-sentinel"}}`,
 		`{"type":"content_block_stop","index":1}`,
+		`{"type":"content_block_start","index":7,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":7,"delta":{"type":"text_delta","text":"中文"}}`,
+		`{"type":"content_block_stop","index":7}`,
 		`{"type":"message_stop"}`,
 	}
 	var state protocol.ReasoningStreamState
@@ -65,6 +68,9 @@ func TestThinkingLifecycleWhitelistAndNativeSignature(t *testing.T) {
 	presentation, err := r.presentation()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if item, offset, ok := presentation.Text().Locate(3); !ok || item != 2 || offset != 3 {
+		t.Fatal("wrong text ordinal")
 	}
 	bindings := presentation.Bindings()
 	if len(bindings) != 2 || bindings[0].Item != 1 || bindings[1].Item != 0 || bindings[1].Availability != domain.ReasoningUnavailable {

@@ -57,7 +57,10 @@ func (tg *toolGroup) executeWriteCall(ctx context.Context, emit Emitter, turnID 
 	if err != nil {
 		return tool.InvocationResult{}, false, err
 	}
-	call, _ := tool.NewWriteReadyCall(v.ProviderCallID(), v.Input())
+	call, err := invocation.ReadyCall()
+	if err != nil {
+		return tool.InvocationResult{}, false, err
+	}
 	policy := runtime.tools.Policy.Decide(call)
 	return tg.executeWithApproval(ctx, emit, request, invocation, policy, "Write", exclusiveAction{
 		execute: func(ctx context.Context) tool.InvocationResult {

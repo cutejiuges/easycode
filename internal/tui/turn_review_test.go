@@ -371,6 +371,8 @@ func TestTurnReviewKeepsResultAheadOfEvents(t *testing.T) {
 	// Ctrl+O 也可能在收到启动通知前就读到同一调用的终态。
 	browser, _, _ := browserModel(t)
 	browser.activeTurnID, browser.state = turn, stateStreaming
+	// 缩短正文区，确保仍能实际向下滚动一行。
+	browser = updateModel(t, browser, tea.WindowSizeMsg{Width: 80, Height: 8})
 	main := protocol.TranscriptListPage{Items: []protocol.TranscriptListItem{*call}}
 	applyCheckSnapshot(&main.Items[0], 10)
 	main.Items[0].PreHook = nil
@@ -386,7 +388,7 @@ func TestTurnReviewKeepsResultAheadOfEvents(t *testing.T) {
 	for _, event := range []protocol.Event{started, terminal} {
 		event.TurnID = turn
 		browser, read = updateModelWithCommand(t, browser, RuntimeEventMsg{Event: event})
-		if read != nil || browser.history.detailScroll != 1 || !strings.Contains(browser.View(), "Shell · success") || !strings.Contains(browser.View(), "frozen old") {
+		if read != nil || browser.history.detailScroll != 1 || !strings.Contains(browser.View(), "Shell · exit 0") || !strings.Contains(browser.View(), "frozen old") {
 			t.Fatal("late activity replaced transcript result", browser.View())
 		}
 		if rows := browser.history.visibleTranscript(); len(rows) != 1 || !rows[0].activity.ExitKnown || rows[0].preview != "frozen old" || !rows[0].cursor.Valid() {

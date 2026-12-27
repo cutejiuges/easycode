@@ -23,7 +23,7 @@ func preparedReasoning(t *testing.T, readable bool, ready ...tool.ReadyCall) *pr
 	if readable {
 		availability = domain.ReasoningReadable
 	}
-	presentation, err := domain.NewSamplePresentation(uint32(1+len(ready)), []domain.ReasoningBinding{{Block: 0, Item: 0, Source: domain.ReasoningOpenAISummary, Availability: availability}})
+	presentation, err := domain.NewSamplePresentation(uint32(1+len(ready)), []domain.ReasoningBinding{{Block: 0, Item: 0, Source: domain.ReasoningOpenAISummary, Availability: availability}}, domain.UnlocatedText(0))
 	requireNoError(t, err)
 	sample, err := provider.NewPreparedSample(envelope, usage, receipt, presentation, func() {}, func() {}, ready...)
 	requireNoError(t, err)

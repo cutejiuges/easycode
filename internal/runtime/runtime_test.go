@@ -275,7 +275,7 @@ func TestRunTurnDurableSuccessOrderingAndIdentity(t *testing.T) {
 	}
 	delta, err := protocol.NewAssistantTextDelta("hello")
 	requireNoError(t, err)
-	prepared := newPreparedSample(t, func() { addTimeline("finalize") })
+	prepared := newPreparedTextSample(t, 5, func() { addTimeline("finalize") })
 	conversation := &fakeConversation{stream: func(context.Context, provider.TurnInput) (<-chan provider.StreamEvent, error) {
 		addTimeline("provider")
 		return fixedStream(
@@ -633,6 +633,63 @@ func TestInvocationIdentityAcrossTurns(t *testing.T) {
 	_, err = collectTurn(r, t.Context(), nil)
 	if err != nil || len(order) != 0 || executor.calls.Load() != 2 || conv.calls.Load() != 5 {
 		t.Fatal("uncommitted identity was consumed", err)
+	}
+}
+
+type rejectedEntry string
+
+func (e rejectedEntry) CloneNativeEntry() rejectedEntry { return e }
+
+func TestRejectedTurnPublicationBoundaries(t *testing.T) {
+	for _, mode := range []string{"sync-failure", "cancel-after-accept", "call-limit"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			journal := &fakeJournal{}
+			count := 1
+			switch mode {
+			case "sync-failure":
+				journal.failAt = 3
+			case "cancel-after-accept":
+				journal.hook = func(d []session.RecordDraft) {
+					if len(d) == 4 && d[2].EventKind() == session.EventToolBatchRejected {
+						cancel()
+					}
+				}
+			case "call-limit":
+				count = maxToolCallsPerTurn
+			}
+			calls := make([]provider.NativeToolCall, count)
+			for i := range calls {
+				calls[i] = provider.NativeToolCall{ID: tool.ProviderCallID(fmt.Sprint("call-", i)), Name: "Write", Wire: tool.WireStructured, Arguments: []byte(`{"file_path":"./x","content":"new"}`)}
+			}
+			group, err := provider.PrepareRejection(domain.ProviderOpenAI, calls, func(c provider.NativeToolCall) provider.NativeToolCall { return c }, func([]tool.RejectedCall) (rejectedEntry, error) { return "feedback", nil })
+			requireNoError(t, err)
+			p := provider.NativeInputPreparation[rejectedEntry]{Operations: &provider.ConversationOperations{}, History: &provider.NativeHistory[rejectedEntry]{},
+				Validate: func(provider.NativeWindow[rejectedEntry]) error { return nil },
+				Encode: func(e rejectedEntry) (provider.NativeCommitEnvelope, error) {
+					return provider.NewNativeCommitEnvelope(domain.ProviderOpenAI, "responses", []byte(fmt.Sprintf(`{"entry":%q}`, e)))
+				}}
+			envelope, err := p.Encode("sample")
+			requireNoError(t, err)
+			var finalize, discard int
+			sample, err := p.PrepareSample("sample", group, envelope, testRuntimeUsage(t), syntheticRequestReceipt(domain.RequestSample), domain.EmptySamplePresentation(uint32(count)), func() { finalize++ }, func() { discard++ })
+			requireNoError(t, err)
+			c := &fakeConversation{stream: fixedStream(completedProviderEventWithSample(t, sample))}
+			r := newTestRuntime(t, c, journal)
+			_, err = collectTurn(r, ctx, nil)
+			if err == nil || c.calls.Load() != 1 || c.prepareCalls.Load() != 0 {
+				t.Fatal("retried or executed rejected batch", err)
+			}
+			installed := p.History.Snapshot().Entries
+			if mode == "sync-failure" {
+				if !journal.Poisoned() || finalize != 0 || discard != 1 || len(installed) != 0 {
+					t.Fatal("published despite failed sync", err)
+				}
+			} else if finalize != 1 || discard != 0 || len(installed) != 2 || installed[0] != "sample" || installed[1] != "feedback" || mode == "call-limit" && fault.Project(err).Message != "tool_loop_limit_exceeded" || mode == "cancel-after-accept" && !errors.Is(err, context.Canceled) {
+				t.Fatal("lost committed pair or incorrect stop", err)
+			}
+		})
 	}
 }
 
@@ -1081,12 +1138,17 @@ func testRuntimeInvocation(t *testing.T, invocationValue string, callValue strin
 }
 
 func newPreparedSample(t *testing.T, finalize func()) *provider.PreparedSample {
+	return newPreparedTextSample(t, 0, finalize)
+}
+func newPreparedTextSample(t *testing.T, size uint64, finalize func()) *provider.PreparedSample {
 	t.Helper()
 	envelope, err := provider.NewNativeCommitEnvelope(
 		domain.ProviderOpenAI, "responses", json.RawMessage(`{"shape":"text_sample"}`),
 	)
 	requireNoError(t, err)
-	prepared, err := provider.NewPreparedSample(envelope, testRuntimeUsage(t), syntheticRequestReceipt(domain.RequestSample), domain.EmptySamplePresentation(0), finalize, func() {})
+	presentation, err := domain.NewSamplePresentation(0, nil, domain.UnlocatedText(size))
+	requireNoError(t, err)
+	prepared, err := provider.NewPreparedSample(envelope, testRuntimeUsage(t), syntheticRequestReceipt(domain.RequestSample), presentation, finalize, func() {})
 	requireNoError(t, err)
 	return prepared
 }

@@ -173,6 +173,18 @@ func TestFileMentionsDualProviderFrozenSteeringReadAuthorityAndOfflineRestore(t 
 			for _, item := range page.Items {
 				if item.InputID == first.EntryID() {
 					savedSummary = item.Files
+					raw, readErr := r.transcriptQueries.ReadTranscriptBody(ctx, protocol.TranscriptBodyQuery{ThreadID: r.identity.ThreadID, Cursor: item.Cursor, Source: protocol.TranscriptMainUserText, Limit: 64 << 10})
+					if readErr != nil || raw.Text != item.Text || item.TextBytes != uint64(len(raw.Text)) {
+						t.Fatal("main user text contains attachments")
+					}
+					oldest, readErr := r.transcriptQueries.ListTranscript(ctx, protocol.TranscriptListQuery{Mode: protocol.TranscriptMain, ThreadID: r.identity.ThreadID, FromStart: true, Limit: 1})
+					if readErr != nil || len(oldest.Items) != 1 || oldest.Items[0].Cursor != item.Cursor || oldest.NextBefore.Valid() {
+						t.Fatal("invalid first question")
+					}
+					next, readErr := r.transcriptQueries.ListTranscript(ctx, protocol.TranscriptListQuery{Mode: protocol.TranscriptMain, ThreadID: r.identity.ThreadID, Newer: true, Before: item.Cursor, Limit: 1})
+					if readErr != nil || len(next.Items) != 1 || next.Items[0].Prompt.InputID != item.InputID || next.Items[0].Prompt.Text != item.Text {
+						t.Fatal("prompt missing or stale", readErr)
+					}
 					if !item.More || item.Files.Total() != 3 || strings.Contains(item.Text, "FROZEN_INITIAL") {
 						t.Fatal("mainline leaked body or omitted details")
 					}

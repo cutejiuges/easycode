@@ -39,6 +39,7 @@ const (
 	EventTurnStarted           EventKind = "turn_started"
 	EventAssistantTextDelta    EventKind = "assistant_text_delta"
 	EventAssistantReasoning    EventKind = "assistant_reasoning"
+	EventFileCorrectionStarted EventKind = "file_correction_started"
 	EventPatchDraftUpdated     EventKind = "patch_draft_updated"
 	EventTurnCompleted         EventKind = "turn_completed"
 	EventTurnFailed            EventKind = "turn_failed"
@@ -187,6 +188,9 @@ func (event Event) Validate() error {
 	}
 	hasIdentity := event.TurnID != ""
 	switch event.Kind {
+	case EventFileCorrectionStarted:
+		_, err := DecodeFileCorrectionStarted(event)
+		return err
 	case EventPatchDraftUpdated:
 		_, err := decodePatchDraftPayload(event.Payload)
 		return err

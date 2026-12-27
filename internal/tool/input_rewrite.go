@@ -87,6 +87,7 @@ func RewriteInvocation(original Invocation, input domain.HookToolInput) (Invocat
 		if inputErr != nil {
 			return Invocation{}, domain.HookOutputInvalid
 		}
+		p.source = original.write.input.source
 		call, err = NewWriteReadyCall(original.ProviderCallID(), p)
 	case CapabilityExec:
 		command, workdir, timeout, _ := input.Exec()

@@ -121,10 +121,20 @@ func TestPostBothProvidersRealSandboxThreeCapabilitiesAndDisclosure(t *testing.T
 					if queryErr != nil {
 						t.Fatal(queryErr)
 					}
+					foundSummary := false
 					for _, item := range mainPage.Items {
+						if p := item.Thinking; p != nil {
+							foundSummary = true
+							if p.Cursor.Sequence != item.Cursor.Sequence || !strings.Contains(p.Text, "allowed-reasoning-sentinel") || strings.Contains(p.Text, "opaque-") || strings.Contains(p.Text, "raw-reasoning") {
+								t.Fatal("unsafe inline reasoning")
+							}
+						}
 						if item.Kind == domain.TranscriptReasoning {
 							t.Fatal("reasoning consumed main transcript slots")
 						}
+					}
+					if !foundSummary {
+						t.Fatal("missing inline reasoning")
 					}
 					path, _ := resources.service.repository.JournalPath(thread)
 					closeAppTestResources(t, resources)

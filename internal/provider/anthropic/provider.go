@@ -208,7 +208,14 @@ func (conversation *Conversation) sampleStream(turn domain.TurnID, catalog tool.
 			if err != nil {
 				return nil, err
 			}
-			prepared, err := conversation.inputPreparation().PrepareSample(entry, envelope, usage, receipt, presentation, func() {
+			var rejection *provider.NativeRejection[nativeHistoryEntry]
+			if reducer.rejected {
+				rejection, err = rejectedOutputs(entry)
+				if err != nil {
+					return nil, fault.Wrap(fault.CodeStreamProtocol, "invalid rejected tool batch", err)
+				}
+			}
+			prepared, err := conversation.inputPreparation().PrepareSample(entry, rejection, envelope, usage, receipt, presentation, func() {
 				conversation.baseline = baseline
 				conversation.nextReason = domain.ResetNone
 			}, conversation.operations.ResolvePrepared, reducer.readyCalls()...)

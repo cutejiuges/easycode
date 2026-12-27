@@ -26,6 +26,7 @@ type PatchApprovalPresentation struct {
 
 // WriteCreateApprovalPresentation 保存完整新内容预览与目录计划。
 type WriteCreateApprovalPresentation struct {
+	Source      string   `json:"source,omitempty"`
 	Preview     string   `json:"preview"`
 	Bytes       int      `json:"bytes"`
 	Lines       int      `json:"lines"`
@@ -79,6 +80,9 @@ func (p ApprovalPresentation) Validate() error {
 	case PresentationWriteCreate:
 		if p.Patch != nil || p.WriteCreate == nil || p.WriteOverwrite != nil || p.WriteCreate.Directories == nil {
 			return fmt.Errorf("invalid Write create presentation union")
+		}
+		if source := p.WriteCreate.Source; source != "" && source != "apply_patch" && source != "Edit" {
+			return fmt.Errorf("invalid file creation source")
 		}
 		text, byteCount, lineCount, directories = p.WriteCreate.Preview, p.WriteCreate.Bytes, p.WriteCreate.Lines, p.WriteCreate.Directories
 	case PresentationWriteOverwrite:
@@ -201,6 +205,7 @@ func (p *ApprovalPresentation) UnmarshalJSON(data []byte) error {
 			return err
 		}
 		var branch struct {
+			Source      string    `json:"source,omitempty"`
 			Preview     *string   `json:"preview"`
 			Bytes       *int      `json:"bytes"`
 			Lines       *int      `json:"lines"`
@@ -210,6 +215,10 @@ func (p *ApprovalPresentation) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("incomplete Write create presentation")
 		}
 		decoded, err = NewWriteCreateApprovalPresentation(*branch.Preview, *branch.Bytes, *branch.Lines, *branch.Directories)
+		if err == nil {
+			decoded.WriteCreate.Source = branch.Source
+			err = decoded.Validate()
+		}
 	case PresentationWriteOverwrite:
 		if len(wire.Patch) != 0 || len(wire.Create) != 0 {
 			return fmt.Errorf("mixed approval presentation")

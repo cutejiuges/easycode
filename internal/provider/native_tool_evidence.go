@@ -21,6 +21,18 @@ func (call NativeToolCall) validateInput(invocation tool.Invocation, family doma
 	return tool.ValidateNativeCallInput(invocation, family, call.Name, call.ID, call.Wire, call.Arguments)
 }
 
+func (call NativeToolCall) capability(family domain.ProviderFamily) tool.CapabilityID {
+	entry, _ := tool.FacadeCapability(family, call.Name)
+	if entry == tool.CapabilityPatch {
+		ready, err := tool.DecodeNativeCall(family, call.Name, call.Wire, call.ID, call.Arguments)
+		if err != nil {
+			return ""
+		}
+		return ready.Capability()
+	}
+	return entry
+}
+
 // ValidateModelOutput 核对冻结输出关联的原始工具调用。
 func (call NativeToolCall) ValidateModelOutput(family domain.ProviderFamily, output tool.ModelOutput) error {
 	if output.Validate() != nil {
@@ -34,7 +46,7 @@ func (call NativeToolCall) ValidateFrozenResult(family domain.ProviderFamily, re
 	if tool.ValidateFrozenResult(result) != nil {
 		return errors.New(invalid)
 	}
-	capability, _ := tool.FacadeCapability(family, call.Name)
+	capability := call.capability(family)
 	if result.ProviderCallID() != call.ID || result.Capability() != capability || result.WireKind() != call.Wire {
 		return errors.New(mismatch)
 	}
@@ -152,7 +164,7 @@ func PreflightNativeToolOutput[C any](calls []C, invocation tool.Invocation, fam
 		if info.ID != invocation.ProviderCallID() {
 			continue
 		}
-		capability, _ := tool.FacadeCapability(family, info.Name)
+		capability := info.capability(family)
 		if capability != invocation.Capability() {
 			return nil, fmt.Errorf("tool capability mismatch")
 		}

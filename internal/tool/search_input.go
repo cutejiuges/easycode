@@ -3,7 +3,6 @@ package tool
 import (
 	"easycode/internal/codec"
 	"errors"
-	"fmt"
 	"path"
 	"regexp"
 	"strings"
@@ -59,10 +58,18 @@ func NewGlobInput(pattern string, searchPath string, limit int) (GlobInput, erro
 	return input, nil
 }
 
+// modelDirectory 仅处理原生可选工作目录的根别名，不清理路径或模式。
+func modelDirectory(path string) string {
+	if path == "." {
+		return ""
+	}
+	return path
+}
+
 // DecodeGlobInput 严格解码 Glob JSON 对象并应用默认值。
 func DecodeGlobInput(data []byte) (GlobInput, error) {
-	if len(data) == 0 || len(data) > maxSearchInputBytes {
-		return GlobInput{}, errors.New("invalid GlobInput size")
+	if len(data) > maxSearchInputBytes {
+		return GlobInput{}, hintSize
 	}
 	wire := struct {
 		Pattern string `json:"pattern"`
@@ -72,7 +79,7 @@ func DecodeGlobInput(data []byte) (GlobInput, error) {
 	if err := codec.DecodeObject(data, &wire, "pattern"); err != nil {
 		return GlobInput{}, err
 	}
-	input := GlobInput{pattern: wire.Pattern, path: wire.Path, limit: wire.Limit}
+	input := GlobInput{pattern: wire.Pattern, path: modelDirectory(wire.Path), limit: wire.Limit}
 	return input, input.Validate()
 }
 
@@ -83,13 +90,13 @@ func (input GlobInput) Limit() int      { return input.limit }
 // Validate 验证 Glob 表达式、相对路径和结果上限。
 func (input GlobInput) Validate() error {
 	if err := validateGlobPattern(input.pattern, false); err != nil {
-		return fmt.Errorf("invalid Glob pattern: %w", err)
+		return hintGlob
 	}
 	if err := validateSearchPath(input.path); err != nil {
-		return fmt.Errorf("invalid Glob path: %w", err)
+		return hintDirectory
 	}
 	if input.limit < 1 || input.limit > maxSearchLimit {
-		return errors.New("glob limit must be between 1 and 1000")
+		return inputHint("Use a limit of 1-1000.")
 	}
 	return nil
 }
@@ -126,8 +133,8 @@ func NewGrepInput(pattern string, searchPath string, glob string, outputMode Gre
 
 // DecodeGrepInput 严格解码 Grep JSON 对象并应用默认值。
 func DecodeGrepInput(data []byte) (GrepInput, error) {
-	if len(data) == 0 || len(data) > maxSearchInputBytes {
-		return GrepInput{}, errors.New("invalid GrepInput size")
+	if len(data) > maxSearchInputBytes {
+		return GrepInput{}, hintSize
 	}
 	wire := struct {
 		Pattern         string         `json:"pattern"`
@@ -142,7 +149,7 @@ func DecodeGrepInput(data []byte) (GrepInput, error) {
 	if err := codec.DecodeObject(data, &wire, "pattern"); err != nil {
 		return GrepInput{}, err
 	}
-	input := GrepInput{pattern: wire.Pattern, path: wire.Path, glob: wire.Glob, outputMode: wire.OutputMode, caseInsensitive: wire.CaseInsensitive, beforeContext: wire.BeforeContext, afterContext: wire.AfterContext, limit: wire.Limit}
+	input := GrepInput{pattern: wire.Pattern, path: modelDirectory(wire.Path), glob: wire.Glob, outputMode: wire.OutputMode, caseInsensitive: wire.CaseInsensitive, beforeContext: wire.BeforeContext, afterContext: wire.AfterContext, limit: wire.Limit}
 	return input, input.Validate()
 }
 
@@ -158,31 +165,31 @@ func (input GrepInput) Limit() int                 { return input.limit }
 // Validate 验证 Grep regexp、过滤规则、相对路径和结果预算。
 func (input GrepInput) Validate() error {
 	if input.pattern == "" || len(input.pattern) > maxSearchPatternBytes || !utf8.ValidString(input.pattern) || strings.ContainsRune(input.pattern, 0) {
-		return errors.New("grep pattern must be non-empty UTF-8 and at most 4 KiB")
+		return inputHint("Provide a nonempty UTF-8 pattern up to 4 KiB.")
 	}
 	regexpPattern := input.pattern
 	if input.caseInsensitive {
 		regexpPattern = "(?i:" + regexpPattern + ")"
 	}
 	if _, err := regexp.Compile(regexpPattern); err != nil {
-		return errors.New("grep pattern is not a valid RE2 expression")
+		return inputHint("Use a valid RE2 expression.")
 	}
 	if err := validateSearchPath(input.path); err != nil {
-		return fmt.Errorf("invalid Grep path: %w", err)
+		return hintDirectory
 	}
 	if input.glob != "" {
 		if err := validateGlobPattern(input.glob, false); err != nil {
-			return fmt.Errorf("invalid Grep glob: %w", err)
+			return hintGlob
 		}
 	}
 	if !input.outputMode.Valid() {
-		return errors.New("grep output_mode is unsupported")
+		return inputHint("Choose content, files_with_matches or count.")
 	}
 	if input.beforeContext < 0 || input.beforeContext > maxGrepContext || input.afterContext < 0 || input.afterContext > maxGrepContext {
-		return errors.New("grep context must be between 0 and 20")
+		return inputHint("Use 0-20 lines of context.")
 	}
 	if input.limit < 1 || input.limit > maxSearchLimit {
-		return errors.New("grep limit must be between 1 and 1000")
+		return inputHint("Use a limit of 1-1000.")
 	}
 	return nil
 }

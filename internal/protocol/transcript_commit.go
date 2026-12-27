@@ -1,8 +1,10 @@
 package protocol
 
 import (
-	"easycode/internal/domain"
 	"errors"
+
+	"easycode/internal/codec"
+	"easycode/internal/domain"
 )
 
 // TranscriptCommitOrigin 明确区分输入与模型 sample 的提交。
@@ -15,6 +17,7 @@ const (
 
 // SampleCommitPayload 不含正文，仅将活动身份连接到原生位置。
 type SampleCommitPayload struct {
+	Text        domain.TextPresentation   `json:"text"`
 	SampleIndex uint32                    `json:"sample_index"`
 	ItemCount   uint32                    `json:"item_count"`
 	Bindings    []domain.ReasoningBinding `json:"bindings"`
@@ -25,8 +28,16 @@ func (p SampleCommitPayload) Validate() error {
 	if p.Bindings == nil {
 		return errors.New("sample commit bindings are required")
 	}
-	_, err := domain.NewSamplePresentation(p.ItemCount, p.Bindings)
-	return err
+	if _, err := domain.NewSamplePresentation(p.ItemCount, p.Bindings, p.Text); err != nil {
+		return err
+	}
+	if p.Text.State == domain.TextExact {
+		data, err := codec.MarshalStable(p.Text)
+		if err != nil || len(data) > 128<<10 {
+			return errors.New("text presentation exceeds limit")
+		}
+	}
+	return nil
 }
 
 // TranscriptCommittedPayload 指明已确认的原生提交来源及展示位置。
@@ -69,7 +80,7 @@ func sampleCommitPayload(sequence uint64, index uint32, presentation domain.Samp
 	if presentation.Validate() != nil {
 		return TranscriptCommittedPayload{}, errors.New("invalid sample presentation")
 	}
-	p := TranscriptCommittedPayload{Origin: TranscriptCommitSample, Sequence: sequence, Sample: &SampleCommitPayload{SampleIndex: index, ItemCount: presentation.ItemCount(), Bindings: presentation.Bindings()}}
+	p := TranscriptCommittedPayload{Origin: TranscriptCommitSample, Sequence: sequence, Sample: &SampleCommitPayload{SampleIndex: index, ItemCount: presentation.ItemCount(), Bindings: presentation.Bindings(), Text: presentation.Text()}}
 	return p, p.Validate()
 }
 

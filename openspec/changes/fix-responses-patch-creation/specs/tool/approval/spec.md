@@ -1,0 +1,46 @@
+## MODIFIED Requirements
+
+### Requirement: Policy decisions are typed and bound to an immutable candidate
+
+Tool Policy SHALL 对完整、已验证且已经 durable 的调用输出封闭的 `allow`、`ask` 或 `deny` 决策。`ask` SHALL 只在系统已从安全句柄或冻结执行计划生成可执行候选后产生；approval request MUST 携带合法 request、session、thread、turn、invocation 和 Provider call identity、capability、稳定英文 reason、规范化 workspace 相对目标、候选 fingerprint、受控展示数据及内核允许的有序 decisions。
+
+Patch候选 fingerprint MUST 由 capability、规范化 typed input、目标范围、base evidence 和将要写入的确定 bytes 派生；Exec候选 fingerprint MUST由capability、规范化command、相对workdir、timeout、shell/environment/sandbox profile和输出预算派生。两者均不得包含时间、随机 approval ID、UI 状态、Provider wire、绝对workspace或环境实际值。宿主只能展示 request 中的 decisions，不得自行添加持久规则、扩大路径、修改命令或把批准解释为绕过安全边界。
+
+当前 `fs.read`、`fs.glob` 与 `fs.grep` SHALL 继续自动允许。每个已有文件 Patch 或普通 Write 候选 SHALL 在没有匹配进程内 session grant 或同步 PreToolUse 强制人审时进入 `ask`。每个合法 `process.exec` 候选 SHALL 始终返回 `ask`，人工选项仅为 `allow_once`、`deny`、`abort`。非法调用 SHALL `deny`，且不得产生 approval request。
+
+编辑入口的只创建请求 MUST 强制人工确认。用户看见真实来源、只创建限制、目标、目录、完整安全展示和实际改写后内容。仅提供按序 `allow_once`、`deny`，默认拒绝，退出或中断不得批准。禁止截断后批准、策略直接放行、消费或发放会话授权、委托自动放行。已有权限检查和同步拒绝仍有效。
+
+`ask` SHALL 先按 extension/permission-request-hooks 处理适用的 PermissionRequest。只有全部同步检查通过且已确定收口、仍需用户决定时才发布普通审批请求。同步拒绝或失败均禁止执行和人工覆盖，异步观察不参与裁决。只有具备委托资格、已受信且获独立委托的用户级同步声明可单次批准未被强制人审的 Patch 或 Write，其他 allow 建议不能替代人工决定。
+
+Write 候选 SHALL 绑定 create/overwrite、完整最终内容、实际文件/祖先证据、目录清单与权限计划；完整 Read 是覆盖的独立前置条件。只有候选合法才能 ask；Write presentation 必须与其操作分支一致。Exec 候选 SHALL 绑定规范化 command、相对 workdir、timeout 与 sandbox profile；其 presentation 必须与候选一致。人工和受托审批均要求完整候选。Patch diff 或 Write 展示超过各自 256 KiB 上限时在 ask 前按对应工具规则失败，不得截断、摘要或以脚本审批绕过展示限制。
+
+#### Scenario: Ask for a validated patch
+- **WHEN** 一个已 durable 的 `fs.patch` 调用已从安全打开的目标文件生成 base evidence、最终 bytes 和 diff，尚无适用授权且仍需人审
+- **THEN** Runtime 发布包含相同 invocation ID、规范化目标、candidate fingerprint 和允许决定集合的 typed approval request
+- **THEN** 文件内容保持不变且没有 `tool_execution_started`
+
+#### Scenario: Ask for a frozen command
+- **WHEN** 交互式 `process.exec` 调用已 durable，冻结了 command、相对 workdir、timeout、environment 和 sandbox profile，且审批检查未阻断
+- **THEN** Runtime发布绑定完整命令展示和candidate fingerprint的typed approval request
+- **THEN** 没有`tool_execution_started`且不存在目标命令进程
+
+#### Scenario: Keep read-only calls allowed
+- **WHEN** Policy 评估合法的 Read、Glob 或 Grep ready call
+- **THEN** 决策为 `allow` 且不创建 approval request
+
+#### Scenario: Deny an invalid candidate
+- **WHEN** patch或exec候选无法通过输入、目标、base evidence、sandbox或预算验证
+- **THEN** 决策失败关闭且系统不发布可批准的请求
+
+#### Scenario: Ask to create or overwrite
+- **WHEN** 一个合法 Write 候选没有匹配的 Write grant 且仍需人审
+- **THEN** 仅在完整展示已准备后请求批准，并明确 create 或 overwrite 与目录范围
+- **THEN** Write session allow 不能绕过完整 Read、preview 预算或执行前重验
+
+#### Scenario: Never delegate a truncated candidate
+- **WHEN** 已委托的声明匹配某次 Patch 或 Write，但完整审批展示超过该工具上限
+- **THEN** 在 ask 前分别返回 patch_preview_too_large 或 write_preview_too_large，不派发 PermissionRequest、不开放人工等待、不调用执行器
+
+#### Scenario: Create only after reviewing this exact candidate
+- **WHEN** 已有 Patch 和 Write 会话许可或受托审批建议，而新请求经编辑入口提出创建
+- **THEN** 每次仍需本人明确批准同一候选，拒绝、失效或超限均无发布。无交互模式保持拒绝，普通 Write 的授权范围不变

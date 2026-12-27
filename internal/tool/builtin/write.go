@@ -44,7 +44,7 @@ type writeInspection struct {
 }
 
 type writePath interface {
-	inspect(context.Context) (writeInspection, error)
+	inspect(context.Context, bool) (writeInspection, error)
 	publish(context.Context, tool.WriteCandidate, writeHooks) error
 	close() error
 }
@@ -92,7 +92,7 @@ func (p *WritePreparer) Prepare(ctx context.Context, v tool.WriteInvocation, obs
 			resultErr = writeError("write_target_unavailable")
 		}
 	}()
-	state, err := path.inspect(ctx)
+	state, err := path.inspect(ctx, v.Input().CreateOnly())
 	if err != nil {
 		return candidate, safeWriteOpenError(err)
 	}
@@ -154,7 +154,7 @@ func (e *WriteExecutor) Execute(ctx context.Context, c tool.WriteCandidate) (res
 			result = failed(tool.ResultOutcomeUncertain, "write_cleanup_uncertain")
 		}
 	}()
-	state, err := path.inspect(ctx)
+	state, err := path.inspect(ctx, c.Operation() == tool.WriteCreate)
 	if ctx.Err() != nil {
 		return failed(tool.ResultCancelled, "cancelled")
 	}

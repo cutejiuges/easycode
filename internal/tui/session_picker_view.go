@@ -71,7 +71,17 @@ func (m StartupModel) View() string {
 	switch m.phase {
 	case shellChat:
 		// 聊天内部按行拼接。Bubble Tea 将末尾换行算作空行，满屏时会挤掉首行光标。
-		return strings.TrimSuffix(m.chat.View(), "\n")
+		chat := *m.chat
+		chat.hardwareCaret = m.terminal.frame.caret || m.terminal.blurred
+		chat.estimate = m.terminal.exchange != nil && !m.terminal.measured
+		view := strings.TrimSuffix(chat.View(), "\n")
+		if m.terminal.measured && chat.focus() == focusTranscript {
+			view += strings.Repeat("\n", max(0, m.height-1-strings.Count(view, "\n")))
+		}
+		if chat.focus() == focusApproval && m.presentation.page != 0 {
+			view = m.presentation.stamp() + view
+		}
+		return m.terminal.stamp() + view
 	case shellOpening:
 		if m.request.Operation == PickerSelectModel {
 			return pickerWrapped("Preparing model…\nEsc: cancel", m.width, m.height, 0)

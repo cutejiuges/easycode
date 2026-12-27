@@ -88,7 +88,7 @@ func TestTasksFocusPrioritiesAndActiveCancellation(t *testing.T) {
 			}
 			m.question = newQuestionOverlay(payload, taskTestTurn, m.widthOrDefault(), m.heightOrDefault())
 		},
-		"approval": func(m *Model) { m.approval = &approvalOverlay{} },
+		"approval": func(m *Model) { *m = updateModel(t, *m, RuntimeEventMsg{Event: mustApprovalRequested(t)}) },
 		"trust":    func(m *Model) { m.hookTrust = &hookTrustOverlay{} },
 		"hooks":    func(m *Model) { m.hooks.open = true },
 	} {
@@ -204,7 +204,7 @@ func TestShortcutsShareSpaceWithQueueAndTasks(t *testing.T) {
 	for _, size := range []tea.WindowSizeMsg{{Width: 23, Height: 9}, {Width: 24, Height: 8}} {
 		small := updateModel(t, updateModel(t, m, toggle), size)
 		restore := updateModel(t, small, tea.WindowSizeMsg{Width: 24, Height: 9})
-		if !strings.Contains(restore.View(), "? help | Ctrl+J newline") || strings.Contains(small.View(), "? help") ||
+		if !strings.Contains(restore.View(), "Up/Esc edit  ? help") || strings.Contains(small.View(), "? help") ||
 			updateModel(t, small, toggle).editor.composer.text != "?" {
 			t.Fatal("a hidden guide captured input or reopened on resize")
 		}

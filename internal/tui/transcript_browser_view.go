@@ -34,6 +34,9 @@ func (model *transcriptState) displayedActivity(item transcriptDetailItem) proto
 func (model *transcriptState) transcriptToolTitle(item transcriptDetailItem) string {
 	a := model.displayedActivity(item)
 	status := a.Status
+	if a.Tool == protocol.ToolShell && hasToolResult(a) {
+		status = activityOutcome(a)
+	}
 	if status == "waiting" && item.ExecutionAdmitted {
 		status = "admitted"
 	}
@@ -42,20 +45,23 @@ func (model *transcriptState) transcriptToolTitle(item transcriptDetailItem) str
 
 func (model *transcriptState) renderTranscriptBrowser(screenWidth, screenHeight int, cancelling bool) string {
 	b := model.browser
-	width, visible := max(8, screenWidth-4), max(1, screenHeight-8)
+	width, visible := max(1, screenWidth-4), b.listHeight(screenHeight, cancelling)
 	if !b.detail {
 		lines := []string{"Transcript"}
+		if b.waitingForEntry {
+			lines[0] = truncateRunes("Transcript · Exact position unavailable", width)
+		}
 		if cancelling {
 			lines = append(lines, "Cancelling — waiting for cleanup")
 		}
-		start := max(0, b.selected-visible+1)
+		start := b.listTop
 		for i := start; i < min(len(b.items), start+visible); i++ {
 			item := b.items[i]
 			marker := "  "
 			if i == b.selected {
 				marker = "> "
 			}
-			text := string(item.Kind) + ": " + item.Text
+			text := sourceLabel(item.TranscriptListItem) + ": " + item.Text
 			if item.Kind == domain.TranscriptUser && item.Files.Total() > 0 {
 				text = fmt.Sprintf("user: [%d file(s)] %s", item.Files.Total(), item.Text)
 			}
@@ -71,7 +77,12 @@ func (model *transcriptState) renderTranscriptBrowser(screenWidth, screenHeight 
 			if item.Kind == domain.TranscriptCall {
 				text = model.transcriptToolTitle(item) + " · " + item.Activity.Summary
 			}
-			lines = append(lines, truncateRunes(marker+commandDisplayText(strings.ReplaceAll(text, "\n", " ")), width))
+			tone := detailStyle(item.TranscriptListItem)
+			if i == b.selected && tone == "" {
+				tone = "1;36"
+			}
+			text = commandDisplayText(strings.NewReplacer("\n", " ", "\t", " ").Replace(text))
+			lines = append(lines, styled(model.markdown.color, tone, truncateRunes(marker+text, width)))
 		}
 		if b.loading {
 			lines = append(lines, "Loading…")
@@ -87,7 +98,7 @@ func (model *transcriptState) renderTranscriptBrowser(screenWidth, screenHeight 
 		return "Details unavailable\n"
 	}
 	item := b.items[b.selected]
-	title := string(item.Kind)
+	title := sourceLabel(item.TranscriptListItem)
 	if contextTitle := savedContextTitle(item.TranscriptListItem); contextTitle != "" {
 		title = contextTitle
 	}
@@ -101,10 +112,11 @@ func (model *transcriptState) renderTranscriptBrowser(screenWidth, screenHeight 
 	}
 	if item.Kind == domain.TranscriptCall {
 		title = model.transcriptToolTitle(item)
-		if item.Activity.ExitKnown {
+		if item.Activity.ExitKnown && item.Activity.Status != "success" {
 			title += fmt.Sprintf(" · exit=%d", item.Activity.ExitCode)
 		}
 	}
+	title = styled(model.markdown.color, detailStyle(item.TranscriptListItem), title)
 	lines := model.transcriptDetailLines(screenWidth, screenHeight, title, "Esc: transcript · Ctrl+O: close")
 	return strings.Join(lines, "\n")
 }
@@ -129,6 +141,13 @@ func (b *transcriptBrowser) detailNotices() []string {
 
 // 两个入口只提供各自的标题和返回提示。正文、保存输出和分页共用同一布局。
 func (model *transcriptState) transcriptDetailLines(screenWidth, screenHeight int, title, back string) []string {
+	lines, _ := model.detailLayout(screenWidth, screenHeight, title, back)
+	return lines
+}
+
+type detailMetrics struct{ top, count, rows, limit int }
+
+func (model *transcriptState) detailLayout(screenWidth, screenHeight int, title, back string) ([]string, detailMetrics) {
 	b := model.browser
 	item := b.items[b.selected]
 	width := max(8, screenWidth-4)
@@ -280,7 +299,11 @@ func (model *transcriptState) transcriptDetailLines(screenWidth, screenHeight in
 	visible := max(1, screenHeight-len(headers)-2)
 	scroll := max(0, min(model.detailScroll-b.markdown.first, len(lines)-visible))
 	result := append(headers, lines[scroll:min(len(lines), scroll+visible)]...)
-	return append(result, truncateRunes(navigation, width), truncateRunes(back, width))
+	limit := max(0, len(lines)-visible)
+	if b.hasMarkdownDetail() && b.markdown.renderedRaw {
+		limit = max(0, b.markdown.total-visible)
+	}
+	return append(result, truncateRunes(navigation, width), truncateRunes(back, width)), detailMetrics{len(headers), len(result) - len(headers), visible, limit}
 }
 
 func inheritedOutputOrigin(item protocol.TranscriptListItem) domain.ThreadID {
@@ -301,4 +324,57 @@ func savedOutputStatus(summary protocol.ToolOutputSummary) string {
 		return "complete"
 	}
 	return "partial prefix"
+}
+
+func (b transcriptBrowser) listHeight(height int, cancelling bool) int {
+	height -= 3
+	if cancelling {
+		height--
+	}
+	if b.loading || len(b.items) == 0 {
+		height--
+	}
+	if b.errorText != "" {
+		height--
+	}
+	return max(0, height)
+}
+func (h *transcriptState) layoutDetail(w, height int, cancelling bool) {
+	b := &h.browser
+	if !h.detailOpen || h.review.open {
+		return
+	}
+	b.rows = b.listHeight(height, cancelling)
+	if b.detail {
+		b.rows = max(0, height-3)
+	}
+	if b.rows == 0 {
+		b.metrics = detailMetrics{}
+		return
+	}
+	b.listTop = min(max(0, min(b.listTop, len(b.items)-b.rows)), b.selected)
+	b.listTop = max(b.listTop, b.selected-b.rows+1)
+	if !b.detail || b.selected >= len(b.items) {
+		return
+	}
+	_, metrics := h.detailLayout(w, height, "", "")
+	b.metrics = metrics
+	if !b.loading {
+		h.detailScroll = min(h.detailScroll, metrics.limit)
+	}
+}
+
+func (h *transcriptState) detailArea(w, height int, cancelling bool) screenArea {
+	b := &h.browser
+	top, count := 1, min(b.rows, len(b.items)-b.listTop)
+	if cancelling {
+		top++
+	}
+	if b.detail {
+		top, count = b.metrics.top, b.metrics.count
+	}
+	if height < 4 || b.loading || b.errorText != "" {
+		return screenArea{}
+	}
+	return screenArea{0, top, w, min(height, top+count)}
 }

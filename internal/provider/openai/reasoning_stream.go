@@ -289,7 +289,7 @@ func (r *responsesStreamReducer) completeReasoning(index *int, item NativeItem) 
 func (r *responsesStreamReducer) presentation() (domain.SamplePresentation, error) {
 	bindings := append([]domain.ReasoningBinding{}, r.bindings...)
 	sort.Slice(bindings, func(i, j int) bool { return bindings[i].Block < bindings[j].Block })
-	return domain.NewSamplePresentation(uint32(len(r.items)), bindings)
+	return domain.NewSamplePresentation(uint32(len(r.items)), bindings, r.text.Resolve(r.textPart))
 }
 
 // preflightReasoningItem 在完整 typed item 和 parts 数组分配前扫描关联与节点上限。
@@ -326,4 +326,22 @@ func (r *responsesStreamReducer) preflightReasoningItem(raw json.RawMessage) err
 		}
 	}
 	return r.reasoningBudget.CheckNodeCapacity(additional)
+}
+
+func (r *responsesStreamReducer) textPart(part provider.TextPart) (uint32, uint64, string, bool) {
+	id := r.outputIDs[part.ID]
+	if id == nil || !id.done || id.index != part.Index || id.ordinal >= len(r.items) {
+		return 0, 0, "", false
+	}
+	item := r.items[id.ordinal]
+	if item.Type != "message" || item.ID != part.ID || item.Role != "assistant" || part.Part >= len(item.Content) || item.Content[part.Part].Type != "output_text" {
+		return 0, 0, "", false
+	}
+	var prefix uint64
+	for _, p := range item.Content[:part.Part] {
+		if p.Type == "output_text" {
+			prefix += uint64(len(p.Text))
+		}
+	}
+	return uint32(id.ordinal), prefix, item.Content[part.Part].Text, true
 }

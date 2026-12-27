@@ -1,5 +1,7 @@
 # 当前能力与实现边界
 
+> 交互命令逐次确认，保留同轮上次决定和已知结果。聊天正文按显式阶段分层，推理和工具结果独立显示，支持 C/C++ 围栏着色与无色降级。见[操作说明](../usage.md#确认一条命令)。原生 Ghostty 窗口的人工观感仍待核验。
+
 > 2026-12-26 已验收 [F07 修改草稿](../../openspec/changes/archive/2026-12-26-add-progressive-patch-preview/verification.md)和 [Responses 完成帧校验](../../openspec/changes/archive/2026-12-26-fix-openai-completion-metadata/verification.md)。
 > F08 已接入命名模型配置。恢复会核对每条线程的有效服务，跨服务携带历史须在当前会话中单独授权。见[配置与存储](#配置存储与平台)和[使用指南](../usage.md#在聊天中选择模型)。
 > 2026-12-26 复核[输入区常驻状态、上下文压力与面板隔离](../../openspec/changes/archive/2026-12-26-add-context-status-line/verification.md)。
@@ -40,9 +42,9 @@
 | 能力 | Anthropic / OpenAI facade | 当前限制 |
 | --- | --- | --- |
 | 读取 | `Read` / `Read` | 只读，UTF-8、路径/文件大小/行与预览限制；大文件不保证形成可覆盖 Write 的完整 Read 证据 |
-| 文件查找 | `Glob` / `Glob` | 工作区内有界确定性 walker；不是无限递归扫描 |
+| 文件查找 | `Glob` / `Glob` | Glob 和 Grep 可用 `path="."` 表示工作区根。工作区内有界确定性 walker；不是无限递归扫描 |
 | 文本搜索 | `Grep` / `Grep` | 有界逐行 RE2、上下文和输出模式，搜索原文可按策略保存 |
-| 局部修改 | `Edit` / custom `apply_patch` | 一个已有 UTF-8 文件。交互聊天可看[生成进度与片段](../usage.md#查看生成中的修改草稿)，服务缓冲时可能直接交接。完整候选、批准和原子替换独立于草稿。无任意多文件 patch |
+| 局部修改 | `Edit` / custom `apply_patch` | 更新一个已有 UTF-8 文件，或[经单次审批排他创建](../usage.md#用编辑工具新建文件)。可纠正输入整批不执行，每轮至多纠正一次。交互聊天可看[生成进度与片段](../usage.md#查看生成中的修改草稿)，服务缓冲时可能直接交接。完整候选、批准和原子替换独立于草稿。无任意多文件 patch |
 | 整文件写入 | `Write` / `Write` | 新建或整文件覆盖，输入最多 1 MiB；覆盖需先前已交付完整 Read；同 sample 读取不能预授权覆盖 |
 | 前台命令 | `Bash` / `exec_command` | Darwin，非 login `/bin/sh`、最小环境、工作区写入/禁网沙箱、单次批准、取消/超时/有界输出；不提供 PTY、write_stdin 或后台任务 |
 | 保存输出读取 | `ReadArtifact` / `ReadArtifact` | 当前线程已授权 artifact 的有界 raw 范围；不产生 Write 的读取资格 |
@@ -99,7 +101,7 @@ UserPromptSubmit 在输入进入自动压缩预算、SessionStart 或原生交�
 | 缓存 | Anthropic disabled/5m/1h 显式断点；OpenAI omit/thread key；可选 WebSocket durable 前缀增量与受限回退；`/cache`/`cache.query` | 费用/价格、长期累计遥测、动态 plugin/MCP 目录策略；不能保证服务端命中 |
 | Usage | 双 Provider 保留原生 usage，恢复和离线预览时按原生证据核对普通采样。五项三态指标供回合聚合和进程近期观测。当前线程分列普通采样、成功压缩、有观测的失败压缩和源端分支摘要生成（`Fork summaries`）。失败压缩与分支摘要生成各自记录无观测次数。推理量已含在输出中，Anthropic `thinking_tokens` 可为已知或未知。恢复延续本线程累计值，分支排除所有祖先 | 实时独立 usage 流、cost 面板、配额与完整 metrics/tracing |
 | 压缩 | 手动 `/compact`、显式窗口下阈值自动摘要、独立 CompactionID/checkpoint、失败保留旧窗口、完整历史可读、取消和恢复、同步 PreCompact 与 PostCompact | 删除旧 JSONL、通用分块摘要 |
-| TUI | 只读帮助与快捷键速查、流式 Markdown、代码/表格/原文阅读、resize/窄屏/NO_COLOR、普通批准/问卷/Hook 审查、紧凑工具主线、Ctrl+O 分页详情、上下文与缓存、常驻输入压力与 effort、状态与用量面板、会话恢复及最新和历史回合分支、命令/Skill 与正文文件补全、thinking/summary 活动提示及 Ctrl+O 阅读、冻结设置查询与有界滚动 | effort 之外的运行中推理切换、跨祖先段或回合内切点、后台任务 UI、通用命令管理面板 |
+| TUI | [底部编辑区、跨页回看、置顶提问、未读与返回、可用终端的滚轮和选字切换](../usage.md#回看对话)、只读帮助与快捷键速查、流式 Markdown、代码/表格/原文阅读、resize/窄屏/NO_COLOR、输入区文件与命令批准、问卷与 Hook 审查、思考及工具结果原位开合、Ctrl+O 分页详情、上下文与缓存、常驻输入压力与 effort、状态与用量面板、会话恢复及最新和历史回合分支、命令/Skill 与正文文件补全、thinking/summary 活动提示及 Ctrl+O 阅读、冻结设置查询与有界滚动 | effort 之外的运行中推理切换、跨祖先段或回合内切点、后台任务 UI、通用命令管理面板 |
 | 输出保存 | Exec stdout/stderr 与搜索连续前缀、授权 descriptor、ReadArtifact、独立宿主详情查询；恢复不重读 artifact | Read/Patch/Write/Skill/Question 的通用自动 artifact、自动过期、远程 artifact 服务 |
 
 补全验证入口为 `internal/tui/completion*_test.go`、`internal/app/completion_e2e_test.go` 与 `scripts/completion-smoke.py`。候选状态只在 TUI 内存；正式提交仍执行 Skill 来源校验及既有输入生命周期，手输/补全/恢复保持双 Provider 请求和缓存等价。

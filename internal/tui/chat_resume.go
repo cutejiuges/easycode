@@ -118,7 +118,7 @@ func (model *Model) returnFromHandoff(draft composer, notice string, modal bool)
 		model.errorSummary = ""
 	}
 	model.prepareCompletion(true)
-	model.history.prepareMarkdownView(model.widthOrDefault(), model.transcriptHeight(), model.planReview.open, model.state == stateStreaming)
+	model.prepareChatRows()
 }
 
 func (model Model) handoffNoticeText() string {

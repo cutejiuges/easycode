@@ -75,6 +75,7 @@ func (n *reminder) revoke() {
 func (m *Model) revokeDecision() {
 	if m.approval != nil && m.approval.delivery != nil {
 		m.approval.delivery.revoke()
+		m.approval.delivery = nil
 	}
 	if m.question != nil && m.question.delivery != nil {
 		m.question.delivery.revoke()

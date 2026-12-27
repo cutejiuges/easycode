@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"easycode/internal/codec"
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/protocol"
@@ -9,11 +10,12 @@ import (
 
 // samplePresentationState 的生命周期与当前采样一致，绝不写入 Session。
 type samplePresentationState struct {
-	index        uint32
-	stream       protocol.ReasoningStreamState
-	patchDrafts  protocol.PatchDraftStreamState
-	resolution   protocol.SampleResolution
-	presentation domain.SamplePresentation
+	received, delivered uint64
+	index               uint32
+	stream              protocol.ReasoningStreamState
+	patchDrafts         protocol.PatchDraftStreamState
+	resolution          protocol.SampleResolution
+	presentation        domain.SamplePresentation
 }
 
 func (batch *sampleBatch) startSamplePresentation(index uint32) {
@@ -50,6 +52,30 @@ func (batch *sampleBatch) prepareSamplePresentation(sample *provider.PreparedSam
 	if err != nil {
 		return err
 	}
+	text := presentation.Text()
+	if text.LiveBytes != batch.presentation.received {
+		return fault.New(fault.CodeStreamProtocol, "sample text length mismatch")
+	}
+	if text.LiveBytes != batch.presentation.delivered {
+		presentation, err = domain.NewSamplePresentation(presentation.ItemCount(), presentation.Bindings(), text.Prefix(batch.presentation.delivered))
+		if err != nil {
+			return err
+		}
+	}
+	// 先按实际推理表和最坏数字位数给失败外壳保留空间，只有展示跟踪可以让位。
+	if text.State == domain.TextExact {
+		encoded, encodeErr := codec.MarshalStable(presentation.Text())
+		reasoning, reasonErr := codec.MarshalStable(presentation.Bindings())
+		if encodeErr != nil || reasonErr != nil {
+			return fault.New(fault.CodeStreamProtocol, "invalid sample presentation")
+		}
+		if len(encoded) > 128<<10 || len(encoded)+len(reasoning) > protocol.MaxReasoningPayloadBytes-8192 {
+			presentation, err = domain.NewSamplePresentation(presentation.ItemCount(), presentation.Bindings(), domain.UnlocatedText(batch.presentation.delivered))
+			if err != nil {
+				return err
+			}
+		}
+	}
 	// 最大合法 Sequence 在 admission 前预检编码预算，实际 seq 只能更短。
 	event, err := protocol.NewSampleTranscriptCommitted(^uint64(0), batch.presentation.index, presentation)
 	if err != nil {
@@ -57,6 +83,13 @@ func (batch *sampleBatch) prepareSamplePresentation(sample *provider.PreparedSam
 	}
 	payload, err := protocol.DecodeTranscriptCommitted(event)
 	if err != nil {
+		return err
+	}
+	resolution, err := protocol.NewDurableSampleResolution(batch.presentation.index, ^uint64(0), presentation)
+	if err != nil {
+		return err
+	}
+	if _, err = protocol.NewTurnSampleFailed("turn_failed", "turn failed", false, resolution); err != nil {
 		return err
 	}
 	state := batch.presentation.stream

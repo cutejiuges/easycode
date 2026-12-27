@@ -24,7 +24,7 @@ func reasoningUIEvent(t *testing.T, m Model, event protocol.Event) Model {
 		t.Fatal("reasoning delta created asynchronous work")
 	}
 	m = updated.(Model)
-	m.history.prepareMarkdownView(m.widthOrDefault(), m.transcriptHeight(), m.planReview.open, m.state == stateStreaming)
+	m.prepareChatRows()
 	m.history.prepareMarkdownDetail(m.widthOrDefault(), m.heightOrDefault())
 	if strings.Contains(m.errorSummary, "stream_protocol_error") {
 		t.Fatal(m.errorSummary)
@@ -67,8 +67,8 @@ func TestPatchDraftSharesReasoningSpaceAndCommit(t *testing.T) {
 		},
 	}
 	m = updateModel(t, m, patchDraftMessage(t, m, p))
-	const fragment = "answer\n  Patch · Draft 1 · Generating · 900 B · x.go\n    - old\n  … + 👩‍💻\\u000d\\u2028\\u202e\\u001b[2J"
-	if v := m.View(); !strings.Contains(v, fragment) || !strings.Contains(v, "…\n    … excerpt") || strings.Contains(v, "Thinking") || strings.Contains(v, "\x1b") {
+	const fragment = "  Patch · Draft 1 · Generating · 900 B · x.go\n    - old\n  … + 👩‍💻\\u000d\\u2028\\u202e\\u001b[2J"
+	if v := m.View(); !strings.Contains(v, "answer\n") || !strings.Contains(v, fragment) || !strings.Contains(v, "…\n    … excerpt") || strings.Contains(v, "Thinking") || strings.Contains(v, "\x1b") {
 		t.Fatal(v)
 	}
 	m = updateModel(t, m, tea.WindowSizeMsg{Width: 32, Height: 13})
@@ -97,7 +97,7 @@ func TestPatchDraftSharesReasoningSpaceAndCommit(t *testing.T) {
 	second.Stage = protocol.PatchDraftCollected
 	m = updateModel(t, m, patchDraftMessage(t, m, second))
 	m.directory.skillsOpen = true
-	presentation, _ := domain.NewSamplePresentation(3, []domain.ReasoningBinding{{Source: domain.ReasoningOpenAISummary, Availability: domain.ReasoningUnavailable}})
+	presentation, _ := domain.NewSamplePresentation(3, []domain.ReasoningBinding{{Source: domain.ReasoningOpenAISummary, Availability: domain.ReasoningUnavailable}}, domain.UnlocatedText(0))
 	commit, _ := protocol.NewSampleTranscriptCommitted(1, 0, presentation)
 	m = reasoningUIEvent(t, m, commit)
 	approval := mustApprovalRequested(t)
@@ -116,6 +116,9 @@ func TestReasoningReaderCancellationRemainsAboveLateBoundaries(t *testing.T) {
 	m := reasoningModel(t)
 	m = reasoningUIStart(t, m, 0)
 	m = reasoningUIDelta(t, m, 0, 0, "body")
+	if !strings.Contains(m.activityLine(), "? Thinking") || !strings.Contains(m.WithMarkdownColor(true).activityLine(), "\x1b[2;3m") {
+		t.Fatal(m.activityLine())
+	}
 	m.history.detailOpen = true
 	m.history.mergeLiveReasoning()
 	m.history.browser.selected = 0
@@ -206,7 +209,7 @@ func TestCommittedReasoningReplacesLivePageOnHitAndReply(t *testing.T) {
 		if cached {
 			b.install(page, pageRequired)
 		}
-		sample := protocol.SampleCommitPayload{ItemCount: uint32(answers + 1), Bindings: []domain.ReasoningBinding{{Source: domain.ReasoningOpenAISummary, Availability: domain.ReasoningReadable}}}
+		sample := protocol.SampleCommitPayload{Text: domain.UnlocatedText(0), ItemCount: uint32(answers + 1), Bindings: []domain.ReasoningBinding{{Source: domain.ReasoningOpenAISummary, Availability: domain.ReasoningReadable}}}
 		read, err := h.commitSample(protocol.TranscriptCommittedPayload{Sequence: 5, Origin: protocol.TranscriptCommitSample, Sample: &sample})
 		if err != nil || cached != (read == nil) {
 			t.Fatal("unexpected reasoning read", err)

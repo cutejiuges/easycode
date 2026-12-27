@@ -234,7 +234,7 @@ func NewCorrelatedTurnItem(requestID RequestID, event Event) (ControlItem, error
 
 // 控制队列和每次读取各自拥有一份正文或草稿，调用方可以独立改写载荷。
 func copyTurnPayload(event Event) Event {
-	if event.Kind == EventAssistantTextDelta || event.Kind == EventPatchDraftUpdated {
+	if event.Kind == EventAssistantTextDelta || event.Kind == EventPatchDraftUpdated || event.Kind == EventFileCorrectionStarted {
 		return event.Clone()
 	}
 	event.textDelta = nil

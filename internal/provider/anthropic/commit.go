@@ -309,9 +309,9 @@ func validateAssistantBlock(block NativeItem) error {
 				return fmt.Errorf("invalid native question input")
 			}
 		}
-		if block.Name == "Write" {
-			if _, err := tool.DecodeWriteInput(block.Input); err != nil {
-				return fmt.Errorf("invalid native Write input")
+		if block.Name == "Write" || block.Name == "Edit" {
+			if _, err := tool.DecodeNativeCall(domain.ProviderAnthropic, block.Name, tool.WireStructured, tool.ProviderCallID(block.ID), block.Input); err != nil && !tool.IsCorrectable(err) {
+				return fmt.Errorf("invalid native file input")
 			}
 		}
 		if block.ID == "" || block.Name == "" || len(block.Input) == 0 || !codec.Valid(block.Input) {

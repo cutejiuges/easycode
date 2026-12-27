@@ -1,27 +1,16 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
-
-	"easycode/internal/domain"
 )
 
 // View 渲染确定性的聊天投影和已准备的多行输入布局。
 func (model Model) View() string {
 	view := model.chatView()
-	if text := model.noticeText(); text != "" {
-		if model.focus() == focusComposer && model.editor.composer.height <= maxCompactChatHeight {
-			// 紧凑视图可能直接从输入框开始，不能用提醒替换光标所在行。
-			return model.fitChatView(text, view)
-		}
-		_, tail, found := strings.Cut(view, "\n")
-		if found {
-			return ansi.Truncate(text, model.widthOrDefault(), "…") + "\n" + tail
-		}
-		return ansi.Truncate(text, model.widthOrDefault(), "…")
+	if text := model.noticeText(); text != "" && model.focus() != focusComposer && renderedChatRows(view) < model.heightOrDefault() {
+		return ansi.Truncate(text, model.widthOrDefault(), "…") + "\n" + view
 	}
 	return view
 }
@@ -37,7 +26,7 @@ func (model Model) chatView() string {
 	case focusHookTrust:
 		return model.modalWorkModeView(model.renderHookTrust())
 	case focusApproval:
-		return model.modalWorkModeView(model.approval.render(model.widthOrDefault(), model.heightOrDefault(), model.turnStop != nil))
+		return model.conversationView()
 	case focusHelp:
 		return model.modalWorkModeView(model.renderHelp())
 	case focusChanges:
@@ -69,107 +58,105 @@ func (model Model) chatView() string {
 	case focusRecalledSend:
 		return model.renderRecalledSend()
 	}
-	if model.editor.composer.height <= maxCompactChatHeight {
-		status := model.title.status()
-		if model.planReview.starting != "" {
-			status = "Starting plan implementation…"
-		}
-		if status == "" && model.errorSummary != "" {
-			head, _ := domain.SplitInputHead(model.editor.composer.text)
-			if head == "/"+modelCommandName || head == "/"+helpCommandName || head == "/"+changesCommandName || head == "/"+diffCommandName || isStatusSlash(head) ||
-				head == "/rename" || isCreationSlash(head) || head == "/"+rewindCommandName || model.workMode.enabled {
-				status = "Error: " + model.errorSummary
-			}
-		}
-		if status == "" {
-			status = model.selectionStatus()
-		}
-		if status == "" {
-			status = model.promptHookStatus()
-		}
-		if status == "" {
-			status = model.sessionStartStatus
-			if model.compaction.sessionStart.present() {
-				status = model.compactionMessage()
-			}
-		}
-		if status != "" {
-			if model.creation.wrapped != "" {
-				status = model.handoffStatus() + status
-			}
-			return model.fitChatView(status, model.composerStatusView(model.editor.composer.inputView(model.chatComposerEditable()), false))
-		}
-		footer := model.composerStatusView(model.editor.composer.view(model.chatComposerEditable()), false)
-		if prefix := model.handoffStatus() + model.title.line(); prefix != "" {
-			return model.fitChatView(prefix, footer)
-		}
-		return footer
-	}
-	var view strings.Builder
-	_, _ = fmt.Fprintf(&view, "EasyCode %s\n", model.version)
-	view.WriteString(model.handoffStatus())
-	if line := model.title.line(); line != "" {
-		view.WriteString(ansi.Truncate(line, model.widthOrDefault(), "…") + "\n")
-	}
-	if status := model.title.status(); status != "" {
-		view.WriteString(ansi.Truncate(status, model.widthOrDefault(), "…") + "\n")
-	}
-	if model.turnStop != nil {
-		view.WriteString("Cancelling — waiting for cleanup\n")
-	}
-	if model.planReview.starting != "" {
-		view.WriteString("Starting plan implementation…\n")
-	}
-	if model.stopStatus != "" {
-		view.WriteString(ansi.Truncate(model.stopStatus, model.widthOrDefault(), "…") + "\n")
-	}
-	if status := model.promptHookStatus(); status != "" {
-		view.WriteString(ansi.Truncate(status, model.widthOrDefault(), "…") + "\n")
-	}
-	if model.sessionStartStatus != "" {
-		view.WriteString(ansi.Truncate(model.sessionStartStatus, model.widthOrDefault(), "…") + "\n")
-	}
-	if status := model.compactionMessage(); status != "" {
-		view.WriteString(ansi.Hardwrap(status, model.widthOrDefault(), true))
-		view.WriteByte('\n')
-	}
-	layout := model.auxiliaryLayout(model.editor.candidateRows())
-	for _, line := range model.effort.notice[:layout.effortRows] {
-		view.WriteString(ansi.Truncate(line, model.widthOrDefault(), "…"))
-		view.WriteByte('\n')
-	}
-	if model.history.reasoning.notice != "" {
-		view.WriteString(ansi.Truncate(model.history.reasoning.notice, model.widthOrDefault(), "…") + "\n")
-	}
-	if status := model.reasoningStatus(); status != "" && !layout.borrowThinking {
-		view.WriteString(ansi.Truncate(status, model.widthOrDefault(), "…") + "\n")
-	}
-	view.WriteString("\n")
-	lines := model.history.markdown.lines
-	start, end := model.history.reading.visibleRange(len(lines), layout.transcriptRows)
-	lines = lines[start:end]
-	if model.history.reading.notice != "" {
-		view.WriteString(ansi.Truncate(model.history.reading.notice, model.widthOrDefault(), "…") + "\n")
-	} else if model.history.reading.newContent {
-		view.WriteString(ansi.Truncate("New content · PgDn to return to live output", model.widthOrDefault(), "…") + "\n")
-	} else if model.history.reading.detached {
-		view.WriteString(ansi.Truncate("Reading history · PgDn to return to live output", model.widthOrDefault(), "…") + "\n")
-	}
-	view.WriteString(strings.Join(lines, "\n"))
-	if len(lines) > 0 {
-		view.WriteByte('\n')
-	}
-	if layout.patchRows > 0 {
-		model.history.patch.preview.render(&view, layout.patchRows, model.history.markdown.color)
-	}
+	return model.conversationView()
+}
 
-	if model.errorSummary != "" {
-		_, _ = fmt.Fprintf(&view, "Error: %s\n", model.errorSummary)
-	} else if model.selectionNotice != "" {
-		view.WriteString(model.selectionStatus() + "\n")
+func (m Model) conversationView() string {
+	if m.focus() == focusApproval {
+		return strings.Join(m.approvalPanel().lines, "\n")
 	}
-	view.WriteString("\n")
-	return model.fitChatView(view.String(), model.chatFooter(layout))
+	w, h := m.widthOrDefault(), m.heightOrDefault()
+	a := m.auxiliaryLayout(m.editor.candidateRows())
+	lines := append([]string{}, a.header...)
+	start, end := m.history.reading.visibleRange(len(m.history.markdown.lines), a.transcriptRows)
+	if a.marker >= start && a.marker < end {
+		lines = append(lines, m.history.markdown.lines[start:a.marker]...)
+		lines = append(lines, "── New since you scrolled ──")
+		lines = append(lines, m.history.markdown.lines[a.marker:end]...)
+	} else {
+		lines = append(lines, m.history.markdown.lines[start:end]...)
+	}
+	if !m.estimate {
+		for len(lines) < a.body.bottom {
+			lines = append(lines, "")
+		}
+	}
+	add := func(s string) {
+		if s != "" {
+			lines = append(lines, strings.Split(strings.TrimSuffix(s, "\n"), "\n")...)
+		}
+	}
+	if a.patchRows > 0 {
+		var b strings.Builder
+		m.history.patch.preview.render(&b, a.patchRows, m.history.markdown.color)
+		add(b.String())
+	}
+	lines = append(lines, a.notifications...)
+	add(a.readingLine)
+	add(a.activity)
+	lines = append(lines, a.taskLines...)
+	add(m.queue.renderInputs(a.inputs, w))
+	add(m.editor.completion.view)
+	add(m.editor.files.view)
+	if a.shortcutRows > 0 {
+		lines = append(lines, m.shortcutLines(a.shortcutRows)...)
+	}
+	color := m.history.markdown.color
+	rule := ""
+	if a.topRule || a.bottomRule {
+		rule = strings.Repeat("-", w)
+		if color {
+			rule = "\x1b[2m" + strings.Repeat("─", w) + "\x1b[0m"
+		}
+	}
+	if a.topRule {
+		add(rule)
+	}
+	c := m.editor.composer
+	c.revealRows(a.editorRows)
+	editable := m.chatComposerEditable()
+	for i := c.top; i < c.top+a.editorRows; i++ {
+		prefix, line := "", c.layout.rows[i].display
+		if w >= 4 && h > 1 {
+			prefix = "  "
+			if i == c.top {
+				prefix = "> "
+				if color {
+					prefix = "\x1b[1;36m❯\x1b[0m "
+				}
+			}
+		}
+		if w < 4 || h == 1 {
+			line = " "
+			if editable {
+				line = "|"
+			}
+		} else if editable && c.rowIndex() == i {
+			if c.text == "" && m.editor.candidateRows() == 0 && a.shortcutRows == 0 && w >= 24 && h > 5 {
+				line = "Ask EasyCode…"
+				if len(m.history.markdown.lines) > 0 || m.hasActiveOperation() {
+					line = "Send a follow-up…"
+				}
+				if color {
+					line = "\x1b[2m" + line + "\x1b[0m"
+				}
+			}
+			if !m.hardwareCaret {
+				pos := int(c.layout.points[c.pointIndex()].display)
+				line = line[:pos] + "|" + line[pos:]
+			}
+		}
+		lines = append(lines, prefix+line)
+	}
+	if a.bottomRule {
+		add(rule)
+	}
+	add(a.action)
+	add(a.status)
+	for i, line := range lines {
+		lines[i] = ansi.Truncate(line, w, "…")
+	}
+	return strings.Join(lines, "\n") + "\n"
 }
 
 func (model Model) selectionStatus() string {

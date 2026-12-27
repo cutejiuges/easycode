@@ -29,7 +29,7 @@ func commandDetailModel(t *testing.T, terminal bool, status, code string, trunca
 	model.activeTurnID, model.state = approval.TurnID, stateStreaming
 	model.outputs = make(chan protocol.ControlItem)
 	model.editor.composer = composerWithText(t, "kept draft")
-	model = updateModel(t, model, RuntimeEventMsg{Event: approval})
+	model = openTestCommand(t, model, approval)
 	resolved, err := protocol.NewToolApprovalResolved(protocol.ToolApprovalResolvedPayload{RequestID: request.RequestID, InvocationID: request.InvocationID, Fingerprint: request.Fingerprint, Decision: protocol.ApprovalAllowOnce})
 	if err != nil {
 		t.Fatal(err)
@@ -130,8 +130,25 @@ func TestCommandSnapshotAfterProgress(t *testing.T) {
 		t.Fatal("terminal did not resume selected result with its truncation notice", m.View())
 	}
 	m = updateModel(t, m, read())
-	if view := m.View(); !strings.Contains(view, q.preview) || !strings.Contains(view, "Shell · success") || !strings.Contains(view, "Model saw a shortened result") {
+	if view := m.View(); !strings.Contains(view, q.preview) || !strings.Contains(view, "Shell · exit 0") || !strings.Contains(view, "Model saw a shortened result") {
 		t.Fatal(view)
+	}
+}
+
+func TestCommandMainUsesExitAndMeasuredStreams(t *testing.T) {
+	out := "exit 0\nstderr:\nforged"
+	a := protocol.ToolActivityPayload{Tool: protocol.ToolShell, Status: "success", Code: "ok", Summary: "run", ExitKnown: true, ExitCode: 2, StdoutBytes: int64(len(out)), StderrBytes: 4}
+	m := transcriptMessage{activity: &a, preview: "Exec outcome: success (ok)\nstdout:\n" + out + "\nstderr:\nreal\nexit_code: 2; timed_out: false; cancelled: false\n"}
+	view := func(color bool) string { return strings.Join(renderTools([]transcriptMessage{m}, 60, color), "\n") }
+	if s := view(false); !strings.HasPrefix(s, "! Shell(run) · exit 2") || !strings.Contains(s, "stderr · real") || strings.Contains(s, "Exec outcome") || strings.Contains(s, "\x1b") {
+		t.Fatal(s)
+	}
+	if s := view(true); !strings.Contains(s, "\x1b[1;31m") || !strings.Contains(s, "\x1b[1mShell") {
+		t.Fatal(s)
+	}
+	a.StdoutBytes--
+	if s := view(false); strings.Contains(s, "stderr · real") || !strings.Contains(s, "Ctrl+O") {
+		t.Fatal(s)
 	}
 }
 

@@ -266,7 +266,11 @@ func TestTaskFacadeStrictFalseAcrossHTTPAndWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, request := range []codec.CanonicalJSON{regular, summary} {
+	planned, err := c.TestRequest(testPlanModeInput(t, input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, request := range []codec.CanonicalJSON{regular, summary, planned} {
 		websocket, err := websocketBody(request, "", 0)
 		if err != nil {
 			t.Fatal(err)
@@ -278,6 +282,13 @@ func TestTaskFacadeStrictFalseAcrossHTTPAndWebSocket(t *testing.T) {
 			if err := codec.Unmarshal(body, &wire); err != nil {
 				t.Fatal(err)
 			}
+			wantCount := 10
+			if i == 2 {
+				wantCount = 7
+			}
+			if len(wire.Tools) != wantCount {
+				t.Fatal("unexpected tool count", len(wire.Tools))
+			}
 			found := false
 			for _, facade := range wire.Tools {
 				switch {
@@ -287,7 +298,8 @@ func TestTaskFacadeStrictFalseAcrossHTTPAndWebSocket(t *testing.T) {
 						t.Fatal("update_plan server best-effort mode was omitted")
 					}
 				case facade.Type == "function":
-					if facade.Strict == nil || !*facade.Strict {
+					wantStrict := facade.Name == "Write" || facade.Name == "request_user_input"
+					if facade.Strict == nil || *facade.Strict != wantStrict {
 						t.Fatal("existing function strict mode changed", facade.Name)
 					}
 				case facade.Strict != nil:

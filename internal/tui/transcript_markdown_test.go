@@ -2,11 +2,13 @@ package tui
 
 import (
 	"context"
-	"easycode/internal/domain"
-	"easycode/internal/protocol"
-	tea "github.com/charmbracelet/bubbletea"
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"easycode/internal/domain"
+	"easycode/internal/protocol"
 )
 
 type markdownHydrationQueries struct {
@@ -18,17 +20,20 @@ type markdownHydrationQueries struct {
 func (q *markdownHydrationQueries) ListTranscript(context.Context, protocol.TranscriptListQuery) (protocol.TranscriptListPage, error) {
 	return q.page, nil
 }
+
 func (q *markdownHydrationQueries) ReadTranscriptBody(context.Context, protocol.TranscriptBodyQuery) (protocol.TranscriptBodyPage, error) {
 	q.reads++
 	return protocol.TranscriptBodyPage{Text: q.text, NextOffset: uint64(len(q.text)), TotalBytes: uint64(len(q.text))}, nil
 }
+
 func (q *markdownHydrationQueries) ReadToolOutput(context.Context, protocol.ToolOutputQuery) (protocol.ToolOutputPage, error) {
 	return protocol.ToolOutputPage{}, context.Canceled
 }
+
 func TestMarkdownHandoffWaitsForBodyAndRetainsNewDelta(t *testing.T) {
 	thread := domain.ThreadID("01900000-0000-7000-8000-000000000001")
 	turn := domain.TurnID("01900000-0000-7000-8000-000000000002")
-	queries := &markdownHydrationQueries{text: "# committed answer\n\nbody", page: protocol.TranscriptListPage{Items: []protocol.TranscriptListItem{{Cursor: protocol.TranscriptCursor{Sequence: 10}, Kind: domain.TranscriptAssistant, TurnID: turn, Text: "summary", More: true}}}}
+	queries := &markdownHydrationQueries{text: "# committed answer\n\nbody", page: protocol.TranscriptListPage{Items: []protocol.TranscriptListItem{{Cursor: protocol.TranscriptCursor{Sequence: 10}, Kind: domain.TranscriptAssistant, Presentation: domain.AssistantAnswer, TurnID: turn, Text: "summary", More: true}}}}
 	model := NewModel(testOperations{context.Background()}, "test", nil).WithTranscriptQueries(thread, queries)
 	model.history.transcript = []transcriptMessage{{role: "Assistant", text: "visible before commit"}}
 	model = updateModel(t, model, tea.WindowSizeMsg{Width: 80, Height: 24})
@@ -40,14 +45,14 @@ func TestMarkdownHandoffWaitsForBodyAndRetainsNewDelta(t *testing.T) {
 		t.Fatalf("projection replaced before hydration: %s", model.View())
 	}
 	model.history.transcript = append(model.history.transcript, transcriptMessage{role: "Assistant", text: "new delta"})
-	model.history.prepareMarkdownView(model.widthOrDefault(), model.transcriptHeight(), model.planReview.open, model.state == stateStreaming)
+	model.prepareChatRows()
 	next, follow := model.Update(body())
 	model = next.(Model)
 	if follow != nil || queries.reads != 1 || model.history.main.handoff != nil {
 		t.Fatal("hydration did not settle")
 	}
 	view := model.View()
-	if strings.Count(view, "committed answer") != 1 || strings.Count(view, "new delta") != 1 || strings.Contains(view, "visible before commit") {
+	if strings.Count(view, "* Answer") != 1 || strings.Count(view, "committed answer") != 1 || strings.Count(view, "new delta") != 1 || strings.Contains(view, "visible before commit") {
 		t.Fatalf("handoff duplicated or lost content: %s", view)
 	}
 	reads := queries.reads
@@ -113,7 +118,7 @@ func TestMarkdownFollowsNewAnswerAfterFourVisibleReplies(t *testing.T) {
 	}
 
 	// 回看期间保留旧正文，交接已结束后再返回底部也应让最新回答补齐。
-	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 100})
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 48})
 	m, _ = browserKey(t, m, tea.KeyPgUp)
 	item.Cursor = protocol.TranscriptCursor{Sequence: 8}
 	q.text = item.Text + " newest tail"
@@ -193,7 +198,7 @@ func TestDetachedTranscriptHydratesRowsRevealedByResize(t *testing.T) {
 	m.history.main.invalidate()
 	m.history.main.items = []transcriptMessage{
 		{role: "Assistant", cursor: protocol.TranscriptCursor{Sequence: 1}, text: "older summary", more: true},
-		{role: "Assistant", cursor: protocol.TranscriptCursor{Sequence: 2}, text: strings.Repeat("recent\n\n", 5)},
+		{role: "Assistant", cursor: protocol.TranscriptCursor{Sequence: 2}, text: strings.Repeat("recent\n\n", 9)},
 	}
 	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 9})
 	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyPgUp})
@@ -328,7 +333,7 @@ func TestPatchDraftReusesMainRowsAndProtectsVisibleBodies(t *testing.T) {
 	key := transcriptPageKey{kind: transcriptBodyPage, source: protocol.TranscriptText, cursor: protocol.TranscriptCursor{Sequence: 1}}
 	m.history.main.items = []transcriptMessage{
 		{role: "Assistant", cursor: key.cursor, text: "older summary", more: true},
-		{role: "Assistant", cursor: protocol.TranscriptCursor{Sequence: 2}, text: strings.Repeat("later\n\n", 3)},
+		{role: "Assistant", cursor: protocol.TranscriptCursor{Sequence: 2}, text: strings.Repeat("later\n\n", 4)},
 	}
 	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 18})
 	if !m.history.browser.visibleBody(key) || m.editor.files.rows == 0 {
@@ -372,6 +377,7 @@ func TestPatchDraftReusesMainRowsAndProtectsVisibleBodies(t *testing.T) {
 		t.Fatal(m.View())
 	}
 	m = updateModel(t, m, body())
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 10})
 	m, _ = browserKey(t, m, tea.KeyPgUp)
 	anchor := m.history.reading.anchor
 	p.Path, p.Lines = "", []protocol.PatchDraftLine{}
@@ -387,7 +393,7 @@ func TestPatchDraftReusesMainRowsAndProtectsVisibleBodies(t *testing.T) {
 
 func TestPatchDraftDoesNotSkipLastHistoryPage(t *testing.T) {
 	m := startPatchTurn(t, completionModel(t, ""))
-	m = updateModel(t, m, tea.WindowSizeMsg{Width: 90, Height: 20})
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 90, Height: 19})
 	// 回看能放下十二行，回到实时输出时只能放下十行。
 	text, _ := protocol.NewAssistantTextDelta(strings.Repeat("before\n\n", 12) + "between\n\n" + strings.Repeat("after\n\n", 10))
 	m = updateModel(t, m, RuntimeEventMsg{Event: text})
@@ -406,7 +412,7 @@ func TestPatchDraftDoesNotSkipLastHistoryPage(t *testing.T) {
 	}
 
 	// 只有标题的下一项可以借用 Thinking 行，向上回看还要归还这一行。
-	text, _ = protocol.NewAssistantTextDelta("\n\nadjacent\n\n" + strings.Repeat("latest\n\n", 12))
+	text, _ = protocol.NewAssistantTextDelta("\n\nadjacent\n\n" + strings.Repeat("latest\n\n", 13))
 	m = updateModel(t, m, RuntimeEventMsg{Event: text})
 	m = reasoningUIStart(t, m, 0)
 	p = protocol.PatchDraftUpdatedPayload{Stage: protocol.PatchDraftGenerating, DraftIndex: 1, Lines: []protocol.PatchDraftLine{}}

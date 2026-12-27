@@ -9,6 +9,10 @@ import (
 
 func (h *transcriptState) startTurn() {
 	h.sampleIndex = 0
+	h.folds.selected = foldKey{}
+	h.sampleStartID = h.nextTextID
+	h.main.liveBytes = 0
+	h.livePrompt = protocol.TranscriptPrompt{}
 	h.patch = patchDraft{}
 	h.preInputs = make(map[string]protocol.HookActivityPayload)
 	h.postHooks = make(map[string]protocol.PostHookCommittedPayload)
@@ -62,7 +66,18 @@ func (h *transcriptState) commitSample(payload protocol.TranscriptCommittedPaylo
 		return nil, err
 	}
 	h.patch = patchDraft{}
+	h.mapLiveText(payload)
+	if text := payload.Sample.Text; text.State == domain.TextExact && text.LiveBytes > 64<<10 && text.LiveBytes == uint64(h.main.liveBytes) {
+		if item, _, ok := text.Locate(text.LiveBytes - 1); ok {
+			h.main.liveTail = protocol.TranscriptCursor{Sequence: payload.Sequence, Item: item}
+		}
+	}
+	if payload.Sample.Text.LiveBytes == 0 && payload.Sample.ItemCount > uint32(len(payload.Sample.Bindings)) {
+		h.reading.changed(transcriptAnchor{})
+	}
 	h.sampleIndex++
+	h.sampleStartID = h.nextTextID
+	h.main.liveBytes = 0
 	return read, nil
 }
 
@@ -76,6 +91,17 @@ func (h *transcriptState) resolveSample(payload protocol.TurnFailedPayload) erro
 	if payload.Resolution.SampleIndex != h.sampleIndex {
 		return fmt.Errorf("failed sample is stale or unknown")
 	}
+	if committed := payload.Resolution.Committed; committed != nil {
+		before := h.reading.anchor
+		h.mapLiveText(*committed)
+		if before.key.local != 0 && h.reading.anchor.key.cursor.Valid() {
+			h.reading.committedPosition = h.reading.anchor
+			h.reading.anchor = before
+			h.reading.notice = "Saved · display refresh failed · Ctrl+O"
+		}
+	} else if h.reading.detached && h.reading.anchor.key.local != 0 {
+		h.reading.notice = "Exact position unavailable"
+	}
 	return h.resolveReasoning(*payload.Resolution)
 }
 
@@ -86,17 +112,21 @@ func (h *transcriptState) appendInput(payload protocol.UserInputCommittedPayload
 		text += "\nSkill loaded: " + payload.Skill.Name + " (" + payload.Skill.Source.ID() + ")"
 	}
 	text += fileSummaryText(payload.Files)
-	h.transcript = append(h.transcript, transcriptMessage{role: "User", text: text})
+	h.nextTextID++
+	h.transcript = append(h.transcript, transcriptMessage{role: "User", local: h.nextTextID, inputID: payload.InputID, text: text})
+	h.reading.changed(transcriptAnchor{key: markdownViewKey{local: h.nextTextID}, inputID: payload.InputID})
 	h.assistantItem = -1
 }
 
 func (h *transcriptState) appendDelta(payload protocol.AssistantTextDeltaPayload) {
 	if h.assistantItem < 0 {
 		h.nextTextID++
-		h.transcript = append(h.transcript, transcriptMessage{role: "Assistant", local: h.nextTextID})
+		h.transcript = append(h.transcript, transcriptMessage{role: "Assistant", local: h.nextTextID, sourceStart: h.main.liveBytes})
 		h.assistantItem = len(h.transcript) - 1
 	}
 	item := &h.transcript[h.assistantItem]
+	h.reading.changed(transcriptAnchor{key: markdownViewKey{local: item.local}, source: h.main.liveBytes})
+	h.main.liveBytes += len(payload.Text)
 	item.excerpt = item.excerpt || len(item.text)+len(payload.Text) > 64<<10
 	total := len(item.text) + len(payload.Text)
 	item.text = appendProvisionalText(item.text, payload.Text)
@@ -115,17 +145,19 @@ func (b *transcriptBrowser) pruneToolLists(id string, call *protocol.TranscriptL
 }
 
 // applyTool 把实时进度留在当前投影，只有调用状态改变时才替换关联的查询。
-func (h *transcriptState) applyTool(event protocol.Event, turn domain.TurnID) (*detailRead, string) {
-	payload, err := protocol.DecodeToolActivity(event)
-	if err != nil || event.TurnID != turn || h.toolClosed[payload.InvocationID] {
-		return nil, "stream_protocol_error: invalid command activity"
-	}
+func (m *Model) applyTool(event protocol.Event) (*detailRead, string) {
+	h := &m.history
 	var terminalPayload protocol.ToolTerminalPayload
+	var payload protocol.ToolActivityPayload
+	var err error
 	if event.Kind == protocol.EventToolTerminal {
 		terminalPayload, err = protocol.DecodeToolTerminal(event)
-		if err != nil {
-			return nil, "stream_protocol_error: invalid tool terminal"
-		}
+		payload = terminalPayload.ToolActivityPayload
+	} else {
+		payload, err = protocol.DecodeToolActivity(event)
+	}
+	if err != nil || event.TurnID != m.activeTurnID || h.toolClosed[payload.InvocationID] {
+		return nil, "stream_protocol_error: invalid command activity"
 	}
 	if h.toolItems == nil {
 		h.toolItems = make(map[string]int)
@@ -138,12 +170,16 @@ func (h *transcriptState) applyTool(event protocol.Event, turn domain.TurnID) (*
 		}
 		index = len(h.transcript)
 		h.toolItems[payload.InvocationID] = index
-		h.transcript = append(h.transcript, transcriptMessage{role: "Command"})
+		h.nextTextID++
+		h.transcript = append(h.transcript, transcriptMessage{role: "Command", local: h.nextTextID})
 	} else if event.Kind == protocol.EventToolReady || (event.Kind == protocol.EventToolStarted && h.toolActivities[payload.InvocationID].activity.Status != "waiting") {
 		return nil, "stream_protocol_error: duplicate command start"
 	}
 	if event.Kind == protocol.EventToolTerminal {
 		h.toolClosed[payload.InvocationID] = true
+	}
+	if h.reading.detached && (h.transcript[index].activity == nil || *h.transcript[index].activity != payload) {
+		h.reading.activityChanged = true
 	}
 	h.transcript[index].activity = &payload
 	if event.Kind == protocol.EventToolStarted {
@@ -160,6 +196,9 @@ func (h *transcriptState) applyTool(event protocol.Event, turn domain.TurnID) (*
 		delete(h.toolActivities, payload.InvocationID)
 	} else {
 		h.toolActivities[payload.InvocationID] = toolActivityState{activity: payload}
+	}
+	if event.Kind == protocol.EventToolTerminal || event.Kind == protocol.EventToolStarted {
+		m.observeCommand(payload)
 	}
 	if h.review.open && event.Kind != protocol.EventToolProgress && (payload.Tool == protocol.ToolShell || payload.Tool == protocol.ToolPatch || payload.Tool == protocol.ToolWrite) {
 		h.review.dirty = true
@@ -194,4 +233,34 @@ func (h *transcriptState) applyTool(event protocol.Event, turn domain.TurnID) (*
 	}
 
 	return nil, ""
+}
+
+func (h *transcriptState) mapLiveText(payload protocol.TranscriptCommittedPayload) {
+	if !h.reading.detached {
+		return
+	}
+	for _, target := range []*transcriptAnchor{&h.reading.anchor, &h.reading.unread} {
+		if target.key.local == 0 || target.invocation != "" || target.inputID.Valid() || target.key.local <= h.sampleStartID {
+			continue
+		}
+		item, offset, ok := payload.Sample.Text.Locate(uint64(target.source))
+		if !ok {
+			if target == &h.reading.unread {
+				h.reading.unread = transcriptAnchor{}
+			} else {
+				h.reading.notice = "Exact position unavailable"
+			}
+			continue
+		}
+		target.key = markdownViewKey{cursor: protocol.TranscriptCursor{Sequence: payload.Sequence, Item: item}}
+		target.source = int(offset)
+		if h.detailOpen && h.browser.waitingForEntry && !h.browser.detail && target == &h.reading.anchor {
+			h.browser.waitingForEntry = false
+			h.browser.listDirty = true
+			h.browser.selection = reasoningKey{}
+			h.browser.entryCursor = target.key.cursor
+			h.browser.entrySource = target.key.cursor
+			h.browser.entryOffset = int(offset)
+		}
+	}
 }

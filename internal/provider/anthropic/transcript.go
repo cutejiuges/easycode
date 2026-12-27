@@ -29,7 +29,7 @@ func appendSampleTranscript(items []domain.TranscriptItem, entry nativeHistoryEn
 			}
 			v, err = domain.NewTranscriptReasoning(position, entry.TurnID, body)
 		case blockTypeText:
-			v, err = domain.NewTranscriptAssistant(position, entry.TurnID, item.Text)
+			v, err = domain.NewTranscriptAssistant(position, entry.TurnID, item.Text, domain.AssistantNeutral)
 		case blockTypeToolUse:
 			v, err = domain.NewTranscriptCall(position, entry.TurnID, item.ID, item.Name)
 		default:

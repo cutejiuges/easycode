@@ -86,10 +86,13 @@ func (c composer) rowIndex() int {
 func (c composer) visibleRows() int { return min(8, max(1, c.height-4)) }
 
 func (c *composer) reveal() {
+	c.revealRows(c.visibleRows())
+}
+func (c *composer) revealRows(rows int) {
 	row := c.rowIndex()
 	c.top = min(c.top, row)
-	c.top = max(c.top, row-c.visibleRows()+1)
-	c.top = max(0, min(c.top, len(c.layout.rows)-c.visibleRows()))
+	c.top = max(c.top, row-rows+1)
+	c.top = max(0, min(c.top, len(c.layout.rows)-rows))
 }
 
 func (c *composer) moveTo(offset int) {

@@ -11,11 +11,8 @@ import (
 
 func testNativeInvocation(t *testing.T, item NativeItem, id tool.InvocationID, callID tool.ProviderCallID) tool.Invocation {
 	t.Helper()
-	arguments := []byte(item.Arguments)
-	if item.Type == "custom_tool_call" {
-		arguments = []byte(item.Input)
-	}
-	ready, err := testsupport.ToolCatalog(t).DecodeReadyCall(domain.ProviderOpenAI, item.Name, callID, arguments)
+	wire, arguments := nativeToolCallInput(item)
+	ready, err := testsupport.ToolCatalog(t).DecodeReadyCall(domain.ProviderOpenAI, item.Name, wire, callID, []byte(arguments))
 	if err != nil {
 		t.Fatal(err)
 	}

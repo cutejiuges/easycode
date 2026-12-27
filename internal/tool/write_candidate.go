@@ -81,7 +81,7 @@ func (c WriteCandidate) Mode() uint32 {
 
 // Validate 验证候选各分支和完整目录计划，不执行 I/O。
 func (c WriteCandidate) Validate() error {
-	if c.invocation.Validate() != nil || (c.operation != WriteCreate && c.operation != WriteOverwrite) || c.summary.Validate() != nil {
+	if c.invocation.Validate() != nil || c.invocation.input.CreateOnly() && c.operation != WriteCreate || (c.operation != WriteCreate && c.operation != WriteOverwrite) || c.summary.Validate() != nil {
 		return errors.New("invalid Write candidate")
 	}
 	if c.operation == WriteCreate && c.base != (FileBaseEvidence{}) || c.operation == WriteOverwrite && (c.base.Validate() != nil || c.base.mode&0o7000 != 0 || len(c.directories) != 0) {
@@ -124,6 +124,9 @@ func (c WriteCandidate) computeFingerprint() CandidateFingerprint {
 	number := func(value uint64) { data = binary.BigEndian.AppendUint64(data, value) }
 	field(string(CapabilityWrite))
 	field(string(c.operation))
+	if c.invocation.input.CreateOnly() {
+		field("create_only")
+	}
 	field(c.RelativePath())
 	field(string(c.base.contentDigest))
 	number(uint64(c.base.size))

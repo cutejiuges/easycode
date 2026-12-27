@@ -132,12 +132,17 @@ func (reducer *responsesStreamReducer) completeToolCall(index *int, item NativeI
 	if err != nil {
 		return tool.ReadyCall{}, fault.New(fault.CodeStreamProtocol, "Responses "+format.callLabel+" ID is invalid")
 	}
-	ready, err := reducer.catalog.DecodeReadyCall(domain.ProviderOpenAI, state.name, callID, []byte(input))
-	if err != nil {
-		return tool.ReadyCall{}, fault.Wrap(fault.CodeStreamProtocol, "Responses "+format.readyLabel+" is invalid", err)
-	}
-	if ready.WireKind() != wire {
+	ready, err := reducer.catalog.DecodeReadyCall(domain.ProviderOpenAI, state.name, wire, callID, []byte(input))
+	if tool.IsFacadeWireMismatch(err) {
 		return tool.ReadyCall{}, fault.New(fault.CodeStreamProtocol, "Responses "+format.wireLabel+" wire does not match facade")
+	}
+	if tool.IsCorrectable(err) {
+		reducer.rejected = true
+	} else if err != nil {
+		if summary, ok := tool.InputSummary(err); ok {
+			return tool.ReadyCall{}, fault.New(fault.CodeStreamProtocol, summary)
+		}
+		return tool.ReadyCall{}, fault.Wrap(fault.CodeStreamProtocol, "Responses "+format.readyLabel+" is invalid", err)
 	}
 	state.itemDone = true
 	state.input.Reset()

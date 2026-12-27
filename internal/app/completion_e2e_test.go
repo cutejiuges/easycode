@@ -264,7 +264,7 @@ func testCompletionRequestCases(t *testing.T, pluginPackage bool, selection stri
 						t.Fatal("help did not show the resumed session's manual Skill")
 					}
 					completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyEsc})
-					if !strings.Contains(models[branch].View(), "\n> |\n") {
+					if view := models[branch].View(); !strings.Contains(view, "\n> |Ask EasyCode…\n") && !strings.Contains(view, "\n> |Send a follow-up…\n") {
 						t.Fatal("closing help did not leave the composer empty")
 					}
 					completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/diff")})

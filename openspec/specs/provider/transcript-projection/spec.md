@@ -7,9 +7,9 @@
 
 ### Requirement: Transcript projection preserves ordered text and tool anchors
 
-两家 Provider SHALL 从已提交 native history 返回强类型用户文本、assistant 文本、独立推理项、工具调用锚点及具有独立来源的 Stop 反馈、SessionStart、已交付异步上下文及附属于真实输入的同步检查条目，保持 native entry 和内部 item/block 顺序。推理只含 provider/reasoning-display 白名单正文或无正文 unavailable；OpenAI 非空 summary_text parts 保留原序和空白，两个 LF 分隔，零字节段不加分隔，不改变原生 parts。文本 MUST 原样保留空格与换行，用户关联保留 InputID，调用锚点与当前 thread ready fact 唯一对应。推理/text/call/text 不得被合并重排，位置不依赖时间、宽度、完成顺序或正文匹配。
+两家 Provider SHALL 从已提交 native history 返回强类型用户文本、assistant 文本、独立推理项、工具调用锚点及具有独立来源的 Stop 反馈、SessionStart、已交付异步上下文及附属于真实输入的同步检查条目，保持 native entry 和内部 item/block 顺序。推理只含 provider/reasoning-display 白名单正文或无正文 unavailable。OpenAI 非空 summary_text parts 保留原序和空白，两个 LF 分隔，零字节段不加分隔，不改变原生 parts。文本 MUST 原样保留空格与换行，用户关联保留 InputID，调用锚点与当前 thread ready fact 唯一对应。推理/text/call/text 不得被合并重排，位置不依赖时间、宽度、完成顺序或正文匹配。
 
-宿主主线模式 SHALL 在排除推理项、SessionStart、异步上下文及同步检查附件详情项后取最近最多 50 项。详情模式包含这些独立条目并按全部逻辑项翻页。两个模式各自保持同一原生 cursor 的顺序和明确模式，主线窗口预算只计该模式的可见项。正文范围读取 SHALL 与完整展示字节语义一致，不为每页重新拼接全部 summary parts。
+宿主主线模式 SHALL 在排除推理项、SessionStart、异步上下文及同步检查附件详情项后，默认取最近最多 50 项。显式浏览时可请求当前可见主线的最早一页，或用原生游标向任一方向读取相邻主线项，每次最多 50 项。详情模式包含这些独立条目并按全部逻辑项翻页。两个模式各自保持同一原生 cursor 的顺序和明确模式，主线窗口预算只计该模式的可见项。正文范围读取 SHALL 与完整展示字节语义一致，不为每页重新拼接全部 summary parts。
 
 #### Scenario: Project interleaved sample content
 - **WHEN** sample 依次保存推理 R、文本 A、调用 C、文本 B
@@ -27,11 +27,11 @@
 - **WHEN** 最近历史含超过 50 个推理项及多条普通回答/工具项
 - **THEN** main 的 50 项窗口按主线可见项计算，detail 仍能按真实 cursor 翻到推理，无伪造或重编号
 
-hook_feedback SHALL 位于真实 native cursor，保持候选答复/反馈/可选真实纠正/续答的提交顺序，不使用用户 InputID 或伪工具锚点。仅显示已授权且 durable 的规范正文，不包含原始脚本双流。live committed 与 restored 必须同源同 cursor，压缩及详情分页不重编号原历史；现有窗口/正文页预算继续适用。continued 决定只产生待交付检查状态，不制造 native cursor；一记录或三记录交付 Sync/finalize 后才按实际 native entries 发布反馈及真实输入 cursor，不能重用 sample cursor 或把用户纠正合并进 Hook 条目。
+hook_feedback SHALL 位于真实 native cursor，保持候选答复/反馈/可选真实纠正/续答的提交顺序，不使用用户 InputID 或伪工具锚点。仅显示已授权且 durable 的规范正文，不包含原始脚本双流。live committed 与 restored 必须同源同 cursor，压缩及详情分页不重编号原历史。现有窗口/正文页预算继续适用。continued 决定只产生待交付检查状态，不制造 native cursor。一记录或三记录交付 Sync/finalize 后才按实际 native entries 发布反馈及真实输入 cursor，不能重用 sample cursor 或把用户纠正合并进 Hook 条目。
 
 #### Scenario: Render a checked continuation consistently
 - **WHEN** 模型先答复、Stop 反馈与真实纠正同批被提交、模型再答复，随后重启恢复
-- **THEN** live/restored 均保留答复/Hook/user/续答同一顺序、来源、正文与 cursor；recall 只包含真实用户纠正，不包含 Hook 正文
+- **THEN** live/restored 均保留答复/Hook/user/续答同一顺序、来源、正文与 cursor。recall 只包含真实用户纠正，不包含 Hook 正文
 
 #### Scenario: Keep repeated answers at separate cursors
 - **WHEN** 两次候选答复文本恰好相同而中间有 Hook 反馈
@@ -52,6 +52,21 @@ SessionStart SHALL 在 Ctrl+O 产生独立有界详情摘要行。用户明确�
 #### Scenario: Distinguish the same text across three origins
 - **WHEN** 同一段文字分别作为异步结果、真实用户输入及该输入的同步检查附件提交
 - **THEN** 主线和召回只含一次真实原文，详情按提交位置区分三种来源，翻页不按文字去重或重排
+
+#### Scenario: Read adjacent filtered ranges in either direction
+- **WHEN** 同一原生记录包含多个逻辑项，在指定已提交上界以内，按主线游标请求较早或较新的一页
+- **THEN** 先按模式和上界限定可见集合，再按完整序号及项下标排除边界本身，返回该方向最近的指定数量，两个方向均按从新到旧返回
+- **THEN** 可继续向较早方向读取的标志只表示存在更早项，不能据此断言是否有更新项，边缘可返回合法空页
+
+#### Scenario: Read the beginning without walking all intermediate pages
+- **WHEN** 显式请求当前挂载、当前提交上界内最早的主线范围，前方有详情专属记录及可见压缩边界
+- **THEN** 经过相同过滤后直接选择最早的指定数量，按从新到旧返回。默认未指定位置仍取最新一页。首段选择与相邻方向或游标冲突时拒绝，不改变详情的现有查询语义
+- **THEN** 没有获准主线内容时返回合法空页。首段没有更早记录并不意味着没有后续记录。查询不重扫全部历史或访问来源线程
+
+#### Scenario: Preserve authorization and native order across boundaries
+- **WHEN** 用户跨压缩边界阅读当前挂载可见历史，再在相同已提交历史上恢复并继续请求
+- **THEN** 主线仅含已授权主线项及其真实边界，不将详情专属正文、来源线程输出或未提交项并入历史页
+- **THEN** 浏览不改变 Provider 请求 canonical bytes、原生项顺序与 fingerprint，不生成新游标、持久记录或模型交互
 
 ### Requirement: Transcript projection excludes private data and has no effects
 
@@ -104,3 +119,53 @@ SessionStart 的现时详情 SHALL 使用已确认 Sync 并完成 native finaliz
 #### Scenario: Publish compound details once
 - **WHEN** 首轮同批含异步上下文、SessionStart 应用和带检查附件的真实输入，随后恢复会话
 - **THEN** 实时与恢复的详情序位、来源、正文和分页一致，任何一次投影均无只有增量而缺失用户输入的半批状态
+
+### Requirement: Main answers have authorized prompt and body coordinates
+
+主线回答和有真实回合归属的工具项的进程内列表投影 SHALL 在可证明时提供同一挂载、同一线程、同一回合内最近一条先于该回答的已提交真实用户输入引用，含原 cursor、InputID 和有界安全摘要。关联取决于原生顺序、可见范围及提交上界，不依赖相邻页是否装载。来源不明、无权读取或跨压缩及继承边界时 MUST 省略。工具结果、反馈、附件、队列草稿和检查上下文不得成为提问。
+
+助手的正文坐标 SHALL 对应当前授权的 `TranscriptText` 原文。真实用户输入 SHALL 提供独立、仅含已提交用户原文的范围读取。两者均以对应原文的 UTF-8 字节计量总长与偏移，沿用原 cursor 和正反向正文读取，不将短摘要当作完整正文，不引入持久化显示索引。用户文字读取 MUST NOT 访问或拼接技能、文件内容、同步检查或内部提示，不能通过复用带附件的详情页返回更多内容。详情原有的显式来源与完整范围不变。
+
+#### Scenario: Read a long question without opening its attachments
+- **WHEN** 用户输入含多行中文和文件或技能附件，输入原文超过列表摘要，详情完整正文曾被缓存
+- **THEN** 主线前后读取的总长度和拼接结果只对应已提交的用户文字，既不查附件也不返回任何附件分隔与正文。相同 cursor 的主线用户文字页和详情页不能相互命中
+- **THEN** 原文为空或短于摘要上限而附件标志存在时，不以附件长度扩展主线。非真实用户项、错误来源及非法偏移不得借该入口读取
+
+#### Scenario: Identify a question outside the current main window
+- **WHEN** 同轮真实用户输入后出现超过 50 个工具项，随后有回答、同轮追加输入和另一回答
+- **THEN** 两条回答分别关联各自之前的真实输入，工具项关联它发生时已经提交的提问，不能用后来的追加输入覆盖。即使问题不在返回页内也不扫描全部历史或为生成置顶摘要额外查询其正文
+- **THEN** 在相同获准范围恢复后引用一致。压缩后没有可用输入时不引用旧问题，撤销可见性后不能返回旧摘要
+
+#### Scenario: Page by source bytes despite an abbreviated preview
+- **WHEN** 同一助手回答包含多个原生文本片段，含中文、空白与代码块，长度大于两页，列表只含短摘要
+- **THEN** 用相邻的实际起止偏移双向读取，拼合后逐字节等于投影原文，没有分片附加的换行、重叠或漏字。两端均为 UTF-8 边界
+- **THEN** 分页不包含推理、检查附件、未授权来源或工具原始输出，不扫描工作区或修改历史
+
+### Requirement: Sample text presentation proves live to native positions
+
+两家 Provider、Runtime 和 TUI SHALL 使用同一份强类型、只在进程内存活的 sample 文字定位契约。以当前回合、采样序号和该 sample 依序发布的非空助手文字增量的累计 UTF-8 字节为源坐标。只有原生位置、具体文本段及段内偏移可核实时，才能将源半开区间绑定到对应真实原生 item 或 block 及其投影正文偏移。校验可比对已知坐标处的字节，MUST NOT 依靠正文搜索、时间、工具完成顺序、可见数组位置或推理数量推断身份。
+
+当前 `SamplePresentation`、`SampleCommitPayload` 和 durable 失败解析 SHALL 一并携带有界文字定位信息，区分无文本、精确可定位和缺少证明。推理绑定保持独立。合法但身份不足、增量与最终正文无法逐段对应或纯展示追踪超出预留时，保留正式投影并明确无法精确交接。已声称精确的非法绑定必须在提交 admission 前拒绝。样本提交的整体编码上限仍为 512 KiB。输入提交不携带 sample 数据。正常路径只有 Sync、finalize 和宿主投影成功后才发布，失败解析只按实际持久化事实发布一次。
+
+新增定位信息 MUST NOT 携带原始正文或 Provider 私有标识，不进入 Session、native envelope、模型请求、外部 headless 事件、日志、快照或 fingerprint。不得改变增量切分、队列上限、取消语义或每个 sample 的提交次数。
+
+#### Scenario: Bind repeated text around a tool in both provider families
+- **WHEN** 样本依次包含推理、助手文字 A、工具和另一段同文 A，Responses 的消息可有多个 output_text part，Messages 使用实际内容块
+- **THEN** 两段活动源位置分别绑定到各自真实原生位置，第二段不会被第一段吸附。推理绑定及正文中已有的空白和次序保持不变
+- **THEN** 未输出推理时原推理绑定为空。通过新一轮或下一 sample 后，旧偏移不能穿透到新样本
+
+#### Scenario: Preserve absolute live offsets across clipping
+- **WHEN** 文字超过活动尾片段上限，前部被释放，追加输入、工具或推理事件穿插其中，随后 sample 完成
+- **THEN** 已保留源位置仍按自本 sample 起点累计的字节偏移定位。只有真实 sample 边界重置坐标，输入提交不负责解析当前文字
+- **THEN** 相邻且同源连续的区间合并，定位成本有硬上限，不能随 delta 数量无界增长
+
+#### Scenario: Separate absent evidence from invalid claimed bindings
+- **WHEN** 合法文字流缺少定位字段、仅有最终消息、投影不是已发布段的逐段延续，或纯展示追踪抵达上限
+- **THEN** 依实际情况提供无活动文字或不可精确定位的状态，仍展示已提交内容，不搜索相似正文，不因缺少可选定位证据使本来合法的请求失败
+- **WHEN** 声称精确的绑定存在无效序号、源区间重叠或缺口、非文本目标、越界、溢出或编码超限
+- **THEN** 预检拒绝，提交前没有部分写入，不允许将损坏的结构静默改成不可定位
+
+#### Scenario: Resolve a failed sample only against confirmed persistence
+- **WHEN** 取消抑制了尚未交付的尾段、写入结果不确定，或 Sync 成功后宿主投影失败
+- **THEN** 仅对已收到且可证明的源位置交接。未提交或不确定时不生成正式 cursor，durable 失败保留已确认位置并提示刷新失败，不再次消费同一解析
+- **THEN** 两家 Provider 的正常、失败与恢复路径均保持原生顺序、请求 canonical bytes、fingerprint 及外部事件可见边界

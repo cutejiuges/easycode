@@ -75,7 +75,7 @@ func TestResponsesStreamReducerProducesOrderedHeterogeneousReadyCalls(t *testing
 		name      string
 		arguments string
 	}{
-		{0, "fc-0", "call-0", "Glob", `{"pattern":"**/*.go"}`},
+		{0, "fc-0", "call-0", "Glob", `{"pattern":"**/*.go","path":"."}`},
 		{1, "fc-1", "call-1", "Grep", `{"pattern":"TODO","glob":"**/*.go"}`},
 		{2, "fc-2", "call-2", "Read", `{"file_path":"README.md"}`},
 	}
@@ -94,7 +94,10 @@ func TestResponsesStreamReducerProducesOrderedHeterogeneousReadyCalls(t *testing
 	reduceOpenAIEvent(t, reducer, fmt.Sprintf(`{"type":"response.output_item.done","output_index":3,"item":{"type":"custom_tool_call","id":"ct-3","call_id":"call-3","name":"apply_patch","input":%q}}`, patch))
 	reduceOpenAIEvent(t, reducer, `{"type":"response.completed","response":{"id":"resp-tools"}}`)
 	ready := reducer.readyCalls()
-	if len(ready) != 4 || ready[0].Capability() != tool.CapabilityGlob || ready[1].Capability() != tool.CapabilityGrep || ready[2].Capability() != tool.CapabilityRead ||
+	if len(ready) != 4 || ready[0].GlobInput().Path() != "" || reducer.outputItems()[0].Arguments != calls[0].arguments {
+		t.Fatal("lost native root path")
+	}
+	if ready[0].Capability() != tool.CapabilityGlob || ready[1].Capability() != tool.CapabilityGrep || ready[2].Capability() != tool.CapabilityRead ||
 		ready[3].Capability() != tool.CapabilityPatch || ready[3].WireKind() != tool.WireCustomFreeform || ready[3].ProviderCallID() != "call-3" {
 		t.Fatalf("异构 ready calls = %#v", ready)
 	}
@@ -224,6 +227,11 @@ func TestPatchDraftIdentityAndBoundaries(t *testing.T) {
 }
 
 func TestPatchDraftDiscardsUnsupportedTargetAndBoundsTracking(t *testing.T) {
+	add := newPatchDraft(0)
+	body := "*** Begin Patch\n*** Add File: 新.go\n++x \n+\n"
+	if !add.advance(body, false) || add.advance(body+"*** Delete File: b", false) {
+		t.Fatal("unexpected add preview boundary")
+	}
 	r := newResponsesStreamReducer(testsupport.ToolCatalog(t))
 	r.patches = make(map[*toolCallState]*patchDraft)
 	initial := "*** Begin Patch\n*** Update File: a\n@@\n-old\n+" + strings.Repeat("中", 220) + "\n"

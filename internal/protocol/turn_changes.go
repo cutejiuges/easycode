@@ -60,7 +60,7 @@ func (p TurnChangePage) Validate() error {
 	var previous TranscriptCursor
 	for _, item := range p.Items {
 		call := item.Call
-		if call.Kind != domain.TranscriptCall || call.TurnID != q.TurnID || !previous.Before(call.Cursor) || call.Validate() != nil || call.Preview != "" || seen[call.Activity.InvocationID] {
+		if call.Kind != domain.TranscriptCall || call.TurnID != q.TurnID || !previous.Before(call.Cursor) || call.Validate() != nil || call.Preview != "" || call.Command != "" || call.Thinking != nil || seen[call.Activity.InvocationID] {
 			return errors.New("invalid turn change anchor")
 		}
 		seen[call.Activity.InvocationID] = true

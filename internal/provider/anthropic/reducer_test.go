@@ -56,7 +56,7 @@ func TestStreamReducerProducesOrderedHeterogeneousReadyCalls(t *testing.T) {
 		`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"pattern\":\"**/*.go\"}"}}`,
 		`{"type":"content_block_stop","index":0}`,
 		`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu-1","name":"Grep","input":{}}}`,
-		`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"pattern\":\"TODO\"}"}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"pattern\":\"TODO\",\"path\":\".\"}"}}`,
 		`{"type":"content_block_stop","index":1}`,
 		`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu-2","name":"Read","input":{}}}`,
 		`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"file_path\":\"README.md\"}"}}`,
@@ -69,7 +69,10 @@ func TestStreamReducerProducesOrderedHeterogeneousReadyCalls(t *testing.T) {
 		}
 	}
 	ready := reducer.readyCalls()
-	if len(ready) != 3 || ready[0].Capability() != tool.CapabilityGlob || ready[1].Capability() != tool.CapabilityGrep || ready[2].Capability() != tool.CapabilityRead {
+	if len(ready) != 3 || ready[1].GrepInput().Path() != "" || !strings.Contains(string(reducer.assistantMessage().Content[1].Input), `"path":"."`) {
+		t.Fatal("lost native root path")
+	}
+	if ready[0].Capability() != tool.CapabilityGlob || ready[1].Capability() != tool.CapabilityGrep || ready[2].Capability() != tool.CapabilityRead {
 		t.Fatalf("异构 ready calls = %#v", ready)
 	}
 }
@@ -212,11 +215,19 @@ func TestEditDraftWithdrawalPreservesStrictDecode(t *testing.T) {
 		}
 		for i, part := range []string{prefix, suffix} {
 			result, err := r.reduceBlockDelta(&index, []byte(fmt.Sprintf(`{"type":"input_json_delta","partial_json":%s}`, quoteExecJSON(t, part))))
-			if err != nil || (testsupport.PatchDraft(t, result.semantic).Path != "") != (i == 0) {
+			if err == nil && i == 1 && suffix == `"}` && result.semantic == nil {
+				continue
+			}
+			if err != nil || (testsupport.PatchDraft(t, result.semantic).Path != "") != (i == 0 || suffix == `"}`) {
 				t.Fatal("invalid edit did not withdraw")
 			}
 		}
-		if _, err := r.reduceBlockStop(&index); err == nil {
+		if _, err := r.reduceBlockStop(&index); suffix == `"}` {
+			ready := r.readyCalls()
+			if err != nil || len(ready) != 1 || !ready[0].WriteInput().CreateOnly() {
+				t.Fatal("explicit creation lost", err)
+			}
+		} else if err == nil {
 			t.Fatal("invalid edit accepted")
 		}
 	}

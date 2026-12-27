@@ -32,7 +32,14 @@ func appendSampleTranscript(items []domain.TranscriptItem, entry nativeHistoryEn
 			if item.Role != "assistant" {
 				continue
 			}
-			v, err = domain.NewTranscriptAssistant(position, entry.TurnID, projectItemText(item, "assistant", "output_text"))
+			presentation := domain.AssistantNeutral
+			switch item.Phase {
+			case "commentary":
+				presentation = domain.AssistantProgress
+			case "final_answer":
+				presentation = domain.AssistantAnswer
+			}
+			v, err = domain.NewTranscriptAssistant(position, entry.TurnID, projectItemText(item, "assistant", "output_text"), presentation)
 		case "function_call", "custom_tool_call":
 			v, err = domain.NewTranscriptCall(position, entry.TurnID, item.CallID, item.Name)
 		default:

@@ -47,7 +47,12 @@ func (p ToolApprovalDecidedPayload) validHookSource() bool {
 
 // checkApprovalRuns 不信任审批自述。允许必须有完整成功链，拒绝只允许真实阻断前缀。
 func checkApprovalRuns(call ReplayedToolCall, p ToolApprovalDecidedPayload, runs []*hookRun) error {
-	forced := call.Hooks != nil && domain.HookRequiresReview(call.Hooks.Finished)
+	write, _ := call.Invocation.Write()
+	createOnly := write.Input().CreateOnly()
+	if createOnly && p.Outcome == tool.ApprovalOutcomeAllowSession {
+		return replayCorrupt("exclusive creation cannot grant session approval")
+	}
+	forced := createOnly || call.Hooks != nil && domain.HookRequiresReview(call.Hooks.Finished)
 	if forced && (p.Outcome == tool.ApprovalOutcomeAllowFromSession || p.Outcome == tool.ApprovalOutcomeAllowOnce && p.Source != ApprovalSourceInteractive) {
 		return replayCorrupt("tool approval bypassed mandatory human review")
 	}

@@ -18,6 +18,7 @@ type responsesEventEnvelope struct {
 	Arguments    *string         `json:"arguments,omitempty"`
 	Input        *string         `json:"input,omitempty"`
 	ItemID       string          `json:"item_id,omitempty"`
+	ContentIndex json.RawMessage `json:"content_index,omitempty"`
 	SummaryIndex *int            `json:"summary_index,omitempty"`
 	Text         *string         `json:"text,omitempty"`
 	Part         json.RawMessage `json:"part,omitempty"`
@@ -67,6 +68,7 @@ type reducerResult struct {
 }
 
 type responsesStreamReducer struct {
+	text                provider.TextTracker
 	reasoning           map[string]*reasoningItemState
 	reasoningBudget     provider.ReasoningBudget
 	reasoningCount      uint32
@@ -84,6 +86,7 @@ type responsesStreamReducer struct {
 	pendingMessages     int
 	pendingFunctions    int
 	pendingCustoms      int
+	rejected            bool
 	ready               []tool.ReadyCall
 	catalog             tool.CatalogSnapshot
 	usage               rawUsage
@@ -162,6 +165,11 @@ func (reducer *responsesStreamReducer) reduce(event transport.SSEEvent) (reducer
 		if err != nil {
 			return reducerResult{}, fault.Wrap(fault.CodeStreamProtocol, "Responses text delta is invalid", err)
 		}
+		part := provider.TextPart{Index: -1, ID: envelope.ItemID}
+		if envelope.OutputIndex != nil && envelope.ItemID != "" && !absentOrNull(envelope.ContentIndex) && codec.UnmarshalExactFields(envelope.ContentIndex, &part.Part) == nil {
+			part.Index = *envelope.OutputIndex
+		}
+		reducer.text.Add(part, *envelope.Delta)
 		return reducerResult{semantic: &semantic}, nil
 	case "response.output_item.added":
 		return reducer.reduceOutputItemAdded(envelope.OutputIndex, envelope.Item)
@@ -197,12 +205,17 @@ func (reducer *responsesStreamReducer) reduce(event transport.SSEEvent) (reducer
 				return reducerResult{}, err
 			}
 			if draft := reducer.patches[reducer.toolCalls[item.ID]]; draft != nil {
+				if reducer.rejected {
+					draft.view.Withdraw()
+				}
 				result.semantic, err = reducer.publishPatch(draft, item.Input, protocol.PatchDraftCollected)
 				if err != nil {
 					return reducerResult{}, err
 				}
 			}
-			reducer.ready = append(reducer.ready, ready)
+			if !reducer.rejected {
+				reducer.ready = append(reducer.ready, ready)
+			}
 		}
 		reducer.items = append(reducer.items, item)
 		return result, nil
@@ -322,7 +335,7 @@ func (reducer *responsesStreamReducer) outputItems() []NativeItem {
 }
 
 func (reducer *responsesStreamReducer) readyCalls() []tool.ReadyCall {
-	if reducer == nil {
+	if reducer == nil || reducer.rejected {
 		return nil
 	}
 	ready := make([]tool.ReadyCall, len(reducer.ready))

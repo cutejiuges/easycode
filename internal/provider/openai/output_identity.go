@@ -3,10 +3,11 @@ package openai
 import "easycode/internal/fault"
 
 type outputIdentity struct {
-	kind  string
-	id    string
-	index int
-	done  bool
+	ordinal int
+	kind    string
+	id      string
+	index   int
+	done    bool
 }
 
 func knownOutputKind(kind string) bool {
@@ -66,5 +67,8 @@ func (reducer *responsesStreamReducer) observeOutputIdentity(item NativeItem, in
 		reducer.outputIndexes[position] = identity
 	}
 	identity.done = done
+	if done {
+		identity.ordinal = len(reducer.items)
+	}
 	return nil
 }

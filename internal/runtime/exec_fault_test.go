@@ -25,6 +25,9 @@ func (o failedResultObserver) NativeCommitted(_ uint64, entries []session.ToolHi
 	}
 	return nil
 }
+func (o failedResultObserver) RejectedBatchCommitted(uint64, uint64, session.ToolBatchRejectedPayload) error {
+	return fmt.Errorf("unexpected rejected batch")
+}
 func (o failedResultObserver) ToolStarted(id tool.InvocationID, _ tool.ExecutionAdmission) error {
 	if id == o.rejectStart {
 		return context.DeadlineExceeded

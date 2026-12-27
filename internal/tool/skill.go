@@ -20,7 +20,7 @@ func NewSkillLoadInput(name, args string) (SkillInput, error) {
 func NewSkillResourceInput(name, resource string) (SkillInput, error) {
 	v := SkillInput{name: name, resource: resource}
 	if resource == "" {
-		return SkillInput{}, fmt.Errorf("skill resource is required")
+		return SkillInput{}, hintResource
 	}
 	return v, v.Validate()
 }
@@ -28,17 +28,20 @@ func (v SkillInput) Name() string      { return v.name }
 func (v SkillInput) Arguments() string { return v.args }
 func (v SkillInput) Resource() string  { return v.resource }
 func (v SkillInput) Validate() error {
-	if _, err := domain.ParseSkillReference(v.name); err != nil || !utf8.ValidString(v.args) || len(v.args) > domain.MaxSkillArgumentBytes {
-		return fmt.Errorf("invalid Skill input")
+	if _, err := domain.ParseSkillReference(v.name); err != nil {
+		return inputHint("Use a valid skill reference.")
+	}
+	if !utf8.ValidString(v.args) || len(v.args) > domain.MaxSkillArgumentBytes {
+		return inputHint("Use UTF-8 skill arguments up to 16 KiB.")
 	}
 	if v.resource != "" && (v.args != "" || domain.ValidateSkillResource(v.resource) != nil) {
-		return fmt.Errorf("invalid Skill resource")
+		return hintResource
 	}
 	return nil
 }
 func DecodeSkillInput(b []byte) (SkillInput, error) {
 	if len(b) > 128<<10 {
-		return SkillInput{}, fmt.Errorf("skill input exceeds limit")
+		return SkillInput{}, hintSize
 	}
 	var w struct {
 		Name     string  `json:"skill"`
@@ -50,7 +53,7 @@ func DecodeSkillInput(b []byte) (SkillInput, error) {
 	}
 	if w.Resource != nil {
 		if w.Args != nil {
-			return SkillInput{}, fmt.Errorf("skill args and resource are exclusive")
+			return SkillInput{}, inputHint("Provide either args or resource, or omit both.")
 		}
 		return NewSkillResourceInput(w.Name, *w.Resource)
 	}

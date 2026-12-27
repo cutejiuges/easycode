@@ -6,15 +6,15 @@ import (
 )
 
 type transcriptMarkdownDetail struct {
-	first, height  int
-	raw            bool
-	preserveAnchor bool
-	rows           []markdownRow
-	notice         string
-	sourceAnchor   int
-	source         string
-	width          int
-	renderedRaw    bool
+	total, first, height int
+	raw                  bool
+	preserveAnchor       bool
+	rows                 []markdownRow
+	notice               string
+	sourceAnchor         int
+	source               string
+	width                int
+	renderedRaw          bool
 }
 
 // 只有助手与推理正文使用 Markdown，工具详情不占用主线的文档名额。
@@ -54,7 +54,7 @@ func (model *transcriptState) prepareMarkdownDetail(screenWidth, screenHeight in
 			if b.markdown.preserveAnchor {
 				anchor = sourceAnchor
 			}
-			b.markdown.rows, b.markdown.first = markdownRawWindow(page.Text, width, model.detailScroll, height, anchor)
+			b.markdown.rows, b.markdown.first, b.markdown.total = rawWindow(page.Text, width, model.detailScroll, height, anchor, 0)
 			model.detailScroll = b.markdown.first
 			b.markdown.height = height
 			b.markdown.preserveAnchor = false

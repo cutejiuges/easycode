@@ -23,6 +23,7 @@ type NativeReplayCodec[E nativeReplayEntry[E], C any] struct {
 	Encode             func(E) (NativeCommitEnvelope, error)
 	SessionStart       func(E) (domain.SessionStartContext, error)
 	ReadyFacts         func(E, []tool.Invocation) error
+	Rejection          func(E) (*NativeRejection[E], error)
 	ToolOutputs        func(domain.TurnID, []C, []tool.ModelOutput) (E, error)
 	ResultFacts        func([]C, E, []tool.InvocationResult) error
 	CompactionSource   func(NativeWindow[E], string, func() error) (CompactionSource, error)
@@ -37,6 +38,7 @@ type nativeReplay[E nativeReplayEntry[E], C any] struct {
 	checkpoints    *checkpointReplay[E]
 	verifiedSource CompactionSource
 	readyResults   []tool.InvocationResult
+	rejection      *NativeRejection[E]
 }
 
 // RestoreNativeHistory 回放尚未发布的新历史。各检查点保留既有的错误优先顺序。
@@ -98,6 +100,9 @@ func restoreNativeHistory[E nativeReplayEntry[E], C any](ctx context.Context, mo
 			return err
 		}
 	}
+	if replay.rejection != nil {
+		return fmt.Errorf("unpaired rejected tool batch")
+	}
 	if err := replay.sequence.complete(); err != nil {
 		return fmt.Errorf("restore %s native history: %w", codec.Name, err)
 	}
@@ -150,7 +155,25 @@ func (r *nativeReplay[E, C]) commit(index int, record RestoreRecord) error {
 	if entry.NativeRole() != record.Role() {
 		return fmt.Errorf("native commit role mismatch")
 	}
-	if err := r.codec.ReadyFacts(entry, record.ReadyInvocations()); err != nil {
+	if r.rejection != nil {
+		if record.role != domain.NativeCommitToolOutputs || !slices.Equal(r.rejection.calls, record.rejected) || record.turnID != r.rejection.output.NativeTurn() {
+			return fmt.Errorf("missing paired rejection evidence")
+		}
+		expected, err := r.codec.Encode(r.rejection.output)
+		if err != nil || !bytes.Equal(expected.payload, envelope.payload) {
+			return fmt.Errorf("rejection output differs from frozen feedback")
+		}
+		r.rejection = nil
+	} else if len(record.rejected) > 0 {
+		if record.role != domain.NativeCommitSample || r.codec.Rejection == nil {
+			return fmt.Errorf("unexpected rejection evidence")
+		}
+		group, err := r.codec.Rejection(entry.WithNativeTurn(record.turnID))
+		if err != nil || !slices.Equal(group.calls, record.rejected) {
+			return fmt.Errorf("rejection differs from native calls")
+		}
+		r.rejection = group
+	} else if err := r.codec.ReadyFacts(entry, record.ReadyInvocations()); err != nil {
 		return err
 	}
 	switch entry.NativeRole() {
@@ -178,6 +201,9 @@ func (r *nativeReplay[E, C]) commit(index int, record RestoreRecord) error {
 	case domain.NativeCommitSample:
 		r.readyResults = record.readyResults
 	case domain.NativeCommitToolOutputs:
+		if len(record.rejected) > 0 {
+			break
+		}
 		if err := r.outputs(entry, record.ToolOutputs()); err != nil {
 			return err
 		}
