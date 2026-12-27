@@ -12,9 +12,10 @@ import (
 )
 
 type processProgress struct {
-	mu     sync.Mutex
-	value  tool.ExecProgress
-	notify chan struct{}
+	mu      sync.Mutex
+	partial [2]string
+	value   tool.ExecProgress
+	notify  chan struct{}
 }
 
 func newProcessProgress() *processProgress { return &processProgress{notify: make(chan struct{}, 1)} }
@@ -27,12 +28,20 @@ func (progress *processProgress) snapshot() tool.ExecProgress {
 
 func (progress *processProgress) update(data []byte, stderr bool, elapsed int64) {
 	lines := int64(bytes.Count(data, []byte{'\n'}))
-	recentBytes := data[max(0, len(data)-tool.MaxExecRecentBytes):]
-	for len(recentBytes) > 0 && !utf8.RuneStart(recentBytes[0]) {
-		recentBytes = recentBytes[1:]
-	}
-	recent := strings.ToValidUTF8(string(recentBytes), "?")
 	progress.mu.Lock()
+	index := 0
+	if stderr {
+		index = 1
+	}
+	recent := progress.decode(index, data)
+	if data == nil {
+		for i, tail := range progress.partial {
+			if tail != "" {
+				recent += "?"
+				progress.partial[i] = ""
+			}
+		}
+	}
 	previous := progress.value
 	outBytes, errBytes := previous.StdoutBytes(), previous.StderrBytes()
 	outLines, errLines := previous.StdoutLines(), previous.StderrLines()
@@ -43,7 +52,9 @@ func (progress *processProgress) update(data []byte, stderr bool, elapsed int64)
 		outBytes += int64(len(data))
 		outLines += lines
 	}
-	recent = previous.Recent() + recent
+	if len(data) <= tool.MaxExecRecentBytes {
+		recent = previous.Recent() + recent
+	}
 	if len(recent) > tool.MaxExecRecentBytes {
 		recent = recent[len(recent)-tool.MaxExecRecentBytes:]
 		for len(recent) > 0 && !utf8.RuneStart(recent[0]) {
@@ -56,6 +67,29 @@ func (progress *processProgress) update(data []byte, stderr bool, elapsed int64)
 	case progress.notify <- struct{}{}:
 	default:
 	}
+}
+
+// decode 只保留各流尚未收齐的最后一个字符，原始计数和归档不经过转换。
+func (progress *processProgress) decode(index int, data []byte) string {
+	if len(data) > tool.MaxExecRecentBytes {
+		data = data[len(data)-tool.MaxExecRecentBytes:]
+		for len(data) > 0 && !utf8.RuneStart(data[0]) {
+			data = data[1:]
+		}
+		progress.partial[index] = ""
+	}
+	s := progress.partial[index] + string(data)
+	progress.partial[index] = ""
+	for i := len(s) - 1; i >= 0 && i >= len(s)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(s[i]) {
+			if !utf8.FullRuneInString(s[i:]) {
+				progress.partial[index] = strings.Clone(s[i:])
+				s = s[:i]
+			}
+			break
+		}
+	}
+	return strings.ToValidUTF8(s, "?")
 }
 
 type processOutputWriter struct {

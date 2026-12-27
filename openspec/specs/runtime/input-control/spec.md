@@ -12,6 +12,8 @@
 
 command kind与typed payload不匹配、非法ID/fingerprint/decision、非法UTF-8、超限内容和不适用于该kind的字段 MUST在产生排队、approval fact、turn ID、Session写入或Provider/工具副作用前失败。command、提交结果与拒绝原因 MUST NOT使用或暴露无约束`any`。外部headless stream-json的`version: 1`仍只投影当前已支持的外部command；本变更不向无交互外部协议暴露可阻塞的approval response wire，也不得把外部wire version复制进Runtime核心类型。
 
+命令观察 `watch_commands`、交接 `background_exec` 与单项停止 `stop_background_exec` SHALL 仅在交互控制面提供，每种操作均需强类型输入、独立构造、严格解码和校验。观察不接受进程参数，交接和停止必须核对激活、会话、线程、来源回合、调用和执行准入序号。禁止接受 PID、显示位置、工具名称或任意命令文本作为授权。
+
 #### Scenario: Accept a valid submit command
 - **WHEN** 宿主提交具有唯一request identity和合法文本的当前`submit_input`
 - **THEN** 控制面返回强类型提交结果，并且后续生命周期可以通过同一request identity关联
@@ -37,6 +39,10 @@ command kind与typed payload不匹配、非法ID/fingerprint/decision、非法UT
 #### Scenario: Reject a mixed operation scope
 - **WHEN** 手动压缩或对应取消使用 TurnID、自动压缩缺失真实活动 scope、普通 turn 事件带压缩身份，或查询带正文
 - **THEN** 在 admission/副作用前拒绝，不能补默认身份或借用最近 turn
+
+#### Scenario: Reject a stale or forged command target
+- **WHEN** 请求只携带 PID、当前序号却属于旧挂载或控制负载与类型不符
+- **THEN** 不产生控制副作用，不写 Session，不排队。外部无交互协议保持不变
 
 ### Requirement: One owner decides admission and turn execution
 
@@ -358,6 +364,8 @@ Stop 的本地反馈交付 SHALL 独立于真实用户输入的 admission。无�
 
 此许可仅供进程内交互宿主使用。分支与新根 journal 的创建、发布结果和清理由宿主分别按 `session/branch` 和 `session/fresh-session` 契约负责。交接许可本身 MUST NOT 创建 RuntimeCommand/Event kind、Session record 或 headless wire 操作，也不得发起 Provider、Tool 或 Hook 调用。用户另行确认的分支摘要生成独立于申请许可。已有后台运行的结算属于源实例，接管被接受后触发的源退役独立于创建和许可。
 
+交接接纳前 SHALL 将已接管但尚未完成结算的 Shell 视为源仍忙碌，保留原工作，不能据此默认为用户同意停止。接纳后关闭其他后台工作的既有规则不变。
+
 #### Scenario: Reject while an operation is actually finishing
 - **WHEN** 源回合或手动摘要的 terminal 已发布，但其 worker 或 stream 清理被确定性屏障暂停，用户请求切换
 - **THEN** 不发放许可、不开始目标准备，源操作按原生命周期完成。完成清理后可重新申请许可
@@ -421,6 +429,10 @@ Stop 的本地反馈交付 SHALL 独立于真实用户输入的 admission。无�
 #### Scenario: Fail to finish retiring the source after acceptance
 - **WHEN** 宿主已经接受新根交接，源 writer 最终关闭受阻并随后报告失败，期间用户又请求退出
 - **THEN** 持有资源直到取得最终清理结果。源不重新接收输入，目标不激活，宿主报告关闭失败并保留目标已保存的结论
+
+#### Scenario: Require explicit stop before changing sessions
+- **WHEN** 后台命令仍在执行、停止或等待安装结算，用户尝试取得恢复、新根或分支许可
+- **THEN** 立即拒绝并提示等待或使用 `/ps`，不终止命令，不准备目标。结算后可重新申请
 
 ### Requirement: Hook controls apply only to the current idle generation
 
@@ -576,3 +588,43 @@ Stop 的本地反馈交付 SHALL 独立于真实用户输入的 admission。无�
 
 - **WHEN** 用户停留在计费页期间已确认的源前缀被替换或当前窗口与选定来源不符
 - **THEN** 在写入生成开始、派发检查或请求之前停止，区分源损坏和过期选择，不重新绑定到新内容
+
+### Requirement: Interactive process control has one targeted admission point
+
+交接和停止 SHALL 与启动、退出、时限、取消和关闭有唯一确定的先后。接纳前取消无副作用，接纳后即使调用者取消也必须返回确定决定。接纳时复核单调时限与真实执行对象。同一请求或已不合格的目标不得重复生效。接纳不代表已经交接或进程终止。
+
+#### Scenario: Choose one outcome at exit
+- **WHEN** 交接请求与命令退出竞争
+- **THEN** 退出或停止先被观察时只交付前台结论。交接先接纳则保留真实结论直至回执和原生输出已提交，不能同时发布两个工具结果
+
+#### Scenario: Recheck identity after requesting termination
+- **WHEN** 停止在有效对象上被接纳，实际退出已发生或清理回调抵达时同一会话已在处理新命令
+- **THEN** 使用原执行实际结论。旧请求不移除或停止新命令，不能因停止请求成功就伪造已取消
+
+#### Scenario: Target the intended lifetime
+- **WHEN** 一条命令已接管，用户中断仍活动的来源回合、仅停止该命令或中断下一回合
+- **THEN** 第一种连同原命令一起取消，第二种仅影响选中进程，第三种保留上一轮命令。重复停止不再发送新的停止请求
+
+### Requirement: A session observes and settles background work independently
+
+`command_update` SHALL 关联本次观察请求与活动实例，修订单调递增。首次快照与已安装结算序号共同确定观察起点。中间进度可合并，已确认完成按序可取。控制请求的结果不可合并或被进度替代。只在可写边界串行提交结算，禁止在受保护的连续事实间插入。关闭 MUST 冻结接纳并保留唯一清理责任与最终完成信号。
+
+#### Scenario: Do not lose completion between observation and an update
+- **WHEN** 观察建立、前后台交接与真实退出接近，且没有任何新输出
+- **THEN** 执行方立即唤醒等待者。首次状态和后续修订覆盖全部已接纳变化，不能等待下一块输出。观察建立失败不开放交接
+
+#### Scenario: Drain without waiting for user input
+- **WHEN** 当前回合已返回，命令结束且用户尚未输入
+- **THEN** 空闲路径收取结论并通知宿主，不启动回合或网络请求。慢速观察者不影响输出排空和回收
+
+#### Scenario: Wait for a legal write boundary
+- **WHEN** 实际完成发生在另一回合的输入选择、原生提交、压缩或其他受保护提交期间
+- **THEN** 先完成资源清理，等待首个合法边界再写一次独立结论。等待时不释放写入屏障，不向受保护前缀插入记录
+
+#### Scenario: Drain input and stop the owner on every exit
+- **WHEN** 仅输入侧正常关闭，或用户明确退出、宿主断开，或 Hook 清理已返回错误
+- **THEN** 正常排空保留既有输入次序，显式退出和断开立即请求终止。所有路径均处理残留命令和待结论，清理完成前不释放存储与租约，不提前报告整个会话已关闭
+
+#### Scenario: Keep ownership after shutdown timeout
+- **WHEN** 正常或异常关闭期间读端、进程或保存仍未完成，关闭请求超时
+- **THEN** 继续持有原资源与 writer 租约，允许升级停止，等待真实最终完成并处理可确定事实，禁止遗弃后改由新实例操作

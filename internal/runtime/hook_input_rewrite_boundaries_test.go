@@ -16,9 +16,13 @@ import (
 func singleRewriteRuntime(t *testing.T, j *fakeJournal, withPost bool) (*Runtime, *toolGroup, tool.Invocation, tool.Invocation, *postTestRunner, func() int, func() int) {
 	t.Helper()
 	r, original, _, _ := hookRuntimeFixture(t, j, 0)
+	return prepareRewriteRuntime(t, r, original, rewrittenFixtureInput(t, original, false), withPost)
+}
+
+func prepareRewriteRuntime(t *testing.T, r *Runtime, original tool.Invocation, input domain.HookToolInput, withPost bool) (*Runtime, *toolGroup, tool.Invocation, tool.Invocation, *postTestRunner, func() int, func() int) {
+	t.Helper()
 	tg := &toolGroup{session: r}
 	seedRuntimeToolCall(t, tg, runtimeTurnID, original, 0, 0)
-	input := rewrittenFixtureInput(t, original, false)
 	effective, err := tool.RewriteInvocation(original, input)
 	requireNoError(t, err)
 	prepare, execute, _ := rewriteCandidateFixture(t, r, effective)

@@ -11,6 +11,14 @@ func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
 	}
 	key := press.msg
 	focus := model.focus()
+	if focus == focusCommands {
+		press.local = true
+		return model.commandKey(key)
+	}
+	if focus == focusComposer && key.Type == tea.KeyCtrlB && !key.Alt && !key.Paste && model.canOfferCommand() {
+		press.local = true
+		return model.sendShellControl(false)
+	}
 	if focus == focusWorkspaceDiff {
 		press.local = true
 		return model.handleWorkspaceDiffKey(key)

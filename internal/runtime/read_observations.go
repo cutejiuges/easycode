@@ -38,6 +38,13 @@ func (tg *toolGroup) invalidate(path string) {
 	tg.generations[path]++
 }
 
+// clearReadObservations 同时撤销已送模与同一组内尚未送模的读取依据。
+func (tg *toolGroup) clearReadObservations() {
+	tg.session.readObservations.clear()
+	tg.pending = nil
+	tg.generations = nil
+}
+
 func (tg *toolGroup) stage(result tool.InvocationResult, observation tool.ReadObservation) {
 	if result.Capability() != tool.CapabilityRead {
 		return
@@ -46,8 +53,7 @@ func (tg *toolGroup) stage(result tool.InvocationResult, observation tool.ReadOb
 	if observation.Kind() != tool.ReadObservationComplete {
 		// 入口取消等失败没有可信规范路径，保守清空已有与待提交观察。
 		if path == "." {
-			tg.session.readObservations.clear()
-			tg.pending = nil
+			tg.clearReadObservations()
 			return
 		}
 		tg.invalidate(path)

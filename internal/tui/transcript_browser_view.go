@@ -129,7 +129,7 @@ func (b *transcriptBrowser) detailNotices() []string {
 	}
 	if notice := b.detailNotice(); notice != "" {
 		if b.stream != "" || b.source == protocol.TranscriptPostHooks {
-			notice += " · ← returns to model result"
+			notice += " · ← returns to result"
 		}
 		lines = append(lines, notice)
 	}
@@ -139,7 +139,7 @@ func (b *transcriptBrowser) detailNotices() []string {
 	return lines
 }
 
-// 两个入口只提供各自的标题和返回提示。正文、保存输出和分页共用同一布局。
+// 各个入口只提供各自的标题和返回提示。正文、保存输出和分页共用同一布局。
 func (model *transcriptState) transcriptDetailLines(screenWidth, screenHeight int, title, back string) []string {
 	lines, _ := model.detailLayout(screenWidth, screenHeight, title, back)
 	return lines
@@ -200,8 +200,8 @@ func (model *transcriptState) detailLayout(screenWidth, screenHeight int, title,
 		headerLimit = max(1, screenHeight-2)
 	}
 	var limits []string
-	if item.ModelShortened {
-		limits = append(limits, "Model saw a shortened result")
+	if note := resultVisibility(item.TranscriptResultNotes, item.CommandSequence != 0 && item.Activity.Truncated); note != "" {
+		limits = append(limits, note)
 	}
 	if item.CoverageIncomplete {
 		limits = append(limits, "Search range was limited")

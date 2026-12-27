@@ -7,6 +7,7 @@ import (
 
 // independentRecovery 仅在完整回放的成功出口冻结。各项是否存在由日志语法决定。
 type independentRecovery struct {
+	command      BackgroundCommand
 	compaction   *CompactionRecovery
 	forkSummary  *CompactionRecovery
 	postCompact  *PostCompactRecoveryPlan
@@ -25,6 +26,7 @@ type CompactionRecovery struct {
 
 func (c *replayCursor) collectIndependentRecovery() {
 	work := &c.plan.independent
+	work.command = c.plan.command.command
 	work.runs = c.plan.runs.pending
 	if op := c.compaction.active; op != nil {
 		pending := &CompactionRecovery{
@@ -55,7 +57,7 @@ func (p ReplayPlan) HasRecoveryWork() bool {
 // HasIndependentRecovery 包含延后交给运行层的异步结算，不含单独的工具或 Stop 补偿。
 func (p ReplayPlan) HasIndependentRecovery() bool {
 	w := &p.independent
-	return w.forkSummary != nil || w.compaction != nil || w.postCompact != nil || w.sessionStart != nil || w.promptSubmit != nil || len(w.runs) != 0
+	return w.command.Receipt != 0 || w.forkSummary != nil || w.compaction != nil || w.postCompact != nil || w.sessionStart != nil || w.promptSubmit != nil || len(w.runs) != 0
 }
 
 // PendingCompaction 只返回压缩开始时的来源，不交出回放中的检查和任务指针。
@@ -97,3 +99,6 @@ func (p ReplayPlan) PendingPromptSubmit() (PromptSubmitRecoveryPlan, bool) {
 	}
 	return *p.independent.promptSubmit, true
 }
+
+// PendingCommand 在工具及检查补偿完成后才能结清。
+func (p ReplayPlan) PendingCommand() BackgroundCommand { return p.independent.command }

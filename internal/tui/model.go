@@ -121,6 +121,7 @@ type Model struct {
 	panelQuery  panelQuery
 	statusPanel sessionStatusPanel
 	profile     mountedProfile
+	commands    commandPanel
 	statusLine  statusLineView
 	inspection  inspectionView
 	tasks       taskProgressView
@@ -166,7 +167,7 @@ func NewModel(
 
 // Init 返回初始命令。
 func (model Model) Init() tea.Cmd {
-	return tea.Batch(waitForControl(model.outputs), model.initialTranscriptQuery(), model.initialTaskQuery(), model.initialStatusWatch(), model.editor.initialFileWait())
+	return tea.Batch(waitForControl(model.outputs), model.initialTranscriptQuery(), model.initialTaskQuery(), model.initialStatusWatch(), model.watchCommands(), model.editor.initialFileWait())
 }
 
 // chatKey 只在本次分派中存活。纯本地浏览不能触发主线补读或提前结束转录交接。
@@ -191,6 +192,35 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		key.msg = value
 		next, cmd = model.handleKey(&key)
+	case commandReply:
+		cmd = model.receiveCommands(value)
+		next = model
+	case commandFailed:
+		model.commands.reject(value.id)
+		next = model
+	case commandNoticeExpired:
+		v := &model.commands
+		if v.showing == 0 || v.showing != value.sequence {
+			return model, nil
+		}
+		if model.commandNoticeVisible() {
+			v.notices = v.notices[1:]
+			if v.update.Finished > v.cursor {
+				v.dirty = true
+			}
+		}
+		v.showing = 0
+		next = model
+	case commandTick:
+		if model.commands.tick != value.target {
+			return model, nil
+		}
+		model.commands.tick = protocol.ShellTarget{}
+		if a := model.commands.update.Current; a != nil && a.Target == value.target && a.Phase != protocol.ShellSaving {
+			v := &model.commands
+			v.elapsed = max(v.elapsed, a.Progress.ElapsedMillis+value.at.Sub(v.observed).Milliseconds())
+		}
+		next = model
 	case statusWatchFailed:
 		model.statusLine.settle(value.id, false)
 		return model, nil
@@ -238,6 +268,9 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	updated := next.(Model)
 	updated.retireSupersededInspection()
 	updated.invalidateStaleStatus()
+	if extra := updated.scheduleCommands(); extra != nil {
+		cmd = tea.Batch(cmd, extra)
+	}
 	if !refresh {
 		return updated, cmd
 	}

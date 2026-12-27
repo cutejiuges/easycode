@@ -77,7 +77,7 @@ func (state *agentLoopRunState) idleForWorkMode() bool {
 }
 
 func (state *agentLoopRunState) canChangeWorkMode(request loopCommandRequest) bool {
-	if !state.idleForWorkMode() {
+	if !state.idleForWorkMode() || state.loop.runtime.commands.busy() {
 		state.reject(request, protocol.ControlErrorSessionBusy, true)
 		return false
 	}

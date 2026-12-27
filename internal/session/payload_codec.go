@@ -540,6 +540,9 @@ func decodeKnownRecord(record Record) error {
 	case EventToolApprovalDecided:
 		_, err := DecodeToolApprovalDecidedPayload(record)
 		return err
+	case EventBackgroundExecFinished:
+		_, err := DecodeBackgroundExecFinished(record)
+		return err
 	case EventToolCallResult:
 		_, err := DecodeToolCallResultPayload(record)
 		return err

@@ -103,17 +103,18 @@ func NewExecExecutor(workspace *Workspace, environment CommandEnvironment, rende
 }
 
 // Execute 持有唯一执行owner直到最终清理；progress回调只在宿主路径调用。
-func (executor *ExecExecutor) Execute(ctx context.Context, candidate tool.ExecCandidate, progress func(tool.ExecProgress)) tool.InvocationResult {
+func (executor *ExecExecutor) Execute(ctx context.Context, candidate tool.ExecCandidate, observer tool.ExecObserver) tool.InvocationResult {
 	execution, err := newProcessExecution(executor.launcher, process.WallClock{}, candidate, executor.renderer)
 	if err != nil {
 		return tool.NewExecErrorResult(candidate.Invocation(), tool.ResultError, "invalid_candidate", "Exec failed: invalid_candidate")
 	}
 	execution.outputStore = executor.outputStore
+	execution.observer = observer
 	result := make(chan tool.InvocationResult, 1)
 	go func() { result <- execution.Run(ctx); close(result) }()
 	for range execution.Notifications() {
-		if progress != nil {
-			progress(execution.Progress())
+		if observer.Progress != nil {
+			observer.Progress(execution.Progress())
 		}
 	}
 	value := <-result

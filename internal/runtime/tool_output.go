@@ -30,15 +30,8 @@ func (tg *toolGroup) appendFrozenResult(ctx context.Context, turnID domain.TurnI
 			return fault.New(fault.CodeStreamProtocol, "artifact page has no matching committed reference")
 		}
 	}
-	if runtime.artifactReferences != nil && runtime.artifactReferences.ValidatePending(result) != nil {
-		runtime.blockExecution()
-		return fault.New(fault.CodeStreamProtocol, "invalid artifact references")
-	}
-	for _, d := range result.ArtifactDescriptors() {
-		if d.ThreadID() != runtime.threadID || runtime.artifactReferences == nil {
-			runtime.blockExecution()
-			return fault.New(fault.CodeStreamProtocol, "artifact thread mismatch")
-		}
+	if err := runtime.validateResultArtifacts(result); err != nil {
+		return err
 	}
 	for {
 		draft, err := session.NewToolCallResultDraft(turnID, result)
@@ -157,6 +150,20 @@ func (tg *toolGroup) commitToolOutputs(ctx context.Context, turnID domain.TurnID
 		tg.activate()
 	} else {
 		runtime.readObservations.clear()
+	}
+	return nil
+}
+
+func (runtime *Runtime) validateResultArtifacts(result tool.InvocationResult) error {
+	if runtime.artifactReferences != nil && runtime.artifactReferences.ValidatePending(result) != nil {
+		runtime.blockExecution()
+		return fault.New(fault.CodeStreamProtocol, "invalid artifact references")
+	}
+	for _, d := range result.ArtifactDescriptors() {
+		if d.ThreadID() != runtime.threadID || runtime.artifactReferences == nil {
+			runtime.blockExecution()
+			return fault.New(fault.CodeStreamProtocol, "artifact thread mismatch")
+		}
 	}
 	return nil
 }

@@ -1,5 +1,7 @@
 # EasyCode 产品与工程 Roadmap
 
+[F12 已批准命令转后台](../usage.md#把已批准的命令转入后台) 已实现。交互聊天支持单项交接、继续对话、查看输出与停止，模型工具仍为十项。后台 Subagent、可写 stdin、PTY 和自动交接仍未开放。
+
 `fix-responses-patch-creation` 已实现[单文件创建与一次纠错](../usage.md#用编辑工具新建文件)。同一入口按完整内容决定操作，跨协议复用写入、审批和恢复。搜索目录支持单独的点号，服务端工具声明与可省略字段保持一致，错误反馈和展示不按模型名分支。
 
 命令确认与聊天展示已接入现有回翻窗口。审批按本轮调用编号，过程说明、答复、真实推理和非零退出分别展示。原生 Ghostty 窗口验收仍待完成。见[当前能力](capability-status.md)和[交互说明](../usage.md#交互与帮助)。
@@ -59,7 +61,7 @@
 
 ## 当前状态总览（2026-12-16）
 
-实现与测试逐项核对见[当前能力清单](capability-status.md)。P0–P8 是并行推进的阶段目标，不以某个后期切片交付推定整个阶段完成。当前已交付十项模型工具、本地 Skills、15 种命令 Hook、单项预审和手动重载、三能力 PreToolUse 完整参数改写、结构化提问、任务清单、流式 Markdown、交互帮助与快捷键速查、命令/Skill 首词补全、正文文件引用与路径补全、会话内 effort、会话命名、按标题查找、聊天内会话恢复、命名模型配置、同服务最新及历史回合分支、同协议同模型的跨服务授权分支、跨协议摘要分支、会话状态与用量、Provider 缓存、手动/自动压缩、双 Provider 推理阅读及启动推理/display/输出配置。原生插件技能和 Hook 声明及受限 importer 已交付。仍缺少 effort 之外的运行中推理切换、后台进程、插件脚本执行、MCP、Subagent 与完整发布矩阵。
+实现与测试逐项核对见[当前能力清单](capability-status.md)。P0–P8 是并行推进的阶段目标，不以某个后期切片交付推定整个阶段完成。当前已交付十项模型工具、本地 Skills、15 种命令 Hook、单项预审和手动重载、三能力 PreToolUse 完整参数改写、结构化提问、任务清单、流式 Markdown、交互帮助与快捷键速查、命令/Skill 首词补全、正文文件引用与路径补全、会话内 effort、会话命名、按标题查找、聊天内会话恢复、命名模型配置、同服务最新及历史回合分支、同协议同模型的跨服务授权分支、跨协议摘要分支、会话状态与用量、Provider 缓存、手动/自动压缩、双 Provider 推理阅读及启动推理/display/输出配置。原生插件技能和 Hook 声明及受限 importer 已交付。仍缺少 effort 之外的运行中推理切换、交互式进程、插件脚本执行、MCP、Subagent 与完整发布矩阵。
 
 下文“工作内容/交付物/验收标准”保留阶段的完整目标；已完成状态以本总览、各节进度和当前能力清单为准。所有迁移、历史 reader 或兼容窗口必须先有用户明确要求及新 OpenSpec，不因路线图提到未来发布而预先授权。
 
@@ -293,7 +295,7 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 
 ### 6.3 工作内容
 
-- 已实现 text user input、Read/Glob/Grep/Patch/Write 多 sample Tool Loop 与 final assistant output；Patch approval 已具备交互与 headless 失败关闭语义，整文件 Write 已支持完整 Read 后批准覆盖及原子创建，Darwin 和 Linux amd64/arm64 前台命令已交付，same-turn steer 已通过独立输入 batch 接入。
+- 已实现 text user input、Read/Glob/Grep/Patch/Write 多 sample Tool Loop 与 final assistant output；Patch approval 已具备交互与 headless 失败关闭语义，整文件 Write 已支持完整 Read 后批准覆盖及原子创建，Darwin 和 Linux amd64/arm64 前台命令与手动转后台已交付，same-turn steer 已通过独立输入 batch 接入。
 - 已实现有界 FIFO queued follow-up、request identity 去重、定向 interrupt、EOF drain 与显式 shutdown；同轮自动输入已接入 P3 safe point。
 - 已实现 `provider_profile`、可选 `project_instructions`、`committed_history`、`current_input` 的固定顺序、正交 lifecycle/cache stability、canonical segments、stable prefix、SemanticHistoryView 可见估算与 Provider-native footprint 覆盖合并；后续来源必须随真实消费者独立落地。
 - 已实现 JSONL SessionMeta、native commit、`sample_usage` 和文本 turn boundary。当前线程从采样、压缩和 `fork_summary_finished` 记录恢复本地用量。原生分支从最后一条 `thread_forked` 之后累计。摘要分支从本地第 1 条 `thread_summary_forked` 开始，不把父线程的切点当作本地序号。P4 缓存诊断保留有界的进程级来源失效解释。
@@ -306,7 +308,7 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 
 ### 6.4 交付物
 
-- 已交付可 resume/continue 的一次性 headless 文本 chat 与同进程 FIFO AgentLoop；Read/Glob/Grep/Patch/Write 已交付，Darwin 和 Linux amd64/arm64 前台命令已交付，同轮追加、取回与停止返还已交付。
+- 已交付可 resume/continue 的一次性 headless 文本 chat 与同进程 FIFO AgentLoop；Read/Glob/Grep/Patch/Write 已交付，Darwin 和 Linux amd64/arm64 前台命令与手动转后台已交付，同轮追加、取回与停止返还已交付。
 - 已交付 session JSONL 与可从 JSONL 重建的 `catalog.json` 快照。
 - 显式恢复和 `--continue` 在独占租约下核对实际记录的 Provider、wire、模型和线程有效服务，`--continue` 还核对创建目录。离线 `sessions list` 不加载配置，支持元数据搜索与游标续页。启动 `resume` 和聊天内 `/resume` 支持全范围元数据搜索、按屏翻动和显式只读预览。
 - 已交付一次性 thread/turn/text/failure JSONL v1 与独立 streaming control v1，成功 `turn.completed` 必含 normalized usage；独立 usage 更新、reasoning 与 tool 事件尚未交付。
@@ -343,7 +345,7 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 
 ## 7. P3：Coding Tools 与安全执行
 
-命令输出切片 `add-command-output-artifacts` 已接入双流私有前缀存储、当时七工具 catalog 中的 ReadArtifact（当前共十项）、durable descriptor 授权、完整命令历史和 Ctrl+O 列表/分页详情。默认预算为每流 16 MiB、调用预留 32 MiB、thread 256 MiB、root 1 GiB；后续 `add-tool-transcript-and-result-budget` 已统一工具主线与完整 transcript（当前十项），增加搜索保存及 sample/turn 累计预算，Session 当前格式不含版本字段。P3 尚未整体完成；PTY、后台命令、其他平台命令适配和自动过期仍未实现。平台运行验证范围以 change 的最终验收记录为准。
+命令输出切片 `add-command-output-artifacts` 已接入双流私有前缀存储、当时七工具 catalog 中的 ReadArtifact（当前共十项）、durable descriptor 授权、完整命令历史和 Ctrl+O 列表/分页详情。默认预算为每流 16 MiB、调用预留 32 MiB、thread 256 MiB、root 1 GiB；后续 `add-tool-transcript-and-result-budget` 已统一工具主线与完整 transcript（当前十项），增加搜索保存及 sample/turn 累计预算，Session 当前格式不含版本字段。P3 尚未整体完成；PTY、自动转后台、其他平台命令适配和自动过期仍未实现。平台运行验证范围以 change 的最终验收记录为准。
 
 ### 7.1 目标
 
@@ -364,11 +366,11 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 
 P3 不采用一个覆盖全部工具的长线 change。以下名称是推荐顺序，不代表 change 已创建；每项仍需独立执行 `propose -> review/confirm -> apply -> verify -> archive`：
 
-当前状态：`add-read-tool-loop`、`add-search-tools-and-ordered-parallelism`、`add-approved-file-patch-flow`、`add-file-write-tool` 与 `add-command-execution` 已实现，提供 Read/Glob/Grep/单文件 Patch/Write、Darwin 和 Linux amd64/arm64 前台 Exec、双 Provider 原生 wire、多 sample Runtime、最多 8 路只读并行、Patch/Write/Exec 独占屏障、按 call index durable/提交、崩溃补偿和本地-only resume。Patch 已实现 allow/ask/deny、Runtime 局部 session grant、headless 失败关闭和 Claude 风格 diff approval overlay；Write 已实现 create/overwrite 完整审批、独立 session grant、先前完整 Read 证据和私有目录树 no-replace 发布；Exec 始终只允许单次批准并在 headless 失败关闭。命令/搜索输出 artifact、ReadArtifact、当前十项工具主线与统一详情已接入；Read/Patch/Write 自动 artifact、PTY 和后台进程控制仍未实现。Linux 执行条件和验证范围见[前台命令验收](../testing.md#linux-前台命令验收)。
+当前状态：`add-read-tool-loop`、`add-search-tools-and-ordered-parallelism`、`add-approved-file-patch-flow`、`add-file-write-tool` 与 `add-command-execution` 已实现，提供 Read/Glob/Grep/单文件 Patch/Write、Darwin 和 Linux amd64/arm64 前台 Exec、双 Provider 原生 wire、多 sample Runtime、最多 8 路只读并行、Patch/Write/Exec 独占屏障、按 call index durable/提交、崩溃补偿和本地-only resume。Patch 已实现 allow/ask/deny、Runtime 局部 session grant、headless 失败关闭和 Claude 风格 diff approval overlay；Write 已实现 create/overwrite 完整审批、独立 session grant、先前完整 Read 证据和私有目录树 no-replace 发布；Exec 始终只允许单次批准并在 headless 失败关闭。命令/搜索输出 artifact、ReadArtifact、当前十项工具主线与统一详情已接入；Read/Patch/Write 自动 artifact、PTY 和可写 stdin 仍未实现。Linux 执行条件和验证范围见[前台命令验收](../testing.md#linux-前台命令验收)。
 
 Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘要与展开详情决定交互；Codex `c248f6d48b` 的 unified_exec、Seatbelt 和进程生命周期分层决定内核边界。当前固定 non-login `/bin/sh`、环境 allowlist、workspace 写入和禁用网络；缺少适配时返回 `unsupported_platform`。Darwin 清理原进程组，Linux 用独立 PID 命名空间收回后代。输出或清理无法确认仍报告不确定并停止续写。P8 的完整平台矩阵尚未完成。
 
-F10 `add-linux-command-sandbox` 已在 Linux amd64 和 arm64 客户机验证非特权前台命令、双协议批准及恢复、断网、清理和真实宿主 PTY 交互。Claude Code 的审批和反馈路径、Codex 的目录身份校验及退出监督分别用于交互与执行边界。详情见[平台隔离](../architecture/tool-system.md#linux-前台命令隔离)。Linux 上 Hook 进程、宿主 Git 审阅、后台控制和子进程 PTY 仍未开放。
+F10 `add-linux-command-sandbox` 已在 Linux amd64 和 arm64 客户机验证非特权前台命令、双协议批准及恢复、断网、清理和真实宿主 PTY 交互。Claude Code 的审批和反馈路径、Codex 的目录身份校验及退出监督分别用于交互与执行边界。详情见[平台隔离](../architecture/tool-system.md#linux-前台命令隔离)。Linux 上 Hook 进程、宿主 Git 审阅和子进程 PTY 仍未开放。
 
 1. `add-read-tool-loop`（已实现）：以 Read 建立 catalog、双 Provider wire、多 sample Runtime、durable ready/result、ledger 和恢复的最小闭环。
 2. `add-search-tools-and-ordered-parallelism`（已实现）：增加 Glob/Grep、连续只读并发和按调用顺序提交。
@@ -376,7 +378,7 @@ F10 `add-linux-command-sandbox` 已在 Linux amd64 和 arm64 客户机验证非�
 4. `add-file-write-tool`（已实现）：增加整文件写入、原子替换、权限保留与冲突策略。
 5. `add-command-execution`（已实现）：Darwin 前台 exec、进程 owner、取消/timeout、确定性输出预算、sandbox、单次批准与命令详情；双 Provider 的 Read → Patch → Exec → 总结及拒绝/中断/崩溃恢复均有回归。
 6. `add-command-output-artifacts`（已实现）：命令输出保存、当前线程 ReadArtifact、完整历史查询与 Claude 风格列表/详情；保持冻结预览和原生恢复独立于对象存在性。
-7. `add-background-process-control`：先定义受控 process handle、PTY/stdin、后台 admission、超时与唯一 shutdown owner，再增加 write_stdin；不得把当前前台命令脱离原组视为实现。
+7. [F12](../../openspec/changes/archive/2026-12-27-add-background-process-control/verification.md) 已实现已批准 Shell 的手动交接与单项停止，复用既有输出、超时和清理责任。命令生命周期由当前会话持有。PTY 和 `write_stdin` 另议。
 8. `add-tool-transcript-and-result-budget`（已实现，合并原工具预算与 UI 切片）：单调用 256 KiB（搜索 64 KiB）、sample 512 KiB、turn 2 MiB，顺序冻结、搜索原文保存、工具紧凑主线（当前十项）及四页缓存详情；不改写历史 native outputs，不实现上下文替换。
 9. `add-same-turn-steering`（已实现）：活动 composer 自动追加，单 FIFO/strict 屏障；仅在完整 tool outputs 后、下一 sample 前注入独立原生输入。支持按 IDs 原子取回、停止返还、提交前预检、input-only 恢复，当前只维护唯一无版本 Session 结构，自动压缩直接更新其字段与 fixture。
 
@@ -387,7 +389,7 @@ F10 `add-linux-command-sandbox` 已在 Linux amd64 和 arm64 客户机验证非�
 ### 7.4 工作内容
 
 - 实现 Read、Glob、Grep、Edit、Write、apply_patch。
-- 实现 exec/write_stdin、后台进程、输出截断和取消。
+- 实现 Exec、已批准命令转后台、输出截断和取消。`write_stdin` 尚未开放。
 - 实现 workspace root、路径规范化、symlink 和目录穿越检查。
 - 实现 allow/ask/deny 权限策略和 approval event。
 - 引入实际 sandbox plan 与平台 adapter，P3 已完成 Darwin 和 Linux amd64/arm64 前台命令隔离，缺少能力时失败关闭，禁止普通进程执行 fallback；完整 macOS/Linux/Windows sandbox 与兼容矩阵延后 P8。
@@ -509,7 +511,7 @@ F10 `add-linux-command-sandbox` 已在 Linux amd64 和 arm64 客户机验证非�
 
 ### 9.0 当前进度（2026-12-26）
 
-已实现多行/字素输入、同轮追加与返还、流式 Markdown 与代码/表格/原文阅读、主线思考与工具开合、Ctrl+O 分页详情、输入区 Patch/Write/Exec 审批、结构化问卷、Hook 信任、上下文与缓存面板、输入区常驻状态、会话状态与用量面板、本轮修改审阅、当前任务清单、启动和聊天内恢复选择器、新建会话及会话分支。用 [`/changes`](../usage.md#审阅本轮修改和命令) 审阅本轮工具调用，在 macOS 上用 [`/diff`](../usage.md#查看工作区-git-差异) 只读查看当前工作区的 Git 差异。完整的本地命令和 Skill 入口见[当前能力清单](capability-status.md#用户入口)。命令/Skill 首词补全和被动 thinking/summary 活动提示及 Ctrl+O 阅读已交付。启动推理配置、会话内 effort 与 `/context` 设置已实现。其他推理字段切换、后台任务 UI、费用面板和缓存诊断的常驻展示仍属后续目标。
+已实现多行/字素输入、同轮追加与返还、流式 Markdown 与代码/表格/原文阅读、主线思考与工具开合、Ctrl+O 分页详情、输入区 Patch/Write/Exec 审批、结构化问卷、Hook 信任、上下文与缓存面板、输入区常驻状态、会话状态与用量面板、本轮修改审阅、当前任务清单、启动和聊天内恢复选择器、新建会话及会话分支。用 [`/changes`](../usage.md#审阅本轮修改和命令) 审阅本轮工具调用，在 macOS 上用 [`/diff`](../usage.md#查看工作区-git-差异) 只读查看当前工作区的 Git 差异。完整的本地命令和 Skill 入口见[当前能力清单](capability-status.md#用户入口)。命令/Skill 首词补全和被动 thinking/summary 活动提示及 Ctrl+O 阅读已交付。启动推理配置、会话内 effort 与 `/context` 设置已实现。其他推理字段切换、通用后台任务 UI、费用面板和缓存诊断的常驻展示仍属后续目标。
 
 交互帮助沿用首词补全目录，`/help` 分页列出实际可用的快捷键、命令和手动技能。空输入时可用 `?` 速查，继续输入即收起。浏览期间保留活动回合，问卷、Hook 信任和工具审批仍优先。帮助仅供查阅，命令执行仍从聊天输入区发起。
 

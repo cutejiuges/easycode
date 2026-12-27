@@ -27,7 +27,7 @@ func toolColor(a protocol.ToolActivityPayload) string {
 			return "1;31"
 		}
 		return "32"
-	case "waiting", "running":
+	case "waiting", "running", "backgrounded":
 		return "2"
 	case "cancelled", "denied":
 		return "1;33"
@@ -76,7 +76,7 @@ func toolStatus(m transcriptMessage) string {
 		labels = append(labels, activityOutcome(*a))
 	}
 	switch a.Code {
-	case "", "ok", "approval_denied", "user_aborted", "timed_out", "cancelled":
+	case "", "ok", "user_backgrounded", "background_interrupted", "approval_denied", "user_aborted", "timed_out", "cancelled":
 	default:
 		labels = append(labels, a.Code)
 	}
@@ -114,7 +114,7 @@ func toolHeader(group []transcriptMessage, width int, color, expanded bool) []st
 	m := group[0]
 	a := *m.activity
 	marker := roleMarker(color, "+", "◆")
-	failure := a.Status == "success" && a.ExitKnown && a.ExitCode != 0 || a.Status != "success" && hasToolResult(a)
+	failure := a.Status == "success" && a.ExitKnown && a.ExitCode != 0 || a.Status != "success" && a.Status != "backgrounded" && hasToolResult(a)
 	if failure {
 		marker = "! "
 	}
@@ -265,8 +265,8 @@ func presentToolGroup(group []transcriptMessage, width int, color, expanded bool
 	if message.saving != "" {
 		notices = append(notices, message.saving)
 	}
-	if message.activity.Truncated || message.notes.ModelShortened {
-		notices = append(notices, "Model saw a shortened result")
+	if note := resultVisibility(message.notes, message.activity.Truncated); note != "" {
+		notices = append(notices, note)
 	}
 	if message.notes.CoverageIncomplete {
 		notices = append(notices, "Search range was limited")
@@ -296,6 +296,19 @@ func savingNotice(outputs ...protocol.ToolOutputSummary) string {
 	}
 	if unavailable {
 		return "Saved output unavailable"
+	}
+	return ""
+}
+
+func resultVisibility(notes protocol.TranscriptResultNotes, truncated bool) string {
+	if notes.CommandSequence != 0 {
+		if truncated {
+			return "Local result only · Preview shortened"
+		}
+		return "Local result only"
+	}
+	if truncated || notes.ModelShortened {
+		return "Model saw a shortened result"
 	}
 	return ""
 }

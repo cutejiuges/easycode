@@ -46,6 +46,7 @@ type fakeHandle struct {
 	stale         bool
 	exit          exitValue
 	closeOutput   func()
+	probe         func()
 	ready         func(func() bool)
 	waitEntered   chan struct{}
 	waitRelease   <-chan struct{}
@@ -54,11 +55,13 @@ type fakeHandle struct {
 func (h *fakeHandle) Stdin() io.WriteCloser { return h.in }
 func (h *fakeHandle) Stdout() io.ReadCloser { return h.out }
 func (h *fakeHandle) Stderr() io.ReadCloser { return h.stderr }
-func (h *fakeHandle) ObserveExit(_ context.Context, release func() bool) error {
+func (h *fakeHandle) ObserveExit(_ context.Context, release func() bool, started, draining func()) error {
 	if h.ready != nil {
 		h.ready(release)
 	}
+	started()
 	h.exit = <-h.exits
+	draining()
 	return h.exit.err
 }
 func (h *fakeHandle) Wait() (int, error) {
@@ -75,6 +78,9 @@ func (h *fakeHandle) Wait() (int, error) {
 	return h.exit.code, h.exit.err
 }
 func (h *fakeHandle) GroupAlive() (bool, error) {
+	if h.probe != nil {
+		h.probe()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.reaped {
@@ -116,15 +122,32 @@ func fakeExited() *fakeHandle {
 
 func TestOwnerIsPureSingleUseAndDrainsStreams(t *testing.T) {
 	h := fakeExited()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	probed := make(chan struct{})
+	h.probe = sync.OnceFunc(func() { close(probed) })
 	l := &fakeLauncher{h: h}
 	var out, stderr bytes.Buffer
-	o, err := New(Config{Launcher: l, Clock: WallClock{}, Stdout: &out, Stderr: &stderr, Timeout: time.Second})
+	var deadline time.Time
+	drains := 0
+	o, err := New(Config{Launcher: l, Clock: WallClock{}, Stdout: &out, Stderr: &stderr, Timeout: time.Second,
+		Ready: func(at time.Time) { deadline = at },
+		Draining: func() {
+			if deadline.IsZero() {
+				t.Error("draining before startup")
+			}
+			drains++
+			// 让取消先于观察者返回到达，已观察的退出仍然优先。
+			cancel()
+			<-probed
+		},
+	})
 	if err != nil || l.calls != 0 {
 		t.Fatal("constructor launched")
 	}
-	r := o.Run(context.Background())
+	r := o.Run(ctx)
 	<-o.Done()
-	if !r.ExitKnown || r.Uncertain || out.String() != "stdout" || stderr.String() != "stderr" || h.waits != 1 || h.stale {
+	if !r.ExitKnown || r.Cancelled || r.Uncertain || out.String() != "stdout" || stderr.String() != "stderr" || h.waits != 1 || drains != 1 || h.stale {
 		t.Fatal("lost process resources", r)
 	}
 	if !o.Run(context.Background()).AlreadyAccepted || l.calls != 1 {
@@ -187,18 +210,34 @@ func TestOwnerCancelsBlockedStdinAndRetainsWaitOwnership(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	h := &fakeHandle{in: writer, out: out, stderr: stderr, alive: true, exits: make(chan exitValue, 1), closeOutput: func() { outWriter.Close(); errWriter.Close() }, waitEntered: entered, waitRelease: release}
 	c := &fakeClock{timers: make(chan *fakeTimer, 8)}
-	o, _ := New(Config{Launcher: &fakeLauncher{h: h}, Clock: c, Input: []byte(strings.Repeat("x", 128<<10)), Stdout: io.Discard, Stderr: io.Discard, Timeout: time.Second})
+	draining := make(chan struct{})
+	stopping := false
+	o, _ := New(Config{
+		Launcher: &fakeLauncher{h: h}, Clock: c, Input: []byte(strings.Repeat("x", 128<<10)),
+		Stdout: io.Discard, Stderr: io.Discard, Timeout: time.Second,
+		Stopping: func() { stopping = true }, Draining: func() { close(draining) },
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan Result, 1)
 	go func() { done <- o.Run(ctx) }()
 	<-c.timers
 	cancel()
 	grace := <-c.timers
-	if grace.duration != 250*time.Millisecond {
+	if !stopping || grace.duration != 250*time.Millisecond {
 		t.Fatal("missing escalation")
+	}
+	select {
+	case <-draining:
+		t.Error("reported exit before escalation")
+	default:
 	}
 	grace.ticks <- time.Unix(1, 0)
 	<-entered
+	select {
+	case <-draining:
+	default:
+		t.Error("missing observed exit before wait")
+	}
 	select {
 	case <-o.Done():
 		t.Fatal("abandoned wait")

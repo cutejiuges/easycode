@@ -126,6 +126,8 @@ func (state *agentLoopRunState) handleCommand(ctx context.Context, request loopC
 	}
 
 	switch request.command.Kind() {
+	case protocol.CommandWatchCommands, protocol.CommandBackgroundExec, protocol.CommandStopBackgroundExec:
+		state.controlCommand(request)
 	case protocol.CommandSetWorkMode:
 		state.setWorkMode(request)
 	case protocol.CommandApprovePlan:
@@ -170,6 +172,7 @@ func (state *agentLoopRunState) handleCommand(ctx context.Context, request loopC
 	case protocol.CommandResolveToolApproval:
 		state.resolveApproval(request)
 	case protocol.CommandShutdown:
+		state.loop.runtime.commands.cancelTurn("")
 		state.clearResumePermit()
 		state.mode = loopModeClosing
 		state.cancelActive()

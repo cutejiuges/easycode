@@ -91,6 +91,9 @@ func acceptToolOutputs(plan *replayAccumulator, active *activeReplayTurn, record
 	plan.recordNative(NativeCommitRecord{
 		ToolOutputs: outputs, Sequence: record.Sequence, TurnID: active.turnID, Role: domain.NativeCommitToolOutputs, Commit: commit,
 	})
+	if plan.command.call != nil {
+		plan.command.paired = true
+	}
 	active.position = replayPosition{phase: pairedToolOutputs, outputs: state}
 	active.lastSequence = record.Sequence
 	return nil
@@ -108,6 +111,9 @@ func (active *activeReplayTurn) acceptStarted(record Record) error {
 		call := &active.position.calls[index]
 		if call.Invocation.InvocationID() != payload.InvocationID {
 			continue
+		}
+		if active.commandBlocks(call) {
+			return replayCorrupt("mutation overlaps a background command")
 		}
 		if call.State != ReplayedToolCallReady || call.Hooks != nil && (call.Hooks.Decision == nil || call.Hooks.Decision.Status != domain.HookContinue) {
 			return replayCorrupt("tool execution order is invalid")
@@ -161,6 +167,9 @@ func (active *activeReplayTurn) acceptApproval(batch []Record) error {
 		call := &active.position.calls[index]
 		if call.Invocation.InvocationID() != payload.InvocationID {
 			continue
+		}
+		if active.command != nil && active.command.call != nil {
+			return replayCorrupt("approval overlaps a background command")
 		}
 		if !call.Invocation.Capability().RequiresApproval() || call.State != ReplayedToolCallReady || call.ApprovalSequence != 0 || call.Hooks != nil && (call.Hooks.Decision == nil || call.Hooks.Decision.Status != domain.HookContinue) {
 			return replayCorrupt("tool approval does not match a pending exclusive call")
@@ -307,10 +316,24 @@ func (active *activeReplayTurn) acceptResult(record Record) error {
 			if err != nil {
 				return replayCorrupt("invalid result budget admission")
 			}
+			if result.Status() == tool.ResultBackgrounded && result.Budget().Allowance() != allowance {
+				return replayCorrupt("handoff budget mismatch")
+			}
 			accounting, err := tool.NewResultBudgetMetadata(allowance, result.Budget().ActualBytes(), result.Budget().Reason())
 			if err != nil || active.budget.Commit(result.Capability(), accounting) != nil {
 				return replayCorrupt("tool results exceed shared budget")
 			}
+		}
+		if result.Status() == tool.ResultBackgrounded {
+			if active.command == nil || active.command.call != nil || index != len(active.position.calls)-1 || call.State != ReplayedToolCallStarted || call.ApprovalOutcome != tool.ApprovalOutcomeAllowOnce || call.PostHooks != nil || hasPre {
+				return replayCorrupt("invalid background handoff")
+			}
+			exec, ok := effective.Exec()
+			allowance, err := tool.InputRewriteBodyAllowance(evidence.Selection(), result.Budget().Allowance())
+			if err != nil || !ok {
+				return replayCorrupt("invalid command allowance")
+			}
+			*active.command = commandLedger{call: call, command: BackgroundCommand{TurnID: active.turnID, Receipt: record.Sequence, Invocation: exec, Allowance: allowance}}
 		}
 		call.State = ReplayedToolCallResult
 		call.ResultSequence = record.Sequence

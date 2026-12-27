@@ -118,6 +118,7 @@ type ReplayMetadata struct {
 }
 
 type replayAccumulator struct {
+	command commandLedger
 	ReplayPlan
 	runs               hookRunLedger
 	toolSamples        []replayedToolSample

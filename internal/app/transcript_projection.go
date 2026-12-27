@@ -183,6 +183,10 @@ func (q *transcriptQueries) bindTranscript(projector provider.TranscriptProjecto
 	q.inputs, q.samples = initial.inputs, initial.samples
 	for _, entry := range entries {
 		q.tools[entry.Invocation.InvocationID()] = entry
+		if entry.Finished != nil && entry.Origin.ThreadID == q.thread {
+			q.finished = append(q.finished, entry.Invocation.InvocationID())
+			q.firstLive = len(q.finished)
+		}
 	}
 	nodes := mergeCompactionTranscript(initial.nodes, compactions)
 	if len(q.nodes.restored) > 0 {

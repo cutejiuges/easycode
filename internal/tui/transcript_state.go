@@ -277,6 +277,11 @@ func (model transcriptState) installWindow(page protocol.TranscriptListPage, lat
 				message.postSequence = item.DetailSequence
 			}
 			if old, ok := model.mainItem(item.Cursor); ok && old.activity != nil && old.activity.InvocationID == item.Activity.InvocationID {
+				// 原生游标不随本地结算推进，邻页拼接时仍可能带回同一调用的旧回执。
+				if old.notes.CommandSequence > item.CommandSequence {
+					messages = append(messages, old)
+					continue
+				}
 				message.approval = old.approval
 			}
 			message.preview, message.previewMore = item.Preview, item.PreviewMore

@@ -17,6 +17,7 @@ func (a screenArea) contains(x, y int) bool {
 }
 
 type terminalGeometry struct {
+	command               commandFrame
 	scope                 chatScope
 	width, height         int
 	focus                 chatFocus
@@ -117,6 +118,21 @@ func (m StartupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		reset = true
 		extra = tea.WindowSize()
 	}
+	if m.chat != nil {
+		chat := *m.chat
+		m.chat = &chat
+		v := &chat.commands
+		v.shown = commandFrame{}
+		v.blurred = t.blurred || m.phase != shellChat
+		if reset || v.blurred {
+			v.confirm, v.stop = false, false
+		}
+		if t.exchange != nil && t.measured && !t.blurred && !reset && m.phase == shellChat {
+			if shown := t.exchange.shown.Load(); shown != nil && shown.epoch == t.frame.epoch && shown.scope == chat.scope {
+				v.shown = shown.command
+			}
+		}
+	}
 	next, cmd := m.update(msg)
 	updated := next.(StartupModel)
 	after := updated.approvalFrame()
@@ -144,6 +160,9 @@ func (m *StartupModel) planFrame(reset bool) {
 		frame.terminalGeometry = terminalGeometry{width: m.width, height: m.height, scope: c.scope, focus: c.focus(), blurred: t.blurred}
 		if frame.focus == focusComposer {
 			layout := c.auxiliaryLayout(c.editor.candidateRows())
+			if layout.offer {
+				frame.command = commandFrame{target: c.commands.update.Current.Target}
+			}
 			frame.body = layout.body
 			start, end := c.history.reading.visibleRange(len(c.history.markdown.lines), layout.transcriptRows)
 			frame.body.bottom = frame.body.top + end - start
@@ -159,6 +178,9 @@ func (m *StartupModel) planFrame(reset bool) {
 			frame.x, frame.y = layout.caretX, layout.caretY
 			screen := screenArea{0, 0, m.width, m.height}
 			frame.caret = frame.caret && screen.contains(frame.x, frame.y)
+		}
+		if frame.focus == focusCommands && c.commands.canStop(c.width, c.height) {
+			frame.command = commandFrame{target: c.commands.update.Current.Target, panel: true, confirm: c.commands.confirm, stop: c.commands.stop}
 		}
 		if frame.focus == focusApproval {
 			p := c.approvalPanel()

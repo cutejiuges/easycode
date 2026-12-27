@@ -197,11 +197,8 @@ func NewToolCallResultDraft(turnID domain.TurnID, result tool.InvocationResult) 
 		}
 		payload.ReadArtifactMetadata = m
 	case tool.CapabilityExec:
-		m := result.ExecMetadata()
-		exit, known := m.ExitCode()
-		payload.ExecMetadata = &ExecResultMetadataPayload{Workdir: m.Workdir(), ExitCode: exit, ExitKnown: known, DurationMillis: m.DurationMillis(), StdoutObserved: m.Stdout().ObservedBytes(), StdoutRetained: m.Stdout().RetainedBytes(), StderrObserved: m.Stderr().ObservedBytes(), StderrRetained: m.Stderr().RetainedBytes(), TimedOut: m.TimedOut(), Cancelled: m.Cancelled(), Truncated: m.OutputTruncated()}
-		payload.ExecMetadata.StdoutSaving = m.StdoutSaving()
-		payload.ExecMetadata.StderrSaving = m.StderrSaving()
+		metadata := execMetadataPayload(result.ExecMetadata())
+		payload.ExecMetadata = &metadata
 	case tool.CapabilityRead:
 		metadata := result.ReadMetadata()
 		payload.ReadMetadata = &ReadResultMetadataPayload{
@@ -325,7 +322,7 @@ func validateDraftPlacement(draft RecordDraft) error {
 		}
 	case EventPromptSubmitHookPlanned, EventPromptSubmitHookDecided, EventPromptSubmitHookClosed,
 		EventTurnStopHookPlanned, EventTurnStopHookDecided, EventToolPostHookPlanned, EventToolPostHookCompleted, EventToolHookGatePlanned, EventHookExecutionStarted, EventHookExecutionFinished, EventToolHookGateDecided, EventTurnInputsCommitted, EventTurnStarted, EventProviderNativeCommit, EventSampleUsage, EventToolBatchRejected, EventToolCallReady,
-		EventToolApprovalDecided, EventToolExecutionStarted, EventToolCallResult, EventTurnCompleted, EventTurnFailed:
+		EventToolApprovalDecided, EventToolExecutionStarted, EventToolCallResult, EventBackgroundExecFinished, EventTurnCompleted, EventTurnFailed:
 		if draft.parentThreadID != "" || !draft.turnID.Valid() {
 			return fmt.Errorf("turn draft placement is invalid")
 		}
@@ -363,4 +360,12 @@ func validateTurnID(turnID domain.TurnID) error {
 		return fmt.Errorf("session turn ID is invalid")
 	}
 	return nil
+}
+
+func execMetadataPayload(m tool.ExecResultMetadata) ExecResultMetadataPayload {
+	exit, known := m.ExitCode()
+	payload := ExecResultMetadataPayload{Workdir: m.Workdir(), ExitCode: exit, ExitKnown: known, DurationMillis: m.DurationMillis(), StdoutObserved: m.Stdout().ObservedBytes(), StdoutRetained: m.Stdout().RetainedBytes(), StderrObserved: m.Stderr().ObservedBytes(), StderrRetained: m.Stderr().RetainedBytes(), TimedOut: m.TimedOut(), Cancelled: m.Cancelled(), Truncated: m.OutputTruncated()}
+	payload.StdoutSaving = m.StdoutSaving()
+	payload.StderrSaving = m.StderrSaving()
+	return payload
 }

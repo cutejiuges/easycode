@@ -29,6 +29,8 @@ func (model Model) chatView() string {
 		return model.conversationView()
 	case focusHelp:
 		return model.modalWorkModeView(model.renderHelp())
+	case focusCommands:
+		return model.renderCommands()
 	case focusChanges:
 		return model.modalWorkModeView(model.renderChanges())
 	case focusWorkspaceDiff:

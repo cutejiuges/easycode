@@ -39,6 +39,7 @@ type chatRuntimeJournal interface {
 }
 
 type assembledSession struct {
+	pendingCommand  session.BackgroundCommand
 	latestLocalTurn domain.TurnID
 	invocations     session.InvocationHistory
 	creationCWD     string
@@ -366,7 +367,8 @@ func (service *sessionService) restore(
 		return assembledSession{}, session.ReplayPlan{}, fault.New(fault.CodeSessionCorruption, "task progress history is invalid")
 	}
 	return assembledSession{
-		creationCWD: metadata.CreationCWD, compactions: compactions, imported: imported, identity: plan.Identity, conversation: conversation,
+		pendingCommand: plan.PendingCommand(),
+		creationCWD:    metadata.CreationCWD, compactions: compactions, imported: imported, identity: plan.Identity, conversation: conversation,
 		parentThreadID: plan.ThreadMetadata.ParentThreadID, threadUsage: usage,
 		title:         plan.Title,
 		tools:         plan.Tools,

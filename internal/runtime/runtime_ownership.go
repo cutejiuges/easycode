@@ -18,7 +18,7 @@ func (r *Runtime) blockExecution() {
 }
 
 func (r *Runtime) executionUnavailable() bool {
-	return r.executionBlocked.Load() || r.journal.Poisoned()
+	return r.executionBlocked.Load() || r.commands.uncertain.Load() || r.journal.Poisoned()
 }
 
 // requireExecution 用在新工作交接点。已经接纳的任务仍须由原持有者归还。

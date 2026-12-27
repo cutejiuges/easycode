@@ -172,6 +172,9 @@ func (tg *toolGroup) admitToolExecution(ctx context.Context, turnID domain.TurnI
 		return false, err
 	}
 	state.admission = admission
+	if inv.Capability() == tool.CapabilityExec {
+		tg.clearReadObservations()
+	}
 	if r.toolHistory != nil {
 		if err := r.toolHistory.ToolStarted(inv.InvocationID(), admission); err != nil {
 			r.blockExecution()
@@ -239,7 +242,13 @@ func (tg *toolGroup) installResult(turn domain.TurnID, result tool.InvocationRes
 	if err := tg.notifyToolResult(turn, result, sequence, evidence); err != nil {
 		return err
 	}
-	return call.rememberToolResult(result, sequence)
+	if err := call.rememberToolResult(result, sequence); err != nil {
+		return err
+	}
+	if !tg.recovery && result.Status() == tool.ResultBackgrounded {
+		return r.commands.acknowledge(result.InvocationID(), sequence)
+	}
+	return nil
 }
 
 // rememberToolResult 只记忆已安装的结果。恢复时已投影的结果由 G05 计划直接装载。

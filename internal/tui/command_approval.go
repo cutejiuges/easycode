@@ -109,7 +109,10 @@ func (o *approvalOverlay) commandScope(small, color bool) ([]string, bool) {
 	dir := "In " + e.directory
 	hidden := ansi.StringWidth(dir+timeout) > w && !e.directorySeen()
 	meta := truncateRunes(dir, w-ansi.StringWidth(timeout)) + timeout
-	const policy = "Foreground · Workspace writes · No network"
+	policy := "Foreground · Workspace writes · No network"
+	if commandsSupported() {
+		policy = "Starts in foreground · Workspace writes · No network"
+	}
 	var lines []string
 	switch {
 	case small:
@@ -119,6 +122,9 @@ func (o *approvalOverlay) commandScope(small, color bool) ([]string, bool) {
 	default:
 		lines = wrapApprovalDiff(meta+" · Foreground", w)
 		lines = append(lines, "Workspace writes · No network", "Detached processes may survive")
+	}
+	if commandsSupported() {
+		lines = append(lines, wrapApprovalDiff("You can background eligible commands later", w)...)
 	}
 	if hidden {
 		lines = append(lines, styled(color, "1;33", "Ctrl+G review path"))

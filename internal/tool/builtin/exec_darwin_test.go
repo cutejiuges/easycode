@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"easycode/internal/executor/process"
 	"easycode/internal/tool"
@@ -55,7 +56,7 @@ func TestDarwinExecWorkdirDescriptorSurvivesSymlinkSwap(t *testing.T) {
 			id, _ := tool.ParseInvocationID("018f1d8a-7b5c-7def-8abc-456789abcdef")
 			invocation, _ := tool.NewExecInvocation(id, call)
 			candidate, _ := NewExecPlanner().Prepare(invocation)
-			result := executor.Execute(context.Background(), candidate, nil)
+			result := executor.Execute(context.Background(), candidate, tool.ExecObserver{})
 			if !swapped {
 				t.Fatal("swap hook did not run")
 			}
@@ -103,7 +104,7 @@ func TestDarwinSandboxDeniesOutsideWritesAndNetwork(t *testing.T) {
 		id, _ := tool.ParseInvocationID("018f1d8a-7b5c-7def-8abc-456789abcdef")
 		invocation, _ := tool.NewExecInvocation(id, call)
 		candidate, _ := NewExecPlanner().Prepare(invocation)
-		result := executor.Execute(context.Background(), candidate, nil)
+		result := executor.Execute(context.Background(), candidate, tool.ExecObserver{})
 		exit, known := result.ExecMetadata().ExitCode()
 		if result.Status() != tool.ResultSuccess || !known || exit == 0 {
 			t.Fatalf("sandbox denial not a completed nonzero command: %s", result.Code())
@@ -166,20 +167,20 @@ func TestDarwinExecTimeoutAndCancellationCleanOriginalGroup(t *testing.T) {
 			candidate, _ := NewExecPlanner().Prepare(invocation)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			ready := false
-			result := executor.Execute(ctx, candidate, func(progress tool.ExecProgress) {
+			ready, started, drained := false, false, false
+			result := executor.Execute(ctx, candidate, tool.ExecObserver{Ready: func(time.Time) { started = true }, Draining: func() { drained = true }, Progress: func(progress tool.ExecProgress) {
 				if strings.Contains(progress.Recent(), "ready") {
 					ready = true
 					if cancelOnReady {
 						cancel()
 					}
 				}
-			})
+			}})
 			want := "timed_out"
 			if cancelOnReady {
 				want = "cancelled"
 			}
-			if !ready || result.Code() != want || result.Status() == tool.ResultOutcomeUncertain {
+			if !started || !drained || !ready || result.Code() != want || result.Status() == tool.ResultOutcomeUncertain {
 				t.Fatalf("group cleanup = %s, ready=%v", result.Code(), ready)
 			}
 			process := trace.process
@@ -192,7 +193,7 @@ func TestDarwinExecTimeoutAndCancellationCleanOriginalGroup(t *testing.T) {
 		})
 	}
 }
-func (process *tracedDarwinProcess) ObserveExit(ctx context.Context, permit func() bool) error {
-	process.observation = process.Handle.ObserveExit(ctx, permit)
+func (process *tracedDarwinProcess) ObserveExit(ctx context.Context, permit func() bool, ready, draining func()) error {
+	process.observation = process.Handle.ObserveExit(ctx, permit, ready, draining)
 	return process.observation
 }

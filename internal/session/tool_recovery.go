@@ -18,6 +18,7 @@ const (
 
 // ReplayedToolCall 保存恢复所需的typed调用、结果和事实顺序。
 type ReplayedToolCall struct {
+	finished             *CommandOutcome
 	Origin               tool.ToolCallOrigin
 	PostHooks            *ReplayedPostHooks
 	Hooks                *ReplayedHookGate

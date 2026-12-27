@@ -31,7 +31,7 @@ func TestExecNativeResultsRestoreExactly(t *testing.T) {
 				t.Fatal("Exec output count changed")
 			}
 			block := output.ToolOutputs.Content[0]
-			if block.Type != blockTypeToolResult || block.ToolUseID != "call-exec" || block.Content != preview.Text() || block.IsError != (result.Status() != tool.ResultSuccess) {
+			if block.Type != blockTypeToolResult || block.ToolUseID != "call-exec" || block.Content != preview.Text() || block.IsError != (result.Status() != tool.ResultSuccess && test.Name != "background") {
 				t.Fatal("Exec frozen result or pairing changed")
 			}
 			history = append(history, output)

@@ -45,16 +45,18 @@ func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 	qualified.Name, qualified.Metadata.Name = "qa:diff", "qa:diff"
 	modelSkill := plugin
 	modelSkill.Name, modelSkill.Metadata.Name = "qa:model", "qa:model"
+	ps := plugin
+	ps.Name, ps.Metadata.Name = "qa:ps", "qa:ps"
 	skills := []domain.SkillListEntry{
 		local, plugin, completionSkillEntry(t, "changes", "Skill"), completionSkillEntry(t, "status", "Inspect"), completionSkillEntry(t, "usage", "Usage"),
-		completionSkillEntry(t, "diff", "Local diff"), qualified, completionSkillEntry(t, "model", "Other model"), modelSkill,
+		completionSkillEntry(t, "diff", "Local diff"), qualified, completionSkillEntry(t, "model", "Other model"), modelSkill, ps, completionSkillEntry(t, "ps", "Local ps"),
 	}
 	for len(skills) < domain.MaxSkills {
 		skills = append(skills, completionSkillEntry(t, fmt.Sprintf("other-%d", len(skills)), "Other"))
 	}
 	base := NewModel(testOperations{context.Background()}, "test", session).WithFileQueries(files).WithSkills(skills)
 	for prefix, expected := range map[string]string{
-		"/hel": "/help ", "$hel": "$help ", "/qa:hel": "/qa:help ", "/cha": "/changes ", "$cha": "$changes ",
+		"/hel": "/help ", "/ps": "/ps ", "$ps": "$ps ", "/qa:ps": "/qa:ps ", "$hel": "$help ", "/qa:hel": "/qa:help ", "/cha": "/changes ", "$cha": "$changes ",
 		"/mo": "/model ", "$mo": "$model ", "/qa:mo": "/qa:model ",
 		"/di": "/diff ", "$di": "$diff ", "/qa:di": "/qa:diff ", "$other-255": "$other-255 ",
 	} {
@@ -65,7 +67,11 @@ func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 		}
 	}
 	enter := tea.KeyMsg{Type: tea.KeyEnter}
-	for _, command := range []string{"/help @src", "/status @src", "/changes @src", "/diff @src"} {
+	invalid := []string{"/help @src", "/status @src", "/changes @src", "/diff @src"}
+	if commandsSupported() {
+		invalid = append(invalid, "/ps @src")
+	}
+	for _, command := range invalid {
 		m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(command)})
 		m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 4})
 		m, cmd := updateModelWithCommand(t, m, enter)
@@ -77,7 +83,11 @@ func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 	m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/skills")})
 	m = updateModel(t, m, enter)
 	panel := m
-	for _, invocation := range []string{"$help ", "/qa:help ", "$changes ", "$status ", "$usage ", "$diff ", "/qa:diff ", "$model ", "/qa:model "} {
+	choices := []string{"$help ", "/qa:help ", "$changes ", "$status ", "$usage ", "$diff ", "/qa:diff ", "$model ", "/qa:model ", "/qa:ps "}
+	if commandsSupported() {
+		choices = append(choices, "$ps ")
+	}
+	for _, invocation := range choices {
 		choice := updateModel(t, panel, enter)
 		if !strings.Contains(panel.View(), "> "+invocation) || choice.directory.skillsOpen || choice.editor.composer.text != invocation {
 			t.Fatalf("display and insertion must agree on %q: %s", invocation, panel.View())

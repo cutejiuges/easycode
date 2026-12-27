@@ -216,17 +216,18 @@ func (writer *JournalWriter) readHistorySnapshot(ctx context.Context, nextSequen
 }
 
 type historicalCutCollector struct {
-	snapshot       *historicalSnapshot
-	active         HistoricalCut
-	blocked        bool
-	hasBlockedCuts bool
-	cuts           []HistoricalCut
-	number         uint64
-	next           int
-	more           bool
+	snapshot                       *historicalSnapshot
+	active                         HistoricalCut
+	blocked                        bool
+	hasBlockedCuts                 bool
+	commandBlocked, hasCommandCuts bool
+	cuts                           []HistoricalCut
+	number                         uint64
+	next                           int
+	more                           bool
 }
 
-func (history *historicalCutCollector) begin(record Record, hasCommittedInput, openRuns bool) {
+func (history *historicalCutCollector) begin(record Record, hasCommittedInput, openRuns, openCommand bool) {
 	offset, ok := history.snapshot.turnStarts[record.Sequence]
 	if !ok {
 		return
@@ -234,6 +235,7 @@ func (history *historicalCutCollector) begin(record Record, hasCommittedInput, o
 	history.number++
 	if hasCommittedInput {
 		history.blocked = openRuns
+		history.commandBlocked = openCommand
 		history.active = HistoricalCut{
 			branchSelection: branchSelection{tip: history.snapshot.tip, sequence: record.Sequence - 1, bytes: offset},
 			turn:            record.TurnID, number: history.number,
@@ -252,6 +254,13 @@ func (history *historicalCutCollector) bindInput(ids []domain.InputID, sequence 
 func (history *historicalCutCollector) finish() {
 	cut := history.active
 	history.active = HistoricalCut{}
+	if history.commandBlocked {
+		history.commandBlocked = false
+		history.hasCommandCuts = history.hasCommandCuts || cut.input != ""
+		if !history.blocked {
+			return
+		}
+	}
 	if history.blocked {
 		history.blocked = false
 		history.hasBlockedCuts = history.hasBlockedCuts || cut.input != ""
@@ -281,4 +290,9 @@ func (plan ReplayPlan) HistoricalCuts() ([]HistoricalCut, bool) {
 	}
 	history := plan.historical
 	return slices.Concat(history.cuts[history.next:], history.cuts[:history.next]), history.more
+}
+
+// HasBlockedCommandCuts 报告保留前缀会遗漏后台结论的切点。
+func (plan ReplayPlan) HasBlockedCommandCuts() bool {
+	return plan.historical != nil && plan.historical.hasCommandCuts
 }

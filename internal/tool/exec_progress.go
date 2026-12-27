@@ -2,6 +2,7 @@ package tool
 
 import (
 	"errors"
+	"time"
 	"unicode/utf8"
 )
 
@@ -42,4 +43,12 @@ func (progress ExecProgress) Validate() error {
 		return errors.New("invalid Exec progress")
 	}
 	return nil
+}
+
+// ExecObserver 将不可丢的启动和退出边界与可合并的进度分开。
+type ExecObserver struct {
+	Ready    func(time.Time)
+	Stopping func()
+	Draining func()
+	Progress func(ExecProgress)
 }

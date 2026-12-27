@@ -14,6 +14,8 @@ import (
 
 // transcriptQueries 拥有当前线程查询与事实投影，关闭时取消并等待所有已接收查询。
 type transcriptQueries struct {
+	finished      []tool.InvocationID
+	firstLive     int
 	stopSequences map[uint64]domain.AssistantSampleReference
 	stops         map[domain.AssistantSampleReference]session.ReplayedStop
 	compactionIDs map[domain.CompactionID]struct{}
@@ -176,9 +178,9 @@ func (q *transcriptQueries) ReadToolOutput(ctx context.Context, query protocol.T
 		if entry.Invocation.Capability() != tool.CapabilityExec {
 			return protocol.ToolOutputPage{}, tool.ArtifactReadUnauthorized
 		}
-		saving = entry.Result.ExecMetadata().StdoutSaving()
+		saving = entry.LocalResult().ExecMetadata().StdoutSaving()
 		if query.Stream == protocol.ToolStderr {
-			saving = entry.Result.ExecMetadata().StderrSaving()
+			saving = entry.LocalResult().ExecMetadata().StderrSaving()
 		}
 	case protocol.ToolSearchResult:
 		if entry.Invocation.Capability() != tool.CapabilityGlob && entry.Invocation.Capability() != tool.CapabilityGrep {
@@ -219,7 +221,7 @@ func (q *transcriptQueries) ReadToolOutput(ctx context.Context, query protocol.T
 		return protocol.ToolOutputPage{}, tool.ArtifactReadUnavailable
 	}
 	return protocol.ToolOutputPage{
-		TranscriptResultNotes: transcriptResultNotes(entry.Result),
+		TranscriptResultNotes: transcriptResultNotes(&entry),
 		Offset:                page.Offset(),
 		NextOffset:            page.NextOffset(),
 		StoredBytes:           page.SavedBytes(),
@@ -285,5 +287,23 @@ func (q *transcriptQueries) PostHooksCommitted(invocation tool.InvocationID, seq
 		hooks = append(hooks, session.HookHistoryEntry{Reference: f.Feedback.Reference, Result: f.Result, Feedback: f.Feedback})
 	}
 	entry.Hooks = hooks
+	return nil
+}
+
+// CommandFinished 只关联原始调用，不移动当前审阅回合或模型提交游标。
+func (q *transcriptQueries) CommandFinished(receipt uint64, outcome session.CommandOutcome) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	id := outcome.Result.InvocationID()
+	entry := q.tools[id]
+	if q.closed || q.invalid || entry == nil || entry.Origin.ThreadID != q.thread || entry.Result.Status() != tool.ResultBackgrounded || entry.ResultSequence != receipt || outcome.Sequence <= receipt || entry.Finished != nil {
+		q.invalid = true
+		return errors.New("invalid background command history")
+	}
+	entry.Finished = &outcome
+	q.finished = append(q.finished, id)
+	if outcome.Source == tool.InputResultRecovery {
+		q.firstLive = len(q.finished)
+	}
 	return nil
 }

@@ -22,13 +22,14 @@ const (
 	ResultConflict         ResultStatus = "conflict"
 	ResultError            ResultStatus = "error"
 	ResultCancelled        ResultStatus = "cancelled"
+	ResultBackgrounded     ResultStatus = "backgrounded"
 	ResultOutcomeUncertain ResultStatus = "outcome_uncertain"
 )
 
 // Valid 判断结果状态是否受支持。
 func (status ResultStatus) Valid() bool {
 	switch status {
-	case ResultSuccess, ResultDenied, ResultConflict, ResultError, ResultCancelled, ResultOutcomeUncertain:
+	case ResultBackgrounded, ResultSuccess, ResultDenied, ResultConflict, ResultError, ResultCancelled, ResultOutcomeUncertain:
 		return true
 	default:
 		return false
@@ -199,6 +200,9 @@ func ValidateResultFields(id InvocationID, capability CapabilityID, wire Provide
 	}
 	if err := preview.Validate(); err != nil {
 		return err
+	}
+	if (status == ResultBackgrounded) != (code == "user_backgrounded") || status == ResultBackgrounded && (capability != CapabilityExec || budget.Reason() != BudgetPreserved || !validHandoffPreview(preview.Text())) {
+		return errors.New("invalid background handoff")
 	}
 	limit, err := resultPreviewLimit(capability)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,7 +30,7 @@ type Handle interface {
 	Stdin() io.WriteCloser
 	Stdout() io.ReadCloser
 	Stderr() io.ReadCloser
-	ObserveExit(ctx context.Context, tryRelease func() bool) error
+	ObserveExit(ctx context.Context, tryRelease func() bool, ready, draining func()) error
 	Wait() (int, error)
 	Terminate(bool) error
 	GroupAlive() (bool, error)
@@ -57,6 +58,9 @@ func (t wallTimer) Stop()                     { t.timer.Stop() }
 
 // Config 的输出接收器分别只由一个 reader 调用；其清理属于外层业务 owner。
 type Config struct {
+	Ready          func(time.Time)
+	Stopping       func()
+	Draining       func()
 	Launcher       Launcher
 	Clock          Clock
 	Input          []byte
@@ -157,7 +161,26 @@ func (o *Owner) Run(ctx context.Context) Result {
 			return <-permit
 		}
 	}
-	go func() { exitDone <- h.ObserveExit(ctx, tryRelease) }()
+	ready := func() {
+		if o.config.Ready != nil {
+			o.config.Ready(deadline)
+		}
+	}
+	var exited atomic.Bool
+	draining := sync.OnceFunc(func() {
+		exited.Store(true)
+		if o.config.Draining != nil {
+			o.config.Draining()
+		}
+	})
+	// 发出停止请求时进程可能仍在运行。观察失败时等最终 Wait 返回再进入排空。
+	go func() {
+		err := h.ObserveExit(ctx, tryRelease, ready, draining)
+		if err == nil {
+			draining()
+		}
+		exitDone <- err
+	}()
 	released := false
 	outCh, errCh, inCh := (<-chan error)(outDone), (<-chan error)(errDone), (<-chan error)(inDone)
 	observed := false
@@ -184,10 +207,10 @@ wait:
 			r.Uncertain = r.Uncertain || err != nil
 			break wait
 		case <-ctx.Done():
-			r.Cancelled = true
+			r.Cancelled = !exited.Load()
 			break wait
 		case <-timeout.Channel():
-			r.TimedOut = true
+			r.TimedOut = !exited.Load()
 			break wait
 		case r.StdoutError = <-outCh:
 			outCh = nil
@@ -207,6 +230,9 @@ wait:
 		}
 	}
 	close(stopped)
+	if !exited.Load() && o.config.Stopping != nil {
+		o.config.Stopping()
+	}
 	if stdin != nil {
 		_ = stdin.Close()
 	}
@@ -244,6 +270,7 @@ wait:
 		settle.Stop()
 	}
 	r.ExitCode, r.WaitError = h.Wait()
+	draining()
 	r.ExitKnown = r.WaitError == nil
 	if r.WaitError != nil {
 		switch {

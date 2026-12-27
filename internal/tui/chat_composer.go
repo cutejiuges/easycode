@@ -26,6 +26,11 @@ func (model Model) handleComposerKey(press *chatKey) (tea.Model, tea.Cmd) {
 			press.local = true
 			return model.submitModel(remainder)
 		}
+		if submit && isCommandsSlash(selectedHead) {
+			press.local = true
+			model.openCommands(head, remainder)
+			return model, nil
+		}
 		if submit && selectedHead == "/"+diffCommandName {
 			press.local = true
 			return model.openWorkspaceDiff(head, remainder)

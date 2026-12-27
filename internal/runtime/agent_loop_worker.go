@@ -134,6 +134,9 @@ func (state *agentLoopRunState) cancelActive() {
 
 func (state *agentLoopRunState) cancelActiveTurn() {
 	if state.active != nil && state.active.worker.requestCancel() {
+		if state.active.turnID.Valid() {
+			state.loop.runtime.commands.cancelTurn(state.active.turnID)
+		}
 		state.status.dirty = true
 		state.revokeNotice()
 		state.loop.runtime.interruptToolApproval(state.active.turnID)

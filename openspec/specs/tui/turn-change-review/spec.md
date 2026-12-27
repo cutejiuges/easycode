@@ -58,6 +58,8 @@
 
 审阅 SHALL 根据已提交事实区分待处理候选、检查中、已准入未完成和已提交结果。只有当前有效的交互审批界面可显示待用户决定并接收操作。审阅 MUST NOT 从候选、准入、结果或未出现交互提示推断审批来源、决定或历史审批过程。`denied`、`conflict`、`error`、`cancelled` 和 `outcome_uncertain` MUST 各自可辨，均不计入成功。回合结束仍没有已确认结果时 SHALL 标明结果未确认，不继续宣称正在执行，不合成任何工具终态。Shell SHALL 区分工具结果和进程退出，展示可用的生效命令摘要、已知耗时及退出码。未知值不得填零。
 
+交接回执 SHALL 只表示交接，既不增加成功数也不代表进程结论。仅当前激活的匹配观察可标注仍在运行。实际退出后按最新观察标明排空或待保存。迟到的旧回执与旧快照不得覆盖已确认的结论。实际结算仅更新来源回合的同一 Shell 项，禁止增加调用计数、推断文件变化或改变当前审阅回合。
+
 #### Scenario: Observe a write across approval and cancellation
 
 - **WHEN** 用户批准 Write，执行已准入但尚无结果，稍后成功结果已提交，回合再被取消
@@ -77,6 +79,14 @@
 
 - **WHEN** 结果写入无法确认，恢复后有明确的 `outcome_uncertain` 补偿结果
 - **THEN** 确认前只显示缺少结果，恢复后显示已记录的不确定结论。两者均不计成功，不因审阅重试工具
+
+#### Scenario: Review late completion against its source
+- **WHEN** 上一回合的命令在新回合审阅打开时以非零值结束
+- **THEN** 不抢焦点、不切回旧轮、不增加新轮统计。查看来源回合时只有一项并显示正确退出码
+
+#### Scenario: Show lost execution evidence honestly
+- **WHEN** 恢复时只找到了交接回执，随后补入结果未知
+- **THEN** 原项明确显示结果未知，不宣称仍在运行，也不展示虚构的退出或文件统计
 
 ### Requirement: Keep the open panel current without stealing focus
 

@@ -487,11 +487,11 @@ func (p cachedTranscriptPage) validDetail() bool {
 		if key.source != protocol.TranscriptResult && p.body.TranscriptResultNotes != (protocol.TranscriptResultNotes{}) {
 			return false
 		}
-		if p.body.Validate() != nil || p.body.DetailSequence != key.detailSequence {
+		if p.body.Validate() != nil || p.body.DetailSequence != key.detailSequence || key.source == protocol.TranscriptResult && p.body.CommandSequence != key.detailSequence {
 			return false
 		}
 	case transcriptOutputPage:
-		if p.output.Validate() != nil {
+		if p.output.Validate() != nil || p.output.CommandSequence != key.detailSequence {
 			return false
 		}
 		start, end = p.output.Offset, p.output.NextOffset
@@ -541,6 +541,7 @@ func (item transcriptDetailItem) pageKey(source protocol.TranscriptBodySource, s
 	if stream != "" {
 		// 保存的输出只属于调用和流，从输入或检查切换过来仍复用同一页。
 		key.kind, key.stream, key.source = transcriptOutputPage, stream, protocol.TranscriptResult
+		key.detailSequence = item.CommandSequence
 		return key
 	}
 	switch source {
@@ -548,6 +549,7 @@ func (item transcriptDetailItem) pageKey(source protocol.TranscriptBodySource, s
 		// 首个前置检查将输入摘要切换为原始请求，后续检查不再改变原文。
 		key.originalInput = item.PreHook != nil
 	case protocol.TranscriptResult:
+		key.detailSequence = item.CommandSequence
 		// Shell 结果连同输入一起预取，不能命中另一个输入来源的组合。
 		key.originalInput = item.Activity.Tool == protocol.ToolShell && item.PreHook != nil
 	case protocol.TranscriptStopHooks:

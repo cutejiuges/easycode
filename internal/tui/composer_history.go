@@ -54,7 +54,7 @@ func (h *composerHistory) record(text string, intent domain.InputSkillIntent) {
 	h.endNavigation()
 	if intent != domain.InputSkillDefault {
 		head, _ := domain.SplitInputHead(text)
-		if !isFreshSlash(head) && head != "/"+diffCommandName && head != "/"+modelCommandName {
+		if !isFreshSlash(head) && head != "/"+diffCommandName && !isCommandsSlash(head) && head != "/"+modelCommandName {
 			intent = domain.InputSkillDefault
 		}
 	}

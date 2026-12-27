@@ -149,7 +149,7 @@ func (loop *AgentLoop) submitRequest(ctx context.Context, request loopCommandReq
 		request.cancelled = ctx.Done()
 	case protocol.CommandManageHooks:
 		request.cancelled = ctx.Done()
-	case protocol.CommandQueryStatus, protocol.CommandWatchStatus, protocol.CommandApprovePlan:
+	case protocol.CommandWatchCommands, protocol.CommandBackgroundExec, protocol.CommandStopBackgroundExec, protocol.CommandQueryStatus, protocol.CommandWatchStatus, protocol.CommandApprovePlan:
 		if loop == nil || request.hostStopped == nil || request.hostStopped != loop.interactiveStopped {
 			return protocol.CommandResult{}, fault.New(fault.CodeInvalidInput, "command requires the current interactive host")
 		}
@@ -288,6 +288,7 @@ type agentLoopRunState struct {
 	selectedProfile    contextplan.ProviderProfile
 	selectionRevision  uint64
 	status             statusObservation
+	commands           commandObservation
 	compaction         *activeLoopCompaction
 	cacheSnapshot      protocol.CacheSnapshotPayload
 	cacheSnapshotErr   error
@@ -352,6 +353,7 @@ func (state *agentLoopRunState) handleLifecycle(lifecycle loopLifecycleRequest) 
 			state.mode = loopModeDraining
 		}
 	case loopLifecycleStop:
+		state.loop.runtime.commands.cancelTurn("")
 		if state.mode != loopModeClosing {
 			state.mode = loopModeClosing
 			state.discardQueue(protocol.ControlErrorSessionShutdown)
@@ -362,6 +364,7 @@ func (state *agentLoopRunState) handleLifecycle(lifecycle loopLifecycleRequest) 
 }
 
 func (state *agentLoopRunState) handleContextDone(ctx context.Context) {
+	state.loop.runtime.commands.cancelTurn("")
 	state.clearResumePermit()
 	if state.runErr == nil {
 		state.runErr = ctx.Err()
@@ -400,6 +403,7 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 	state := newAgentLoopRunState(ctx, loop)
 	defer state.clearResumePermit()
 	defer state.retireStatus()
+	defer state.retireCommands()
 	state.refreshContextSnapshot()
 	loop.state.Store(agentLoopRunning)
 	close(loop.ready)
@@ -408,13 +412,19 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 		if state.active == nil {
 			if state.shouldExit() {
 				state.closeNotice()
-				if closeErr := loop.runtime.closeHookOwner(); closeErr != nil {
-					return errors.Join(state.runErr, closeErr)
+				if err := errors.Join(loop.runtime.closeCommand(ctx), loop.runtime.closeHookOwner()); err != nil {
+					return errors.Join(state.runErr, err)
 				}
 				return state.runErr
 			}
 			// 前台可能在取消后排空完成通道，回到空闲时仍须推进其他回合的等待项。
 			if state.compaction == nil && state.resumePermit == nil {
+				if err := loop.runtime.collectCommand(ctx, false); err != nil {
+					state.runErr = err
+					state.mode = loopModeClosing
+					state.discardQueue(protocol.ControlErrorSessionFailed)
+					continue
+				}
 				if err := loop.runtime.drainHookWork(ctx); err != nil {
 					state.runErr = err
 					state.mode = loopModeClosing
@@ -426,6 +436,9 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 			if state.shouldExit() {
 				continue
 			}
+		}
+		if state.commands.id != "" && (state.mode != loopModeAccepting || state.hostClosed(loop.interactiveStopped)) {
+			state.retireCommands()
 		}
 		if err := state.prepareStatus(); err != nil {
 			state.runErr = fault.New(fault.CodeStreamProtocol, "runtime emitted an invalid status update")
@@ -442,12 +455,25 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 		}
 
 		var handoffAccepted <-chan struct{}
-		if state.status.id != "" && state.resumePermit != nil {
+		if (state.status.id != "" || state.commands.id != "") && state.resumePermit != nil {
 			handoffAccepted = state.resumePermit.accepted
 		}
 		select {
+		case <-loop.runtime.commands.wake:
+			if loop.runtime.commands.uncertain.Load() {
+				state.cancelActive()
+			}
+			if err := state.refreshCommands(); err != nil {
+				state.runErr = err
+				state.mode = loopModeClosing
+				state.cancelActive()
+				state.discardQueue(protocol.ControlErrorSessionFailed)
+			}
+		case state.commands.send <- state.commands.pending:
+			state.commands.send, state.commands.pending = nil, protocol.ControlItem{}
 		case <-handoffAccepted:
 			state.retireStatus()
+			state.retireCommands()
 		case state.status.send <- state.status.pending:
 			state.status.send, state.status.pending = nil, protocol.ControlItem{}
 		case o := <-loop.notices:
