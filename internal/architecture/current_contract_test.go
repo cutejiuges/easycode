@@ -49,7 +49,7 @@ type constructorIndex struct {
 
 func constructorViolations(repo repositorySource) []string {
 	var failures []string
-	targets := []string{"darwin/arm64", "linux/amd64", "windows/amd64", "freebsd/amd64"}
+	targets := []string{"darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "freebsd/amd64"}
 	views := make(map[string]constructorIndex)
 	for _, target := range targets {
 		views[target] = constructorIndex{make(map[string]constructorFunction), make(map[string]string)}
@@ -312,6 +312,8 @@ func TestConstructorBuildBoundaries(t *testing.T) {
 		"freebsd/amd64 entry.go:NewThing -> other.go p.helper goroutine",
 		"linux/amd64 entry.go:NewThing -> h_linux.go p.helper I/O golang.org/x/sys/unix.Openat",
 		"linux/amd64 entry.go:NewThing -> h_linux.go p.helper I/O net/http.Client.Do",
+		"linux/arm64 entry.go:NewThing -> h_linux.go p.helper I/O golang.org/x/sys/unix.Openat",
+		"linux/arm64 entry.go:NewThing -> h_linux.go p.helper I/O net/http.Client.Do",
 		"windows/amd64 entry.go:NewThing -> h_windows.go p.run I/O os/exec.Cmd.Run",
 	}
 	if !slices.Equal(got, want) {

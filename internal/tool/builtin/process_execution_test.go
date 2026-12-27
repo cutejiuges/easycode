@@ -46,6 +46,7 @@ type fakeOwnedProcess struct {
 	waits           int
 	closeOutput     func()
 	observedResult  processWaitResult
+	waitError       error
 	reaped          bool
 	staleOperations int
 	probeError      error
@@ -58,7 +59,7 @@ type fakeOwnedProcess struct {
 func (process *fakeOwnedProcess) Stdin() io.WriteCloser { return process.input }
 func (process *fakeOwnedProcess) Stdout() io.ReadCloser { return process.out }
 func (process *fakeOwnedProcess) Stderr() io.ReadCloser { return process.errout }
-func (process *fakeOwnedProcess) ObserveExit() error {
+func (process *fakeOwnedProcess) ObserveExit(context.Context, func() bool) error {
 	result := <-process.waitResult
 	process.mu.Lock()
 	process.observedResult = result
@@ -77,7 +78,7 @@ func (process *fakeOwnedProcess) Wait() (int, error) {
 	process.reaped = true
 	result := process.observedResult
 	process.mu.Unlock()
-	return result.exit, result.err
+	return result.exit, errors.Join(result.err, process.waitError)
 }
 func (process *fakeOwnedProcess) GroupAlive() (bool, error) {
 	process.mu.Lock()
@@ -272,6 +273,37 @@ func TestProcessExecutionRetainsIdentityUntilFinalWait(t *testing.T) {
 				t.Fatalf("result=%s code=%s", result.Status(), result.Code())
 			}
 		})
+	}
+}
+
+func TestProcessExecutionSettlesOnlyAcquiredStreams(t *testing.T) {
+	for _, failure := range []childprocess.Failure{childprocess.UnsafeLayout, childprocess.SandboxUnavailable, childprocess.StartFailed, childprocess.CleanupUnknown} {
+		capture := &blockedOutputCapture{closed: make(chan struct{})}
+		p := &fakeOwnedProcess{out: io.NopCloser(strings.NewReader("")), errout: io.NopCloser(strings.NewReader("")), waitResult: make(chan processWaitResult, 1), waitError: failure}
+		p.waitResult <- processWaitResult{}
+		launcher := &fakeProcessLauncher{process: p}
+		started := failure != childprocess.UnsafeLayout
+		if !started {
+			launcher.err = failure
+		}
+		execution, err := newProcessExecution(launcher, childprocess.WallClock{}, processTestCandidate(t), tool.RenderExecOutput)
+		if err != nil {
+			t.Fatal(err)
+		}
+		execution.outputStore = ownedOutputStore{capture}
+		r := execution.Run(t.Context())
+		<-execution.Done()
+		select {
+		case <-capture.closed:
+		default:
+			t.Fatal("owner finished before release")
+		}
+		if _, known := r.ExecMetadata().ExitCode(); known || r.Code() != string(failure) || (r.Status() == tool.ResultOutcomeUncertain) != (failure == childprocess.CleanupUnknown) {
+			t.Fatalf("%s: %s", failure, r.Code())
+		}
+		if (capture.finished == 1) != started || started && capture.outcome != [3]bool{true, true, false} {
+			t.Fatal("wrong stream settlement", failure)
+		}
 	}
 }
 

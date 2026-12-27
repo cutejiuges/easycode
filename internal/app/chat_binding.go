@@ -1,6 +1,9 @@
 package app
 
 import (
+	"context"
+	"os"
+
 	"easycode/internal/config"
 	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
@@ -52,7 +55,7 @@ func loadChatPlan(cfg config.Config, cwd string, hooks chatResourceHooks) (chatP
 		interactive: hooks.interactiveApprovals, budget: cfg.ContextBudget, compactionTokens: cfg.CompactionOutputTokens()}, nil
 }
 
-func bindChatTools(roots *chatRoots, tools workspaceTools, reader artifactRangeReader, skillSource *skill.Local, env builtin.CommandEnvironment, hooks chatResourceHooks) (tool.Binding, error) {
+func bindChatTools(roots *chatRoots, tools workspaceTools, reader artifactRangeReader, skillSource *skill.Local, env builtin.CommandEnvironment, hooks chatResourceHooks, checkSource func(context.Context, *os.File) error) (tool.Binding, error) {
 	readArtifactExecutor, err := builtin.NewReadArtifactExecutor(reader)
 	if err != nil {
 		return tool.Binding{}, err
@@ -65,7 +68,7 @@ func bindChatTools(roots *chatRoots, tools workspaceTools, reader artifactRangeR
 		if hooks.wrapOutputStore != nil {
 			outputStore = hooks.wrapOutputStore(outputStore)
 		}
-		execExecutor, err = builtin.NewExecExecutor(roots.workspace, env, tool.RenderExecOutput, outputStore)
+		execExecutor, err = builtin.NewExecExecutor(roots.workspace, env, tool.RenderExecOutput, outputStore, checkSource)
 	}
 	if err != nil {
 		return tool.Binding{}, fault.New(fault.CodeInvalidConfiguration, "Exec executor is unavailable")

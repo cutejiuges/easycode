@@ -1,5 +1,20 @@
 # 测试维护与归档精简
 
+## Linux 前台命令验收
+
+在非特权 Linux amd64、arm64 环境分别运行[命令专项](../internal/tool/builtin/sandbox_native_linux_test.go)和[两家协议批准循环](../internal/app/exec_interactive_unix_test.go)。工作区与私有目录分离，使用独立临时工程和本地模拟服务。系统工具链目录须由系统所有，不能被普通用户改写。只在测试进程里使用合成标记。下列专项要求实际创建受限环境和运行 Shell，环境受限会导致测试失败。
+
+```sh
+make verify
+go test -count=1 -tags linux_sandbox -run '^Test(Linux|ReadPatchExecApprovedLoopForBothProviders|ArtifactResumeKeepsNativeRequestAndReadOnlyHistory)' ./internal/tool/builtin ./internal/app
+```
+
+`make verify` 保留普通测试和选定 race 用例，专属正向验收单独运行。还需在一次性 Linux 主机内建立回环、受控非回环和工作区 Unix 套接字对照，确认宿主可连接，命令和后代实际报告拒绝且服务端无新连接。用屏障替换来源和挂载，用持锁后代验证前台或宿主退出后的清理。禁用必要隔离能力的反例只能在专用客户机中进行，核对零执行。宿主 PTY 验收需核对拒绝反馈、调整尺寸、一次同意、中断、双流分页、恢复和退出后的终端属性。Linux 的交互验收独立于 macOS `make smoke`。
+
+在限制非特权用户命名空间的主机上，先按[运行条件](usage.md#linux-执行条件)用实际安装的程序做一次最小检查。`unshare`、`bwrap` 与 EasyCode 可能匹配不同的 AppArmor 规则，另一个程序的测试结果无法代表 EasyCode。不要用 root 跑命令。若需单独授权测试，请管理员复核通过 `go test -c -tags linux_sandbox` 构建的 `builtin.test` 和 `app.test`，核对摘要后只为受保护的固定副本临时授权。测试结束卸载临时规则，删除副本，并复查原先的限制。不要授权整个临时目录或用户可写的构建目录。
+
+2026-12-27 的 F10 使用 Alpine Linux 7.3.9-0-virt 客户机，arm64 为硬件虚拟化，amd64 为 QEMU 整机模拟。两者均运行目标架构内核、CLI、专属测试和宿主 PTY，arm64 另跑全仓质量门。另在 Ubuntu 24.04.4 LTS 物理 amd64 主机上验证了默认策略拒绝和临时应用级授权后的成功路径。未验证 Windows 原生执行。
+
 ## 架构检查（2026-12-20）
 
 `make verify` 的普通测试运行 `internal/architecture`。`loadRepositorySource` 解析 `cmd` 和 `internal` 下全部生产 Go 文件，包含其他平台及 build tag，排除 `_test.go`、`testdata`、`testsupport` 和 `testutil`。解析失败直接报错。静态诊断按规则、仓库路径及符号或导入定位。
@@ -56,7 +71,7 @@ Python/Shell 测试、smoke、runner、度量及支持共用 **4,933 行**预算
 
 - G34 的[压缩回退用例](../internal/app/compaction_e2e_test.go)保留一个本地服务和一次恢复。`setup`、`deny`、`fallback` 各只启动一次 10 秒期限，两次压缩均从提交持续至查询 ID、会话和线程都匹配的快照证实空闲。准备结束不取消恢复会话。阶段到期用 `Shutdown` 中止投递，资源持有者另行确认关闭。检查累计耗时和各段进度，禁止刷新期限、增加重试或跳过持久化。
 - 诊断按 `start → accepted → terminal → idle` 区分阻塞点，结合 `last`、`queries`、`context`、`requests/upgrades/summaries` 和 `cleanup`。未获接纳也应检查阶段结束时的取消原因。首次必须为已落盘的 Hook 拒绝，计数 1/0/0 含种子。第二次仅 426 后完整 SSE 摘要，计数 3/1/1。按 `input` 顺序检查种子用户文本、助手回复、用户指令和 Hook 重点，并核对流式参数及无前一响应引用。`compaction_summarizing` 本身不能证明握手到达。主动取消、停滞及错配对照仅用于诊断，不加入默认测试。
-- G37 在[真实文件回归](../internal/session/artifact/text_capture_unix_test.go)中分别证明根移走后未进入正文读取、读后同名换件不交付候选窗口，两种失败均返回零值。在[宿主恢复回归](../internal/app/artifact_resume_darwin_test.go)中复用 stderr 检查权限放宽后不交付新页。CLI 对照使用本地服务、相同引用和范围、独立调用身份，确认原日志前缀与冻结输出不变。
+- G37 在[真实文件回归](../internal/session/artifact/text_capture_unix_test.go)中分别证明根移走后未进入正文读取、读后同名换件不交付候选窗口，两种失败均返回零值。在[宿主恢复回归](../internal/app/artifact_resume_unix_test.go)中复用 stderr 检查权限放宽后不交付新页。CLI 对照使用本地服务、相同引用和范围、独立调用身份，确认原日志前缀与冻结输出不变。
 - 每项先用 `make test-ratio` 核对完整树的净成本。复用既有断言，记录新增风险、净行数和同机耗时。定向检查后运行统一 `make verify` 及原生 `make smoke`，最终树未变时复用结果。合并前后按[交付核验](#pr-与主线交付核验)分别留证，最终 Ubuntu 集成版本必须实际完成普通和选定 race，列明未验证项。诊断用的 profile、不同配置运行或 PR 的绿色结果不能替代主线证据。
 
 [PR #76 及主线首轮结果](roadmap/architecture-governance.md#g37-与-g34-优先子项主线交付)已按上述流程核对。两次均用 Ubuntu amd64、Go 1.24.13，`jobs=4`、`heavy_jobs=2`、`parallel=2`、`shards=2`。App 两片仍为 57/56 个入口，目标在第二片第 3 位。主线拒绝和回退结束时计数分别为 1/0/0、3/1/1，均确认一次关联空闲。详见[分段记录](roadmap/pitfall-log.md#压缩回退用例的共享超时)。

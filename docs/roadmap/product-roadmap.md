@@ -293,7 +293,7 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 
 ### 6.3 工作内容
 
-- 已实现 text user input、Read/Glob/Grep/Patch/Write 多 sample Tool Loop 与 final assistant output；Patch approval 已具备交互与 headless 失败关闭语义，整文件 Write 已支持完整 Read 后批准覆盖及原子创建，Darwin 前台命令已交付，same-turn steer 已通过独立输入 batch 接入。
+- 已实现 text user input、Read/Glob/Grep/Patch/Write 多 sample Tool Loop 与 final assistant output；Patch approval 已具备交互与 headless 失败关闭语义，整文件 Write 已支持完整 Read 后批准覆盖及原子创建，Darwin 和 Linux amd64/arm64 前台命令已交付，same-turn steer 已通过独立输入 batch 接入。
 - 已实现有界 FIFO queued follow-up、request identity 去重、定向 interrupt、EOF drain 与显式 shutdown；同轮自动输入已接入 P3 safe point。
 - 已实现 `provider_profile`、可选 `project_instructions`、`committed_history`、`current_input` 的固定顺序、正交 lifecycle/cache stability、canonical segments、stable prefix、SemanticHistoryView 可见估算与 Provider-native footprint 覆盖合并；后续来源必须随真实消费者独立落地。
 - 已实现 JSONL SessionMeta、native commit、`sample_usage` 和文本 turn boundary。当前线程从采样、压缩和 `fork_summary_finished` 记录恢复本地用量。原生分支从最后一条 `thread_forked` 之后累计。摘要分支从本地第 1 条 `thread_summary_forked` 开始，不把父线程的切点当作本地序号。P4 缓存诊断保留有界的进程级来源失效解释。
@@ -306,7 +306,7 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 
 ### 6.4 交付物
 
-- 已交付可 resume/continue 的一次性 headless 文本 chat 与同进程 FIFO AgentLoop；Read/Glob/Grep/Patch/Write 已交付，Darwin 前台命令已交付，同轮追加、取回与停止返还已交付。
+- 已交付可 resume/continue 的一次性 headless 文本 chat 与同进程 FIFO AgentLoop；Read/Glob/Grep/Patch/Write 已交付，Darwin 和 Linux amd64/arm64 前台命令已交付，同轮追加、取回与停止返还已交付。
 - 已交付 session JSONL 与可从 JSONL 重建的 `catalog.json` 快照。
 - 显式恢复和 `--continue` 在独占租约下核对实际记录的 Provider、wire、模型和线程有效服务，`--continue` 还核对创建目录。离线 `sessions list` 不加载配置，支持元数据搜索与游标续页。启动 `resume` 和聊天内 `/resume` 支持全范围元数据搜索、按屏翻动和显式只读预览。
 - 已交付一次性 thread/turn/text/failure JSONL v1 与独立 streaming control v1，成功 `turn.completed` 必含 normalized usage；独立 usage 更新、reasoning 与 tool 事件尚未交付。
@@ -343,7 +343,7 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 
 ## 7. P3：Coding Tools 与安全执行
 
-命令输出切片 `add-command-output-artifacts` 已接入双流私有前缀存储、当时七工具 catalog 中的 ReadArtifact（当前共十项）、durable descriptor 授权、完整命令历史和 Ctrl+O 列表/分页详情。默认预算为每流 16 MiB、调用预留 32 MiB、thread 256 MiB、root 1 GiB；后续 `add-tool-transcript-and-result-budget` 已统一工具主线与完整 transcript（当前十项），增加搜索保存及 sample/turn 累计预算，Session 当前格式不含版本字段。P3 尚未整体完成；PTY、后台命令、非 Darwin 命令执行和自动过期仍未实现。平台运行验证范围以 change 的最终验收记录为准。
+命令输出切片 `add-command-output-artifacts` 已接入双流私有前缀存储、当时七工具 catalog 中的 ReadArtifact（当前共十项）、durable descriptor 授权、完整命令历史和 Ctrl+O 列表/分页详情。默认预算为每流 16 MiB、调用预留 32 MiB、thread 256 MiB、root 1 GiB；后续 `add-tool-transcript-and-result-budget` 已统一工具主线与完整 transcript（当前十项），增加搜索保存及 sample/turn 累计预算，Session 当前格式不含版本字段。P3 尚未整体完成；PTY、后台命令、其他平台命令适配和自动过期仍未实现。平台运行验证范围以 change 的最终验收记录为准。
 
 ### 7.1 目标
 
@@ -364,9 +364,11 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 
 P3 不采用一个覆盖全部工具的长线 change。以下名称是推荐顺序，不代表 change 已创建；每项仍需独立执行 `propose -> review/confirm -> apply -> verify -> archive`：
 
-当前状态：`add-read-tool-loop`、`add-search-tools-and-ordered-parallelism`、`add-approved-file-patch-flow`、`add-file-write-tool` 与 `add-command-execution` 已实现，提供 Read/Glob/Grep/单文件 Patch/Write/Darwin 前台 Exec、双 Provider 原生 wire、多 sample Runtime、最多 8 路只读并行、Patch/Write/Exec 独占屏障、按 call index durable/提交、崩溃补偿和本地-only resume。Patch 已实现 allow/ask/deny、Runtime 局部 session grant、headless 失败关闭和 Claude 风格 diff approval overlay；Write 已实现 create/overwrite 完整审批、独立 session grant、先前完整 Read 证据和私有目录树 no-replace 发布；Exec 始终只允许单次批准并在 headless 失败关闭。命令/搜索输出 artifact、ReadArtifact、当前十项工具主线与统一详情已接入；Read/Patch/Write 自动 artifact、PTY 和后台进程控制仍未实现。Linux adapter 已交叉编译，真实 Linux 文件系统测试因当前无 runner 尚未运行，详见 Tool 架构的验证范围。
+当前状态：`add-read-tool-loop`、`add-search-tools-and-ordered-parallelism`、`add-approved-file-patch-flow`、`add-file-write-tool` 与 `add-command-execution` 已实现，提供 Read/Glob/Grep/单文件 Patch/Write、Darwin 和 Linux amd64/arm64 前台 Exec、双 Provider 原生 wire、多 sample Runtime、最多 8 路只读并行、Patch/Write/Exec 独占屏障、按 call index durable/提交、崩溃补偿和本地-only resume。Patch 已实现 allow/ask/deny、Runtime 局部 session grant、headless 失败关闭和 Claude 风格 diff approval overlay；Write 已实现 create/overwrite 完整审批、独立 session grant、先前完整 Read 证据和私有目录树 no-replace 发布；Exec 始终只允许单次批准并在 headless 失败关闭。命令/搜索输出 artifact、ReadArtifact、当前十项工具主线与统一详情已接入；Read/Patch/Write 自动 artifact、PTY 和后台进程控制仍未实现。Linux 执行条件和验证范围见[前台命令验收](../testing.md#linux-前台命令验收)。
 
-Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘要与展开详情决定交互；Codex `c248f6d48b` 的 unified_exec、Seatbelt 和进程生命周期分层决定内核边界。当前固定 non-login `/bin/sh`、环境 allowlist、workspace 写入和禁用网络；非 Darwin 稳定返回 `unsupported_platform`。清理保证只覆盖原进程组，`setsid`/脱离组后代不属于后台控制能力；保留输出造成排空失败时返回不确定结果并 poison Runtime。Linux/Windows 已交叉构建，尚无原生运行验证，不代表 P8 跨平台支持已完成。
+Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘要与展开详情决定交互；Codex `c248f6d48b` 的 unified_exec、Seatbelt 和进程生命周期分层决定内核边界。当前固定 non-login `/bin/sh`、环境 allowlist、workspace 写入和禁用网络；缺少适配时返回 `unsupported_platform`。Darwin 清理原进程组，Linux 用独立 PID 命名空间收回后代。输出或清理无法确认仍报告不确定并停止续写。P8 的完整平台矩阵尚未完成。
+
+F10 `add-linux-command-sandbox` 已在 Linux amd64 和 arm64 客户机验证非特权前台命令、双协议批准及恢复、断网、清理和真实宿主 PTY 交互。Claude Code 的审批和反馈路径、Codex 的目录身份校验及退出监督分别用于交互与执行边界。详情见[平台隔离](../architecture/tool-system.md#linux-前台命令隔离)。Linux 上 Hook 进程、宿主 Git 审阅、后台控制和子进程 PTY 仍未开放。
 
 1. `add-read-tool-loop`（已实现）：以 Read 建立 catalog、双 Provider wire、多 sample Runtime、durable ready/result、ledger 和恢复的最小闭环。
 2. `add-search-tools-and-ordered-parallelism`（已实现）：增加 Glob/Grep、连续只读并发和按调用顺序提交。
@@ -388,7 +390,7 @@ Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘�
 - 实现 exec/write_stdin、后台进程、输出截断和取消。
 - 实现 workspace root、路径规范化、symlink 和目录穿越检查。
 - 实现 allow/ask/deny 权限策略和 approval event。
-- 引入实际 sandbox plan 与平台 adapter，P3 只完成已验证的 Darwin 前台命令隔离，缺少能力时失败关闭，禁止普通进程执行 fallback；完整 macOS/Linux/Windows sandbox 与兼容矩阵延后 P8。
+- 引入实际 sandbox plan 与平台 adapter，P3 已完成 Darwin 和 Linux amd64/arm64 前台命令隔离，缺少能力时失败关闭，禁止普通进程执行 fallback；完整 macOS/Linux/Windows sandbox 与兼容矩阵延后 P8。
 - 实现工具 schema 编译和稳定排序。
 - 实现 Anthropic JSON Edit decoder 和 OpenAI freeform patch decoder。
 - 已实现 `patch_draft_updated`、命令进度与有序结果收集。

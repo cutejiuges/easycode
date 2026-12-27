@@ -25,7 +25,7 @@
 | 主线 push 的 [verify](https://github.com/cutejiuges/easycode/actions/runs/50627988264/job/156220145800) 成功 | 775 / 72 通过 | 113.320 秒 | 0.40 秒 |
 
 - 两份 Ubuntu amd64 报告与本地提交的执行源码摘要均以 `e6fb9e247144` 开头。主线普通 66.424 秒、选定 race 46.790 秒，两阶段清单内无失败或跳过。push 按工作流跳过 PR 分支检查及诊断作业。macOS 提交门禁通过普通 804、选定 race 73（61.434 秒）和原生烟测 61/61（35.687 秒，56 项确认终端恢复）。
-- G37 在[读取前与交付前](../../internal/session/artifact/read_unix.go)复核持有对象仍属当前私有根。主线通过根脱离、同名替换、权限与损坏回归，macOS 另验[宿主恢复](../../internal/app/artifact_resume_darwin_test.go)。恢复沿用已冻结的结果，失权后不交付新正文。G35、G36 的清理和建根回归同样通过。
+- G37 在[读取前与交付前](../../internal/session/artifact/read_unix.go)复核持有对象仍属当前私有根。主线通过根脱离、同名替换、权限与损坏回归，macOS 另验[宿主恢复](../../internal/app/artifact_resume_unix_test.go)。恢复沿用已冻结的结果，失权后不交付新正文。G35、G36 的清理和建根回归同样通过。
 - G34 的[原失败用例](../../internal/app/compaction_e2e_test.go)仍是 App 第二片第 3 个入口。首次拒绝已落盘，第二次经过一次握手和一次完整摘要，两次终态后均确认对应会话空闲。结合[受控停滞与主线时间线](pitfall-log.md#压缩回退用例的共享超时)，已证实共享期限会干扰后段，未发现生产终态丢失。无法还原 #75 当时的具体慢点。保留原失败并在复发时按阶段定位，不延长生产期限。
 
 ## 本次全仓复审

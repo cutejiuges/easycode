@@ -16,15 +16,7 @@ import (
 	"easycode/internal/tool"
 )
 
-func TestMain(m *testing.M) {
-	if handled, err := RunCommandChild(os.Args[1:]); handled {
-		if err != nil {
-			os.Exit(125)
-		}
-		os.Exit(0)
-	}
-	os.Exit(m.Run())
-}
+func allowTestSource(context.Context, *os.File) error { return nil }
 
 func TestDarwinExecWorkdirDescriptorSurvivesSymlinkSwap(t *testing.T) {
 	for _, afterOpen := range []bool{false, true} {
@@ -54,7 +46,7 @@ func TestDarwinExecWorkdirDescriptorSurvivesSymlinkSwap(t *testing.T) {
 			} else {
 				workspace.hooks.beforeOpenComponent = swap
 			}
-			executor, err := NewExecExecutor(workspace, OpenCommandEnvironment(), tool.RenderExecOutput, testCommandOutputStore{})
+			executor, err := NewExecExecutor(workspace, OpenCommandEnvironment(), tool.RenderExecOutput, testCommandOutputStore{}, allowTestSource)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -87,7 +79,7 @@ func TestDarwinSandboxDeniesOutsideWritesAndNetwork(t *testing.T) {
 	writeBuiltinFixture(t, outside, []byte("unchanged"), 0600)
 	workspace := openFixtureWorkspace(t, t.TempDir())
 	defer func() { _ = workspace.Close() }()
-	executor, err := NewExecExecutor(workspace, OpenCommandEnvironment(), tool.RenderExecOutput, testCommandOutputStore{})
+	executor, err := NewExecExecutor(workspace, OpenCommandEnvironment(), tool.RenderExecOutput, testCommandOutputStore{}, allowTestSource)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +157,7 @@ func TestDarwinExecTimeoutAndCancellationCleanOriginalGroup(t *testing.T) {
 		t.Run(strconv.FormatBool(cancelOnReady), func(t *testing.T) {
 			workspace := openFixtureWorkspace(t, t.TempDir())
 			defer workspace.Close()
-			trace := &tracedDarwinLauncher{launcher: newPlatformProcessLauncher(workspace, OpenCommandEnvironment())}
+			trace := &tracedDarwinLauncher{launcher: newPlatformProcessLauncher(workspace, OpenCommandEnvironment(), allowTestSource)}
 			executor := &ExecExecutor{launcher: trace, renderer: tool.RenderExecOutput}
 			input, _ := tool.NewExecInput("/bin/sleep 30 & printf ready; wait", "", 1000)
 			call, _ := tool.NewExecReadyCall("call-group", input)
@@ -200,7 +192,7 @@ func TestDarwinExecTimeoutAndCancellationCleanOriginalGroup(t *testing.T) {
 		})
 	}
 }
-func (process *tracedDarwinProcess) ObserveExit() error {
-	process.observation = process.Handle.ObserveExit()
+func (process *tracedDarwinProcess) ObserveExit(ctx context.Context, permit func() bool) error {
+	process.observation = process.Handle.ObserveExit(ctx, permit)
 	return process.observation
 }

@@ -85,11 +85,11 @@ Exec 取得捕获器后立即登记归还。只读批次提交者在 started 持
 
 交付前观察到取消保留取消语义。无法确认归属、元数据或读取失败返回 `unavailable`，确认原件后长度或摘要不符返回 `corrupt`。存储读取失败不交付窗口。临时句柄的独立关闭失败由所属 Store 最终报告，不改变已确定的读取结论。宿主正反向新查询都经过同一入口，已交付窗口的渲染、缓存展示和已提交结果的恢复不再访问文件。
 
-app 在启动和 Exec 前拒绝存储根与 workspace 重合、互为祖先或落在 sandbox 其他读写根内的布局，错误为 `unsafe_storage_layout`。权限 0700/0600 不能替代这一隔离检查。Darwin/Linux 实现 FD 绑定存储；其他平台拒绝打开不具备安全保证的存储，不能据交叉编译宣称运行支持。
+App 在启动和 Exec 前核对私有存储与工作区身份，拒绝二者重合或互为祖先。Darwin 在启动时检查其他读写根，Linux 在每次获准执行时检查实际命令来源，冲突返回 `unsafe_storage_layout`。权限 0700/0600 不能替代这一隔离检查。Darwin/Linux 实现 FD 绑定存储；其他平台拒绝打开不具备安全保证的存储，不能据交叉编译宣称运行支持。
 
 TUI 的 Ctrl+O 打开完整 transcript 列表，↑/↓ 选择、Enter 详情、仅 Shell 的 Tab 切换双流、PgUp/PgDn 分页、Esc 返回列表再关闭。详情 ↑/↓ 滚动；Ctrl+C 保持定向中断，审批优先。app 查询 owner 负责取消和等待；protocol 不引用 tool/session。列表最多 50 条、缓存最多四页，换选择或 session 后用 generation 拒绝迟到回复。查询不修改 Provider、catalog 或 journal，文件缺失/损坏仍保留冻结预览。
 
-设计理由见 [ADR-0005](adr/0005-private-command-output-and-host-queries.md)。关键回归包括 `artifact_exec_darwin_test.go` 的双流省略回读、`artifact_resume_darwin_test.go` 的双 Provider 恢复等价和 `artifact_owner_test.go` 的阻塞 I/O 所有权。
+设计理由见 [ADR-0005](adr/0005-private-command-output-and-host-queries.md)。关键回归包括 `artifact_exec_darwin_test.go` 的双流省略回读、`artifact_resume_unix_test.go` 的双 Provider 恢复等价和 `artifact_owner_test.go` 的阻塞 I/O 所有权。
 
 ## 统一记录与结果预算
 
@@ -152,7 +152,7 @@ writer 不可写、提交未确认、Finalize 或观察失败，均停止追加�
 
 本文固定 Tool 系统的完整大图、长期边界和分阶段实现顺序，避免多个长周期 change 各自发明一套调用、权限、恢复或结果协议。
 
-本文同时记录已实现基线与后续目标。当前 `internal/tool` 与 `internal/tool/builtin` 提供 Read、Glob、Grep、单个已有 UTF-8 工作区文件 Patch、structured `Write(file_path, content)`，以及 Darwin 前台 Exec、ReadArtifact、本地 Skill、结构化用户提问和任务进度。十项能力具有强类型输入/结果、双 Provider facade 和有序调度；Patch/Write/Exec/Question/Task 都是 exclusive 屏障，只有前三者需要批准。Anthropic 使用 structured `Edit`/`Write`/`Bash`，OpenAI 使用 custom freeform `apply_patch`、structured `Write` 与 function `exec_command`。交互式 Patch 显示完整 diff，Write 区分创建与覆盖，二者默认聚焦 No；Exec 始终只允许单次批准；headless mutation 无匹配 Hook 时普通 `ask` 以 `approval_required` 失败关闭，匹配项优先 `hook_trust_required`；Question 以 `user_input_unavailable` 失败关闭。非 Darwin 命令执行明确返回 `unsupported_platform`，不得无 sandbox 降级。PTY、后台进程控制、全工具 artifact、跨能力通用 SandboxPlanner、主动推理配置和后台任务 UI 尚未实现。被动推理阅读已由独立 TUI 切片交付，不属于模型工具。新增 Tool schema、Session record、权限协议或跨包接口仍须独立 OpenSpec change，经过 `propose -> review/confirm -> apply -> verify -> archive`。
+本文同时记录已实现基线与后续目标。当前 `internal/tool` 与 `internal/tool/builtin` 提供 Read、Glob、Grep、单个已有 UTF-8 工作区文件 Patch、structured `Write(file_path, content)`，以及 Darwin 和 Linux amd64/arm64 前台 Exec、ReadArtifact、本地 Skill、结构化用户提问和任务进度。十项能力具有强类型输入/结果、双 Provider facade 和有序调度；Patch/Write/Exec/Question/Task 都是 exclusive 屏障，只有前三者需要批准。Anthropic 使用 structured `Edit`/`Write`/`Bash`，OpenAI 使用 custom freeform `apply_patch`、structured `Write` 与 function `exec_command`。交互式 Patch 显示完整 diff，Write 区分创建与覆盖，二者默认聚焦 No；Exec 始终只允许单次批准；headless mutation 无匹配 Hook 时普通 `ask` 以 `approval_required` 失败关闭，匹配项优先 `hook_trust_required`；Question 以 `user_input_unavailable` 失败关闭。无适配构建的命令执行返回 `unsupported_platform`，不得无 sandbox 降级。PTY、后台进程控制、全工具 artifact、跨能力通用 SandboxPlanner、主动推理配置和后台任务 UI 尚未实现。被动推理阅读已由独立 TUI 切片交付，不属于模型工具。新增 Tool schema、Session record、权限协议或跨包接口仍须独立 OpenSpec change，经过 `propose -> review/confirm -> apply -> verify -> archive`。
 
 参考工程的使用原则如下：
 
@@ -315,7 +315,7 @@ Facade 不执行工具，也不自行放宽 Capability 的安全约束。
 
 ### 5.6 SandboxPlanner
 
-SandboxPlanner 的目标是把验证后的调用转换为实际执行能力计划，Approval 只能接受或拒绝，不能扩大计划。当前 Exec 的纯内存 `SandboxPlanner` 与 Hook 的只读 launch policy 共用 `SandboxPlan` 和 Darwin 启动骨架：冻结经过 descriptor 校验的 workspace、相对 workdir、读写范围、临时/缓存范围、禁止网络的 profile revision 与 candidate fingerprint；Darwin adapter 将其渲染为系统 sandbox profile。跨能力、可配置的通用 planner 尚未实现。
+SandboxPlanner 的目标是把验证后的调用转换为实际执行能力计划，Approval 只能接受或拒绝，不能扩大计划。当前 Exec 的纯内存 `SandboxPlanner` 与 Hook 的只读 launch policy 共用 `SandboxPlan` 和 Darwin 启动骨架：冻结经过 descriptor 校验的 workspace、相对 workdir、读写范围、临时/缓存范围、禁止网络的 profile revision 与 candidate fingerprint；Darwin adapter 将其渲染为系统 sandbox profile。Linux 前台执行器消费同一候选，使用本平台的只读根、固定环境和命名空间策略。跨能力、可配置的通用 planner 尚未实现。
 
 批准不能绕过平台不支持或安全 fallback。某平台无法提供声明的强制隔离时，应失败关闭或明确降级为更严格能力，不能仅用提示文本模拟 sandbox。
 
@@ -464,16 +464,27 @@ headless 无交互宿主遇到 `ask` 时默认失败关闭。未来若支持预�
 
 - 输入：合法 UTF-8 command 至多 64 KiB；workdir 是 workspace 内相对目录，模型省略、空串和完整的 `.` 统一为根，保留原生调用以核验恢复；timeout 默认 120,000 ms，范围 1,000–600,000 ms。固定非交互、non-login `/bin/sh`，不提供任意 shell、PTY、stdin 写入或后台 handle。
 - 权限：完整命令、相对目录、timeout 与能力摘要一起展示；仅 `allow_once/deny/abort`，不继承 Patch session grant。三种 headless 模式均拒绝需要交互的命令，不扩张外部 JSONL 事件词汇。
-- 环境：app 显式读取一次宿主环境，只保留 `PATH/LANG/LC_ALL/LC_CTYPE/LC_MESSAGES/LC_NUMERIC`，并确定覆盖 `NO_COLOR/TERM/PAGER/GIT_PAGER/GIT_TERMINAL_PROMPT`。Darwin 将 `HOME/TMPDIR` 固定到 workspace、`GOCACHE` 固定到 workspace 下 `.cache/go-build`；其他宿主变量（包括 API、Authorization、Cookie、代理和内部变量）不继承。
+- Darwin 上 App 显式读取一次宿主环境，只保留 `PATH/LANG/LC_ALL/LC_CTYPE/LC_MESSAGES/LC_NUMERIC`，并确定覆盖 `NO_COLOR/TERM/PAGER/GIT_PAGER/GIT_TERMINAL_PROMPT`。Darwin 将 `HOME/TMPDIR` 固定到 workspace、`GOCACHE` 固定到 workspace 下 `.cache/go-build`；其他宿主变量（包括 API、Authorization、Cookie、代理和内部变量）不继承。
 - Sandbox：workdir 检查绑定实际 fd，系统只读资源与 workspace 可读，写入限定 workspace 和 `/dev/null`，网络禁用。系统 sandbox 不可用或初始化失败时失败关闭；初始化 stderr 不进入用户输出或 progress。
-- Owner：启动屏障保证退出观察建立后才运行命令；先非回收地观察 leader，再处理原进程组，最后唯一 `Wait`。取消/timeout 使用 TERM、250 ms 宽限、必要时 KILL、有界组收口及 1 s 输出排空；最终回收后不再向旧 PID/PGID 探测或发信号。阻塞的最终 Wait 仍由原 owner 持有，不能靠提前返回释放下一 turn。
-- 限制：保证原进程组清理，不承诺任意进程树或后台任务管理。`setsid`/脱离原组的后代可能继续存在，但仍继承 sandbox；保留输出管道导致排空超时则返回 `outcome_uncertain/output_cleanup_incomplete` 并 poison 当前 Runtime。关闭输出后脱离的进程不能据此检测，前台成功不等于任意后代已终止。
+- Darwin 的启动屏障保证退出观察建立后才运行命令；先非回收地观察 leader，再处理原进程组，最后唯一 `Wait`。取消/timeout 使用 TERM、250 ms 宽限、必要时 KILL、有界组收口及 1 s 输出排空；最终回收后不再向旧 PID/PGID 探测或发信号。阻塞的最终 Wait 仍由原 owner 持有，不能靠提前返回释放下一 turn。
+- Darwin 保证原进程组清理，不承诺任意进程树或后台任务管理。`setsid`/脱离原组的后代可能继续存在，但仍继承 sandbox；保留输出管道导致排空超时则返回 `outcome_uncertain/output_cleanup_incomplete` 并 poison 当前 Runtime。关闭输出后脱离的进程不能据此检测，前台成功不等于任意后代已终止。
 - 输出：stdout/stderr 各保留 512 KiB 确定性头尾窗口，模型 preview 至多 256 KiB，固定 stdout 后 stderr 并保证 UTF-8；原始连续前缀按私有 artifact 策略保存。Session 冻结 preview/字节数/截断和退出 metadata，恢复不重新读取或截断。
 - TUI：命令标题使用 160 个码点以内的摘要，异常优先显示状态。展开时主线查询仅给出生效命令和结果的有界副本，运行态使用近期输出。整轮变更列表不携带正文和截断标记。`Ctrl+O` 打开完整 transcript 列表，Enter 进入可分页详情，完整命令复用批准信息，终态预览来自 result durable 后的 typed terminal payload；进度不进 Session。`Ctrl+C` 定向中断后保持取消中，直到 cleanup 与 turn terminal 完成才恢复输入。
 
+#### Linux 前台命令隔离
+
+[平台入口](../../internal/tool/builtin/exec_linux.go)仅在 Linux amd64、arm64 构建启用。`linux-workspace-offline` 和 `linux-minimal-command-environment` 绑定最终候选。运行环境不继承宿主变量。目录及用户可见限制见[使用指南](../usage.md#linux-执行条件)。构建声明、实际命令许可和 Hook 执行相互独立。
+
+1. [App](../../internal/app/command_source_linux.go)在执行时用已有的 `Layout.CheckSource` 和配置加载时取得的文件身份，检查每个实际目录与存储、选中配置和独立 Catalog 的关系。禁止多链接和已加载文件替换，缺失配置仅核对已有祖先。校验通过回调注入，工具层不读取配置、会话或凭据。
+2. [启动器](../../internal/tool/builtin/sandbox_launch_linux.go)绑定已打开的工作区、工作目录与[真实来源](../../internal/tool/builtin/sandbox_sources_linux.go)，复核受信别名、对象和挂载表。要求非特权身份、本地受支持文件系统和可确认的挂载关系。出现嵌套挂载、额外同设备挂载、非根映射或无法确认的来源即拒绝。旧视图的句柄只用于比对。
+3. 宿主创建独立会话与 user、mount、PID、network、IPC、UTS 六个命名空间，通过 pidfd 持有本次首进程。宿主与辅助入口分别检查命名空间、身份映射和私有通道。子空间私有化挂载传播，再打开来源，非递归克隆、限制属性并复核挂载目标。所有目标均建在私有 tmpfs 内。先取得挂载树再覆盖 `/tmp`，切根、卸载旧根后从新 `/workspace` 重新打开并核对 cwd。见[挂载实现](../../internal/tool/builtin/sandbox_mount_linux.go)。
+4. [PID 1](../../internal/tool/builtin/sandbox_init_linux.go)在固定 OS 线程上限制句柄继承，锁定 securebits，清空能力集合并启用 no_new_privs 和[按 ABI 过滤的系统调用白名单](../../internal/tool/builtin/sandbox_filter_linux.go)。只允许可验证的普通进程和线程创建。Shell 继承空输入和独立双流，无法取得控制端。辅助诊断不进入用户输出。
+5. `process.Owner` 自交接开始计时，隔离准备和命令运行共用同一期限。宿主在就绪时复查来源，串行裁决放行、取消或超时。[控制通道](../../internal/tool/builtin/sandbox_control_linux.go)区分就绪、单次放行、真实启动、前台退出与启动拒绝。PID 1 回收前台和孤儿进程。放行前取消由观察者在就绪后发送停止帧。放行已获许可时，只有放行帧写入、停止请求登记两者都完成后才转发一次 TERM。250 ms 宽限期到达后用 pidfd 升级，最终等待负责确认强停。宿主消失由控制通道关闭通知。首进程停止时内核清理本空间后代。宿主保留唯一最终 Wait 和 1 秒排空期限。
+6. 确认未启动时没有用户退出码。清理已确认的强停保留取消或超时，真实命令的非零退出码按原样报告。放行后丢失证据或无法确认清理时按 `outcome_uncertain` 封闭回合。捕获尚未接管流时仅归还资源，已接管时按实际 EOF 结算。运行、展示与恢复沿用现有有序 ledger、Provider 原生历史和只读输出授权。
+
 该切片选择 Exec 优先于整文件 Write，是为了补齐已有“读取/搜索 → Patch → 执行验证 → 总结”的真实闭环。Claude Code 2.1.88 的 Bash 批准、默认 No、命令摘要/展开详情指导产品交互；Codex `c248f6d48b` 的 unified_exec、Seatbelt 与进程 owner 分层指导内核边界。两者均只读参考：不引入 Claude Code 的流内提前副作用，也不提前复制 Codex 的 PTY/后台句柄；当前保留双 Provider 原生 call/output 语义，并以 durable started 作为执行接收点。具体证据和范围取舍见 `add-command-execution` 的 proposal/design。
 
-回归入口：`internal/tool/builtin/exec_darwin_test.go`、`exec_detached_darwin_test.go`、`process_execution_test.go`、`internal/runtime/exec_fault_test.go`、`internal/session/exec_writer_test.go`、`exec_fixture_test.go`、`internal/app/exec_interactive_darwin_test.go`、`exec_failures_darwin_test.go` 和 `internal/tui/command_detail_test.go`。Darwin 已执行真实命令及 race 测试；Linux/Windows 已交叉构建且共享 unsupported adapter 在本机经过行为测试，尚未进行两平台原生运行测试。
+回归入口：`internal/tool/builtin/exec_darwin_test.go`、`exec_detached_darwin_test.go`、`process_execution_test.go`、`internal/runtime/exec_fault_test.go`、`internal/session/exec_writer_test.go`、`exec_fixture_test.go`、`internal/app/exec_interactive_unix_test.go`、`exec_failures_darwin_test.go` 和 `internal/tui/command_detail_test.go`。Darwin 保留真实命令与 race 测试，Linux 见[专项验收](../testing.md#linux-前台命令验收)。Windows 尚无命令适配。
 
 ## 10. 结果预算与 Artifact
 
@@ -559,7 +570,7 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 - Read、Glob、Grep 已实现强类型输入与结果、双 Provider facade、Unix 文件执行边界和最多 8 路有序并行。三项沿用工作区默认策略，完整合法调用归为允许。
 - Edit/structured patch 与 OpenAI `apply_patch` freeform facade：已实现单文件 Patch、批准及 Unix 原子替换。单文件创建走独立的只创建 Write 路径。
 - Write：已实现新文件/空文件/缺失父目录链创建、完整 Read 后覆盖、独立批准与强类型 create/overwrite 结果。
-- Exec：已实现 Darwin 前台执行、单次批准、sandbox、取消/timeout、输出预算、进度与详情；非 Darwin 失败关闭。
+- Exec：Darwin 和 Linux amd64/arm64 已实现前台执行、单次批准、隔离、取消与超时、输出预算、进度与详情。缺少适配或隔离条件时拒绝执行。
 - `write_stdin`、PTY、后台进程控制：待各自定义输入、授权和资源所有权后实现。
 - allow/ask/deny、approval：已实现 Patch/Write/Exec 闭环；当前命令 SandboxPlan 覆盖 Exec/Hook 的不同策略，不等于通用跨能力策略引擎。
 - ledger、配对恢复和通用结果预算：十项能力均已实现；覆盖所有工具输出的统一 artifact 仍属于后续范围。
@@ -621,11 +632,11 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 
 ## 16. 尚需由具体 Change 冻结的参数
 
-当前已冻结每 turn 最多 16 个 sample、64 个 tool call、最多 8 路只读并行，以及搜索 64 KiB preview、walker 深度 64/目录项 200,000、Grep 50,000 文件/256 MiB 累计扫描预算。Write 已冻结 1 MiB 输入、256 KiB 完整审批、64 组件路径、16 层缺失目录与 1024 项完整 Read 观察表；编码、换行、权限和冲突策略见 10.1。Exec 的输入、超时、输出、环境与 Darwin sandbox 预算见 9.3。以下尚未实现的参数由首次消费者所在 change 给出默认值、配置面和测试：
+当前已冻结每 turn 最多 16 个 sample、64 个 tool call、最多 8 路只读并行，以及搜索 64 KiB preview、walker 深度 64/目录项 200,000、Grep 50,000 文件/256 MiB 累计扫描预算。Write 已冻结 1 MiB 输入、256 KiB 完整审批、64 组件路径、16 层缺失目录与 1024 项完整 Read 观察表；编码、换行、权限和冲突策略见 10.1。Exec 的输入、超时、输出、环境与平台隔离策略见 9.3。以下尚未实现的参数由首次消费者所在 change 给出默认值、配置面和测试：
 
 - 交互/后台进程与 PTY 的输入、模型预览，以及通用 artifact 和累计上下文预算。
 - approval 规则的持久范围和过期方式。
-- Darwin 之外的命令 sandbox capability matrix 与原生平台验证。
+- 更多 Linux 发行版、文件系统与其他操作系统的命令隔离适配和原生验证。
 - 超出基本文件权限范围的 ACL/xattr/owner 保留、二进制写入与跨平台等价策略。
 - 可配置 shell/argv、网络授权、CPU/内存配额及任意后代进程 containment。
 - `outcome_uncertain` 的用户恢复命令与宿主交互。

@@ -16,6 +16,10 @@ type Failure string
 const (
 	Unsupported        Failure = "unsupported_platform"
 	SandboxUnavailable Failure = "sandbox_unavailable"
+	UnsafeLayout       Failure = "unsafe_storage_layout"
+	StartFailed        Failure = "process_start_failed"
+	ConfirmedStop      Failure = "confirmed_stop"
+	CleanupUnknown     Failure = "process_cleanup_uncertain"
 )
 
 func (f Failure) Error() string { return string(f) }
@@ -25,7 +29,7 @@ type Handle interface {
 	Stdin() io.WriteCloser
 	Stdout() io.ReadCloser
 	Stderr() io.ReadCloser
-	ObserveExit() error
+	ObserveExit(ctx context.Context, tryRelease func() bool) error
 	Wait() (int, error)
 	Terminate(bool) error
 	GroupAlive() (bool, error)
@@ -107,6 +111,9 @@ func (o *Owner) Run(ctx context.Context) Result {
 		return r
 	}
 	r.Started = true
+	deadline := o.config.Clock.Now().Add(o.config.Timeout)
+	timeout := o.config.Clock.Timer(o.config.Timeout)
+	defer timeout.Stop()
 	stdin, stdout, stderr := h.Stdin(), h.Stdout(), h.Stderr()
 	if stdout == nil || stderr == nil {
 		r.Uncertain = true
@@ -138,14 +145,40 @@ func (o *Owner) Run(ctx context.Context) Result {
 		_ = stdin.Close()
 	}
 	exitDone := make(chan error, 1)
-	go func() { exitDone <- h.ObserveExit() }()
-	timeout := o.config.Clock.Timer(o.config.Timeout)
-	defer timeout.Stop()
+	// 观察者只请求放行。由当前循环串行决定放行、停止和退出，禁止在收到许可前启动命令。
+	request := make(chan struct{})
+	stopped := make(chan struct{})
+	permit := make(chan bool, 1)
+	tryRelease := func() bool {
+		select {
+		case <-stopped:
+			return false
+		case request <- struct{}{}:
+			return <-permit
+		}
+	}
+	go func() { exitDone <- h.ObserveExit(ctx, tryRelease) }()
+	released := false
 	outCh, errCh, inCh := (<-chan error)(outDone), (<-chan error)(errDone), (<-chan error)(inDone)
 	observed := false
 wait:
 	for {
 		select {
+		case <-request:
+			switch {
+			case released:
+				r.Uncertain = true
+			case ctx.Err() != nil:
+				r.Cancelled = true
+			case !o.config.Clock.Now().Before(deadline):
+				r.TimedOut = true
+			default:
+				released = true
+				permit <- true
+				continue
+			}
+			permit <- false
+			break wait
 		case err := <-exitDone:
 			observed = true
 			r.Uncertain = r.Uncertain || err != nil
@@ -173,6 +206,7 @@ wait:
 			}
 		}
 	}
+	close(stopped)
 	if stdin != nil {
 		_ = stdin.Close()
 	}
@@ -188,7 +222,11 @@ wait:
 		alive, probeErr = h.GroupAlive()
 		r.Uncertain = r.Uncertain || probeErr != nil
 		if alive || probeErr != nil {
-			_ = h.Terminate(true)
+			if err := h.Terminate(true); err != nil {
+				// 信号也可能落在自然退出之后。失败时立即复核原身份，保留最终等待责任。
+				alive, probeErr = h.GroupAlive()
+				r.Uncertain = r.Uncertain || alive || probeErr != nil
+			}
 		}
 	}
 	if !observed {
@@ -207,7 +245,16 @@ wait:
 	}
 	r.ExitCode, r.WaitError = h.Wait()
 	r.ExitKnown = r.WaitError == nil
-	r.Uncertain = r.Uncertain || r.WaitError != nil && !errors.Is(r.WaitError, SandboxUnavailable)
+	if r.WaitError != nil {
+		switch {
+		case errors.Is(r.WaitError, ConfirmedStop):
+			r.Uncertain = r.Uncertain || !(r.Cancelled || r.TimedOut)
+		case errors.Is(r.WaitError, SandboxUnavailable), errors.Is(r.WaitError, UnsafeLayout), errors.Is(r.WaitError, StartFailed):
+			// 已确认为用户进程启动前的拒绝，保留独立的清理结论。
+		default:
+			r.Uncertain = true
+		}
+	}
 	drain := o.config.Clock.Timer(time.Second)
 	for outCh != nil || errCh != nil || inCh != nil {
 		select {

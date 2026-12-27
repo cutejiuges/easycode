@@ -19,9 +19,12 @@ type fakeTimer struct {
 func (t *fakeTimer) Channel() <-chan time.Time { return t.ticks }
 func (*fakeTimer) Stop()                       {}
 
-type fakeClock struct{ timers chan *fakeTimer }
+type fakeClock struct {
+	timers  chan *fakeTimer
+	elapsed time.Duration
+}
 
-func (*fakeClock) Now() time.Time { return time.Unix(0, 0) }
+func (c *fakeClock) Now() time.Time { return time.Unix(0, 0).Add(c.elapsed) }
 func (c *fakeClock) Timer(d time.Duration) Timer {
 	t := &fakeTimer{make(chan time.Time, 1), d}
 	c.timers <- t
@@ -43,6 +46,7 @@ type fakeHandle struct {
 	stale         bool
 	exit          exitValue
 	closeOutput   func()
+	ready         func(func() bool)
 	waitEntered   chan struct{}
 	waitRelease   <-chan struct{}
 }
@@ -50,7 +54,13 @@ type fakeHandle struct {
 func (h *fakeHandle) Stdin() io.WriteCloser { return h.in }
 func (h *fakeHandle) Stdout() io.ReadCloser { return h.out }
 func (h *fakeHandle) Stderr() io.ReadCloser { return h.stderr }
-func (h *fakeHandle) ObserveExit() error    { h.exit = <-h.exits; return h.exit.err }
+func (h *fakeHandle) ObserveExit(_ context.Context, release func() bool) error {
+	if h.ready != nil {
+		h.ready(release)
+	}
+	h.exit = <-h.exits
+	return h.exit.err
+}
 func (h *fakeHandle) Wait() (int, error) {
 	if h.waitEntered != nil {
 		close(h.waitEntered)
@@ -121,6 +131,54 @@ func TestOwnerIsPureSingleUseAndDrainsStreams(t *testing.T) {
 		t.Fatal("reexecuted")
 	}
 }
+func TestOwnerReleaseUsesRemainingBudgetAndSingleStopReason(t *testing.T) {
+	for _, mode := range []string{"before", "expired", "after", "exit"} {
+		t.Run(mode, func(t *testing.T) {
+			c := &fakeClock{timers: make(chan *fakeTimer, 4)}
+			h := fakeExited()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if mode == "after" {
+				<-h.exits
+				h.alive = true
+			}
+			h.ready = func(release func() bool) {
+				select {
+				case timer := <-c.timers:
+					if timer.duration != time.Second {
+						t.Error("wrong budget")
+					}
+				default:
+					t.Error("observer ran before timing")
+				}
+				c.elapsed = 900 * time.Millisecond
+				if mode == "before" {
+					cancel()
+				}
+				if mode == "expired" {
+					c.elapsed = time.Second
+				}
+				if release() != (mode == "after" || mode == "exit") {
+					t.Error("incorrect release")
+				}
+				if mode == "after" {
+					cancel()
+					grace := <-c.timers
+					if grace.duration != 250*time.Millisecond {
+						t.Error("restarted budget")
+					}
+					grace.ticks <- time.Unix(2, 0)
+				}
+			}
+			owner, _ := New(Config{Launcher: &fakeLauncher{h: h}, Clock: c, Stdout: io.Discard, Stderr: io.Discard, Timeout: time.Second})
+			result := owner.Run(ctx)
+			if result.TimedOut != (mode == "expired") || result.Cancelled != (mode == "before" || mode == "after") || result.Uncertain || h.stale || h.waits != 1 {
+				t.Fatal(result)
+			}
+		})
+	}
+}
+
 func TestOwnerCancelsBlockedStdinAndRetainsWaitOwnership(t *testing.T) {
 	in, writer := io.Pipe()
 	defer in.Close()

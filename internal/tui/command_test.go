@@ -147,13 +147,32 @@ func TestExecApprovalKeepsPreviousDecision(t *testing.T) {
 	push(protocol.NewToolTerminal(protocol.ToolTerminalPayload{ToolActivityPayload: act, ResultPreview: "Exec stopped: approval_denied"}))
 	push(protocol.NewToolApprovalResolved(protocol.ToolApprovalResolvedPayload{RequestID: req.RequestID, InvocationID: req.InvocationID, Fingerprint: req.Fingerprint, Decision: protocol.ApprovalDeny}))
 	req.RequestID, req.InvocationID = "018f1d8a-7b5c-7def-8123-456789abcde1", next.InvocationID
+	req.ProviderCallID = "call-exec-2"
+	req.Reason = "Output limits: 16 MiB, 32 MiB, 256 MiB, 1 GiB."
 	push(protocol.NewToolApprovalRequested(req))
+	// 相同摘要的上一项回执不能改变本次请求。
+	push(protocol.NewToolApprovalResolved(protocol.ToolApprovalResolvedPayload{RequestID: eventApprovalRequestID, InvocationID: eventApprovalInvocationID, Fingerprint: req.Fingerprint, Decision: protocol.ApprovalDeny}))
 	if v := model.View(); model.turnStop != nil || !strings.Contains(v, "#2") || !strings.Contains(v, "Declined") || !strings.Contains(v, "#1") || model.approval.selected != 1 {
 		t.Fatal(v)
 	}
 	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyCtrlG})
-	if next, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil || !strings.Contains(next.View(), req.Reason) {
+	if next, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil || strings.Count(next.View(), req.Reason) != 1 {
 		t.Fatal(next.View())
+	}
+	model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyCtrlG})
+	allowed := protocol.ToolApprovalResolvedPayload{RequestID: req.RequestID, InvocationID: req.InvocationID, Fingerprint: req.Fingerprint, Decision: protocol.ApprovalAllowOnce}
+	push(protocol.NewToolApprovalResolved(allowed))
+	next.Status = "running"
+	push(protocol.NewToolStarted(next))
+	next.Status, next.Code = "error", "sandbox_unavailable"
+	push(protocol.NewToolTerminal(protocol.ToolTerminalPayload{ToolActivityPayload: next, ResultPreview: "Exec failed: sandbox_unavailable"}))
+	req.RequestID, req.InvocationID = "018f1d8a-7b5c-7def-8123-456789abcde3", "018f1d8a-7b5c-7def-8123-456789abcde4"
+	req.ProviderCallID = "call-exec-3"
+	push(protocol.NewToolReady(protocol.ToolActivityPayload{Tool: protocol.ToolShell, InvocationID: req.InvocationID, Summary: req.Command, Status: "waiting"}))
+	push(protocol.NewToolApprovalRequested(req))
+	push(protocol.NewToolApprovalResolved(allowed))
+	if v := model.View(); !strings.Contains(v, "#3") || !strings.Contains(v, "Allowed once · Sandbox unavailable") || model.approval.selected != 1 || model.approval.submitted {
+		t.Fatal(v)
 	}
 }
 
@@ -207,6 +226,18 @@ func TestCommandReviewTracksPathAndRewrite(t *testing.T) {
 	paint(39, 18)
 	shell = pickerKey(shell, tea.KeyEnter)
 	if shell.chat.approval.submitted || !strings.Contains(shell.View(), "Review path") {
+		t.Fatal(shell.View())
+	}
+	// 回到目录开头，逐页确认实际绘制过中段，才能放行原来的完整命令。
+	shell = pickerKey(shell, tea.KeyCtrlG)
+	shell = pickerKey(shell, tea.KeyHome)
+	paint(39, 18)
+	shell = pickerKey(shell, tea.KeyPgDown)
+	paint(39, 18)
+	shell = pickerKey(shell, tea.KeyCtrlG)
+	paint(39, 18)
+	shell = pickerKey(shell, tea.KeyEnter)
+	if o := shell.chat.approval; !o.submitted || o.request.Command != req.Command || o.request.RelativePath != req.RelativePath {
 		t.Fatal(shell.View())
 	}
 }

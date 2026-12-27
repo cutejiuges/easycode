@@ -58,7 +58,12 @@ func openCommandArtifactBoundary(ctx context.Context, root, workspace string) (*
 			}
 		}
 	}
-	l, err := artifact.OpenLayout(ctx, canonical, workspace, builtin.CommandReadRoots(workspace), []string{workspace})
+	// Linux 的工具链目录在获准执行时按实际句柄检查，不能影响只读会话。
+	var readRoots []string
+	if runtime.GOOS != "linux" {
+		readRoots = builtin.CommandReadRoots(workspace)
+	}
+	l, err := artifact.OpenLayout(ctx, canonical, workspace, readRoots, []string{workspace})
 	if err != nil {
 		return nil, fault.New(fault.CodeInvalidConfiguration, "unsafe_storage_layout")
 	}
@@ -67,6 +72,9 @@ func openCommandArtifactBoundary(ctx context.Context, root, workspace string) (*
 
 func (b *commandArtifactBoundary) Execute(ctx context.Context, candidate tool.ExecCandidate, progress func(tool.ExecProgress)) tool.InvocationResult {
 	if err := b.layout.Check(ctx); err != nil {
+		if ctx.Err() != nil {
+			return tool.NewExecErrorResult(candidate.Invocation(), tool.ResultCancelled, "cancelled", "Exec cancelled")
+		}
 		return tool.NewExecErrorResult(candidate.Invocation(), tool.ResultError, "unsafe_storage_layout", "Exec failed: unsafe_storage_layout")
 	}
 	return b.executor.Execute(ctx, candidate, progress)

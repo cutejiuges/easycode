@@ -161,12 +161,17 @@ func (model *transcriptState) detailLayout(screenWidth, screenHeight int, title,
 	} else if resultStart {
 		body = item.Preview
 	}
+	activity := model.displayedActivity(item)
+	if resultStart {
+		if _, note := commandFailure(activity); note != "" {
+			body = note + "\n\n" + body
+		}
+	}
 	if b.pendingResult() {
 		body = "Result not confirmed"
 	} else if input, ok := b.displayedInput(); ok {
 		body = input.body.Text + "\n\n" + body
 	}
-	activity := model.displayedActivity(item)
 	if activity.Tool == protocol.ToolShell && b.stream == "" && b.source == protocol.TranscriptInput && activity.Status == "running" && activity.Recent != "" && !model.review.open {
 		body += "\n\n" + activity.Recent
 	}

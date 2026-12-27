@@ -12,6 +12,8 @@ import (
 
 type blockedOutputCapture struct {
 	mode                     string
+	finished                 int
+	outcome                  [3]bool
 	entered, release, closed chan struct{}
 }
 
@@ -65,7 +67,9 @@ func (c *blockedOutputCapture) WriteStdout(p []byte) (int, error) {
 	return len(p), nil
 }
 func (*blockedOutputCapture) WriteStderr(p []byte) (int, error) { return len(p), nil }
-func (c *blockedOutputCapture) Finish(bool, bool, bool) (tool.ArtifactSaving, tool.ArtifactSaving) {
+func (c *blockedOutputCapture) Finish(out, errout, needed bool) (tool.ArtifactSaving, tool.ArtifactSaving) {
+	c.finished++
+	c.outcome = [3]bool{out, errout, needed}
 	if c.mode == "seal" {
 		close(c.entered)
 		<-c.release
