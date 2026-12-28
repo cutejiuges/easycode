@@ -85,7 +85,7 @@ func checkImports(file *ast.File, pkg string, imports map[string]string, reachab
 		if dot && (path == "encoding/json" || path == sonic) {
 			report("json-entry", path)
 		}
-		if reachable && (path == internalPath+"extension/mcp" || path == internalPath+"telemetry" || path == internalPath+"subagent") {
+		if reachable && (path == internalPath+"telemetry" || path == internalPath+"subagent") {
 			report("placeholder-import", path)
 		}
 	}

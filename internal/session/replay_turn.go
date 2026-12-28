@@ -208,7 +208,7 @@ func (active *activeReplayTurn) acceptToolSample(plan *replayAccumulator, batch 
 		if !active.providerCallIDs.Register(invocation.ProviderCallID()) {
 			return replayCorrupt("provider call ID is duplicated")
 		}
-		if invocation.Capability().RequiresApproval() {
+		if invocation.Capability().SupportsToolHooks() {
 			target, _ := domain.NewToolHookTarget(string(invocation.InvocationID()), domain.HookCapability(invocation.Capability()))
 			plan.runs.targets[target] = active.turnID
 			plan.runs.tools[string(invocation.InvocationID())] = &toolHookFacts{}

@@ -1,8 +1,9 @@
 package protocol
 
 import (
-	"easycode/internal/domain"
 	"errors"
+
+	"easycode/internal/domain"
 )
 
 // ToolOutputReference 是授权对象的纯展示投影，不包含宿主路径或文件句柄。
@@ -18,7 +19,10 @@ type ToolOutputReference struct {
 }
 
 func (r ToolOutputReference) Validate() error {
-	if !fixedHex(r.ID, 32) || !fixedHex(r.SHA256, 64) || !r.ThreadID.Valid() || !validUUIDv7Text(r.InvocationID) || (r.Source != ToolStdout && r.Source != ToolStderr && r.Source != ToolSearchResult) || r.SavedBytes < 1 || r.SavedBytes > 16<<20 || r.ObservedBytes < r.SavedBytes || (r.Complete && r.SavedBytes != r.ObservedBytes) {
+	if r.Source == ToolMCPResult && (!r.Complete || r.SavedBytes > 1<<20) {
+		return errors.New("invalid MCP output")
+	}
+	if !fixedHex(r.ID, 32) || !fixedHex(r.SHA256, 64) || !r.ThreadID.Valid() || !validUUIDv7Text(r.InvocationID) || (r.Source != ToolStdout && r.Source != ToolStderr && r.Source != ToolSearchResult && r.Source != ToolMCPResult) || r.SavedBytes < 1 || r.SavedBytes > 16<<20 || r.ObservedBytes < r.SavedBytes || (r.Complete && r.SavedBytes != r.ObservedBytes) {
 		return errors.New("invalid saved output reference")
 	}
 	return nil
@@ -66,7 +70,7 @@ func validateTerminalSaving(p ToolTerminalPayload) error {
 		info    ToolOutputInfo
 		enabled bool
 	}{
-		{ToolStdout, p.Stdout, p.Tool == ToolShell}, {ToolStderr, p.Stderr, p.Tool == ToolShell}, {ToolSearchResult, p.Search, p.Tool == ToolGlob || p.Tool == ToolGrep},
+		{ToolStdout, p.Stdout, p.Tool == ToolShell}, {ToolStderr, p.Stderr, p.Tool == ToolShell}, {ToolMCPResult, p.MCP, p.Tool == ToolMCP}, {ToolSearchResult, p.Search, p.Tool == ToolGlob || p.Tool == ToolGrep},
 	} {
 		if entry.info.Validate() != nil || (!entry.enabled && entry.info != (ToolOutputInfo{})) || (entry.enabled && entry.info.Summary.Status == "") {
 			return errors.New("invalid terminal saving union")

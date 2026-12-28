@@ -106,7 +106,7 @@ func (state *agentLoopRunState) handleCommand(ctx context.Context, request loopC
 		state.reject(request, protocol.ControlErrorSessionClosing, true)
 		return
 	}
-	if state.resumePermit != nil && !allowsCommandDuringResume(request.command.Kind()) && !request.controlsHooks(state.resumePermit) {
+	if state.resumePermit != nil && !allowsCommandDuringResume(request.command.Kind()) && !request.controlsHooks(state.resumePermit) && !request.controlsMCP(state.resumePermit) {
 		state.reject(request, protocol.ControlErrorSessionBusy, true)
 		return
 	}
@@ -118,7 +118,7 @@ func (state *agentLoopRunState) handleCommand(ctx context.Context, request loopC
 	// 原 worker 可能仍在结算和通知。封锁后拒绝新工作，查询、取消和退出仍按原路径处理。
 	switch request.command.Kind() {
 	case protocol.CommandSubmitInput, protocol.CommandSubmitConversationalInput, protocol.CommandCompactContext,
-		protocol.CommandRenameSession, protocol.CommandSetWorkMode, protocol.CommandApprovePlan, protocol.CommandSetEffort, protocol.CommandManageHooks:
+		protocol.CommandRenameSession, protocol.CommandSetWorkMode, protocol.CommandApprovePlan, protocol.CommandSetEffort, protocol.CommandManageHooks, protocol.CommandManageMCP:
 		if state.loop.runtime.executionUnavailable() {
 			state.reject(request, protocol.ControlErrorSessionFailed, true)
 			return
@@ -167,6 +167,8 @@ func (state *agentLoopRunState) handleCommand(ctx context.Context, request loopC
 		result, _ := protocol.NewAcceptedCommandResult(request.command, protocol.CommandDispositionResolving)
 		state.emitResult(request, result)
 		state.completeRequest(request.command.RequestID())
+	case protocol.CommandManageMCP:
+		state.manageMCP(request)
 	case protocol.CommandManageHooks:
 		state.manageHooks(request)
 	case protocol.CommandResolveToolApproval:

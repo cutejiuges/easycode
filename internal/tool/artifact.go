@@ -45,12 +45,13 @@ type ArtifactStream string
 const (
 	ArtifactStdout       ArtifactStream = "stdout"
 	ArtifactStderr       ArtifactStream = "stderr"
+	ArtifactMCPResult    ArtifactStream = "mcp_result"
 	ArtifactSearchResult ArtifactStream = "search_result"
 )
 
 // Valid 只接受进程双流与搜索文本来源。
 func (stream ArtifactStream) Valid() bool {
-	return stream == ArtifactStdout || stream == ArtifactStderr || stream == ArtifactSearchResult
+	return stream == ArtifactStdout || stream == ArtifactStderr || stream == ArtifactSearchResult || stream == ArtifactMCPResult
 }
 
 // ArtifactDescriptor 是已发布对象的不可变完整性与归属信息。
@@ -72,6 +73,9 @@ func NewArtifactDescriptor(id ArtifactID, thread domain.ThreadID, invocation Inv
 
 // Validate 验证归属、保存范围和摘要格式。
 func (d ArtifactDescriptor) Validate() error {
+	if d.stream == ArtifactMCPResult && (!d.complete || d.saved > MCPResultBytes) {
+		return errors.New("invalid MCP result descriptor")
+	}
 	if !d.id.Valid() || !d.thread.Valid() || !d.invocation.Valid() || !d.stream.Valid() || d.saved <= 0 || d.saved > ArtifactStreamBytes || d.observed < d.saved || (d.complete && d.saved != d.observed) || len(d.digest) != 64 || strings.ToLower(d.digest) != d.digest {
 		return errors.New("invalid artifact descriptor")
 	}
@@ -188,6 +192,8 @@ func (stream ArtifactStream) SupportsCapability(capability CapabilityID) bool {
 	switch stream {
 	case ArtifactStdout, ArtifactStderr:
 		return capability == CapabilityExec
+	case ArtifactMCPResult:
+		return capability == CapabilityMCP
 	case ArtifactSearchResult:
 		return capability == CapabilityGlob || capability == CapabilityGrep
 	default:

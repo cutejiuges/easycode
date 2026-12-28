@@ -112,6 +112,8 @@ func (metadata ReadResultMetadata) OutputTruncated() bool   { return metadata.ou
 
 // InvocationResult 是可直接持久化并交给 Provider result codec 的冻结结果。
 type InvocationResult struct {
+	mcpInput         MCPInput
+	mcpMetadata      MCPResultMetadata
 	preFeedback      *PreFeedbackSection
 	taskInput        TaskInput
 	taskUpdate       domain.TaskUpdate
@@ -226,7 +228,7 @@ func (result InvocationResult) Validate() error {
 	if err := ValidateResultFields(result.invocationID, c, result.wireKind, result.status, result.code, result.preview, result.budget, result.preFeedback); err != nil {
 		return err
 	}
-	if c != CapabilityTaskProgress && (!result.taskInput.IsZero() || !result.taskUpdate.IsZero()) ||
+	if c != CapabilityMCP && (result.mcpInput.data != nil || result.mcpMetadata != (MCPResultMetadata{})) || c != CapabilityTaskProgress && (!result.taskInput.IsZero() || !result.taskUpdate.IsZero()) ||
 		c != CapabilityQuestion && (result.questionInput != (QuestionInput{}) || result.questionMetadata != (QuestionResultMetadata{})) ||
 		c != CapabilitySkill && (result.skillInput != (SkillInput{}) || result.skillAttachment != (domain.SkillAttachment{})) ||
 		c != CapabilityReadArtifact && (result.artifactInput != (ReadArtifactInput{}) || result.artifactPage != (ArtifactPage{})) ||
@@ -240,6 +242,11 @@ func (result InvocationResult) Validate() error {
 		return errors.New("tool result contains mismatched metadata")
 	}
 	switch c {
+	case CapabilityMCP:
+		if err := result.mcpInput.Validate(); err != nil {
+			return err
+		}
+		return result.mcpMetadata.Validate(result.invocationID, result.status, result.code, result.preview)
 	case CapabilityTaskProgress:
 		return ValidateTaskResultShape(result.taskInput, result.taskUpdate, result.status, result.preview)
 	case CapabilityQuestion:
@@ -349,6 +356,9 @@ func NewReadErrorResult(invocation ReadInvocation, status ResultStatus, code str
 // NewInvocationErrorResult 按真实调用生成不泄漏底层错误的确定结果。
 func NewInvocationErrorResult(invocation Invocation, status ResultStatus, code string, message string) InvocationResult {
 	switch invocation.Capability() {
+	case CapabilityMCP:
+		v, _ := invocation.MCP()
+		return v.failure(status, code, message)
 	case CapabilityTaskProgress:
 		v, _ := invocation.Task()
 		return newTaskErrorResult(v, status, code, message)

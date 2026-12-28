@@ -12,7 +12,7 @@ Write 的稳定 schema/description SHALL 来自同一不可变 catalog；文件�
 
 #### Scenario: Compile the first turn
 - **WHEN** 普通模式下的空会话收到用户输入且 catalog 包含当前 OpenAI facades
-- **THEN** 请求input包含真实用户item，tools 包含稳定排序的九个 function 和一个 custom apply_patch，显式 strict 与实际可省略字段相符，并启用stream、禁用store
+- **THEN** 请求input包含真实用户item，无动态后缀时 tools 包含稳定排序的九个 function 和一个 custom apply_patch，显式 strict 与实际可省略字段相符，并启用stream、禁用store
 
 #### Scenario: Compile the first turn without project instructions
 - **WHEN** 项目指令为空
@@ -44,7 +44,7 @@ Write 的稳定 schema/description SHALL 来自同一不可变 catalog；文件�
 - **WHEN** 显式 effort high 与 summary auto 配置合法
 - **THEN** 顶层 reasoning 精确包含这两个字段，input、tools 和 include 不增加合成内容，store=false
 
-Plan Mode 的普通采样 SHALL 使用原样的本机固定规划指令作为 Responses 顶层 `instructions`，并使用同一操作冻结的 Read、Glob、Grep、ReadArtifact、Skill、`request_user_input` 和 `update_plan` 七项定义。HTTP 与 WebSocket create SHALL 使用相同的规划指令与目录快照。规划指令 SHALL 独立于项目指令，并只随本次请求发送。完整逻辑 `input` 继续按原顺序回放原生历史，保留 call/output、phase 及 opaque reasoning。普通模式 MUST 省略 `instructions` 并使用原有完整目录。独立摘要 SHALL 使用既有完整工具定义、专用摘要提示和实际请求预算，保持 `tool_choice=none`，并省略普通 Plan Mode 的 `instructions`。
+Plan Mode 的普通采样 SHALL 使用原样的本机固定规划指令作为 Responses 顶层 `instructions`，并使用同一操作冻结的 Read、Glob、Grep、ReadArtifact、Skill、`request_user_input` 和 `update_plan` 七项定义。HTTP 与 WebSocket create SHALL 使用相同的规划指令与目录快照。规划指令 SHALL 独立于项目指令，并只随本次请求发送。完整逻辑 `input` 继续按原顺序回放原生历史，保留 call/output、phase 及 opaque reasoning。普通模式 MUST 省略 `instructions` 并使用完整内置目录及当次获准的动态后缀。独立摘要 SHALL 只使用既有完整内置工具定义、专用摘要提示和实际请求预算，保持 `tool_choice=none`，并省略普通 Plan Mode 的 `instructions`。
 
 规划指令与当前已声明工具定义 SHALL 参与完整逻辑请求的确定性内容与属性比较。当存活连接中上一已提交普通请求的属性与当前请求因进出 Plan Mode 而不同时，WebSocket SHALL 按 provider/openai-websocket 发送 full create，并记录 `request_properties_changed`。若中间模式选择未发出实际请求，选回原模式且实际属性、原生前缀及连接资格均相同，选择行为本身 MUST NOT 使已有增量资格失效。
 

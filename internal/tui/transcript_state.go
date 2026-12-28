@@ -287,7 +287,7 @@ func (model transcriptState) installWindow(page protocol.TranscriptListPage, lat
 			message.preview, message.previewMore = item.Preview, item.PreviewMore
 			message.command, message.commandMore = item.Command, item.CommandMore
 			message.notes = item.TranscriptResultNotes
-			message.saving = savingNotice(item.Stdout, item.Stderr, item.Search)
+			message.saving = savingNotice(item.Stdout, item.Stderr, item.Search, item.MCP)
 		}
 		if message.activity != nil && !latest {
 			if prev, ok := model.mainItem(message.cursor); ok && prev.activity != nil && (hasToolResult(*prev.activity) && !hasToolResult(*message.activity) || prev.postSequence > message.postSequence) {
@@ -455,6 +455,7 @@ type transcriptState struct {
 	postHooks                 map[string]protocol.PostHookCommittedPayload
 	toolItems                 map[string]int
 	toolClosed                map[string]bool
+	mcpUncertain              bool
 	toolActivities            map[string]toolActivityState
 	detailOpen                bool
 	detailScroll              int

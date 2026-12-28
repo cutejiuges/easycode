@@ -187,7 +187,7 @@ func TestWebSocketDurableIncrementalAndReset(t *testing.T) {
 	if err != nil || liveEvidence.NativeFingerprint() != restoredEvidence.NativeFingerprint() {
 		t.Fatal("restored native fingerprint differs", err)
 	}
-	if websocketCacheSources(t, conversation) != websocketCacheSources(t, restored) {
+	if !websocketCacheSources(t, conversation).Equal(websocketCacheSources(t, restored)) {
 		t.Fatal("restored content fingerprints differ")
 	}
 	stream, err = restored.Stream(context.Background(), restoredInput)
@@ -232,6 +232,9 @@ func assertPlanWebSocketTransitions(t *testing.T, c *Conversation, requests <-ch
 		{domain.WorkModePlan, ""},
 		{domain.WorkModePlan, fmt.Sprintf("resp-%d-3", generation)},
 		{domain.WorkModeDefault, ""},
+		{domain.WorkModeDefault, ""},
+		{domain.WorkModeDefault, fmt.Sprintf("resp-%d-6", generation)},
+		{domain.WorkModeDefault, ""},
 	} {
 		input := testOpenAITurnInput(t, c, fmt.Sprintf("mode step %d", i+1))
 		if i == 0 {
@@ -241,6 +244,13 @@ func assertPlanWebSocketTransitions(t *testing.T, c *Conversation, requests <-ch
 			}
 		}
 		wantedTools := 10
+		if i == 4 || i == 5 {
+			input, err = input.WithToolCatalog(testsupport.MCPTools(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantedTools = 13
+		}
 		if test.mode == domain.WorkModePlan {
 			input = testPlanModeInput(t, input)
 			wantedTools = 7

@@ -80,7 +80,7 @@ func CheckReasoningRestore(t *testing.T, live, restored NativeConversation, inpu
 		if err != nil || afterEvidence.NativeFingerprint() != beforeEvidence.NativeFingerprint() || !bytes.Equal(afterEvidence.Properties().Bytes(), beforeEvidence.Properties().Bytes()) {
 			t.Fatal("restored request evidence differs", err)
 		}
-		if conversation.TestCacheSources(t) != beforeSources {
+		if !conversation.TestCacheSources(t).Equal(beforeSources) {
 			t.Fatal("restored profile/source fingerprint differs")
 		}
 		if !bytes.Equal(before.Bytes(), after.Bytes()) {

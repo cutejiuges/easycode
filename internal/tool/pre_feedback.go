@@ -80,7 +80,7 @@ func (r InvocationResult) PreFeedbackBytes() int {
 }
 
 func acceptsPreFeedback(c CapabilityID, status ResultStatus, budget ResultBudgetMetadata) bool {
-	return c.RequiresApproval() && (status == ResultSuccess || status == ResultError || status == ResultConflict) && budget.Reason() != BudgetRecovery && budget.Reason() != BudgetRejected
+	return c.SupportsToolHooks() && (status == ResultSuccess || status == ResultError || status == ResultConflict) && budget.Reason() != BudgetRecovery && budget.Reason() != BudgetRejected
 }
 
 // WithPreFeedback 绑定独立反馈段，原始 preview 和 artifact 保持不变。

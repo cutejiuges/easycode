@@ -8,9 +8,9 @@
 
 ### Requirement: Context planning uses typed ordered sources
 
-上下文规划 SHALL 只接收强类型的 Provider profile、当前操作冻结的已声明 Tool Catalog snapshot、可选项目指令快照、可选 Skill metadata 快照、已提交有效窗口语义快照、Provider 原生历史 footprint、不携带额外正文的当前采样状态、可选任务内容 stamp 和可选预算。来源 MUST 按 `provider_profile`、`tool_catalog`、可选 `project_instructions`、可选 `skill_catalog`、`committed_history`、`current_input` 的固定顺序出现；无项目指令文档时 MUST 省略 `project_instructions`，无可向模型披露的 Skill 时 MUST 省略 `skill_catalog`。规划不得隐式读取时间戳、随机 ID、cwd、环境变量、Session 路径、git 状态、文件系统或网络。
+上下文规划 SHALL 只接收强类型的 Provider profile、当前操作冻结的已声明 Tool Catalog snapshot、可选项目指令快照、可选 Skill metadata 快照、已提交有效窗口语义快照、Provider 原生历史 footprint、不携带额外正文的当前采样状态、可选任务内容 stamp 和可选预算。来源 MUST 按 `provider_profile`、`tool_catalog`、可选 `mcp_catalog`、可选 `project_instructions`、可选 `skill_catalog`、`committed_history`、`current_input` 的固定顺序出现；本次采样无已共享动态入口时 MUST 省略 `mcp_catalog`，无项目指令文档时 MUST 省略 `project_instructions`，无可向模型披露的 Skill 时 MUST 省略 `skill_catalog`。规划不得隐式读取时间戳、随机 ID、cwd、环境变量、Session 路径、git 状态、文件系统或网络。
 
-`provider_profile` SHALL 只包含 Provider family、model、既有显式 schema revision 以及实际非默认普通请求策略的确定性身份，不得包含 API key、base URL 凭据、配置路径或其他 secret。新设置省略时 profile canonical bytes 和 source revision MUST 与既有默认基线一致；不得递增固定 revision、增加格式版本路由或从 profile 反向重建原生历史。`tool_catalog` SHALL 只包含 catalog revision、稳定排序的 facade schema canonical bytes 与内容派生 fingerprint，不得包含 executor、invocation/call identity、权限临时状态或 workspace 绝对路径。`project_instructions` SHALL 只包含经过发现契约验证的不可变快照、内容派生 revision、截断状态和项目根相对来源，不得包含绝对项目根或启动 cwd。规划 MUST 是纯内存操作，且不得修改输入快照或 Provider 原生历史。
+`provider_profile` SHALL 只包含 Provider family、model、既有显式 schema revision 以及实际非默认普通请求策略的确定性身份，不得包含 API key、base URL 凭据、配置路径或其他 secret。新设置省略时 profile canonical bytes 和 source revision MUST 与既有默认基线一致。不得递增固定 revision、增加格式版本路由或从 profile 反向重建原生历史。`tool_catalog` SHALL 只包含内置分区的 catalog revision、稳定排序的 facade schema canonical bytes 与内容派生 fingerprint，不得包含 executor、invocation/call identity、权限临时状态或 workspace 绝对路径。`mcp_catalog` SHALL 只包含从已确认选择中实际发送给对应协议的有序动态声明及内容派生身份，不能带入连接代次、授权状态、执行绑定、未选条目、选择草稿、运行进度、来源文件、argv 或绝对路径。`project_instructions` SHALL 只包含经过发现契约验证的不可变快照、内容派生 revision、截断状态和项目根相对来源，不得包含绝对项目根或启动 cwd。规划 MUST 是纯内存操作，且不得修改输入快照或 Provider 原生历史。
 
 Plan Mode 的普通采样 SHALL 在 `provider_profile` 的 canonical 内容使用由实际发送的本机固定规划指令正文派生的身份。该来源的估算 SHALL 覆盖这份正文一次。当前操作冻结的已声明目录 SHALL 同时供规划与 Provider 编译使用。普通输入预检、工具或问卷后的同回合续写以及压缩前后用于普通采样的窗口比较，均 SHALL 使用相应操作冻结的规划指令与目录。摘要请求本身沿用独立的实际 wire 估算与既有摘要契约。规划指令的正文和身份不得作为项目指令、当前输入或已提交历史另计。
 
@@ -28,7 +28,7 @@ Plan Mode 的普通采样 SHALL 在 `provider_profile` 的 canonical 内容使�
 - **THEN** 计划摘要、错误和诊断不包含 API key、URL 凭据或 workspace 绝对路径
 
 #### Scenario: Omit an empty project source
-- **WHEN** 项目指令快照不含任何选中文档且 Skill 目录为空
+- **WHEN** 项目指令快照不含任何选中文档、Skill 目录为空且无已共享工具
 - **THEN** 计划保持 `provider_profile`、`tool_catalog`、`committed_history`、`current_input` 的固定顺序
 - **THEN** cache segments、stable prefix fingerprint 和预算结果不因空占位而改变
 
@@ -92,11 +92,19 @@ Skill metadata SHALL 只包含实际发送的稳定名称、描述、调用策�
 - **WHEN** 两次规划都处于普通模式且实际模型内容与设置相同，中间曾选中 Plan Mode
 - **THEN** 普通模式不产生规划指令字段、额外正文估算或模式序号，其 canonical bytes、source revision 及稳定前缀指纹与既有普通基线相同
 
+#### Scenario: Place the shared set before project and Skill content
+- **WHEN** 本轮同时有 MCP 工具、项目指令和 Skill 目录
+- **THEN** 只在内置工具与项目指令之间增加一个 `mcp_catalog`，声明估算恰好一次，执行资格变化不作为模型内容
+
+#### Scenario: Plan only the reviewed subset
+- **WHEN** 完整发现超过 64 项但选择了两项，另一次以相反的勾选顺序确认同两项，其他输入相同
+- **THEN** 估算、顺序、canonical bytes 和组合指纹一致。未选工具的名称、说明和约束不参与请求、估算或预检，也不会被错误判断为超额
+
 ### Requirement: Context plans are immutable validated snapshots
 
 上下文计划 SHALL 使用唯一当前的强类型 shape，并深拷贝所有调用方可变输入；纯内存 plan MUST NOT 携带固定 format revision 或按 revision 选择 validator。计划 MUST 拒绝未知来源 kind、重复来源、非法顺序、空 source revision、非法 Tool Catalog、非法项目指令快照、非法 Skill 目录、非法估算状态、Provider family 不匹配及无效缓存计划。所有返回 slice、bytes 或嵌套值的读取操作 MUST 返回独立副本。
 
-计划 SHALL 把 `provider_profile` 与当前操作已声明的 `tool_catalog` 映射为 stable cache segments，把可选 `project_instructions` 映射为 project-stable cache segment，把可选 `skill_catalog` 映射为 project-stable segment，把 `committed_history` 映射为 turn-stable segment，把 `current_input` 映射为 volatile segment，并复用 `context/cache-plan` 的 canonical JSON、排序和 stable prefix fingerprint 契约。Tool Catalog 的 canonical bytes、source revision、fingerprint 与估算 SHALL 覆盖实际发送给对应 Provider 的全部 facade schema/description。普通模式使用包含 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question、Task 的完整目录，Plan Mode 依照 tool/invocation-loop 使用七项定义。Exec 动态 command、workdir、timeout、approval、sandbox 临时状态与环境实际值不得进入 catalog source。来源生命周期、source revision 与缓存稳定级别 MUST 保持为不同的强类型概念。
+计划 SHALL 把 `provider_profile` 与当前操作已声明的 `tool_catalog` 映射为 stable cache segments，把可选 `mcp_catalog` 映射为 session-stable cache segment，把可选 `project_instructions` 映射为 project-stable cache segment，把可选 `skill_catalog` 映射为 project-stable segment，把 `committed_history` 映射为 turn-stable segment，把 `current_input` 映射为 volatile segment，并复用 `context/cache-plan` 的 canonical JSON、排序和 stable prefix fingerprint 契约。Tool Catalog 的内置与可选动态分区各自的 canonical bytes、source revision、fingerprint 与估算合计 SHALL 覆盖实际发送给对应 Provider 的全部 facade schema/description。普通模式使用包含 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question、Task 的内置目录及本次已授权的动态后缀，Plan Mode 依照 tool/invocation-loop 使用七项定义。Exec 动态 command、workdir、timeout、approval、sandbox 临时状态与环境实际值不得进入 catalog source。来源生命周期、source revision 与缓存稳定级别 MUST 保持为不同的强类型概念。
 
 #### Scenario: Mutate caller-owned planning inputs
 - **WHEN** 调用方在计划创建后修改原 Tool Catalog bytes、项目指令、语义 turn slice、有序消息 buffer 或 getter 返回的数据
@@ -167,13 +175,13 @@ Question 的静态 schema/description SHALL 纳入同一 tool_catalog source；�
 
 #### Scenario: Add a question definition deterministically
 - **WHEN** 将提问定义加入当前完整 catalog 并以不同注册顺序构造
-- **THEN** 两次得到同一十能力定义 bytes 与新 fingerprint，失效来源明确为 tool_catalog
+- **THEN** 两次得到同一十项内置能力定义 bytes 与新 fingerprint，失效来源明确为 tool_catalog
 
 任务进度的静态 schema/description SHALL 纳入同一 tool_catalog source，并遵循两家 facade 的确定性定义；添加该能力必须可解释地改变目录 revision/fingerprint。动态任务标签、activeForm、状态、说明、当前列表、折叠/焦点、更新来源 sequence/turn/invocation 不得进入稳定目录或 profile。任务内容在原生历史或 checkpoint 包装中的变化 SHALL 只改变适用历史尾部及完整请求，不改变已冻结工具定义。仅来源身份不同而实际列表和其他模型内容相同，内容 fingerprint MUST 相同。
 
 #### Scenario: Add task progress to the complete catalog
 - **WHEN** 两次以不同注册顺序构造含 TodoWrite/update_plan 的完整当前目录
-- **THEN** 两次得到相同十能力 canonical 定义及新 fingerprint，失效来源为 tool_catalog
+- **THEN** 两次得到相同十项内置能力 canonical 定义及新 fingerprint，失效来源为 tool_catalog
 
 #### Scenario: Change task state without changing the stable prefix
 - **WHEN** 静态目录不变，模型把同一任务从 pending 更新到 completed 或用户折叠列表
@@ -205,6 +213,14 @@ Question 的静态 schema/description SHALL 纳入同一 tool_catalog source；�
 #### Scenario: 区分初始摘要和本地用户输入
 - **WHEN** 用户在刚创建或恢复的摘要分支查看上下文，尚未提交任何真实输入
 - **THEN** committed_history 的修订为一。相同目标、实际来源与正文在恢复后得到相同的规划、体量及分段指纹。下一真实输入按本地实际提交的增量推进修订，不把初始摘要变成普通输入
+
+#### Scenario: Keep builtin identity stable when only MCP changes
+- **WHEN** 固定模型与其他上下文，仅更换一项实际发送的 MCP 定义
+- **THEN** `tool_catalog` 的字节、估算、revision 和 fingerprint 不变，`mcp_catalog` 的内容身份与组合稳定前缀改变。省略动态后缀时返回原有基线
+
+#### Scenario: Count the exact request under compaction
+- **WHEN** 带动态目录的普通操作需要压缩
+- **THEN** 摘要请求只按内置定义和禁止工具选择的实际请求预检，安装后普通窗口重新包含适用的动态声明，不借摘要较小的目录通过普通预算
 
 ### Requirement: Token estimates preserve method and uncertainty
 

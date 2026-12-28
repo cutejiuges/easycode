@@ -7,6 +7,7 @@ import (
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/protocol"
+	"easycode/internal/tool"
 )
 
 // loopWorker 把一次操作交给会话循环等待，关闭顺序与具体操作无关。
@@ -19,6 +20,7 @@ type loopWorker struct {
 
 // operation 固定 worker 的模型设置和出口。自动压缩沿用所属回合的设置。
 type operation struct {
+	catalog tool.CatalogSnapshot
 	session *Runtime
 	profile contextplan.ProviderProfile
 	emit    Emitter
@@ -29,12 +31,26 @@ func startLoopWorker(ctx context.Context, runtime *Runtime, profile contextplan.
 	operationCtx, cancel := context.WithCancel(ctx)
 	events := make(chan runtimePublication)
 	finished := make(chan error, 1)
+	catalog, captureErr := runtime.captureCatalog(profile)
 	go func() {
-		op := operation{session: runtime, profile: profile,
+		op := operation{session: runtime, profile: profile, catalog: catalog,
 			publish: func(publication runtimePublication) { events <- publication },
-			emit:    func(event protocol.Event) { events <- runtime.publishContext(profile, event) },
+			emit: func(event protocol.Event) {
+				publication := runtime.publishContext(profile, event)
+				if event.Kind == protocol.EventMCPCallProgress {
+					select {
+					case events <- publication:
+					default:
+					}
+					return
+				}
+				events <- publication
+			},
 		}
-		err := run(operationCtx, &op)
+		err := captureErr
+		if err == nil {
+			err = run(operationCtx, &op)
+		}
 		close(events)
 		finished <- err
 		close(finished)

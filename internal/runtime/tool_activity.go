@@ -67,6 +67,8 @@ func (tg *toolGroup) notifyToolResult(turn domain.TurnID, result tool.Invocation
 	}
 	terminal := protocol.ToolTerminalPayload{ToolActivityPayload: p, ResultPreview: preview}
 	switch result.Capability() {
+	case tool.CapabilityMCP:
+		terminal.MCP = tool.ProjectOutputSaving(result.MCPMetadata().Saving, 0)
 	case tool.CapabilityExec:
 		m := result.ExecMetadata()
 		terminal.Stdout = tool.ProjectOutputSaving(m.StdoutSaving(), m.Stdout().ObservedBytes())

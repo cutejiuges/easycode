@@ -131,6 +131,9 @@ func (batch *sampleBatch) consumeProviderStream(
 
 func (batch *sampleBatch) runProviderSample(ctx context.Context, turnID domain.TurnID, index uint32) (provider.StreamEvent, *modelAttempt, error) {
 	runtime := batch.op.session
+	if _, e := batch.op.narrowCatalog(ctx, true); e != nil {
+		return provider.StreamEvent{}, nil, e
+	}
 	providerInput, plan, err := batch.op.planTurnInput()
 	if err != nil {
 		return provider.StreamEvent{}, nil, err
@@ -146,6 +149,23 @@ func (batch *sampleBatch) runProviderSample(ctx context.Context, turnID domain.T
 		return provider.StreamEvent{}, nil, fault.New(fault.CodeSessionWrite, "session cannot continue")
 	}
 	request := batch.op.beginModelAttempt(ctx, domain.HookObservation{Kind: "sampling", TurnID: turnID, Sample: &index}, plan.TotalEstimate())
+	for {
+		changed, e := batch.op.narrowCatalog(ctx, false)
+		if e != nil {
+			return provider.StreamEvent{}, request, e
+		}
+		if !changed {
+			break
+		}
+		providerInput, plan, err = batch.op.planTurnInput()
+		if err != nil {
+			return provider.StreamEvent{}, request, err
+		}
+		batch.sources, err = runtime.freezeCacheSources(plan)
+		if err != nil {
+			return provider.StreamEvent{}, request, err
+		}
+	}
 	if err := request.enter(ctx); err != nil {
 		return provider.StreamEvent{}, request, err
 	}

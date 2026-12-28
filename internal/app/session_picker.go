@@ -145,11 +145,8 @@ func runPickerTerminal(runCtx context.Context, cancel context.CancelFunc, option
 	if !delivered {
 		defer func() { outcome.CreationNotice = owner.lastCreation.notice }()
 	}
-	if errors.Is(cleanupErr, context.DeadlineExceeded) {
-		return sessionListFailure("session cleanup timed out")
-	}
 	if cleanupErr != nil {
-		return sessionListFailure("session picker cleanup or recovery failed")
+		return pickerCleanupFailure(cleanupErr)
 	}
 	if output.hasFailed() {
 		return runtimeFailure(fault.New(fault.CodeOutput, "write session picker output failed"))
@@ -167,6 +164,18 @@ func runPickerTerminal(runCtx context.Context, cancel context.CancelFunc, option
 		return sessionListFailure("session picker failed")
 	}
 	return Outcome{Class: ExitSuccess}
+}
+
+func pickerCleanupFailure(err error) Outcome {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return sessionListFailure("session cleanup timed out")
+	}
+	// Shutdown 也交付活动会话停止的原因，保留运行时封存失败回合的分类。
+	var failure *fault.Error
+	if errors.As(err, &failure) && failure.Code == fault.CodeSessionWrite {
+		return runtimeFailure(failure)
+	}
+	return sessionListFailure("session picker cleanup or recovery failed")
 }
 
 // pickerTerminalOutput 保留实际终端描述符，避免错误监测包装隐藏 resize 能力。

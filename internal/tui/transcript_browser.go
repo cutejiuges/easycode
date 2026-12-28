@@ -574,7 +574,7 @@ func detailPositionIndex(source protocol.TranscriptBodySource, stream protocol.T
 		return 3
 	case protocol.ToolStderr:
 		return 4
-	case protocol.ToolSearchResult:
+	case protocol.ToolMCPResult, protocol.ToolSearchResult:
 		return 5
 	}
 	switch source {
@@ -619,6 +619,8 @@ func readableOutput(item protocol.TranscriptListItem) (first protocol.ToolOutput
 		return "", false
 	}
 	switch {
+	case item.MCP.Readable:
+		return protocol.ToolMCPResult, false
 	case item.Search.Readable:
 		return protocol.ToolSearchResult, false
 	case item.Stdout.Readable:

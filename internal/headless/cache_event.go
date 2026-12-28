@@ -1,6 +1,8 @@
 package headless
 
 import (
+	"fmt"
+
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
 )
@@ -24,7 +26,7 @@ type StreamCacheSnapshot struct {
 	Wire                string                            `json:"wire"`
 	Model               string                            `json:"model"`
 	Policy              protocol.CachePolicyPayload       `json:"policy"`
-	Sources             [6]protocol.CacheSourcePayload    `json:"sources"`
+	Sources             []protocol.CacheSourcePayload     `json:"sources"`
 	StableFingerprint   string                            `json:"stable_fingerprint"`
 	ContentFingerprint  string                            `json:"content_fingerprint"`
 	ChangeReason        string                            `json:"change_reason"`
@@ -39,5 +41,8 @@ type StreamCacheSnapshot struct {
 
 func (StreamCacheSnapshotEvent) streamEvent() {}
 func (p StreamCacheSnapshot) validate() error {
+	if len(p.Sources) != 6 || p.ChangedSource == "mcp_catalog" {
+		return fmt.Errorf("invalid headless cache sources")
+	}
 	return protocol.CacheSnapshotPayload(p).Validate()
 }

@@ -16,14 +16,14 @@ type NativeRejection[E any] struct {
 }
 
 // PrepareRejection 按模型调用顺序重新核对整个样本，遇到硬错误立即放弃。
-func PrepareRejection[E, C any](family domain.ProviderFamily, calls []C, describe func(C) NativeToolCall, outputs func([]tool.RejectedCall) (E, error)) (*NativeRejection[E], error) {
+func PrepareRejection[E, C any](scope tool.RejectionScope, family domain.ProviderFamily, calls []C, describe func(C) NativeToolCall, outputs func([]tool.RejectedCall) (E, error)) (*NativeRejection[E], error) {
 	if len(calls) == 0 || len(calls) > tool.MaxBudgetCalls {
 		return nil, fmt.Errorf("invalid rejected call count")
 	}
 	r := &NativeRejection[E]{calls: make([]tool.RejectedCall, 0, len(calls))}
 	for i, raw := range calls {
 		c := describe(raw)
-		rejected, peer, err := tool.NewRejectedCall(family, uint32(i), c.Name, c.Wire, c.ID, c.Arguments)
+		rejected, peer, err := tool.NewRejectedCall(scope, family, uint32(i), c.Name, c.Wire, c.ID, c.Arguments)
 		if err != nil {
 			return nil, err
 		}

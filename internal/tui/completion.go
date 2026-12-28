@@ -58,6 +58,7 @@ func builtinCompletionCandidates() []completionCandidate {
 		{id: completionIdentity{kind: completionBuiltin, name: "effort"}, description: "Set next operation reasoning effort", hint: "[level|auto|reset]"},
 		{id: completionIdentity{kind: completionBuiltin, name: helpCommandName}, description: "Show help and shortcuts"},
 		{id: completionIdentity{kind: completionBuiltin, name: "hooks"}, description: "Browse command hooks"},
+		{id: completionIdentity{kind: completionBuiltin, name: "mcp"}, description: "Manage local MCP servers and tools"},
 		{id: completionIdentity{kind: completionBuiltin, name: modelCommandName}, description: "Choose a profile and review how to continue", hint: "[current|profile]"},
 		{id: completionIdentity{kind: completionBuiltin, name: "plugins"}, description: "Browse local plugins"},
 		{id: completionIdentity{kind: completionBuiltin, name: "rename"}, description: "Rename the current conversation", hint: "[title]"},

@@ -122,7 +122,11 @@ func (q *transcriptQueries) joinTranscript(view domain.TranscriptView, start uin
 				return transcriptAppend{}, errors.New("transcript call order mismatch")
 			}
 			facade := q.facades[item.CallName]
-			if !facade.MatchesInvocation(entry.Invocation) {
+			if v, ok := entry.Invocation.MCP(); ok {
+				if v.Input().Definition().Identity().ModelName() != item.CallName {
+					return transcriptAppend{}, errors.New("transcript MCP identity mismatch")
+				}
+			} else if !facade.MatchesInvocation(entry.Invocation) {
 				return transcriptAppend{}, errors.New("transcript call capability mismatch")
 			}
 			callIndex++

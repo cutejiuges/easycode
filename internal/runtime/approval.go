@@ -6,10 +6,12 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/protocol"
+	"easycode/internal/secret"
 	"easycode/internal/session"
 	"easycode/internal/tool"
 )
@@ -48,6 +50,8 @@ type approvalResolution struct {
 }
 
 type runtimeApproval struct {
+	dispatcher tool.MCPDispatcher
+	invalid    <-chan struct{}
 	request    tool.ApprovalRequest
 	decisions  []tool.ApprovalDecision
 	cancelled  <-chan struct{}
@@ -59,6 +63,21 @@ func interruptedApproval(published bool) approvalResolution {
 	return approvalResolution{outcome: tool.ApprovalOutcomeAbort, source: session.ApprovalSourceInterruption, published: published}
 }
 
+func (a *runtimeApproval) invalidate() {
+	if a.resolution.outcome == "" {
+		a.resolve(approvalResolution{outcome: tool.ApprovalOutcomeDeny, source: session.ApprovalSourceMCPInvalidation, published: true})
+	}
+}
+
+func invalidMCP(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
 // resolve 和 interrupt 只在 approvalState 持锁时调用。
 func (active *runtimeApproval) resolve(decision approvalResolution) {
 	active.resolution = decision
@@ -67,7 +86,11 @@ func (active *runtimeApproval) resolve(decision approvalResolution) {
 
 func (active *runtimeApproval) interrupt() {
 	if active.resolution.outcome == "" {
-		active.resolve(interruptedApproval(true))
+		if invalidMCP(active.invalid) {
+			active.invalidate()
+		} else {
+			active.resolve(interruptedApproval(true))
+		}
 	}
 }
 
@@ -102,6 +125,29 @@ func (runtime *Runtime) ResolveToolApproval(response tool.ApprovalResponse) erro
 		response.Fingerprint() != request.Fingerprint() || !slices.Contains(active.decisions, response.Decision()) {
 		return errApprovalMismatch
 	}
+	if active.dispatcher != nil {
+		if secret.SensitiveText(response.Feedback()) {
+			return errApprovalMismatch
+		}
+		runtime.approvals.mu.Unlock()
+		check, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := active.dispatcher.Recheck(check)
+		cancel()
+		runtime.approvals.mu.Lock()
+		if runtime.approvals.active != active || active.resolution.outcome != "" {
+			return errNoActiveApproval
+		}
+		if err != nil || invalidMCP(active.invalid) {
+			active.invalidate()
+			return errNoActiveApproval
+		}
+		select {
+		case <-active.cancelled:
+			active.interrupt()
+			return errNoActiveApproval
+		default:
+		}
+	}
 	active.resolve(approvalResolution{
 		outcome: tool.ApprovalOutcome(response.Decision()), source: session.ApprovalSourceInteractive,
 		feedback: response.Feedback(), published: true,
@@ -133,7 +179,20 @@ func (tg *toolGroup) waitForApproval(ctx context.Context, emit Emitter, request 
 		}
 	}
 	var presentation *protocol.ApprovalPresentation
-	if request.Capability() != tool.CapabilityExec {
+	var mcp *protocol.MCPApproval
+	var dispatcher tool.MCPDispatcher
+	timeout := request.ExecInput().TimeoutMillis()
+	if request.Capability() == tool.CapabilityMCP {
+		input, limit := request.MCP()
+		binding, ok := tg.catalog.MCPFor(input)
+		if !ok {
+			return approvalResolution{}, fault.New(fault.CodeTurnFailed, "missing MCP approval binding")
+		}
+		dispatcher = binding.Dispatcher()
+		id := input.Definition().Identity()
+		mcp = &protocol.MCPApproval{Source: id.Source, Server: id.Server, Tool: id.Tool, ModelName: id.ModelName(), Arguments: string(input.Arguments()), Allowance: limit}
+		timeout = tool.MCPTimeoutMillis
+	} else if request.Capability() != tool.CapabilityExec {
 		value, err := approvalPresentation(request)
 		if err != nil {
 			return approvalResolution{}, err
@@ -145,7 +204,7 @@ func (tg *toolGroup) waitForApproval(ctx context.Context, emit Emitter, request 
 	for index, decision := range offered {
 		decisions[index] = protocol.ApprovalDecision(decision)
 	}
-	event, err := protocol.NewToolApprovalRequested(protocol.ToolApprovalRequestedPayload{InputRewrite: rewrite, RequestID: string(request.RequestID()), InvocationID: string(request.InvocationID()), ProviderCallID: string(request.ProviderCallID()), Capability: string(request.Capability()), Reason: reason, RelativePath: request.RelativePath(), Fingerprint: string(request.Fingerprint()), Presentation: presentation, Decisions: decisions, Command: request.ExecInput().Command(), TimeoutMillis: request.ExecInput().TimeoutMillis()})
+	event, err := protocol.NewToolApprovalRequested(protocol.ToolApprovalRequestedPayload{InputRewrite: rewrite, RequestID: string(request.RequestID()), InvocationID: string(request.InvocationID()), ProviderCallID: string(request.ProviderCallID()), Capability: string(request.Capability()), Reason: reason, RelativePath: request.RelativePath(), Fingerprint: string(request.Fingerprint()), Presentation: presentation, Decisions: decisions, Command: request.ExecInput().Command(), TimeoutMillis: timeout, MCP: mcp})
 	if err != nil {
 		return approvalResolution{}, fault.New(fault.CodeTurnFailed, "approval event is invalid")
 	}
@@ -153,6 +212,10 @@ func (tg *toolGroup) waitForApproval(ctx context.Context, emit Emitter, request 
 		return approvalResolution{}, err
 	}
 	active := &runtimeApproval{request: request, decisions: offered, cancelled: ctx.Done(), done: make(chan struct{})}
+	if dispatcher != nil {
+		active.dispatcher = dispatcher
+		active.invalid = dispatcher.Invalidated()
+	}
 	runtime.approvals.mu.Lock()
 	if runtime.approvals.active != nil {
 		runtime.approvals.mu.Unlock()
@@ -170,6 +233,7 @@ func (tg *toolGroup) waitForApproval(ctx context.Context, emit Emitter, request 
 	emit(runtime.decorate(event, turnID))
 	select {
 	case <-active.done:
+	case <-active.invalid:
 	case <-ctx.Done():
 	}
 	runtime.approvals.mu.Lock()
@@ -184,6 +248,9 @@ func (tg *toolGroup) decideApproval(ctx context.Context, emit Emitter, request t
 	runtime := tg.session
 	if err := runtime.requireExecution(); err != nil {
 		return approvalResolution{}, err
+	}
+	if request.Capability() == tool.CapabilityMCP {
+		return tg.waitForApproval(ctx, emit, request)
 	}
 	state := tg.toolCalls[request.InvocationID()]
 	forced := request.CreateSource() != "" || state != nil && state.pre != nil && domain.HookRequiresReview(state.pre.Finished)
@@ -217,6 +284,9 @@ func (tg *toolGroup) decideApproval(ctx context.Context, emit Emitter, request t
 
 func (resolution approvalResolution) rejection(label string, invocation tool.Invocation) tool.InvocationResult {
 	status, code, verb := tool.ResultDenied, "approval_denied", "denied"
+	if resolution.source == session.ApprovalSourceMCPInvalidation {
+		return tool.NewInvocationErrorResult(invocation, tool.ResultDenied, "mcp_definition_changed", "MCP selection changed. Call withdrawn before sending.")
+	}
 	if resolution.outcome == tool.ApprovalOutcomeAbort {
 		status, code, verb = tool.ResultCancelled, "user_aborted", "cancelled"
 	} else if resolution.source == session.ApprovalSourceHeadless {

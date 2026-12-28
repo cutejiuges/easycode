@@ -80,6 +80,9 @@ func (owner *chatShutdown) finish(ctx context.Context, earlier error) error {
 	if r.operations != nil {
 		<-r.operations.done
 	}
+	if r.closeMCP != nil {
+		result = errors.Join(result, r.closeMCP())
+	}
 	if r.fileSource != nil {
 		result = errors.Join(result, waitForCleanup(ctx, r.fileSource.Close))
 	}

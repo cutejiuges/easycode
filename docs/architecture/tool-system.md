@@ -534,6 +534,14 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 
 测试入口：`internal/tool/builtin/write_unix_test.go`、`internal/tool/builtin/write_crash_unix_test.go`、`internal/runtime/write_test.go`、两家 Provider 的 `restore_test.go`，以及 `internal/app/write_e2e_test.go`、`internal/app/write_resume_test.go`、`internal/app/write_stream_test.go`。macOS 已运行真实发布、竞争与进程崩溃测试。Linux arm64 已运行进程所有权及会话续写定向回归。Linux 和 Windows amd64 已交叉编译，发布和故障行为按实际运行平台记录。
 
+### 本地 MCP 工具
+
+`mcp.call` 是共享能力，每个已选声明有独立模型名和参数约束。工具定义、输入证据和实际派发绑定分别由 [MCPDefinition](../../internal/tool/mcp_definition.go)、[MCPReadyEvidence](../../internal/tool/mcp_evidence.go) 与 [MCPBinding](../../internal/tool/mcp_catalog.go) 协作。模型名不用于反推原始身份。内置工具顺序稳定，动态条目独立排序。Plan、独立摘要和 headless 没有动态后缀。
+
+每次调用沿用有序工具组和独占派发。只有 `tool_call_ready` 同批提交后才允许询问。用户仅可批准一次。审批和 `tool_execution_started` 依次确认写入，最后由连接持有者裁决取消和发送。失效先于人工答复时，`tool_approval_decided` 以 `mcp_invalidation` 记录拒绝，与未派发结果同批。没有可信终态时按 `outcome_uncertain` 收口，剩余调用只补配对。MCP 不经过工具 Hook 授权或会话放行。`mcp_call_progress` 仅携带调用身份和数值，不写 Session。
+
+`tool_call_result` 保存唯一规范结果、预览和预算。最多 1 MiB 正文，预览在共享账本内另限 64 KiB。文本按 UTF-8 边界缩短，结构化值超限仅显示说明。完整保存时以 `mcp_result` 引用供 ReadArtifact 和终端分页。恢复用同次 ready、审批及原生调用证据校验，原有结果不重算，缺口不重发。见[固定崩溃切点](../../internal/runtime/mcp_call_test.go)。
+
 ## 11. Session 事实与 RuntimeEvent
 
 | 信息 | Session durable fact | RuntimeEvent | 说明 |
@@ -588,9 +596,9 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 
 - Skill：已通过 `add-local-skills` 接入 `skill.read`，两家 structured facade 均为 `Skill`，复用只读调度和 durable ledger；不执行脚本，不提升权限。
 - TUI 命令/Skill 首词补全只读取冻结展示元数据并编辑草稿，不调用 `skill.read` 或加载正文；正式提交继续使用原有显式附件准备与来源校验。没有新增模型工具、执行权限或持久化字段，见[输入补全规格](../../openspec/specs/tui/input-completion/spec.md)。
-- MCP tools：属于 P6 的远程 catalog、trust、认证和动态 schema 能力。
+- 本地 MCP 已支持逐次授权和动态工具目录。远程传输、外部认证与 Elicitation 留待独立设计。
 - Agent/Subagent：属于 P7 的 thread、budget、completion envelope 和取消传播能力。
-- 已接入四种工具命令 Hook、其余生命周期事件、独立信任与文件委托、受限原生插件声明和手动重载。P6 后续包括 MCP、自动热加载与其他[事件缺口](../roadmap/capability-status.md#hook-后续缺口)。
+- 已接入四种工具命令 Hook、其余生命周期事件、独立信任与文件委托、受限原生插件声明和手动重载。P6 后续包括远程 MCP、自动热加载与其他[事件缺口](../roadmap/capability-status.md#hook-后续缺口)。
 - 完整跨平台 sandbox 矩阵：P8；P3 只实现已验证平台能力并对其他平台失败关闭。
 
 ## 14. 推荐的 OpenSpec 纵向切片

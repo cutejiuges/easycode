@@ -234,8 +234,8 @@ func TestStatusCloseReopenAndRemountIgnoreEarlierQueries(t *testing.T) {
 	}
 	policy, _ := protocol.NewCachePolicyPayload(domain.DefaultCachePolicy())
 	p := protocol.CacheSnapshotPayload{Scope: "process", Family: domain.ProviderOpenAI, Wire: domain.ProviderOpenAI.Wire(), Model: "test", Activity: "idle", Baseline: "fresh", Policy: policy, ChangeReason: "first_request", StableFingerprint: policy.Fingerprint, ContentFingerprint: policy.Fingerprint}
-	for i, k := range []string{"provider_profile", "tool_catalog", "project_instructions", "skill_catalog", "committed_history", "current_input"} {
-		p.Sources[i] = protocol.CacheSourcePayload{Kind: k, Present: true, Revision: "test", Fingerprint: policy.Fingerprint}
+	for _, k := range []string{"provider_profile", "tool_catalog", "project_instructions", "skill_catalog", "committed_history", "current_input"} {
+		p.Sources = append(p.Sources, protocol.CacheSourcePayload{Kind: k, Present: true, Revision: "test", Fingerprint: policy.Fingerprint})
 	}
 	e, err := protocol.NewCacheSnapshot(taskTestSession, taskTestThread, p)
 	if err != nil {

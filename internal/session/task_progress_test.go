@@ -218,7 +218,8 @@ func TestTaskReplayEnforcesExclusiveNoApprovalAndNoHookGrammar(t *testing.T) {
 					t.Fatal("task admitted approval metadata")
 				}
 				request, _ := tool.ParseApprovalRequestID(string(inv.InvocationID()))
-				p := ToolApprovalDecidedPayload{RequestID: request, InvocationID: inv.InvocationID(), Fingerprint: tool.NewCandidateFingerprint([]byte("candidate")), Outcome: tool.ApprovalOutcomeAllowOnce, Source: ApprovalSourceInteractive, Metadata: ApprovalMetadataPayload{Capability: tool.CapabilityWrite, RelativePath: "answer.txt"}}
+				path := "answer.txt"
+				p := ToolApprovalDecidedPayload{RequestID: request, InvocationID: inv.InvocationID(), Fingerprint: tool.NewCandidateFingerprint([]byte("candidate")), Outcome: tool.ApprovalOutcomeAllowOnce, Source: ApprovalSourceInteractive, Metadata: ApprovalMetadataPayload{Capability: tool.CapabilityWrite, RelativePath: &path}}
 				draft, err := NewToolApprovalDecidedDraft(testTurnID, p)
 				requireNoError(t, err)
 				f.appendBatch(draft)

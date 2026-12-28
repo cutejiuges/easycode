@@ -67,6 +67,9 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 		}
 		next, mainCmd := model.replaceMain(payload.Sequence)
 		return next, tea.Batch(detailCmd, mainCmd)
+	case protocol.EventMCPCallProgress:
+		model.applyMCPProgress(event)
+		return model, nil
 	case protocol.EventToolReady, protocol.EventToolStarted, protocol.EventToolProgress, protocol.EventToolTerminal:
 		read, problem := model.applyTool(event)
 		if problem != "" {

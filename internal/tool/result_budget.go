@@ -20,6 +20,8 @@ func resultPreviewLimit(capability CapabilityID) (int, error) {
 	switch capability {
 	case CapabilityRead, CapabilityReadArtifact, CapabilityPatch, CapabilityWrite:
 		return MaxModelPreviewBytes, nil
+	case CapabilityMCP:
+		return 64 << 10, nil
 	case CapabilityExec:
 		return ExecModelPreviewBytes, nil
 	case CapabilityGlob, CapabilityGrep:

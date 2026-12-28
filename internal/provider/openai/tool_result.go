@@ -15,8 +15,8 @@ type functionOutputPayload struct {
 	Content string            `json:"content"`
 }
 
-func rejectedOutputs(entry nativeHistoryEntry) (*provider.NativeRejection[nativeHistoryEntry], error) {
-	return provider.PrepareRejection(domain.ProviderOpenAI, functionCalls(entry.Outputs), nativeCallEvidence, func(calls []tool.RejectedCall) (nativeHistoryEntry, error) {
+func rejectedOutputs(entry nativeHistoryEntry, scope tool.RejectionScope) (*provider.NativeRejection[nativeHistoryEntry], error) {
+	return provider.PrepareRejection(scope, domain.ProviderOpenAI, functionCalls(entry.Outputs), nativeCallEvidence, func(calls []tool.RejectedCall) (nativeHistoryEntry, error) {
 		items := make([]NativeItem, len(calls))
 		for i, c := range calls {
 			kind := "function_call_output"

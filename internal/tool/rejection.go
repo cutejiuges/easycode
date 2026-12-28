@@ -48,6 +48,7 @@ func (r RejectionReason) preview() string {
 
 // RejectedCall 只用于配对与审阅，不携带可供执行的参数。
 type RejectedCall struct {
+	MCP        *MCPPeerEvidence `json:"mcp,omitempty"`
 	Index      uint32           `json:"call_index"`
 	ID         ProviderCallID   `json:"provider_call_id"`
 	Name       string           `json:"facade"`
@@ -68,16 +69,32 @@ func DecodeNativeCall(family domain.ProviderFamily, name string, wire ProviderWi
 }
 
 // NewRejectedCall 从真实调用重新验证拒绝依据，不接受外部自报原因。
-func NewRejectedCall(family domain.ProviderFamily, index uint32, name string, wire ProviderWireKind, id ProviderCallID, args []byte) (RejectedCall, ReadyCall, error) {
-	ready, err := DecodeNativeCall(family, name, wire, id, args)
+func NewRejectedCall(scope RejectionScope, family domain.ProviderFamily, index uint32, name string, wire ProviderWireKind, id ProviderCallID, args []byte) (RejectedCall, ReadyCall, error) {
+	var ready ReadyCall
+	var err error
+	var proof *MCPPeerEvidence
+	if _, builtin := FacadeCapability(family, name); builtin {
+		ready, err = DecodeNativeCall(family, name, wire, id, args)
+	} else if scope.Catalog.data != nil {
+		ready, err = scope.Catalog.DecodeReadyCall(family, name, wire, id, args)
+		if err == nil {
+			in := ready.MCPInput()
+			proof = &MCPPeerEvidence{Definition: in.Definition().evidence(), Arguments: NewContentDigest(in.Arguments())}
+		}
+	} else {
+		proof, err = scope.peer(index, name, wire, args)
+	}
 	reason, capability := reasonPeer, ready.Capability()
 	if problem, ok := err.(fileProblem); ok {
 		reason, capability = problem.reason, problem.capability
 	} else if err != nil {
 		return RejectedCall{}, ReadyCall{}, err
 	}
+	if proof != nil {
+		capability = CapabilityMCP
+	}
 	preview := reason.preview()
-	return RejectedCall{index, id, name, wire, capability, reason, preview, len(preview)}, ready, nil
+	return RejectedCall{proof, index, id, name, wire, capability, reason, preview, len(preview)}, ready, nil
 }
 
 // WithRejected 按顺序在独立账本上核算未执行反馈。提交失败时原账本不变。
@@ -108,6 +125,12 @@ func ValidateRejectedCalls(family domain.ProviderFamily, calls []RejectedCall) e
 	hasProblem := false
 	for i, c := range calls {
 		entry, ok := FacadeCapability(family, c.Name)
+		if c.MCP != nil {
+			if ok || c.Reason != reasonPeer || c.MCP.validate(c.Name, nil) != nil {
+				return invalid
+			}
+			entry, ok = CapabilityMCP, true
+		}
 		if !ok || c.Wire != facadeWireKind(family, entry) || c.Index != uint32(i) || !c.ID.Valid() || !ids.Register(c.ID) || c.Bytes != len(c.Preview) || c.Bytes < 1 || c.Bytes > SafetyResultBytes || c.Reason.preview() != c.Preview {
 			return invalid
 		}

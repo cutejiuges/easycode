@@ -64,6 +64,9 @@ func (tr *turnRun) fail(ctx context.Context, cause error, presentation *samplePr
 // acceptInputs 只在首轮和已配对的工具组之后进入。Stop 纠正仍与冻结反馈共同提交。
 func (tr *turnRun) acceptInputs(ctx context.Context, inputs []domain.UserInput) error {
 	r, emit := tr.op.session, tr.op.emit
+	if _, err := tr.op.narrowCatalog(ctx, true); err != nil {
+		return err
+	}
 	inputs, rejected, err := r.checkPromptSubmissions(ctx, emit, tr.id, tr.index, inputs, tr.control, &tr.promptBudget)
 	if err != nil {
 		return err
@@ -168,6 +171,9 @@ func (tr *turnRun) runSamples(ctx context.Context) error {
 					}
 				}
 				return outcome.failure
+			}
+			if _, err := tr.op.narrowCatalog(ctx, true); err != nil {
+				return tr.fail(ctx, err, nil)
 			}
 			if err := tr.deliverStopContinuation(ctx, step.check); err != nil {
 				return tr.fail(ctx, err, nil)

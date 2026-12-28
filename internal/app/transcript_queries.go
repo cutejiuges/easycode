@@ -151,6 +151,8 @@ func transcriptToolItem(thread domain.ThreadID, cursor protocol.TranscriptCursor
 			item.Preview = tool.SkillResultSummary(r)
 		case tool.CapabilityRead:
 			item.Activity.Target = r.ReadMetadata().RelativePath()
+		case tool.CapabilityMCP:
+			item.MCP = toolOutputSummary(r.MCPMetadata().Saving, 0, thread, entry.Origin.ThreadID)
 		case tool.CapabilityGlob, tool.CapabilityGrep:
 			item.Search = toolOutputSummary(r.SearchSaving(), 0, thread, entry.Origin.ThreadID)
 		case tool.CapabilityExec:
@@ -355,6 +357,8 @@ func (q *transcriptQueries) ReadTranscriptBody(ctx context.Context, query protoc
 					return protocol.TranscriptBodyPage{}, err
 				}
 				text = "Original request O\n" + string(encoded)
+			} else if v, ok := entry.Invocation.MCP(); ok {
+				text = string(v.Input().Arguments())
 			} else if question, ok := entry.Invocation.Question(); ok {
 				text = tool.QuestionInputText(question.Input())
 			} else if task, ok := entry.Invocation.Task(); ok {

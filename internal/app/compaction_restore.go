@@ -46,7 +46,7 @@ func orderedRestoreRecords(ctx context.Context, plan session.ReplayPlan) ([]prov
 		_, isQuestion := entry.Invocation.Question()
 		facts := callsBySequence[entry.NativeSequence]
 		facts.calls = append(facts.calls, entry.Invocation.Clone())
-		if (isQuestion || entry.Invocation.Capability() == tool.CapabilityTaskProgress) && entry.HasResult {
+		if (isQuestion || entry.Invocation.Capability() == tool.CapabilityTaskProgress || entry.Invocation.Capability() == tool.CapabilityMCP) && entry.HasResult {
 			facts.results = append(facts.results, entry.Result)
 		}
 		callsBySequence[entry.NativeSequence] = facts

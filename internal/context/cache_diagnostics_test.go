@@ -1,9 +1,12 @@
 package context
 
 import (
+	stdcontext "context"
+	"testing"
+
 	"easycode/internal/codec"
 	"easycode/internal/domain"
-	"testing"
+	"easycode/internal/tool"
 )
 
 func diagnosticSources(t *testing.T) CacheSources {
@@ -33,7 +36,7 @@ func TestCacheSourceChangeMatrix(t *testing.T) {
 			continue
 		}
 		for _, revisionOnly := range []bool{false, true} {
-			next := base
+			next := base.Clone()
 			reason := "source_content_changed"
 			if revisionOnly {
 				next.Sources[i].Revision = "changed"
@@ -48,7 +51,7 @@ func TestCacheSourceChangeMatrix(t *testing.T) {
 			}
 		}
 	}
-	added := base
+	added := base.Clone()
 	added.Sources[2] = CacheSourceStamp{Kind: SourceProjectInstructions, Present: true, Revision: "added", Fingerprint: domain.ContentFingerprint([]byte("project"))}
 	refreshDiagnosticFingerprint(t, &added)
 	if got := CompareCacheSources(base, added, "", domain.RequestReceipt{}, false); got.Reason != "source_added" {
@@ -75,7 +78,7 @@ func TestCacheSourceChangeMatrix(t *testing.T) {
 	if got := CompareCacheSources(CacheSources{}, base, "", domain.RequestReceipt{}, false); got.Reason != "first_request" {
 		t.Fatal(got)
 	}
-	copy := base
+	copy := base.Clone()
 	copy.Sources[0].Revision = "/private/path"
 	if copy.Validate() == nil {
 		t.Fatal("path revision allowed")
@@ -83,4 +86,60 @@ func TestCacheSourceChangeMatrix(t *testing.T) {
 	if base.Validate() != nil {
 		t.Fatal("copy modified source")
 	}
+}
+
+func TestDynamicCatalogSources(t *testing.T) {
+	family := domain.ProviderOpenAI
+	input := mustPlanningInput(t, emptyHistory(family), estimatedFootprint(t, family, 0, 0), "", DisabledBudget())
+	base := diagnosticSources(t)
+	d, err := tool.ParseMCPDefinition("user", "notes", []byte(`{"name":"lookup","inputSchema":{"type":"object"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := tool.NewMCPBinding(d, tool.NewContentDigest([]byte("bound")), planningMCP{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.toolCatalog, err = input.toolCatalog.WithMCP([]tool.MCPBinding{binding})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := NewPlanner().Plan(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dynamic, err := NewCacheSources(plan)
+	if err != nil || len(dynamic.Sources) != 7 || dynamic.Sources[1] != base.Sources[1] || dynamic.Sources[2].Kind != SourceMCPCatalog || dynamic.StableFingerprint == base.StableFingerprint {
+		t.Fatal("dynamic source isolation", err)
+	}
+	if change := CompareCacheSources(base, dynamic, "", domain.RequestReceipt{}, false); change != (CacheChange{"source_added", SourceMCPCatalog}) {
+		t.Fatal(change)
+	}
+	reinstalled, err := tool.NewMCPBinding(d, tool.NewContentDigest([]byte("other installation")), planningMCP{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.toolCatalog, err = input.toolCatalog.WithMCP([]tool.MCPBinding{reinstalled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err = NewPlanner().Plan(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same, err := NewCacheSources(plan)
+	if err != nil || dynamic.StableFingerprint != same.StableFingerprint || dynamic.ContentFingerprint != same.ContentFingerprint {
+		t.Fatal("local binding leaked into prompt", err)
+	}
+	if change := CompareCacheSources(dynamic, base, "", domain.RequestReceipt{}, false); change != (CacheChange{"source_removed", SourceMCPCatalog}) {
+		t.Fatal(change)
+	}
+}
+
+type planningMCP struct{}
+
+func (planningMCP) Recheck(stdcontext.Context) error { return nil }
+func (planningMCP) Invalidated() <-chan struct{}     { return nil }
+func (planningMCP) Call(stdcontext.Context, tool.MCPInput, func(tool.MCPProgress)) tool.MCPReply {
+	return tool.MCPReply{}
 }

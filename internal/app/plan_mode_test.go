@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -187,7 +188,7 @@ func TestPlanModeHostDiagnostics(t *testing.T) {
 func assertOrdinaryPlanCacheBaseline(t *testing.T, baseline, after protocol.CacheSnapshotPayload) {
 	t.Helper()
 	if baseline.LastSample == nil || after.LastSample == nil || after.LastSample.RequestFingerprint != baseline.LastSample.RequestFingerprint ||
-		after.LastSample.NativeFingerprint != baseline.LastSample.NativeFingerprint || after.Sources != baseline.Sources ||
+		after.LastSample.NativeFingerprint != baseline.LastSample.NativeFingerprint || !slices.Equal(after.Sources, baseline.Sources) ||
 		after.ContentFingerprint != baseline.ContentFingerprint || after.StableFingerprint != baseline.StableFingerprint {
 		t.Fatal("operation changed the prior ordinary cache baseline")
 	}

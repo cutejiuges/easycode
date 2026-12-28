@@ -20,7 +20,7 @@ WebSocket 由实例在连接退役前接收固定的关闭错误，公布单连�
 
 目录只用元数据核对，离线预览另验证原生历史且不改日志。在线恢复在连续租约下先验证再修复。完成前置检查及同步审批结算后，App 为普通中断补一次 `session_interrupted`，Runtime 负责工具或 Stop 补偿。独立异步运行最后结算，已有回合终态不得因后续记录再次打开。
 
-当前十项工具包括 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question 和 TaskProgress。结构化问题和回答的不可变值位于 `protocol/question_values.go`，tool 使用类型别名组合 Invocation/Result，避免 protocol 反向依赖 tool。Provider 只处理各自原生 wire；Runtime 拥有等待与回答接收；TUI 仅编辑草稿和提交 typed 控制命令。恢复时 app 按原生提交 seq 把已验证的 ready/result 绑定为纯内存 RestoreRecord 事实，两家在安装历史前核对完整题目及冻结输出一致，防止两套事实各自合法却彼此不同。
+当前十项内置工具包括 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question 和 TaskProgress。结构化问题和回答的不可变值位于 `protocol/question_values.go`，tool 使用类型别名组合 Invocation/Result，避免 protocol 反向依赖 tool。Provider 只处理各自原生 wire；Runtime 拥有等待与回答接收；TUI 仅编辑草稿和提交 typed 控制命令。恢复时 app 按原生提交 seq 把已验证的 ready/result 绑定为纯内存 RestoreRecord 事实，两家在安装历史前核对完整题目及冻结输出一致，防止两套事实各自合法却彼此不同。
 
 `Exclusive()` 是有序调度屏障，`RequiresApproval()` 只对 Patch/Write/Exec 为真。Question 在 started Sync 后发布 `user_question_requested`；回答通过 `resolve_user_question` 接收前验证完整 Session/Provider 编码和预算，result Sync 后才发布 `user_question_resolved`。不可变 `ToolOutputPreflight` 只持有单项原生调用快照，不在控制 owner 上访问活动 Conversation。取消接收后的回答义务由既有 turn worker 完成，关闭仍等待同一个 owner。
 
@@ -173,7 +173,7 @@ internal/
   session/                  JSONL、artifact、根线程和分支的创建与恢复
     catalog/                可重建 Catalog 快照 与前台 reconciliation
   executor/process/         Exec/Hook 共用进程生命周期
-  extension/                本地 Skills、显式 Plugin 贡献、15 种命令 Hook，MCP 尚未接入
+  extension/                本地 Skills、显式 Plugin 贡献、15 种命令 Hook、macOS 本地 stdio MCP
   subagent/                 P7 目标：thread tree、mailbox、后台任务和限流
   tui/                      Bubble Tea、输入、消息 view、overlay 和 diff
   telemetry/                P8 目标：slog、redaction、metrics 和 diagnostics
@@ -201,7 +201,7 @@ app      -> runtime + tui + headless
 cmd      -> app
 ```
 
-当前依赖方向为 `domain/protocol <- provider|tool|context|session|extension <- runtime <- app/tui/headless/cmd`。Skill/Hook 已有真实消费者，宿主显式 Load 后注入 Runtime；共享 `executor/process` 与 `extension/localfile` 不依赖业务层。app 将插件的技能与命令声明分别装配给 Skill 和 Hook，Runtime/Provider/Session 不依赖插件 loader；只有 MCP、Subagent 和 telemetry 等批准占位尚未接入。TUI/headless 通过宿主接口通信，不直接导入 Runtime 实现。
+当前依赖方向为 `domain/protocol <- provider|tool|context|session|extension <- runtime <- app/tui/headless/cmd`。Skill/Hook 已有真实消费者，宿主显式 Load 后注入 Runtime；共享 `executor/process` 与 `extension/localfile` 不依赖业务层。app 将插件的技能与命令声明分别装配给 Skill 和 Hook，Runtime/Provider/Session 不依赖插件 loader；只有 Subagent 和 telemetry 等批准占位尚未接入。TUI/headless 通过宿主接口通信，不直接导入 Runtime 实现。
 
 禁止：
 
@@ -415,7 +415,7 @@ committed_history      append / turn-stable
 current_input          replace / volatile
 ```
 
-来源和 segment 使用强类型身份、lifecycle/stability、内容 revision、canonical bytes 与 fingerprint；`CacheSources` 单独提供内容/稳定 fingerprint 和失效解释。Provider 的最终 marker/key/增量收据独立于共享分段，不把服务商缓存命中视为本地可保证结果。Skill 正文进入显式输入或工具结果的历史尾部；Hook 配置和 trust 不进入 prompt。本地 Plugin 技能 metadata 并入同一 skill_catalog；独立 Plugin/MCP 动态来源、cwd/git/env/world-state diff 及自动 rehydrate 尚未形成可执行来源。
+来源和 segment 使用强类型身份、lifecycle/stability、内容 revision、canonical bytes 与 fingerprint；`CacheSources` 单独提供内容/稳定 fingerprint 和失效解释。Provider 的最终 marker/key/增量收据独立于共享分段，不把服务商缓存命中视为本地可保证结果。Skill 正文进入显式输入或工具结果的历史尾部；Hook 配置和 trust 不进入 prompt。本地 Plugin 技能 metadata 并入同一 skill_catalog；独立 Plugin 动态来源、cwd/git/env/world-state diff 及自动 rehydrate 尚未形成可执行来源。
 
 ### 6.3 稳定序列化
 
@@ -436,7 +436,7 @@ token 估算当前使用版本化本地 `byte_heuristic_v1`，明确标记 `esti
 
 ### 6.4 Anthropic 缓存策略
 
-已实现 disabled、ephemeral_5m 与 ephemeral_1h。策略在构造时冻结；5m 省略 ttl，1h 显式 ttl=1h。最终请求副本选择最多四个断点：最后内置工具、非空项目指令、满足至少 20 blocks 距离的先前普通输入边界、最新合法可复用内容。只标记 text/tool_use/tool_result，不标记 thinking、redacted、未知 block 或一次性摘要后缀；Raw 包装保留未知字段且拒绝冲突标记。普通、候选预检与手动/自动摘要共享最终编译入口，marker 不进入原生持久化；推理 usage 的当前结构独立遵守下述契约。动态 MCP/插件工具尚未实现。
+已实现 disabled、ephemeral_5m 与 ephemeral_1h。策略在构造时冻结；5m 省略 ttl，1h 显式 ttl=1h。最终请求副本选择最多四个断点：最后内置工具、非空项目指令、满足至少 20 blocks 距离的先前普通输入边界、最新合法可复用内容。只标记 text/tool_use/tool_result，不标记 thinking、redacted、未知 block 或一次性摘要后缀；Raw 包装保留未知字段且拒绝冲突标记。普通、候选预检与手动/自动摘要共享最终编译入口，marker 不进入原生持久化；推理 usage 的当前结构独立遵守下述契约。已共享的本地 MCP 工具追加到内置目录之后，保持最后一项内置工具的断点。插件贡献工具尚未实现。
 
 ### 6.5 OpenAI 缓存与瞬态连接
 
@@ -452,19 +452,20 @@ token 估算当前使用版本化本地 `byte_heuristic_v1`，明确标记 `esti
 | --- | --- |
 | Provider/model/profile 内容变化 | 从 `provider_profile` 开始 |
 | 内置工具 schema/描述变化 | 从 `tool_catalog` 开始 |
+| 本次采样共享的 MCP 工具增删或声明变化 | 从可选 `mcp_catalog` 开始 |
 | 项目指令内容/相对来源变化 | 从可选 `project_instructions` 开始 |
 | Skill metadata catalog 变化 | 从可选 `skill_catalog` 开始 |
 | 新增已提交对话 item、Skill 正文或工具输出 | `committed_history` 尾部变化 |
 | 当前采样标记变化 | `current_input`；不改变稳定前缀 |
 | cwd/git/status、Hook 声明和审查、未交付反馈、UI 尺寸或日志级别 | 不进入模型稳定前缀。只有已提交的上下文、模型反馈或工具结果改变对应历史段 |
 
-Plugin/MCP 动态目录和 world-state 来源尚未实现，其失效规则应随实际来源另行设计，不能套用不存在的 segment 编号。
+共享工具按服务和原名排列，独立的 `mcp_catalog` 位于 `tool_catalog` 后。未共享时保持原六项及编码。`/cache` 仅比较成功提交的采样，按种类对齐，能区分增删和定义变化。连接、进度、制品或授权的本地身份不加入内容指纹。独立 Plugin 目录与 world-state 仍待实现。
 
 ### 6.7 缓存可观测性
 
-当前 `/cache` 与 stream-json `cache.query` 提供 process 级已提交快照：provider/wire/model、显式策略与独立策略 fingerprint、六种有序来源的 revision/content fingerprint、stable-prefix fingerprint、首个来源变化、原生 digest/关系、完整逻辑请求 fingerprint、最近实际 transport/full/incremental/reset/fallback，以及最近成功 sample/turn/摘要的 normalized usage。正文、真实缓存 key、URL、路径、凭据和原生 reasoning 不进入诊断。没有 cache plan 版本或原始 usage 日志。
+当前 `/cache` 与 stream-json `cache.query` 提供 process 级已提交快照：provider/wire/model、显式策略与独立策略 fingerprint、按来源顺序记录的 revision/content fingerprint、stable-prefix fingerprint、首个来源变化、原生 digest/关系、完整逻辑请求 fingerprint、最近实际 transport/full/incremental/reset/fallback，以及最近成功 sample/turn/摘要的 normalized usage。正文、真实缓存 key、URL、路径、凭据和原生 reasoning 不进入诊断。没有 cache plan 版本或原始 usage 日志。
 
-Runtime 在实际采样前冻结同一 ContextPlan 的有界元数据，收据在 append 前验证，Sync/finalize 后发布给单 owner。候选预检与查询不推进观测；摘要独立计量，失败后保留已提交 sample，不伪造成功 turn。恢复显示 restored_baseline，不重建进程外历史统计。状态只保存固定六来源与最近三项观测，编码上限 64 KiB。
+Runtime 在实际采样前冻结同一 ContextPlan 的有界元数据，收据在 append 前验证，Sync/finalize 后发布给单 owner。候选预检与查询不推进观测；摘要独立计量，失败后保留已提交 sample，不伪造成功 turn。恢复显示 restored_baseline，不重建进程外历史统计。状态保留六个固定来源与最近三项观测，编码上限 64 KiB。交互聊天有共享工具时另含 `mcp_catalog`。stream-json 的 `cache.query` 保持六个来源。
 
 Anthropic input_tokens 是 uncached 输入；OpenAI total 包含 cached 子集，只有二者 known 才相减。使用统一 input_uncached/cache_read/cache_write/output/reasoning_output 的 known、unknown、not_applicable。所有适用输入分量已知、和无溢出且大于零才计算 cache_read_ratio；N/A 不贡献数值，unknown 不作零。cache_read>0 才表示观察到读取；相同指纹不证明命中。无已解释客户端变化的读取降低只显示 unexplained_cache_read_drop，不确定推断 TTL 或驱逐。费用、累计遥测和实际远端收益未验证。
 
@@ -665,11 +666,11 @@ fs.patch
 
 P3 当前已实现 Read、Glob、Grep、Anthropic structured Edit/OpenAI custom freeform apply_patch、Anthropic Bash/OpenAI exec_command、双 Provider structured Write、durable approval/ledger、最多 8 路只读并发、Patch/Write/Exec 独占屏障、有序结果提交和本地恢复补偿。Patch 限于一个已有 UTF-8 工作区常规文件，在 Unix 使用 descriptor-relative 重验与同目录原子替换；其他平台失败关闭。Write 的 structured facade 支持原子创建/整文件覆盖：覆盖要求先前已回传的完整 Read，新目录链通过私有树和 no-replace 发布；审批展示区分 create/overwrite，独立 Write grant 不在 resume 恢复。详见 [Tool 已实现边界](tool-system.md#101-write-已实现边界)。Darwin 和 Linux amd64/arm64 的前台 Exec 使用 non-login `/bin/sh`，逐次批准，最小环境，工作区可写，禁止网络。Darwin 监督原进程组，脱离组的后代仍继承隔离。Linux 由独立 PID 空间首进程管理后代，宿主以 pidfd 持有身份。无适配构建返回 `unsupported_platform`，隔离条件不足返回 `sandbox_unavailable`。输出或回收无法确认时封闭 Runtime。详细预算与测试边界见 [Tool 系统架构](tool-system.md#93-进程工具)。write_stdin、PTY 和跨会话进程接管、全工具 artifact、跨能力通用 sandbox 和跨平台等价执行仍按独立 change 增加。
 
-已接入本地 Skill、本地 Plugin 技能与原生 Hook 声明、15 种命令 Hook。MCP 和其他扩展属于 P6 后续范围，真实子代理及配对 Hook 属于 P7，完整跨平台 sandbox 矩阵属于 P8。尚未交付的能力不暴露 schema、event kind、facade 或 capability flag。
+已接入本地 Skill、本地 Plugin 技能与原生 Hook 声明、15 种命令 Hook。macOS 已接入本地 stdio MCP，远程传输属于 P6 后续范围，真实子代理及配对 Hook 属于 P7，完整跨平台 sandbox 矩阵属于 P8。尚未交付的能力不暴露 schema、event kind、facade 或 capability flag。
 
 ## 9. Context 与 Compaction
 
-ContextPlanner 结合工具目录、项目指令、Skill 目录、有效历史与 Provider 原生体量做本地估算及预算预检。两家 Provider 都支持手动和阈值自动压缩、持久 checkpoint、跨协议摘要分支以及各自的缓存策略。动态 Plugin/MCP 来源仍待接入。
+ContextPlanner 结合工具目录、项目指令、Skill 目录、有效历史与 Provider 原生体量做本地估算及预算预检。两家 Provider 都支持手动和阈值自动压缩、持久 checkpoint、跨协议摘要分支以及各自的缓存策略。已共享的本地 MCP 工具进入普通模式的窗口估算。独立摘要只保留内置目录并禁止工具选择。
 
 ### 9.1 上下文来源
 
@@ -682,7 +683,7 @@ ContextPlanner 结合工具目录、项目指令、Skill 目录、有效历史�
 - `committed_history`：`ActiveContextView` 中的独立摘要与增量历史，结合不含 opaque 正文的 Provider footprint，`append + turn-stable`。
 - `current_input`：采样标记，`replace + volatile`；正文已进入有效原生历史，排队和 staging 输入不重复计量。
 
-后续候选来源包括独立动态 Plugin/MCP metadata、动态 cwd/git/env/world-state 与自动文件 rehydrate，必须在存在真实消费者、验证和测试时另行接入。静态 Plugin 技能 metadata 已并入 skill_catalog；Skill 正文已通过显式输入或工具结果进入原生历史，不是独立来源；排队/草稿不计入已提交上下文。
+后续候选来源包括独立动态 Plugin metadata、动态 cwd/git/env/world-state 与自动文件 rehydrate，必须在存在真实消费者、验证和测试时另行接入。静态 Plugin 技能 metadata 已并入 skill_catalog；Skill 正文已通过显式输入或工具结果进入原生历史，不是独立来源；排队/草稿不计入已提交上下文。
 
 ContextPlanner 必须明确每一项的来源、优先级、稳定性、token 估算和生命周期；来源生命周期与 cache stability 是两个正交强类型概念，不能复用一个字符串表达。
 
@@ -716,7 +717,7 @@ AgentLoop 只允许空闲且队列为空时接收手动压缩。预检通过才�
 
 恢复按 seq 验证全部原生记录、来源 digest、模型、前驱与 checkpoint 包装，再修复物理尾部。未完成的压缩仅追加本地 interrupted 终态。恢复保持已有检查事实，不联网、不重跑脚本或工具，也不读取旧 artifact 内容。摘要不恢复审批 grant、文件观察或 artifact 授权。新进程重新发现当前项目指令。详见 [ADR-0008](adr/0008-durable-context-checkpoints.md)。
 
-TUI 提供 `/context`、`/compact [instructions]`、定向取消及 Ctrl+O 完整历史；headless stream v1 提供 `context.query/compact/cancel`。如匹配 PostCompact，同一 worker 会在新窗口保存后等待检查关闭，再发布公共成功终态。完成后等待显式输入，已有队列则清理完成后继续；压缩失败返还 auto，保留 strict-next。MCP 与自动文件 rehydrate 仍是后续能力。
+TUI 提供 `/context`、`/compact [instructions]`、定向取消及 Ctrl+O 完整历史；headless stream v1 提供 `context.query/compact/cancel`。如匹配 PostCompact，同一 worker 会在新窗口保存后等待检查关闭，再发布公共成功终态。完成后等待显式输入，已有队列则清理完成后继续；压缩失败返还 auto，保留 strict-next。远程 MCP 与自动文件 rehydrate 仍是后续能力。
 
 ## 10. Session 与存储
 
@@ -928,7 +929,7 @@ Session 的 compaction_started/completed/failed 具有强类型 scope（manual�
 
 ## 12. Hooks、Skills、Plugins 与 MCP
 
-本地 Skills、原生插件的技能和 Hook 声明、15 种本地命令 Hook 已接入 Runtime/app。已有八种同步路径、独立审批和六种纯观察。`SessionEnd` 只同步执行，其余事件支持显式后台观察。MCP 保留批准的 TODO 边界。配置和操作示例见 [Hooks 指南](../hooks.md)。
+本地 Skills、原生插件的技能和 Hook 声明、15 种本地命令 Hook 已接入 Runtime/app。已有八种同步路径、独立审批和六种纯观察。`SessionEnd` 只同步执行，其余事件支持显式后台观察。macOS 交互聊天另提供本地 MCP。配置和操作示例见 [Hooks 指南](../hooks.md)。
 
 ### 12.1 当前 PreToolUse 命令 Hook
 
@@ -1078,14 +1079,15 @@ EasyCode/Claude 使用实际目录调用名；Codex/Agent Plugins 保留合法 f
 
 原生 `.easycode-plugin/plugin.json` 可选 `"hooks":"./hooks/hooks.json"`，相对插件根绑定一份受限的严格 JSON。启动时隔离文件非法的整个插件。外部 manifest 只导入静态技能。插件无自动信任、代批、路径展开或额外沙箱读权限。`/plugins` 显示贡献与错误，按 `h` 可进入该来源的 `/hooks`。只有技能行可填入调用。
 
-marketplace、安装更新、插件脚本执行、MCP、Agent、commands 贡献、自动热加载和整插件启停仍待独立设计。手动重载只替换 Hook 声明，不重新扫描技能。[技能包首次交付记录](../../openspec/changes/archive/2026-11-13-add-local-plugin-skills/archive.md)
+marketplace、安装更新、插件脚本执行、插件贡献 MCP、Agent、commands 贡献、自动热加载和整插件启停仍待独立设计。手动重载只替换 Hook 声明，不重新扫描技能。[技能包首次交付记录](../../openspec/changes/archive/2026-11-13-add-local-plugin-skills/archive.md)
 
 ### 12.4 MCP
 
-- MCP tool 进入 ToolCatalog，但放置在稳定内置工具前缀之后。
-- MCP server 生命周期、认证、工具变更和错误必须独立可观测。
-- server/tool 名称冲突有确定性解析规则。
-- MCP tool result 同样执行大小限制、权限和 session 持久化。
+[本地服务](../usage.md#连接本地-mcp-服务)按聊天激活实例持有。App 只在 macOS 交互实例装配 [Owner](../../internal/extension/mcp/owner_darwin.go)。浏览和管理分开，`manage_mcp` 走现有空闲许可。确认绑定当前激活、操作、来源、模型目标与候选代次。管理操作在锁外准备，回到会话循环一次发布。App 关闭时先取消并等待操作，再收回连接和挂载。会话切换与恢复不继承授权。
+
+包名由声明解析器识别。受信宿主经用户单独批准后访问公共源。npm 的 Arborist 只经匿名管道查询已登记元数据，uv 只使用本地只读 wheel 集合。安装与运行分别使用[专用启动器](../../internal/executor/stdio)，进程禁网。已核验的依赖锁及安装树留在私有缓存，连接只使用已审阅的实际程序和只读快照。刷新工具撤销旧选择，更新资料须重新连接。
+
+服务发现与工具调用由[同一个连接](../../internal/extension/mcp/rpc_peer.go)处理。Runtime 在接纳操作时捕获权限上界，每次采样复核后只收缩。模型只接收共享的后缀。Anthropic 保留最后内置工具的断点，Responses 请求属性变化时发起完整创建。工具执行与记录见[工具系统](tool-system.md#本地-mcp-工具)。
 
 ## 13. TUI 与 REPL
 
@@ -1175,7 +1177,7 @@ Provider 当前 native kind 封闭为 `user_inputs`/`sample`/`tool_outputs`/`hoo
 input-only 崩溃尾部先在本地 durable 收口；工具安全点的 steering 尾部复用现有工具补偿路径，不重跑工具或自动联网。内存队列与 returned tray 不持久化，重启不猜测未保存输入。外部 headless JSONL 仍为 v1，自动 admission 增加 entry_id，input.status 不含正文；一次性 text/JSON 过滤新增内部输入事件。
 
 
-已实现多行、字素编辑、显式粘贴与有界历史。粘贴识别以 Bubble Tea 解码后的事件为准。原始终端缓冲和 RuneError 的限制见[踩坑记录](../roadmap/pitfall-log.md)。当前本地命令为 `/help`、`/changes`、`/diff`、`/model [current|名称]`、`/status`、`/usage`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level|auto|reset]`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/clear [标题]`、`/new [标题]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan [off|review]`，显式 Skill 使用 `/<name>` / `$name`。已支持命令和显式 Skill 的首词补全。尚无 `/provider`、`/permissions`、`/mcp`、`/agents`、`/cost`、`/doctor`。`easycode resume` 是独立 CLI 入口。
+已实现多行、字素编辑、显式粘贴与有界历史。粘贴识别以 Bubble Tea 解码后的事件为准。原始终端缓冲和 RuneError 的限制见[踩坑记录](../roadmap/pitfall-log.md)。当前本地命令为 `/help`、`/changes`、`/diff`、`/model [current|名称]`、`/status`、`/usage`、`/cache`、`/context`、`/compact [instructions]`、`/effort [level|auto|reset]`、`/skills`、`/hooks`、`/plugins`、`/mcp`、`/tasks`、`/rename [标题]`、`/resume [thread-id]`、`/clear [标题]`、`/new [标题]`、`/branch [标题]`、`/fork [标题]`、`/rewind`、`/plan [off|review]`，显式 Skill 使用 `/<name>` / `$name`。已支持命令和显式 Skill 的首词补全。`/mcp` 仅在 macOS 提供本地服务管理，其他平台显示限制。支持命令控制的 macOS 和 Linux amd64、arm64 交互宿主另提供 `/ps`。尚无 `/provider`、`/permissions`、`/agents`、`/cost`、`/doctor`。`easycode resume` 是独立 CLI 入口。
 
 `/rewind` 只向终端投影有界摘要和回合编号。确认先创建分支，源 owner 完成关闭并激活目标后，才将原始用户正文作为临时草稿放入编辑框。未编辑时普通提交键只打开默认返回的发送确认。实际编辑或主动选择原样发送后，强类型输入草稿依据原首词是否保留，选择普通分派、正文或显式 Skill 解释。新输入按当前工作区和权限准备附件，冷恢复使用普通空编辑框。 [终端选择器](../../internal/tui/rewind_picker.go) · [草稿回填](../../internal/tui/rewind_draft.go) · [输入契约](../../internal/domain/file_mentions.go)
 

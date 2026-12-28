@@ -43,6 +43,8 @@ fi
 
 换到自己的项目目录也可以这样开始。输入 `/help` 查看交互帮助，工作时用 `/changes` [审阅本轮修改和命令](docs/usage.md#审阅本轮修改和命令)。在 macOS 上用 `/diff` [查看工作区 Git 差异](docs/usage.md#查看工作区-git-差异)。下次回到同一目录，运行 `easycode --continue` 继续最近的兼容会话。要[查找更早的会话](docs/usage.md#查找更早的会话)，运行 `easycode resume` 后直接输入标题、模型或目录中的关键词。
 
+在 macOS 上，输入 `/mcp` 可连接本地服务、选择向模型共享的工具，并逐次审阅调用。见[配置示例与权限说明](docs/usage.md#连接本地-mcp-服务)。
+
 ## 使用多个模型服务
 
 按[命名配置示例](docs/usage.md#配置多个目标)把常用设置分别放在 `profiles` 中。假设其中一项叫 `daily`，先用 `easycode doctor --profile daily` 检查，再用 `easycode --profile daily` 启动。选择顺序为 `--profile`、`EASYCODE_PROFILE`、文件中的 `default_profile`。每项只用自己的密钥。

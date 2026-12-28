@@ -44,6 +44,13 @@ func TestExecSSEChunkingAndRejectedSamples(t *testing.T) {
 	})
 }
 
+func TestMCPStreaming(t *testing.T) {
+	const raw = `{"q":"你"}`
+	testToolSSESampleModes(t, "mcp__notes__lookup", raw, []string{raw[:6], raw[6:]}, tool.CapabilityMCP, func(c tool.ReadyCall) bool {
+		return string(c.MCPInput().Arguments()) == raw && c.MCPInput().Definition().Identity().Tool == "lookup"
+	})
+}
+
 func TestTaskSSEChunkingAndRejectedSamples(t *testing.T) {
 	testToolSSESampleModes(t, "update_plan", taskNativeInput, []string{taskNativeInput[:12], taskNativeInput[12:]}, tool.CapabilityTaskProgress, func(call tool.ReadyCall) bool {
 		return call.TaskInput().Update().Items()[0].Content() == "检查中文代码"
@@ -97,6 +104,13 @@ func testToolSSESampleModes(t *testing.T, name, input string, parts []string, ca
 		})
 		conversation := testConversation(t, instance)
 		testCommitUserInput(t, conversation, "test")
+		if capability == tool.CapabilityMCP {
+			turn, e := testsupport.BareSamplingInput(t, instance.config.Inference).WithToolCatalog(testsupport.MCPTools(t))
+			if e != nil {
+				t.Fatal(e)
+			}
+			return conversation, turn
+		}
 		turn := testsupport.DefaultSamplingInput(t, instance.config.Inference)
 		return conversation, turn
 	})

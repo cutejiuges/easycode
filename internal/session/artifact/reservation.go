@@ -17,8 +17,12 @@ func searchReservation() reservationSpec {
 	return reservationSpec{"{\"sources\":[\"search_result\"],\"bytes\":16777216}\n", tool.ArtifactStreamBytes, 1}
 }
 
+func mcpReservation() reservationSpec {
+	return reservationSpec{"{\"sources\":[\"mcp_result\"],\"bytes\":1048576}\n", tool.MCPResultBytes, 1}
+}
+
 func decodeReservation(wire string) (reservationSpec, bool) {
-	for _, spec := range []reservationSpec{commandReservation(), searchReservation()} {
+	for _, spec := range []reservationSpec{commandReservation(), searchReservation(), mcpReservation()} {
 		if wire == spec.wire {
 			return spec, true
 		}

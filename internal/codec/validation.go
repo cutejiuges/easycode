@@ -21,6 +21,15 @@ func ValidateBoundedJSON(data []byte, maxBytes, maxDepth int, rejectNull bool) e
 	return err
 }
 
+// ValidateBoundedValues 为带有开放扩展字段的外部协议同时限制字节、嵌套和值数量。
+func ValidateBoundedValues(data []byte, maxBytes, maxDepth, maxValues int) error {
+	if maxValues < 1 {
+		return errors.New("JSON requires a positive value limit")
+	}
+	_, err := (jsonScanner{maxDepth: maxDepth, maxValues: maxValues}).scanBounded(data, maxBytes)
+	return err
+}
+
 func (s jsonScanner) scanBounded(data []byte, maxBytes int) (jsonValue, error) {
 	if maxBytes < 1 || s.maxDepth < 1 || len(data) > maxBytes {
 		return jsonValue{}, errors.New("JSON exceeds limit")

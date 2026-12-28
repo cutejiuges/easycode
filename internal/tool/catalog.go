@@ -37,6 +37,7 @@ type FacadeID string
 
 // Facade 是 Provider 请求编译所需的不可变视图。
 type Facade struct {
+	dynamic      *MCPBinding
 	id           FacadeID
 	family       domain.ProviderFamily
 	name         string
@@ -71,6 +72,9 @@ func (facade Facade) FreeformFormat() FreeformFormat { return facade.format }
 func (facade Facade) MatchesInvocation(inv Invocation) bool {
 	if facade.WireKind() != inv.WireKind() {
 		return false
+	}
+	if m, ok := inv.MCP(); ok {
+		return facade.dynamic != nil && facade.dynamic.identity == m.input.Binding() && facade.dynamic.definition.digest == m.input.Definition().digest
 	}
 	if w, ok := inv.Write(); ok && w.Input().CreateOnly() {
 		return w.Input().Source() == facade.ID()
@@ -159,11 +163,12 @@ func facadeIdentity(family domain.ProviderFamily, capability CapabilityID) (stri
 
 // FacadeView 是单个 Provider family 的稳定 facade 快照。
 type FacadeView struct {
-	family      domain.ProviderFamily
-	facades     []Facade
-	byName      map[string]int
-	canonical   codec.CanonicalJSON
-	fingerprint string
+	builtin, dynamic codec.CanonicalJSON
+	family           domain.ProviderFamily
+	facades          []Facade
+	byName           map[string]int
+	canonical        codec.CanonicalJSON
+	fingerprint      string
 }
 
 func (view FacadeView) Family() domain.ProviderFamily { return view.family }
@@ -178,6 +183,7 @@ type CatalogSnapshot struct {
 
 // catalogData 在严格构造后发布，其内容不会被修改。
 type catalogData struct {
+	dynamic     []MCPBinding
 	views       map[domain.ProviderFamily]FacadeView
 	facades     []Facade
 	canonical   codec.CanonicalJSON
@@ -476,6 +482,10 @@ func newCatalogSnapshot(facades []Facade, mode domain.WorkMode) (CatalogSnapshot
 			return CatalogSnapshot{}, errors.New("duplicate tool facade")
 		}
 	}
+	return assembleCatalog(owned, mode, count)
+}
+
+func assembleCatalog(owned []Facade, mode domain.WorkMode, count int) (CatalogSnapshot, error) {
 	canonical, err := encodeFacades(owned)
 	if err != nil {
 		return CatalogSnapshot{}, err
@@ -626,6 +636,9 @@ func (snapshot CatalogSnapshot) DecodeReadyCall(family domain.ProviderFamily, na
 	}
 	if !callID.Valid() {
 		return ReadyCall{}, errors.New("invalid tool call ID")
+	}
+	if selected.dynamic != nil {
+		return selected.dynamic.decode(callID, arguments)
 	}
 	call, err := decodeFacadeInput(selected.family, selected.capability, wire, callID, arguments)
 	if err != nil && !IsCorrectable(err) {

@@ -663,7 +663,7 @@ func TestRejectedTurnPublicationBoundaries(t *testing.T) {
 			for i := range calls {
 				calls[i] = provider.NativeToolCall{ID: tool.ProviderCallID(fmt.Sprint("call-", i)), Name: "Write", Wire: tool.WireStructured, Arguments: []byte(`{"file_path":"./x","content":"new"}`)}
 			}
-			group, err := provider.PrepareRejection(domain.ProviderOpenAI, calls, func(c provider.NativeToolCall) provider.NativeToolCall { return c }, func([]tool.RejectedCall) (rejectedEntry, error) { return "feedback", nil })
+			group, err := provider.PrepareRejection(tool.RejectionScope{Catalog: testRuntimeToolBinding(t, nil).Catalog()}, domain.ProviderOpenAI, calls, func(c provider.NativeToolCall) provider.NativeToolCall { return c }, func([]tool.RejectedCall) (rejectedEntry, error) { return "feedback", nil })
 			requireNoError(t, err)
 			p := provider.NativeInputPreparation[rejectedEntry]{Operations: &provider.ConversationOperations{}, History: &provider.NativeHistory[rejectedEntry]{},
 				Validate: func(provider.NativeWindow[rejectedEntry]) error { return nil },

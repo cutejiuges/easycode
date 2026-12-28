@@ -101,7 +101,7 @@ func (op *operation) prepareCompactSessionStartDraft(prepared *provider.Prepared
 	if err != nil {
 		return draft, 0, err
 	}
-	plan, err := r.planWindowFor(op.profile, view, footprint)
+	plan, err := r.planCatalogWindow(op.profile, op.sampleCatalog(), view, footprint)
 	if err != nil {
 		return draft, 0, err
 	}

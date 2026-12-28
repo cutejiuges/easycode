@@ -1,9 +1,10 @@
 package tool
 
 import (
-	"easycode/internal/protocol"
 	"strings"
 	"unicode/utf8"
+
+	"easycode/internal/protocol"
 )
 
 // ActivityText 为瞬态显示副本保留完整 UTF-8 前缀。
@@ -24,6 +25,12 @@ func ActivityText(text string, limit int) string {
 func ProjectActivity(invocation Invocation) protocol.ToolActivityPayload {
 	p := protocol.ToolActivityPayload{InvocationID: string(invocation.InvocationID()), Status: "waiting"}
 	switch invocation.Capability() {
+	case CapabilityMCP:
+		v, _ := invocation.MCP()
+		id := v.Input().Definition().Identity()
+		p.Tool = protocol.ToolMCP
+		p.Target = id.Server + " · " + id.Tool
+		p.Summary = id.Source + " · " + p.Target
 	case CapabilityTaskProgress:
 		p.Tool = protocol.ToolTaskProgress
 		p.Target = "Tasks"

@@ -1,9 +1,10 @@
 package session
 
 import (
+	"fmt"
+
 	"easycode/internal/domain"
 	"easycode/internal/tool"
-	"fmt"
 )
 
 func NewToolPostHookPlannedDraft(turn domain.TurnID, p domain.PostHookPlan) (RecordDraft, error) {
@@ -268,7 +269,7 @@ func (active *activeReplayTurn) postCall(invocation string) (*ReplayedToolCall, 
 				return nil, replayCorrupt("post hook crossed unfinished call")
 			}
 		}
-		if !call.Invocation.Capability().RequiresApproval() {
+		if !call.Invocation.Capability().SupportsToolHooks() {
 			return nil, replayCorrupt("post hook capability is unsupported")
 		}
 		return call, nil

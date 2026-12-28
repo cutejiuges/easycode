@@ -35,7 +35,7 @@ func TestPluginFixedNativeRestorePreservesOpaqueOrderCacheAndPrivateRevision(t *
 		t.Fatalf("bind plugin skill catalog: %v", err)
 	}
 	before := testsupport.RestoredRequest(t, live, restored, sampling)
-	if !bytes.Equal(live.TestNativeJSON(t), restored.TestNativeJSON(t)) || live.TestCacheSources(t) != restored.TestCacheSources(t) {
+	if !bytes.Equal(live.TestNativeJSON(t), restored.TestNativeJSON(t)) || !live.TestCacheSources(t).Equal(restored.TestCacheSources(t)) {
 		t.Fatal("plugin restore changed native order or cache sources")
 	}
 	for _, content := range []string{"Frozen skill instructions", "opaque-sentinel", "future-sentinel"} {
@@ -51,7 +51,7 @@ func TestPluginFixedNativeRestorePreservesOpaqueOrderCacheAndPrivateRevision(t *
 		changed.history.Append(entry)
 	}
 	private := testsupport.RestoredRequest(t, live, changed, sampling)
-	if !bytes.Equal(before.Bytes(), private.Bytes()) || live.TestCacheSources(t) != changed.TestCacheSources(t) {
+	if !bytes.Equal(before.Bytes(), private.Bytes()) || !live.TestCacheSources(t).Equal(changed.TestCacheSources(t)) {
 		t.Fatal("private attachment revision polluted model-visible bytes")
 	}
 	forged := bytes.Replace(bytes.Split(bytes.TrimSpace(fixture), []byte("\n"))[0], []byte(`"directory":"qa"`), []byte(`"directory":"docs"`), 1)

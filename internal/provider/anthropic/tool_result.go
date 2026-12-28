@@ -8,8 +8,8 @@ import (
 	"easycode/internal/tool"
 )
 
-func rejectedOutputs(entry nativeHistoryEntry) (*provider.NativeRejection[nativeHistoryEntry], error) {
-	return provider.PrepareRejection(domain.ProviderAnthropic, toolUses(entry.Assistant.Content), nativeCallEvidence, func(calls []tool.RejectedCall) (nativeHistoryEntry, error) {
+func rejectedOutputs(entry nativeHistoryEntry, scope tool.RejectionScope) (*provider.NativeRejection[nativeHistoryEntry], error) {
+	return provider.PrepareRejection(scope, domain.ProviderAnthropic, toolUses(entry.Assistant.Content), nativeCallEvidence, func(calls []tool.RejectedCall) (nativeHistoryEntry, error) {
 		items := make([]NativeItem, len(calls))
 		for i, c := range calls {
 			items[i] = NativeItem{Type: blockTypeToolResult, ToolUseID: string(c.ID), IsError: true, Content: c.Preview}

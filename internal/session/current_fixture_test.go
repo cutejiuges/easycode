@@ -323,6 +323,8 @@ func TestInvalidToolResultFactsBeforeRepair(t *testing.T) {
 		{"matches-on-recovery", "results_no_output", 13, false},
 		{"inflated-recovery", "rewrite_recovery", 16, false},
 		{"altered-post-base", "post_hook_result", 11, false},
+		{"altered-mcp-base", "mcp", 10, false},
+		{"mcp-unsent-response", "mcp", 10, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lines := bytes.Split(readCurrentFixture(t, test.fixture+".jsonl"), []byte{'\n'})
@@ -347,7 +349,13 @@ func TestInvalidToolResultFactsBeforeRepair(t *testing.T) {
 				p.Budget, err = tool.NewResultBudgetMetadata(tool.SafetyResultBytes, len(p.Preview), tool.BudgetRecovery)
 			case "inflated-recovery":
 				p.Budget, err = tool.NewResultBudgetMetadata(tool.SafetyResultBytes+1, len(p.Preview), tool.BudgetRecovery)
-			case "altered-post-base":
+			case "mcp-unsent-response":
+				prefix = prefix[:8]
+				rec = decodeFixtureRecord(t, lines[8])
+				rec.EventKind = EventToolCallResult
+				p.Status, p.Code = tool.ResultError, "mcp_tool_error"
+				p.MCPMetadata.Bytes, p.MCPMetadata.Representation = 0, ""
+			case "altered-post-base", "altered-mcp-base":
 				p.Budget, err = tool.NewResultBudgetMetadata(p.Budget.Allowance()-1, len(p.Preview), p.Budget.Reason())
 			}
 			requireNoError(t, err)

@@ -37,6 +37,18 @@ func MarshalCanonical(value any, maxBytes int) (CanonicalJSON, error) {
 
 // ParseCanonical 从已有字节构造有界的 canonical JSON 快照。
 func ParseCanonical(data []byte, maxBytes int) (CanonicalJSON, error) {
+	v, err := CanonicalizeJSON(data, maxBytes)
+	if err != nil {
+		return CanonicalJSON{}, err
+	}
+	if !bytes.Equal(data, v.data) {
+		return CanonicalJSON{}, errors.New("JSON bytes are not canonical")
+	}
+	return v, nil
+}
+
+// CanonicalizeJSON 对已校验的外部 JSON 保留数字原文和数组顺序，按稳定键序编码。
+func CanonicalizeJSON(data []byte, maxBytes int) (CanonicalJSON, error) {
 	if err := validateJSONBytes(data, maxBytes); err != nil {
 		return CanonicalJSON{}, err
 	}
@@ -54,10 +66,10 @@ func ParseCanonical(data []byte, maxBytes int) (CanonicalJSON, error) {
 	if err != nil {
 		return CanonicalJSON{}, fmt.Errorf("re-encode canonical JSON: %w", err)
 	}
-	if !bytes.Equal(data, reencoded) {
-		return CanonicalJSON{}, errors.New("JSON bytes are not canonical")
+	if len(reencoded) > maxBytes {
+		return CanonicalJSON{}, canonicalSizeError{maxBytes: maxBytes}
 	}
-	return CanonicalJSON{data: append([]byte(nil), data...)}, nil
+	return CanonicalJSON{data: reencoded}, nil
 }
 
 // Bytes 返回 canonical JSON 的独立副本。

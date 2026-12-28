@@ -61,7 +61,7 @@
 
 ## 当前状态总览（2026-12-16）
 
-实现与测试逐项核对见[当前能力清单](capability-status.md)。P0–P8 是并行推进的阶段目标，不以某个后期切片交付推定整个阶段完成。当前已交付十项模型工具、本地 Skills、15 种命令 Hook、单项预审和手动重载、三能力 PreToolUse 完整参数改写、结构化提问、任务清单、流式 Markdown、交互帮助与快捷键速查、命令/Skill 首词补全、正文文件引用与路径补全、会话内 effort、会话命名、按标题查找、聊天内会话恢复、命名模型配置、同服务最新及历史回合分支、同协议同模型的跨服务授权分支、跨协议摘要分支、会话状态与用量、Provider 缓存、手动/自动压缩、双 Provider 推理阅读及启动推理/display/输出配置。原生插件技能和 Hook 声明及受限 importer 已交付。仍缺少 effort 之外的运行中推理切换、交互式进程、插件脚本执行、MCP、Subagent 与完整发布矩阵。
+实现与测试逐项核对见[当前能力清单](capability-status.md)。P0–P8 是并行推进的阶段目标，不以某个后期切片交付推定整个阶段完成。当前已交付十项内置模型工具、macOS 本地 stdio MCP、本地 Skills、15 种命令 Hook、单项预审和手动重载、三能力 PreToolUse 完整参数改写、结构化提问、任务清单、流式 Markdown、交互帮助与快捷键速查、命令/Skill 首词补全、正文文件引用与路径补全、会话内 effort、会话命名、按标题查找、聊天内会话恢复、命名模型配置、同服务最新及历史回合分支、同协议同模型的跨服务授权分支、跨协议摘要分支、会话状态与用量、Provider 缓存、手动/自动压缩、双 Provider 推理阅读及启动推理/display/输出配置。原生插件技能和 Hook 声明及受限 importer 已交付。仍缺少 effort 之外的运行中推理切换、交互式进程、插件脚本执行、远程 MCP、Subagent 与完整发布矩阵。
 
 下文“工作内容/交付物/验收标准”保留阶段的完整目标；已完成状态以本总览、各节进度和当前能力清单为准。所有迁移、历史 reader 或兼容窗口必须先有用户明确要求及新 OpenSpec，不因路线图提到未来发布而预先授权。
 
@@ -304,7 +304,7 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 - 已实现 `--resume <thread-id>`、`--continue`、单 turn `--print`/JSONL v1 `--json`，以及独立 `stream-json` 双向控制模式的同进程多 turn。
 - 已实现当前文本 Chat 的用户中断、依赖有序 shutdown 和中断 turn 补偿；后台任务的完整 shutdown 随对应能力补充。
 - 提供 transcript/debug log 分离。
-- 十项 Tool、RuntimeCommand、Skill/Hook 已有真实消费者、validator 与测试。仅 MCP、Subagent、telemetry 及预留 ItemID/CallID 仍在 AGENTS.md 精确 TODO allowlist；extension 根和 plugin 已由真实技能贡献替换并退出占位。
+- 十项 Tool、RuntimeCommand、Skill/Hook 已有真实消费者、validator 与测试。仅 Subagent、telemetry 及预留 ItemID/CallID 仍在 AGENTS.md 精确 TODO allowlist；extension 根和 plugin 已由真实技能贡献替换并退出占位。
 
 ### 6.4 交付物
 
@@ -398,7 +398,7 @@ F10 `add-linux-command-sandbox` 已在 Linux amd64 和 arm64 客户机验证非�
 - 已实现 `patch_draft_updated`、命令进度与有序结果收集。
 - 实现 tool call/result pairing 修复与拒绝策略。
 
-本地 Skill 为第八项模型工具；PreToolUse/PostToolUse/PostToolUseFailure 分别作为三项 mutation 的前置门禁、成功后检查与执行尝试失败诊断，Stop 作为成功无 calls 答复的完成检查与有界续轮，均已在 P6 接入；本地原生插件可提供静态技能及 Hook 声明，结构化 Question 为第九项模型工具。MCP 与 Agent/Subagent 仍需在 P6/P7 建立真实契约后接入。
+本地 Skill 为第八项模型工具；PreToolUse/PostToolUse/PostToolUseFailure 分别作为三项 mutation 的前置门禁、成功后检查与执行尝试失败诊断，Stop 作为成功无 calls 答复的完成检查与有界续轮，均已在 P6 接入；本地原生插件可提供静态技能及 Hook 声明，结构化 Question 为第九项模型工具。macOS 本地 MCP 工具经显式选择后追加到内置目录。Agent/Subagent 仍属 P7。
 
 ### 7.5 交付物
 
@@ -438,7 +438,7 @@ F10 `add-linux-command-sandbox` 已在 Linux amd64 和 arm64 客户机验证非�
 
 ## 8. P4：缓存与上下文强化
 
-`add-provider-prompt-caching` 已实现并归档，提供双 Provider 显式策略：Anthropic 5m/1h 断点、OpenAI thread key、默认 HTTP/SSE 与可选 WebSocket durable 原生增量、process 级 /cache 与 cache.query。内容/策略/请求/原生证据分开，未知计量保持未知，摘要与普通用量隔离；恢复、窗口、取消和关闭边界均回归。没有新增内部格式版本或迁移。验收见[矩阵](../../openspec/changes/archive/2026-11-03-add-provider-prompt-caching/verification.md)与 [ADR-0009](../architecture/adr/0009-provider-cache-and-transient-continuation.md)。Plugin/MCP 动态目录、远端费用和累计遥测仍未实现；本地 Skill 目录已交付，不代表 P4 整体完成。
+`add-provider-prompt-caching` 已实现并归档，提供双 Provider 显式策略：Anthropic 5m/1h 断点、OpenAI thread key、默认 HTTP/SSE 与可选 WebSocket durable 原生增量、process 级 /cache 与 cache.query。内容/策略/请求/原生证据分开，未知计量保持未知，摘要与普通用量隔离；恢复、窗口、取消和关闭边界均回归。没有新增内部格式版本或迁移。验收见[矩阵](../../openspec/changes/archive/2026-11-03-add-provider-prompt-caching/verification.md)与 [ADR-0009](../architecture/adr/0009-provider-cache-and-transient-continuation.md)。独立 Plugin 动态目录、远端费用和累计遥测仍未实现；本地 Skill 目录已交付，不代表 P4 整体完成。
 
 
 `add-durable-manual-compaction` 已实现手动压缩、独立上下文查询、双 Provider 有效窗口、durable checkpoint 和 stream-json 控制。Load 只读，完整 replay/Provider 校验后在同一 lease 下 Repair 与 Sync；Catalog 不修改 journal。摘要预算默认 4096，取消有独立身份，失败保留旧窗口；完整历史与工具授权边界保持。后续自动压缩状态见下文；其余 Hook 事件、远程 token count 未实现，P4 尚未整体完成。变更已归档，验收见[验收记录](../../openspec/changes/archive/2026-10-31-add-durable-manual-compaction/verification.md)。
@@ -582,13 +582,15 @@ F10 `add-linux-command-sandbox` 已在 Linux amd64 和 arm64 客户机验证非�
 
 支持 Claude 风格 hooks、渐进披露 skills、MCP 和本地 plugins，并保证来源权限、信任、缓存稳定和热加载安全。
 
-当前已交付本地 Skills 首个切片：固定 user/project 根发现、严格静态 frontmatter、`/skills` 列表、`/name` / `$name` 显式附件、Skill 主文档/同来源资源读取、缓存元数据来源与双 Provider 原生恢复。后续已交付显式本地插件目录和技能导入。MCP、system skills、path activation、allowed-tools、fork 与自动重载仍待实现。
+当前已交付本地 Skills 首个切片：固定 user/project 根发现、严格静态 frontmatter、`/skills` 列表、`/name` / `$name` 显式附件、Skill 主文档/同来源资源读取、缓存元数据来源与双 Provider 原生恢复。后续已交付显式本地插件目录和技能导入。远程 MCP、system skills、path activation、allowed-tools、fork 与自动重载仍待实现。
 
 #### 2026-12-13 命令 Hook
 
 [`complete-hooks` 归档验收](../../openspec/changes/archive/2026-12-13-complete-hooks/verification.md)记录了两种 Provider 协议的端到端验证。当前保留八种同步路径，加入独立 PermissionRequest 和六种观察事件。除 SessionEnd 外都支持预审后的异步观察。五种事件可显式附带后台模型反馈，只在请求安全边界交付。原生插件能贡献一份严格 JSON 声明，外部导入仍仅技能。`/hooks` 支持预审、重置、停用、恢复、独立委托与原子重载，`/plugins` 能按来源进入。
 
-P6 后续事项包括 MCP、自动热加载、跨平台执行沙箱、结果改写和具有真实触发源的[十五项事件缺口](capability-status.md#hook-后续缺口)。每项按独立变更补齐生产者、消费者、失败收口与验证。真实子代理的两个事件列入 P7 退出条件。
+[F11 本地 stdio MCP](../usage.md#连接本地-mcp-服务)已接入 macOS 交互聊天。授权按实际激活实例隔离，准备、连接、共享和调用需要分别确认。工具清单进入两家 Provider 的普通采样，空目录、Plan 和独立摘要保持内置契约。宿主只在明确批准后查官方包源，准备和常驻服务均禁网。
+
+P6 后续事项包括远程 MCP、自动热加载、跨平台执行沙箱、结果改写和具有真实触发源的[十五项事件缺口](capability-status.md#hook-后续缺口)。每项按独立变更补齐生产者、消费者、失败收口与验证。真实子代理的两个事件列入 P7 退出条件。
 
 ### PostToolUse 同步检查与显式模型反馈
 
@@ -656,7 +658,7 @@ manifest ID 冲突先于扫描，原始枚举、候选、读取和合并目录�
 - 已提供用户、项目与原生插件声明的独立信任审查。
 - 实现 system/user/project/plugin skills discovery 和 precedence。
 - 实现 `$skill`、Skill tool、path activation、allowed-tools、fork context。
-- 实现 MCP stdio 与目标网络 transport、tool discovery 和 lifecycle。
+- 已实现本地 stdio 发现、调用和清理。网络传输和认证另行设计。
 - 实现本地 plugin 安装/加载、manifest validation 和 contribution registry。
 - 实现 Claude plugin importer 和 Codex plugin importer 的首批字段。
 - 实现 file watcher、debounce、原子 snapshot swap 和错误回退。

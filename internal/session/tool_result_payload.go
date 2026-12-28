@@ -18,6 +18,8 @@ func DecodeToolCallResultPayload(record Record) (ToolCallResultPayload, error) {
 	}
 	var savings []tool.ArtifactSaving
 	switch payload.Capability {
+	case tool.CapabilityMCP:
+		savings = []tool.ArtifactSaving{payload.MCPMetadata.Saving}
 	case tool.CapabilityExec:
 		savings = []tool.ArtifactSaving{payload.ExecMetadata.StdoutSaving, payload.ExecMetadata.StderrSaving}
 	case tool.CapabilityGlob:
@@ -36,7 +38,7 @@ func DecodeToolCallResultPayload(record Record) (ToolCallResultPayload, error) {
 // fields 是单行解码和真实调用还原的共同入口。逐个核对分支是否恰好属于声明的能力。
 func (p ToolCallResultPayload) fields() (tool.ModelPreview, error) {
 	c := p.Capability
-	if (p.TaskMetadata != nil) != (c == tool.CapabilityTaskProgress) ||
+	if (p.MCPMetadata != nil) != (c == tool.CapabilityMCP) || (p.TaskMetadata != nil) != (c == tool.CapabilityTaskProgress) ||
 		(p.QuestionMetadata != nil) != (c == tool.CapabilityQuestion) ||
 		(p.SkillMetadata != nil) != (c == tool.CapabilitySkill) ||
 		(p.ReadArtifactMetadata != nil) != (c == tool.CapabilityReadArtifact) ||
@@ -68,6 +70,8 @@ func validateToolCallResultPayload(p ToolCallResultPayload) error {
 		return err
 	}
 	switch p.Capability {
+	case tool.CapabilityMCP:
+		return p.MCPMetadata.Validate(p.InvocationID, p.Status, p.Code, preview)
 	case tool.CapabilityTaskProgress:
 		return tool.ValidateTaskResultShape(p.TaskMetadata.Input, p.TaskMetadata.applied(), p.Status, preview)
 	case tool.CapabilityQuestion:
@@ -158,6 +162,9 @@ func (p ToolCallResultPayload) Domain(inv tool.Invocation) (tool.InvocationResul
 
 func (p ToolCallResultPayload) bindResult(inv tool.Invocation, preview tool.ModelPreview) (tool.InvocationResult, error) {
 	switch p.Capability {
+	case tool.CapabilityMCP:
+		v, _ := inv.MCP()
+		return v.Result(p.Status, p.Code, preview, *p.MCPMetadata)
 	case tool.CapabilityTaskProgress:
 		v, _ := inv.Task()
 		if !v.Input().Equal(p.TaskMetadata.Input) {

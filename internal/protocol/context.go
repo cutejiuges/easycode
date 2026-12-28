@@ -98,7 +98,7 @@ func (payload ContextMetricsPayload) Validate() error {
 		return err
 	}
 	expected := []string{"provider_profile", "tool_catalog"}
-	for _, kind := range []string{"project_instructions", "skill_catalog"} {
+	for _, kind := range []string{"mcp_catalog", "project_instructions", "skill_catalog"} {
 		for _, source := range payload.Sources {
 			if source.Kind == kind {
 				expected = append(expected, kind)

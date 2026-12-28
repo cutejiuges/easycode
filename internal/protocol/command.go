@@ -21,6 +21,7 @@ type CommandKind string
 
 const (
 	CommandResolveHookTrust          CommandKind = "resolve_hook_trust"
+	CommandManageMCP                 CommandKind = "manage_mcp"
 	CommandManageHooks               CommandKind = "manage_hooks"
 	CommandSubmitInput               CommandKind = "submit_input"
 	CommandSubmitConversationalInput CommandKind = "submit_conversational_input"
@@ -74,6 +75,7 @@ type Command struct {
 	questionResponse UserQuestionResponse
 
 	hookTrust            HookTrustResponse
+	mcpControl           *MCPControl
 	hookControl          HookControl
 	skillAttachment      domain.SkillAttachment
 	hasSkillAttachment   bool
@@ -204,9 +206,18 @@ func (command Command) Validate() error {
 	if !command.requestID.Valid() {
 		return fmt.Errorf("command request ID is invalid")
 	}
-	if command.kind == CommandResolveHookTrust || command.kind == CommandManageHooks {
+	if (command.kind == CommandManageMCP) != (command.mcpControl != nil) {
+		return fmt.Errorf("unexpected MCP command payload")
+	}
+	if command.kind == CommandResolveHookTrust || command.kind == CommandManageHooks || command.kind == CommandManageMCP {
 		if command.text != "" || len(command.inputIDs) > 0 || command.expectedTurnID != "" || command.approvalRequestID != "" || command.invocationID != "" || command.fingerprint != "" || command.decision != "" || command.feedback != "" || command.instructions != "" || command.expectedCompactionID != "" || command.hasSkillAttachment {
 			return fmt.Errorf("hook command contains unrelated payload")
+		}
+		if command.kind == CommandManageMCP {
+			if command.hookControl != (HookControl{}) || command.hookTrust != (HookTrustResponse{}) {
+				return fmt.Errorf("unexpected hook evidence")
+			}
+			return command.mcpControl.Validate()
 		}
 		if command.kind == CommandResolveHookTrust {
 			if command.hookControl != (HookControl{}) {

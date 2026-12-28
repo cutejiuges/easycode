@@ -1,5 +1,21 @@
 # 测试维护与归档精简
 
+## 本地 MCP 验收
+
+常规 `make verify` 用受控管道、固定会话和模拟传输验证发现、逐次审批、双协议请求恢复与结果读取。定向 race 覆盖服务回收、发现失效、取消和发送前的提交门。
+
+原生 macOS 另需允许本机创建和卸载临时磁盘映像，并备有可核验的 Node.js、npm、uv 和 Python 3。下面的专项在空缓存中使用受控制品，验证实际求解、安装、导入依赖、快照只读与卷忙重试。无需外网或模型密钥。
+
+```sh
+EASYCODE_TEST_MCP_IMAGE=1 go test -count=1 -timeout 220s \
+  -run '^Test(PackagePreparation|InstalledProgramView|PrivateImage)$' \
+  -v ./internal/extension/mcp ./internal/executor/stdio
+```
+
+[交互验收](usage.md#连接本地-mcp-服务)使用独立的 HOME、工作区、缓存和模拟模型端点。分别核对拒绝时零调用、批准后只发送一次、刷新撤权、重连更新快照、离线恢复不启动服务和退出后的终端属性。公开包源需另在面板中明确同意下载，分别记录制品准备和实际服务发现。Linux 只验平台限制、离线回放和终端恢复，前台命令的 Linux 专项另列。
+
+手动复验公开 PyPI 时，可单独使用[配置示例](usage.md#添加配置)中的 `math`。在空缓存中先取消，再确认下载，核对锁内版本、入口与 PyPI 发布的 wheel 摘要。退出后保留工作区和缓存，从测试进程的 PATH 移除 uv 与 uvx，重新连接并只共享 `calculate`。分别用两种协议让模型调用一次随机整数算式，检查拒绝时没有 started，允许后工具结果、独立计算和模型回答一致。移走测试声明再恢复，确认没有新增执行。真实模型需要单独配置端点和凭据，默认测试不访问外网。
+
 ## Linux 前台命令验收
 
 在非特权 Linux amd64、arm64 环境分别运行[命令专项](../internal/tool/builtin/sandbox_native_linux_test.go)和[两家协议批准循环](../internal/app/exec_interactive_unix_test.go)。工作区与私有目录分离，使用独立临时工程和本地模拟服务。系统工具链目录须由系统所有，不能被普通用户改写。只在测试进程里使用合成标记。下列专项要求实际创建受限环境和运行 Shell，环境受限会导致测试失败。

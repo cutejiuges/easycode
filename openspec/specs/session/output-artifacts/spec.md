@@ -86,7 +86,7 @@ Exec 与 Glob/Grep 对已确认无需发布的流 SHALL 在写入者退出后，
 
 ### Requirement: Quotas are enforced across processes
 
-每 thread 保存预算 SHALL 为 256 MiB，每存储根为 1 GiB。开始保存前 SHALL 跨进程原子预留 Exec 每 invocation 的 32 MiB 或 Glob/Grep 每 invocation 的 16 MiB，已保存、暂存与未释放的预留均计入有效占用且不重复计费。不足时 MUST 报告 quota_exceeded，不删除既有引用、不以无界内存替代。崩溃后的预留 SHALL 保守对账，不能因 owner 退出忽略仍存在的数据 bytes。
+每 thread 保存预算 SHALL 为 256 MiB，每存储根为 1 GiB。开始保存前 SHALL 跨进程原子预留 Exec 每 invocation 的 32 MiB、Glob/Grep 每 invocation 的 16 MiB 或 MCP 每 invocation 的 1 MiB，已保存、暂存与未释放的预留均计入有效占用且不重复计费。不足时 MUST 报告 quota_exceeded，不删除既有引用、不以无界内存替代。崩溃后的预留 SHALL 保守对账，不能因 owner 退出忽略仍存在的数据 bytes。
 
 reservation SHALL 使用唯一当前严格来源与额度结构，拒绝旧 shape 和任意额度。搜索复用既有共享配额与安全存储。只读批次提交者 MUST 在相应位置的 started 已持久化且启动投影未失败后按 call index 顺序进行搜索预留，保持捕获器的唯一结算和关闭责任。worker 仅在获派的调用内借用对应流的写入权。提交者等待所有已派发 worker 退出后，才可按序决定是否发布并最终归还。其他进程可影响保存可用性，但本批次 worker 完成顺序不能决定预留顺序。
 
@@ -143,11 +143,15 @@ reservation SHALL 使用唯一当前严格来源与额度结构，拒绝旧 shap
 - **WHEN** 调用方提供实际存在但没有当前 thread durable 引用的 artifact ID
 - **THEN** 读取返回安全 unauthorized，不能泄漏内容或宿主路径
 
-来源 SHALL 为封闭 stdout/stderr/search_result，前两者仅属于 Exec，后者仅属于 Glob/Grep。descriptor 与冻结 result MUST 验证能力、来源、归属、长度和完整性一致。保存错误、取消和 shutdown SHALL 复用唯一 cleanup owner；阻塞操作完成前不释放 reservation、store 或 thread lease。
+来源 SHALL 为封闭 stdout/stderr/search_result/mcp_result，前两者仅属于 Exec，search_result 仅属于 Glob/Grep，mcp_result 仅属于 MCP。descriptor 与冻结 result MUST 验证能力、来源、归属、长度和完整性一致。保存错误、取消和 shutdown SHALL 复用唯一 cleanup owner；阻塞操作完成前不释放 reservation、store 或 thread lease。
 
 #### Scenario: Authorize a search object only after result Sync
 - **WHEN** 搜索对象已发布而 result Sync 失败或无法确认
 - **THEN** 不授权读取，无法确认提交时 poison；孤儿仅在持有 thread lease 且 journal 校验后清理
+
+#### Scenario: Block a mismatched source
+- **WHEN** 一个 MCP 引用自称来自 stdout 或 search_result，或其他工具发布 mcp_result
+- **THEN** 结果和授权均被拒绝，原有各流配额保持独立
 
 #### Scenario: Authorize output only after confirmed settlement
 - **WHEN** 已交接命令发布输出，结算尚未确认或其 Sync 失败
@@ -316,3 +320,15 @@ reservation SHALL 使用唯一当前严格来源与额度结构，拒绝旧 shap
 #### Scenario: Restrict conflict handling to the shared root
 - **WHEN** 共享根创建遇到同名冲突以外的错误，或线程目录在观察到缺失后创建遇到同名冲突，或参与者未取得目标线程独占权，或已有同名调用目录
 - **THEN** 创建错误不得转换为成功或余额不足。线程目录冲突不得套用共享根重开规则。未获线程独占权的宿主不得进入本线程维护。同名调用仍不能重复预留、写入或获得执行权，其他线程和现有引用保持不变
+
+### Requirement: MCP only publishes complete safe text
+
+只有已确认、允许交付的规范文本或结构化结果超过实际预览额度时，才 SHALL 按调用顺序在暂存前预留 1 MiB，使用 `mcp_result` 单流。完整内联的结果为 `not_needed`，不申请配额。仅完整保存时为 `complete`，原始报文、敏感结果、二进制和未确认结果不得发布。失败时为 `unavailable`，不能发布部分引用。仍须确认清理，未释放的预留与暂存不能脱离统计。当前线程仅在对应结果成功 Sync 后才获得读取权限。
+
+#### Scenario: Publish a verified long result
+- **WHEN** 完整、已审查的 100 KiB 文本无法内联且存储空间充足
+- **THEN** 仅保存该规范文本一次，结果持久确认后可在本线程读取，归还未占用配额
+
+#### Scenario: Interrupt a publication
+- **WHEN** 预留不足、写入失败或结果 Sync 无法确认
+- **THEN** 没有可授权的新引用，未确认的清理仍有明确责任方，消费端不得为补齐而重新调用服务

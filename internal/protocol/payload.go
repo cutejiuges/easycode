@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -25,8 +26,19 @@ func (decision ApprovalDecision) Valid() bool {
 	return decision == ApprovalAllowOnce || decision == ApprovalAllowSession || decision == ApprovalDeny || decision == ApprovalAbort
 }
 
+// MCPApproval 包含本次实际发送的完整规范参数。
+type MCPApproval struct {
+	Source    string `json:"source"`
+	Server    string `json:"server"`
+	Tool      string `json:"tool"`
+	ModelName string `json:"model_name"`
+	Arguments string `json:"arguments"`
+	Allowance int    `json:"allowance"`
+}
+
 // ToolApprovalRequestedPayload 保存不含Provider wire与完整文件正文的批准视图。
 type ToolApprovalRequestedPayload struct {
+	MCP            *MCPApproval          `json:"mcp,omitempty"`
 	InputRewrite   PreInputProjection    `json:"input_rewrite"`
 	RequestID      string                `json:"request_id"`
 	InvocationID   string                `json:"invocation_id"`
@@ -240,6 +252,18 @@ func validateApprovalRequested(payload ToolApprovalRequestedPayload) error {
 	}
 	if !validUUIDv7Text(payload.RequestID) || !validUUIDv7Text(payload.InvocationID) || payload.ProviderCallID == "" || len(payload.ProviderCallID) > 256 || strings.TrimSpace(payload.Reason) == "" || len(payload.Reason) > 1024 || !validFingerprint(payload.Fingerprint) {
 		return fmt.Errorf("tool approval request payload is invalid")
+	}
+	if payload.Capability == "mcp.call" {
+		v := payload.MCP
+		if v == nil || payload.Presentation != nil || payload.Command != "" || payload.RelativePath != "" || payload.TimeoutMillis != 30000 || payload.InputRewrite.Kind() != PreInputNone || !slices.Equal(payload.Decisions, []ApprovalDecision{ApprovalAllowOnce, ApprovalDeny, ApprovalAbort}) ||
+			(v.Source != "user" && v.Source != "project") || len(v.Server) == 0 || len(v.Server) > 32 || len(v.Tool) == 0 || len(v.Tool) > 128 || !strings.HasPrefix(v.ModelName, "mcp__") || len(v.ModelName) > 64 || v.Allowance < 1024 || v.Allowance > 64<<10 || !strings.HasPrefix(v.Arguments, "{") {
+			return fmt.Errorf("invalid MCP approval payload")
+		}
+		_, err := codec.ParseCanonical([]byte(v.Arguments), 64<<10)
+		return err
+	}
+	if payload.MCP != nil {
+		return fmt.Errorf("unexpected MCP approval payload")
 	}
 	if payload.Capability == "process.exec" {
 		if payload.Presentation != nil || payload.Command == "" || len(payload.Command) > 64<<10 || !utf8.ValidString(payload.Command) || strings.ContainsRune(payload.Command, 0) || payload.TimeoutMillis < 1000 || payload.TimeoutMillis > 600000 || (payload.RelativePath != "" && !validApprovalPath(payload.RelativePath)) || len(payload.Decisions) != 3 || payload.Decisions[0] != ApprovalAllowOnce || payload.Decisions[1] != ApprovalDeny || payload.Decisions[2] != ApprovalAbort {
