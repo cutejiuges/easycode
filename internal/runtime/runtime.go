@@ -46,6 +46,7 @@ type ContextPlanner interface {
 
 // Config 固定一个 Session-bound Runtime 的身份与 durable 边界。
 type Config struct {
+	MCP                       MCPSource
 	InitialSessionTitle       domain.SessionTitle
 	InitialTaskProgress       domain.TaskProgressState
 	InteractiveQuestions      bool
@@ -80,6 +81,7 @@ type Config struct {
 // Runtime 持有一条会话级 Provider Conversation 和同一 thread journal。
 type Runtime struct {
 	commands             commandSlot
+	mcp                  MCPSource
 	background           hookBackground
 	initialSessionTitle  domain.SessionTitle
 	tasks                taskProgressProjection
@@ -237,8 +239,8 @@ func New(bound BoundConversation, config Config) (*Runtime, error) {
 		newInvocationID: config.GenerateInvocationID,
 		invocations:     invocationLedger{history: config.InvocationHistory, committed: make(map[tool.InvocationID]struct{})},
 		cachePolicy:     bound.cache, restoredCacheBaseline: config.RestoredCacheBaseline,
-		profile:     config.ContextProfile,
-		toolCatalog: catalog, planToolCatalog: planCatalog, tools: config.ToolBinding.Components(),
+		profile: config.ContextProfile,
+		mcp:     config.MCP, toolCatalog: catalog, planToolCatalog: planCatalog, tools: config.ToolBinding.Components(),
 		newApprovalRequestID: config.GenerateApprovalRequestID, interactiveApprovals: config.InteractiveApprovals, projectInstructions: projectInstructions,
 		budget: config.ContextBudget, planner: config.ContextPlanner,
 	}, nil

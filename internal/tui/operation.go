@@ -112,6 +112,7 @@ func (m *Model) retireOperations() {
 		m.queue.pendingCancel()
 		m.queue.pendingCancel = nil
 	}
+	m.mcp.retire()
 	m.hooks.retire()
 	m.effort.retire()
 	m.queue.pending, m.queue.retracting = nil, nil

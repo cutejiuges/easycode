@@ -8,7 +8,7 @@
 
 ### Requirement: Completion offers only available explicit actions
 
-TUI SHALL 为 `/` 提供已实现的 `/help`、`/changes`、`/diff`、`/model`、`/cache`、`/context`、`/compact`、`/effort`、`/skills`、`/hooks`、`/plugins`、`/tasks`、`/ps`、`/rename`、`/resume`、`/plan`、`/branch`、`/fork`、`/rewind`、`/clear`、`/new`、`/status`、`/usage` 和可显式调用 Skill，为 `$` 仅提供可显式调用 Skill。`/help`、`/changes`、`/diff`、`/model`、`/ps`、`/status` 和 `/usage` 只在交互聊天保留。`/ps` 仅在支持该命令控制的交互宿主中启用。`/model` 在单目标和命名配置下均可发现，临时忙碌不移除命令。`/resume`、`/plan`、`/branch`、`/fork`、`/rewind`、`/clear` 和 `/new` 按当前交互宿主启用的能力保留。Skill SHALL 来自本会话冻结的展示目录，仅包含状态 available、user-invocable=true 的获胜条目；disable-model-invocation=true 不得排除合法手动调用。invalid、unsupported、shadowed、unavailable 和 model-only 条目 MUST NOT 成为可接受候选。
+TUI SHALL 为 `/` 提供已实现的 `/help`、`/changes`、`/diff`、`/model`、`/cache`、`/context`、`/compact`、`/effort`、`/skills`、`/hooks`、`/plugins`、`/mcp`、`/tasks`、`/ps`、`/rename`、`/resume`、`/plan`、`/branch`、`/fork`、`/rewind`、`/clear`、`/new`、`/status`、`/usage` 和可显式调用 Skill，为 `$` 仅提供可显式调用 Skill。`/help`、`/changes`、`/diff`、`/model`、`/mcp`、`/ps`、`/status` 和 `/usage` 只在交互聊天保留。`/ps` 仅在支持该命令控制的交互宿主中启用。`/model` 在单目标和命名配置下均可发现，临时忙碌不移除命令。`/resume`、`/plan`、`/branch`、`/fork`、`/rewind`、`/clear` 和 `/new` 按当前交互宿主启用的能力保留。Skill SHALL 来自本会话冻结的展示目录，仅包含状态 available、user-invocable=true 的获胜条目；disable-model-invocation=true 不得排除合法手动调用。invalid、unsupported、shadowed、unavailable 和 model-only 条目 MUST NOT 成为可接受候选。
 
 内置命令 SHALL 优先占用同名 slash；同名 Skill SHALL 仍可在 `$` 列表发现。候选 SHALL 包含名称、简短说明，以及 Skill 的参数提示和不含绝对路径的来源；参数提示只供展示，不写入调用参数。不提供未实现命令。
 
@@ -91,6 +91,12 @@ TUI SHALL 为 `/` 提供已实现的 `/help`、`/changes`、`/diff`、`/model`�
 #### Scenario: Discover process control independently of task progress
 - **WHEN** 聊天支持命令控制，同时存在名为 ps 和 qa:ps 的合法技能
 - **THEN** 帮助和补全显示 `/ps` 与 `/tasks` 的独立用途，技能保留 `$ps` 和 `/qa:ps`。没有运行命令时也可查看本地历史，不挤占技能名额
+
+`/mcp` SHALL 是无参数的本地交互命令，帮助和补全使用同一目录。无配置、非支持平台或临时忙碌时仍可查看状态。多余参数在本地拒绝，不能进入输入队列、会话历史或模型请求。同名可显式调用的 Skill 仅通过 `$mcp` 调用，选择器保持该意图。
+
+#### Scenario: Distinguish MCP management from invoking a Skill
+- **WHEN** 在有同名可用 Skill 的交互宿主输入 `/mcp`、`$mcp` 或 `/mcp extra`
+- **THEN** 依次进入管理、保留 Skill 调用意图、显示本地参数错误。管理和错误均不提交模型输入
 
 ### Requirement: Completion applies to the editable first token only
 

@@ -2,11 +2,13 @@ package anthropic
 
 import (
 	"bytes"
-	"easycode/internal/codec"
-	"easycode/internal/domain"
 	"fmt"
 	"os"
 	"testing"
+
+	"easycode/internal/codec"
+	"easycode/internal/domain"
+	"easycode/internal/provider/testsupport"
 )
 
 func TestCacheRequestGoldens(t *testing.T) {
@@ -92,4 +94,29 @@ func requestMarkerCount(request codec.CanonicalJSON, mode domain.AnthropicCacheM
 		return 0, fmt.Errorf("cache marker limit exceeded")
 	}
 	return uint8(count), nil
+}
+
+func TestMCPMessagesPrefix(t *testing.T) {
+	v, err := testsupport.MCPTools(t).View(domain.ProviderAnthropic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := samplingRequestPlan{request: buildMessagesRequest("fixture", DefaultMaxOutputTokens, nil, nil, v)}
+	for _, mode := range []domain.AnthropicCacheMode{domain.AnthropicCache5m, domain.AnthropicCache1h, domain.AnthropicCacheDisabled} {
+		got, err := plan.compile(mode)
+		var body struct {
+			Tools []cachedTool `json:"tools"`
+		}
+		if err != nil || codec.Unmarshal(got.body.Bytes(), &body) != nil || len(body.Tools) != 13 {
+			t.Fatal("dynamic catalog", err)
+		}
+		for i, tool := range body.Tools {
+			if (tool.CacheControl != nil) != (i == 9 && mode != domain.AnthropicCacheDisabled) {
+				t.Fatal("moved builtin marker")
+			}
+		}
+		if tool := body.Tools[10]; tool.Name != "mcp__notes__empty" || string(tool.InputSchema) != `{"type":"object","properties":{},"required":[],"additionalProperties":false}` {
+			t.Fatal("dynamic input", string(tool.InputSchema))
+		}
+	}
 }

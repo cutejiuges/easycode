@@ -186,6 +186,11 @@ func ValidateResultInput(inv Invocation, result InvocationResult) error {
 		return errors.New("result input identity mismatch")
 	}
 	switch inv.Capability() {
+	case CapabilityMCP:
+		a, b := inv.mcp.input.data, result.mcpInput.data
+		if b == nil || a.binding != b.binding || a.definition.digest != b.definition.digest || !a.arguments.Equal(b.arguments) {
+			return errors.New("MCP result input mismatch")
+		}
 	case CapabilityRead:
 		m := result.ReadMetadata()
 		if m.RequestedOffset() != inv.read.Input().Offset() || m.RequestedLimit() != inv.read.Input().Limit() {
@@ -255,6 +260,8 @@ func validateRecoveryInputResult(result InvocationResult, admission ExecutionAdm
 // hasExecutionOutput 只核对由执行产生的字段。请求路径、模式和拒绝原因可在准入前确定。
 func (r InvocationResult) hasExecutionOutput() bool {
 	switch r.capability {
+	case CapabilityMCP:
+		return r.mcpMetadata.Representation != ""
 	case CapabilityExec:
 		return r.execMetadata.hasExecutionOutput()
 	case CapabilityRead:

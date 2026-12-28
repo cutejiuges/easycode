@@ -2,6 +2,16 @@
 
 > 本文按事件发生时记录事实，不作为当前功能清单。版本数字、工具数量、平台验收和当时未实现项需结合后续条目与[当前能力清单](capability-status.md)阅读；当前内部格式没有 canary/schema_version 等版本门禁。
 
+## 取消 MCP 审阅时的资源归属
+
+2026-12-28 复验时，用户取消审阅后，先前已经发布的候选仍可能随迟到回执返回。面板应保留取消意图，等后台命令结算后丢弃候选。宿主一旦消费放弃确认，即使发布失败，也要立即关闭原候选持有的只读卷和缓存句柄。见[迟到回执与后台结算](../../internal/tui/mcp_test.go)及[发布失败后的回收](../../internal/extension/mcp/owner_darwin_test.go)。
+
+## macOS 本地 MCP 的路径绑定和回环限制
+
+2026-12-27 在 Darwin 上验证，宿主持有旧文件描述符时，另一个进程仍可经原路径打开同名替代对象。资料、脚本和依赖改为从已核验的对象采集只读视图。刷新工具不更新资料，需要断开后重新采集。参见[换绑与快照检查](../../internal/extension/mcp/snapshot_darwin_test.go)。
+
+沙箱的 `localhost:端口` 规则仍能访问本机非回环地址的同端口服务。准备与常驻进程都禁止 IP 网络。只有宿主在单独批准后访问官方源。npm 可能为不同版本约束查询同一包，适配器在本次求解内回放核验过的元数据。受管 DNS 返回保留网段时按来源受阻处理，不能跳过目标地址校验。参见[来源边界](../../internal/extension/mcp/registry_test.go)和[离线安装](../../internal/extension/mcp/preparation_darwin_test.go)。
+
 ## 后台命令的回执和本地结果属于不同的读取时刻
 
 2026-12-27 验证 F12 时，超过 4 KiB 的合法改参被通用 JSON 键序检查误判。使用 Hook 的强类型解码和输入摘要校验后，回执可以完整保留来源与有效参数。大输出实测也发现，复用原命令详情时会把本地截断误标成模型已读。详情改用独立结算序号标识本地预览，旧页不能顶替新结果。回归见[交接与预算](../../internal/runtime/exec_runtime_test.go)、[通知与过期查询](../../internal/app/task_transcript_test.go)和[详情呈现](../../internal/tui/command_detail_test.go)。

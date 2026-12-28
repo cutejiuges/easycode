@@ -39,6 +39,10 @@ func (state *agentLoopRunState) refreshContextSnapshot() {
 }
 
 func (state *agentLoopRunState) queryContext(request loopCommandRequest) {
+	// 目录通知可以在空闲期间撤回分享。只更新当前窗口，缓存基线仍由已提交的采样推进。
+	if state.active == nil && state.compaction == nil && state.loop.runtime.mcp != nil {
+		state.refreshContextSnapshot()
+	}
 	if state.contextSnapshotErr != nil {
 		state.reject(request, protocol.ControlErrorInvalidCommand, true)
 		return

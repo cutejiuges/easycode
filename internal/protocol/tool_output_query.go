@@ -13,6 +13,7 @@ type ToolOutputSource string
 const (
 	ToolStdout       ToolOutputSource = "stdout"
 	ToolStderr       ToolOutputSource = "stderr"
+	ToolMCPResult    ToolOutputSource = "mcp_result"
 	ToolSearchResult ToolOutputSource = "search_result"
 )
 
@@ -38,7 +39,7 @@ type ToolOutputQuery struct {
 }
 
 func (q ToolOutputQuery) Validate() error {
-	if !q.ThreadID.Valid() || !validUUIDv7Text(q.InvocationID) || (q.Stream != ToolStdout && q.Stream != ToolStderr && q.Stream != ToolSearchResult) || q.Limit == 0 || q.Limit > 65536 {
+	if !q.ThreadID.Valid() || !validUUIDv7Text(q.InvocationID) || (q.Stream != ToolStdout && q.Stream != ToolStderr && q.Stream != ToolSearchResult && q.Stream != ToolMCPResult) || q.Limit == 0 || q.Limit > 65536 {
 		return errors.New("invalid command output query")
 	}
 	return nil

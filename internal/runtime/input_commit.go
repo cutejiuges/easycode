@@ -271,7 +271,7 @@ func (runtime *Runtime) prepareInputEvents(turnID domain.TurnID, inputs []domain
 
 func (op *operation) planHistory(view domain.ActiveContextView, footprint domain.NativeHistoryFootprint) (provider.TurnInput, contextplan.ContextPlan, error) {
 	runtime := op.session
-	plan, err := runtime.planWindowFor(op.profile, view, footprint)
+	plan, err := runtime.planCatalogWindow(op.profile, op.sampleCatalog(), view, footprint)
 	if err != nil {
 		return provider.TurnInput{}, contextplan.ContextPlan{}, fault.New(fault.CodeTurnFailed, "context planning failed")
 	}
@@ -280,7 +280,7 @@ func (op *operation) planHistory(view domain.ActiveContextView, footprint domain
 		limit, _ := plan.Decision().EffectiveLimit()
 		return provider.TurnInput{}, contextplan.ContextPlan{}, fault.New(fault.CodeContextLimitExceeded, fmt.Sprintf("estimated context tokens %d exceed effective input limit %d", total, limit))
 	}
-	sampling, err := runtime.samplingInputFor(op.profile)
+	sampling, err := runtime.samplingWithCatalog(op.profile, op.sampleCatalog())
 	return sampling, plan, err
 }
 
@@ -294,6 +294,10 @@ func (runtime *Runtime) toolCatalogFor(mode domain.WorkMode) tool.CatalogSnapsho
 }
 
 func (runtime *Runtime) samplingInputFor(profile contextplan.ProviderProfile) (provider.TurnInput, error) {
+	return runtime.samplingWithCatalog(profile, runtime.toolCatalogFor(profile.WorkMode()))
+}
+
+func (runtime *Runtime) samplingWithCatalog(profile contextplan.ProviderProfile, catalog tool.CatalogSnapshot) (provider.TurnInput, error) {
 	sampling, err := provider.NewSamplingInput(profile.InferenceSettings())
 	if err != nil {
 		return provider.TurnInput{}, err
@@ -303,7 +307,7 @@ func (runtime *Runtime) samplingInputFor(profile contextplan.ProviderProfile) (p
 		return provider.TurnInput{}, err
 	}
 	mode := profile.WorkMode()
-	catalog := runtime.toolCatalogFor(mode)
+
 	if mode == domain.WorkModePlan {
 		sampling, err = sampling.WithPlanMode(catalog)
 	} else {

@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -79,7 +78,7 @@ type CacheSnapshotPayload struct {
 	Wire                string                   `json:"wire"`
 	Model               string                   `json:"model"`
 	Policy              CachePolicyPayload       `json:"policy"`
-	Sources             [6]CacheSourcePayload    `json:"sources"`
+	Sources             []CacheSourcePayload     `json:"sources"`
 	StableFingerprint   string                   `json:"stable_fingerprint"`
 	ContentFingerprint  string                   `json:"content_fingerprint"`
 	ChangeReason        string                   `json:"change_reason"`
@@ -114,13 +113,20 @@ func (p CacheSnapshotPayload) Validate() error {
 	if p.Activity != "idle" && p.Activity != "turn" && p.Activity != "compacting" {
 		return fmt.Errorf("cache activity is invalid")
 	}
-	order := [6]string{"provider_profile", "tool_catalog", "project_instructions", "skill_catalog", "committed_history", "current_input"}
+	order := []string{"provider_profile", "tool_catalog"}
+	if len(p.Sources) == 7 {
+		order = append(order, "mcp_catalog")
+	}
+	order = append(order, "project_instructions", "skill_catalog", "committed_history", "current_input")
+	if len(p.Sources) != len(order) {
+		return fmt.Errorf("cache snapshot source count is invalid")
+	}
 	for i, s := range p.Sources {
 		if s.Kind != order[i] {
 			return fmt.Errorf("cache source order is invalid")
 		}
 		if !s.Present {
-			if (i != 2 && i != 3) || s.Revision != "" || s.Fingerprint != "" {
+			if (s.Kind != "project_instructions" && s.Kind != "skill_catalog") || s.Revision != "" || s.Fingerprint != "" {
 				return fmt.Errorf("cache source is missing")
 			}
 			continue
@@ -143,7 +149,7 @@ func (p CacheSnapshotPayload) Validate() error {
 		return fmt.Errorf("cache change reason is invalid")
 	}
 	if p.ChangedSource != "" {
-		found := false
+		found := p.ChangedSource == "mcp_catalog" && p.ChangeReason == "source_removed"
 		for _, kind := range order {
 			found = found || p.ChangedSource == kind
 		}
@@ -218,12 +224,6 @@ func DecodeCacheSnapshot(event Event) (CacheSnapshotPayload, error) {
 	var payload CacheSnapshotPayload
 	if event.Kind != EventCacheSnapshot || len(event.Payload) > 64<<10 {
 		return payload, fmt.Errorf("cache snapshot event is invalid")
-	}
-	var shape struct {
-		Sources []json.RawMessage `json:"sources"`
-	}
-	if err := codec.Unmarshal(event.Payload, &shape); err != nil || len(shape.Sources) != 6 {
-		return payload, fmt.Errorf("cache snapshot source count is invalid")
 	}
 	if err := codec.UnmarshalRecord(event.Payload, &payload); err != nil {
 		return payload, err

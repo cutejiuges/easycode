@@ -11,6 +11,7 @@ import (
 	"easycode/internal/protocol"
 	"easycode/internal/provider"
 	"easycode/internal/session"
+	"easycode/internal/tool"
 )
 
 const summaryNetworkTimeout = 120 * time.Second
@@ -28,7 +29,15 @@ func (runtime *Runtime) contextPlanWithRevision(profile contextplan.ProviderProf
 	return plan, view.Revision(), err
 }
 func (runtime *Runtime) planWindowFor(profile contextplan.ProviderProfile, view domain.ActiveContextView, footprint domain.NativeHistoryFootprint) (contextplan.ContextPlan, error) {
-	input, err := contextplan.NewWindowPlanningInput(profile, runtime.toolCatalogFor(profile.WorkMode()), runtime.projectInstructions,
+	catalog, err := runtime.captureCatalog(profile)
+	if err != nil {
+		return contextplan.ContextPlan{}, err
+	}
+	return runtime.planCatalogWindow(profile, catalog, view, footprint)
+}
+
+func (runtime *Runtime) planCatalogWindow(profile contextplan.ProviderProfile, catalog tool.CatalogSnapshot, view domain.ActiveContextView, footprint domain.NativeHistoryFootprint) (contextplan.ContextPlan, error) {
+	input, err := contextplan.NewWindowPlanningInput(profile, catalog, runtime.projectInstructions,
 		runtime.skillCatalog, runtime.TaskProgress(), view, footprint, runtime.budget)
 	if err != nil {
 		return contextplan.ContextPlan{}, err
@@ -257,7 +266,7 @@ func (op *operation) runCompactionOwned(ctx context.Context, id domain.Compactio
 		runtime.blockExecution()
 		return fail(protocol.CompactionFailureSession, true, prepared)
 	}
-	candidate, err := runtime.planWindowFor(op.profile, view, footprint)
+	candidate, err := runtime.planCatalogWindow(op.profile, op.sampleCatalog(), view, footprint)
 	if err == nil {
 		err = contextplan.CheckCompactionCandidate(admission.before, candidate)
 	}

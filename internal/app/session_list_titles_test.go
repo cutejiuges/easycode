@@ -13,6 +13,7 @@ import (
 
 	"easycode/internal/config"
 	"easycode/internal/domain"
+	"easycode/internal/fault"
 	"easycode/internal/session"
 	"easycode/internal/session/catalog"
 )
@@ -179,6 +180,10 @@ func (c failedDiscovery) Snapshot(context.Context) (catalog.DiscoverySnapshot, e
 }
 
 func TestPickerRejectsJournalCleanupFailure(t *testing.T) {
+	failure := fault.New(fault.CodeSessionWrite, "session cannot continue")
+	if got := pickerCleanupFailure(errors.Join(failure, context.Canceled)); got.Failure.Code != fault.CodeSessionWrite || got.ExitCode() != 1 {
+		t.Fatalf("lost failed session on shutdown: %#v", got)
+	}
 	deps := defaultSessionListDependencies()
 	paths := dataPaths{sessionRoot: filepath.Join(privateAppTempDir(t), "sessions")}
 	for _, fatal := range []bool{false, true} {

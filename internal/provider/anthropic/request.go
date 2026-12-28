@@ -31,6 +31,7 @@ type messagesRequest struct {
 	Tools             []anthropicTool    `json:"tools"`
 	Stream            bool               `json:"stream"`
 	lastSampleMessage int
+	builtinTools      int
 }
 
 type summaryToolChoice struct {
@@ -71,7 +72,11 @@ func buildMessagesRequest(
 
 	facades := toolView.Facades()
 	tools := make([]anthropicTool, 0, len(facades))
+	builtin := 0
 	for _, facade := range facades {
+		if facade.Capability() != tool.CapabilityMCP {
+			builtin++
+		}
 		tools = append(tools, anthropicTool{
 			Name: facade.Name(), Description: facade.Description(), InputSchema: json.RawMessage(facade.InputSchema()),
 		})
@@ -83,6 +88,7 @@ func buildMessagesRequest(
 		Tools:             tools,
 		Stream:            true,
 		lastSampleMessage: lastSampleMessage,
+		builtinTools:      builtin,
 	}
 }
 

@@ -178,9 +178,32 @@ func (active *activeReplayTurn) acceptApproval(batch []Record) error {
 		if effectiveErr != nil {
 			return replayCorrupt("approval has no selected input")
 		}
-		metadata, metadataErr := NewApprovalMetadata(effective)
-		if metadataErr != nil || metadata != payload.Metadata {
-			return replayCorrupt("tool approval metadata does not match invocation")
+		if v, ok := effective.MCP(); ok {
+			allowance, e := active.budget.Allowance(tool.CapabilityMCP)
+			target, fp, err := v.Approval(allowance)
+			if e != nil || active.budget.BodyExhausted() || err != nil || payload.Metadata.MCP == nil || *payload.Metadata.MCP != target || payload.Fingerprint != fp {
+				return replayCorrupt("MCP approval differs from frozen candidate")
+			}
+			if payload.Outcome != tool.ApprovalOutcomeAllowOnce {
+				if len(batch) != 2 {
+					return replayCorrupt("MCP decision lacks matching result")
+				}
+				result, err := DecodeToolCallResultPayload(batch[1])
+				code := "approval_denied"
+				if payload.Source == ApprovalSourceMCPInvalidation {
+					code = "mcp_definition_changed"
+				} else if payload.Outcome == tool.ApprovalOutcomeAbort {
+					code = "user_aborted"
+				}
+				if err != nil || result.Code != code {
+					return replayCorrupt("MCP decision and result disagree")
+				}
+			}
+		} else {
+			metadata, err := NewApprovalMetadata(effective)
+			if err != nil || payload.Metadata.RelativePath == nil || *metadata.RelativePath != *payload.Metadata.RelativePath || metadata.Capability != payload.Metadata.Capability || metadata.TimeoutMillis != payload.Metadata.TimeoutMillis {
+				return replayCorrupt("tool approval metadata does not match invocation")
+			}
 		}
 		if call.Invocation.Capability() == tool.CapabilityExec && (payload.Source == ApprovalSourcePolicy || payload.Source == ApprovalSourceSessionGrant) {
 			return replayCorrupt("Exec approval source is invalid")
@@ -193,8 +216,10 @@ func (active *activeReplayTurn) acceptApproval(batch []Record) error {
 				return replayCorrupt("tool approval crossed an unfinished call")
 			}
 		}
-		if err := active.runs.tools[string(payload.InvocationID)].acceptDecision(*call, payload); err != nil {
-			return err
+		if call.Invocation.Capability().SupportsToolHooks() {
+			if err := active.runs.tools[string(payload.InvocationID)].acceptDecision(*call, payload); err != nil {
+				return err
+			}
 		}
 		if payload.Hook != nil && payload.Outcome == tool.ApprovalOutcomeDeny {
 			if len(batch) != 2 {
@@ -319,6 +344,9 @@ func (active *activeReplayTurn) acceptResult(record Record) error {
 			if result.Status() == tool.ResultBackgrounded && result.Budget().Allowance() != allowance {
 				return replayCorrupt("handoff budget mismatch")
 			}
+			if result.Capability() == tool.CapabilityMCP && !validMCPSettlement(*call, result, allowance, active.budget.BodyExhausted()) {
+				return replayCorrupt("MCP result differs from admission")
+			}
 			accounting, err := tool.NewResultBudgetMetadata(allowance, result.Budget().ActualBytes(), result.Budget().Reason())
 			if err != nil || active.budget.Commit(result.Capability(), accounting) != nil {
 				return replayCorrupt("tool results exceed shared budget")
@@ -338,7 +366,7 @@ func (active *activeReplayTurn) acceptResult(record Record) error {
 		call.State = ReplayedToolCallResult
 		call.ResultSequence = record.Sequence
 		call.Result = result
-		if result.Capability().RequiresApproval() {
+		if result.Capability().SupportsToolHooks() {
 			f := active.runs.tools[string(result.InvocationID())]
 			if f.request != "" && !f.decided {
 				if result.Status() != tool.ResultCancelled || result.Code() != "session_interrupted_before_approval" || len(f.checks) > 0 && f.checks[len(f.checks)-1].Result == nil {
@@ -359,6 +387,38 @@ func (active *activeReplayTurn) acceptResult(record Record) error {
 		return nil
 	}
 	return replayCorrupt("tool_call_result is duplicated")
+}
+
+// MCP 只有接纳后的不确定性或明确的中断缺口可以使用恢复预留。
+func validMCPSettlement(call ReplayedToolCall, result tool.InvocationResult, allowance int, exhausted bool) bool {
+	reason := result.Budget().Reason()
+	if reason == tool.BudgetRecovery {
+		return result.Budget().Allowance() == tool.SafetyResultBytes && (result.Code() == "session_interrupted_before_approval" && call.State == ReplayedToolCallReady && call.ApprovalSequence == 0 ||
+			result.Code() == "session_interrupted_before_execution" && call.State == ReplayedToolCallReady && call.ApprovalSequence != 0 ||
+			result.Code() == "outcome_uncertain" && call.State == ReplayedToolCallStarted)
+	}
+	if result.Budget().Allowance() != allowance {
+		return false
+	}
+	if result.Status() == tool.ResultSuccess {
+		m := result.MCPMetadata()
+		if m.Bytes > allowance {
+			return reason == tool.BudgetShortened && m.Saving.Status() != tool.ArtifactNotNeeded
+		}
+		return reason == tool.BudgetPreserved && m.Saving.Status() == tool.ArtifactNotNeeded
+	}
+	switch result.Code() {
+	case "session_interrupted_before_approval", "session_interrupted_before_execution":
+		return false
+	case "result_budget_exceeded":
+		return exhausted && call.State == ReplayedToolCallReady && isBoundedBudgetRejection(result)
+	case "mcp_tool_error", "mcp_rpc_error", "mcp_content_unsupported", "mcp_result_withheld", "mcp_cancelled_before_send", "outcome_uncertain", "invalid_tool_result":
+		return call.State == ReplayedToolCallStarted
+	case "user_aborted", "approval_denied", "cancelled", "cancelled_before_execution":
+		return call.State == ReplayedToolCallReady
+	default:
+		return result.Code() == "mcp_unavailable" || result.Code() == "mcp_definition_changed"
+	}
 }
 
 func validAllowedBeforeStartResult(result tool.InvocationResult) bool {

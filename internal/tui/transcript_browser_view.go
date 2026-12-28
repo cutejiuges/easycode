@@ -212,6 +212,9 @@ func (model *transcriptState) detailLayout(screenWidth, screenHeight int, title,
 
 	// 短屏合并保存状态与分页说明，给结果限制留出空间。
 	summary := item.Search
+	if item.Activity.Tool == protocol.ToolMCP {
+		summary = item.MCP
+	}
 	if b.stream == protocol.ToolStdout {
 		summary = item.Stdout
 	} else if b.stream == protocol.ToolStderr {
@@ -292,7 +295,7 @@ func (model *transcriptState) detailLayout(screenWidth, screenHeight int, title,
 			for _, stream := range []struct {
 				label   string
 				summary protocol.ToolOutputSummary
-			}{{"stdout", item.Stdout}, {"stderr", item.Stderr}, {"search", item.Search}} {
+			}{{"stdout", item.Stdout}, {"stderr", item.Stderr}, {"search", item.Search}, {"MCP", item.MCP}} {
 				if stream.summary.SourceThreadID.Valid() {
 					notice += "\n" + stream.label + ": " + savedOutputDescription(stream.summary)
 				}
@@ -312,7 +315,7 @@ func (model *transcriptState) detailLayout(screenWidth, screenHeight int, title,
 }
 
 func inheritedOutputOrigin(item protocol.TranscriptListItem) domain.ThreadID {
-	for _, stream := range [...]protocol.ToolOutputSummary{item.Stdout, item.Stderr, item.Search} {
+	for _, stream := range [...]protocol.ToolOutputSummary{item.Stdout, item.Stderr, item.Search, item.MCP} {
 		if stream.SourceThreadID.Valid() {
 			return stream.SourceThreadID
 		}

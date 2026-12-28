@@ -78,7 +78,7 @@ func (m StartupModel) View() string {
 		if m.terminal.measured && chat.focus() == focusTranscript {
 			view += strings.Repeat("\n", max(0, m.height-1-strings.Count(view, "\n")))
 		}
-		if chat.focus() == focusApproval && m.presentation.page != 0 {
+		if m.presentation.page != 0 && m.approvalFrame().active() {
 			view = m.presentation.stamp() + view
 		}
 		return m.terminal.stamp() + view

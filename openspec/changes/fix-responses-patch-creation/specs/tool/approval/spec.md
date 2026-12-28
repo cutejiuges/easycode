@@ -2,7 +2,7 @@
 
 ### Requirement: Policy decisions are typed and bound to an immutable candidate
 
-Tool Policy SHALL 对完整、已验证且已经 durable 的调用输出封闭的 `allow`、`ask` 或 `deny` 决策。`ask` SHALL 只在系统已从安全句柄或冻结执行计划生成可执行候选后产生；approval request MUST 携带合法 request、session、thread、turn、invocation 和 Provider call identity、capability、稳定英文 reason、规范化 workspace 相对目标、候选 fingerprint、受控展示数据及内核允许的有序 decisions。
+Tool Policy SHALL 对完整、已验证且已经 durable 的调用输出封闭的 `allow`、`ask` 或 `deny` 决策。`ask` SHALL 只在系统已从安全句柄或冻结执行计划生成可执行候选后产生；approval request MUST 携带合法 request、session、thread、turn、invocation 和 Provider call identity、capability、稳定英文 reason、与能力匹配的目标（内置变更使用规范化 workspace 相对目标，MCP 使用来源与工具身份）、候选 fingerprint、受控展示数据及内核允许的有序 decisions。
 
 Patch候选 fingerprint MUST 由 capability、规范化 typed input、目标范围、base evidence 和将要写入的确定 bytes 派生；Exec候选 fingerprint MUST由capability、规范化command、相对workdir、timeout、shell/environment/sandbox profile和输出预算派生。两者均不得包含时间、随机 approval ID、UI 状态、Provider wire、绝对workspace或环境实际值。宿主只能展示 request 中的 decisions，不得自行添加持久规则、扩大路径、修改命令或把批准解释为绕过安全边界。
 
@@ -44,3 +44,9 @@ Write 候选 SHALL 绑定 create/overwrite、完整最终内容、实际文件/�
 #### Scenario: Create only after reviewing this exact candidate
 - **WHEN** 已有 Patch 和 Write 会话许可或受托审批建议，而新请求经编辑入口提出创建
 - **THEN** 每次仍需本人明确批准同一候选，拒绝、失效或超限均无发布。无交互模式保持拒绝，普通 Write 的授权范围不变
+
+MCP SHALL 对可执行候选逐次 `ask`，仅允许有序的 `allow_once`、`deny`、`abort`，默认拒绝。必须绑定不可变的来源、服务与原名、模型名、定义、激活与实例、发现与选择代次、启动范围、规范参数、限时和实际结果额度。反馈仅随拒绝提交，不得改参。不得自动放行、发放或消费 session grant、委托、触发工具 Hook，不能把启动或目录确认作为允许调用的依据。
+
+#### Scenario: Ask twice even for identical calls
+- **WHEN** 同一服务同一参数在两个不同调用中出现，第一次已批准
+- **THEN** 第二次仍要求独立人工决定。旧请求与候选不能替代，尚未确认时无发送

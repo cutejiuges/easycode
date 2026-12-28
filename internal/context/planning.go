@@ -24,6 +24,7 @@ type SourceKind string
 const (
 	SourceProviderProfile     SourceKind = "provider_profile"
 	SourceToolCatalog         SourceKind = "tool_catalog"
+	SourceMCPCatalog          SourceKind = "mcp_catalog"
 	SourceSkillCatalog        SourceKind = "skill_catalog"
 	SourceProjectInstructions SourceKind = "project_instructions"
 	SourceCommittedHistory    SourceKind = "committed_history"
@@ -376,7 +377,7 @@ func (plan ContextPlan) Decision() BudgetDecision { return plan.decision }
 func (plan ContextPlan) Validate() error {
 	wantKinds := []SourceKind{SourceProviderProfile, SourceToolCatalog}
 	wantLifecycles := []SourceLifecycle{SourceLifecycleReplace, SourceLifecycleReplace}
-	for _, kind := range []SourceKind{SourceProjectInstructions, SourceSkillCatalog} {
+	for _, kind := range []SourceKind{SourceMCPCatalog, SourceProjectInstructions, SourceSkillCatalog} {
 		for _, source := range plan.sources {
 			if source.kind == kind {
 				wantKinds = append(wantKinds, kind)
@@ -445,7 +446,7 @@ func (*Planner) Plan(input PlanningInput) (ContextPlan, error) {
 	if err != nil {
 		return ContextPlan{}, err
 	}
-	toolEstimate := estimate.String(string(toolView.CanonicalJSON()))
+	toolEstimate := estimate.String(string(toolView.BuiltinDefinitions().Bytes()))
 	visibleEstimate, err := estimateActiveContext(input.history)
 	if err != nil {
 		return ContextPlan{}, err
@@ -464,11 +465,18 @@ func (*Planner) Plan(input PlanningInput) (ContextPlan, error) {
 	if input.skillCatalog.HasEntries() {
 		skillEstimate = estimate.String(input.skillCatalog.RenderedText())
 	}
-	totalEstimate := sumEstimates(profileEstimate, toolEstimate, projectEstimate, skillEstimate, historyEstimate, currentEstimate)
+	mcpEstimate := mustEstimated(0)
+	if toolView.MCPBytes() > 0 {
+		mcpEstimate = estimate.String(string(toolView.MCPDefinitions().Bytes()))
+	}
+	totalEstimate := sumEstimates(profileEstimate, toolEstimate, mcpEstimate, projectEstimate, skillEstimate, historyEstimate, currentEstimate)
 
 	sources := []PlannedSource{
 		{kind: SourceProviderProfile, lifecycle: SourceLifecycleReplace, revision: profileRevision, estimate: profileEstimate},
-		{kind: SourceToolCatalog, lifecycle: SourceLifecycleReplace, revision: toolView.Fingerprint(), estimate: toolEstimate},
+		{kind: SourceToolCatalog, lifecycle: SourceLifecycleReplace, revision: domain.ContentFingerprint(toolView.BuiltinDefinitions().Bytes()), estimate: toolEstimate},
+	}
+	if toolView.MCPBytes() > 0 {
+		sources = append(sources, PlannedSource{kind: SourceMCPCatalog, lifecycle: SourceLifecycleReplace, revision: toolView.MCPFingerprint(), estimate: mcpEstimate})
 	}
 	if input.projectInstructions.HasDocuments() {
 		sources = append(sources, PlannedSource{
@@ -511,7 +519,7 @@ func buildCachePlan(input PlanningInput) (Plan, error) {
 		Facade      json.RawMessage `json:"facade"`
 		Fingerprint string          `json:"fingerprint"`
 	}{
-		Facade: json.RawMessage(toolView.CanonicalJSON()), Fingerprint: toolView.Fingerprint(),
+		Facade: json.RawMessage(toolView.BuiltinDefinitions().Bytes()), Fingerprint: domain.ContentFingerprint(toolView.BuiltinDefinitions().Bytes()),
 	}, MaxSegmentBytes)
 	if err != nil {
 		return Plan{}, err
@@ -548,11 +556,18 @@ func buildCachePlan(input PlanningInput) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	toolSegment, err := NewSegment(string(SourceToolCatalog), StabilityStable, toolView.Fingerprint(), toolJSON)
+	toolSegment, err := NewSegment(string(SourceToolCatalog), StabilityStable, domain.ContentFingerprint(toolView.BuiltinDefinitions().Bytes()), toolJSON)
 	if err != nil {
 		return Plan{}, err
 	}
 	segments := []Segment{profile, toolSegment}
+	if toolView.MCPBytes() > 0 {
+		segment, e := NewSegment(string(SourceMCPCatalog), StabilitySessionStable, toolView.MCPFingerprint(), toolView.MCPDefinitions())
+		if e != nil {
+			return Plan{}, e
+		}
+		segments = append(segments, segment)
+	}
 	if input.projectInstructions.HasDocuments() {
 		projectJSON, marshalErr := codec.MarshalCanonical(
 			json.RawMessage(input.projectInstructions.CanonicalJSON()), MaxSegmentBytes,
@@ -726,7 +741,7 @@ func hasTokenValue(value domain.TokenEstimate) bool {
 }
 
 func knownSourceKind(kind SourceKind) bool {
-	return kind == SourceProviderProfile || kind == SourceToolCatalog || kind == SourceProjectInstructions || kind == SourceSkillCatalog ||
+	return kind == SourceProviderProfile || kind == SourceToolCatalog || kind == SourceMCPCatalog || kind == SourceProjectInstructions || kind == SourceSkillCatalog ||
 		kind == SourceCommittedHistory || kind == SourceCurrentInput
 }
 

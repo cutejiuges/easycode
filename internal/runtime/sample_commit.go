@@ -217,6 +217,11 @@ func (tr *turnRun) commitCallSample(ctx context.Context, batch *sampleBatch, rea
 	}
 	// 冲突会直接结束本轮。整组通过前不生成本地身份，也不构造任何提交草稿。
 	for _, call := range ready {
+		if call.Capability() == tool.CapabilityMCP {
+			if _, ok := batch.op.sampleCatalog().MCPFor(call.MCPInput()); !ok {
+				return nil, fault.New(fault.CodeStreamProtocol, "MCP call does not match the sampling catalog")
+			}
+		}
 		if !tr.identities.Register(call.ProviderCallID()) {
 			return nil, fault.New(fault.CodeStreamProtocol, "duplicate provider call ID in turn")
 		}
@@ -257,7 +262,7 @@ func (tr *turnRun) commitCallSample(ctx context.Context, batch *sampleBatch, rea
 		runtime.invocations.committed[invocation.InvocationID()] = struct{}{}
 	}
 	batch.op.publishCacheSnapshot()
-	group := &toolGroup{session: runtime, emit: tr.op.emit, resultBudget: tr.resultBudget, skills: tr.skills, ordered: make([]*toolExecutionCall, 0, len(invocations))}
+	group := &toolGroup{catalog: batch.op.sampleCatalog(), session: runtime, emit: tr.op.emit, resultBudget: tr.resultBudget, skills: tr.skills, ordered: make([]*toolExecutionCall, 0, len(invocations))}
 	for index, invocation := range invocations {
 		origin, err := tool.NewToolCallOrigin(runtime.sessionID, runtime.threadID, turnID, sampleIndex, uint32(index))
 		if err != nil {

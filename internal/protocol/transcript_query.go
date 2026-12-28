@@ -99,6 +99,7 @@ type TranscriptListItem struct {
 	Preview            string                       `json:"preview"`
 	Stdout             ToolOutputSummary            `json:"stdout"`
 	Stderr             ToolOutputSummary            `json:"stderr"`
+	MCP                ToolOutputSummary            `json:"mcp"`
 	Search             ToolOutputSummary            `json:"search"`
 	TranscriptResultNotes
 	Cursor   TranscriptCursor      `json:"cursor"`
@@ -209,10 +210,10 @@ func (v TranscriptListItem) Validate() error {
 	if len(v.Preview) > 4096 || !utf8.ValidString(v.Preview) {
 		return errors.New("invalid transcript preview")
 	}
-	if v.Kind != domain.TranscriptCall && (v.Preview != "" || v.Stdout != (ToolOutputSummary{}) || v.Stderr != (ToolOutputSummary{}) || v.Search != (ToolOutputSummary{}) || v.TranscriptResultNotes != (TranscriptResultNotes{})) {
+	if v.Kind != domain.TranscriptCall && (v.Preview != "" || v.Stdout != (ToolOutputSummary{}) || v.Stderr != (ToolOutputSummary{}) || v.MCP != (ToolOutputSummary{}) || v.Search != (ToolOutputSummary{}) || v.TranscriptResultNotes != (TranscriptResultNotes{})) {
 		return errors.New("invalid text transcript metadata")
 	}
-	if v.Stdout.Validate() != nil || v.Stderr.Validate() != nil || v.Search.Validate() != nil || !v.Cursor.Valid() || len(v.Text) > 512 || !utf8.ValidString(v.Text) {
+	if v.Stdout.Validate() != nil || v.Stderr.Validate() != nil || v.MCP.Validate() != nil || v.Search.Validate() != nil || !v.Cursor.Valid() || len(v.Text) > 512 || !utf8.ValidString(v.Text) {
 		return errors.New("invalid transcript list item")
 	}
 	if v.Kind != domain.TranscriptReasoning && v.Reasoning != nil {
@@ -286,6 +287,9 @@ func (v TranscriptListItem) Validate() error {
 		}
 		if v.Activity.Tool != ToolShell && (v.Stdout != (ToolOutputSummary{}) || v.Stderr != (ToolOutputSummary{})) {
 			return errors.New("invalid command output metadata")
+		}
+		if v.Activity.Tool != ToolMCP && v.MCP != (ToolOutputSummary{}) {
+			return errors.New("invalid MCP transcript output")
 		}
 		if v.Activity.Tool != ToolGlob && v.Activity.Tool != ToolGrep && v.Search != (ToolOutputSummary{}) {
 			return errors.New("invalid search output metadata")

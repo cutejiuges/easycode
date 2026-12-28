@@ -73,7 +73,7 @@ func (op *operation) prepareAutomaticWindow(ctx context.Context, turn domain.Tur
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	plan, err := runtime.planWindowFor(op.profile, view, footprint)
+	plan, err := runtime.planCatalogWindow(op.profile, op.sampleCatalog(), view, footprint)
 	if err != nil {
 		return err
 	}

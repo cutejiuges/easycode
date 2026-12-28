@@ -84,6 +84,10 @@ func NewToolCallReadyDraft(turnID domain.TurnID, invocation tool.Invocation, sam
 		SampleIndex: sampleIndex, CallIndex: callIndex, Capability: invocation.Capability(), WireKind: invocation.WireKind(),
 	}
 	switch invocation.Capability() {
+	case tool.CapabilityMCP:
+		v, _ := invocation.MCP()
+		evidence := v.Input().Evidence()
+		payload.MCPInput = &evidence
 	case tool.CapabilityTaskProgress:
 		v, _ := invocation.Task()
 		input := v.Input()
@@ -178,6 +182,9 @@ func NewToolCallResultDraft(turnID domain.TurnID, result tool.InvocationResult) 
 		InvocationID: result.InvocationID(), Capability: result.Capability(), WireKind: result.WireKind(), Status: result.Status(), Code: result.Code(), Preview: result.Preview().Text(),
 	}
 	switch result.Capability() {
+	case tool.CapabilityMCP:
+		m := result.MCPMetadata()
+		payload.MCPMetadata = &m
 	case tool.CapabilityTaskProgress:
 		payload.TaskMetadata = encodeTaskResult(result)
 	case tool.CapabilityQuestion:

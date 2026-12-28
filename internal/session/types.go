@@ -194,6 +194,7 @@ type ToolBatchRejectedPayload struct {
 
 // ToolCallReadyPayload 保存执行前已经durable的完整调用事实。
 type ToolCallReadyPayload struct {
+	MCPInput          *tool.MCPReadyEvidence    `json:"mcp_input,omitempty"`
 	TaskInput         *tool.TaskInput           `json:"task_input,omitempty"`
 	QuestionInput     *tool.QuestionInput       `json:"question_input,omitempty"`
 	SkillInput        *SkillInputPayload        `json:"skill_input,omitempty"`
@@ -301,6 +302,7 @@ type PatchResultMetadataPayload struct {
 
 // ToolCallResultPayload 保存无需重新执行即可恢复的冻结结果。
 type ToolCallResultPayload struct {
+	MCPMetadata          *tool.MCPResultMetadata      `json:"mcp_metadata,omitempty"`
 	PreFeedback          *tool.PreFeedbackSection     `json:"pre_feedback,omitempty"`
 	TaskMetadata         *TaskResultPayload           `json:"task_metadata,omitempty"`
 	QuestionMetadata     *tool.QuestionResultMetadata `json:"question_metadata,omitempty"`

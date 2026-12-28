@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync/atomic"
 
+	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/protocol"
 )
@@ -16,6 +17,8 @@ const (
 	HandoffBranch
 	HandoffFresh
 	hookAdministration
+	mcpAdministration
+	mcpRetirement
 )
 
 // 分支生成与接管共享一个接收点。失败的生成只能释放，不能再尝试接管。
@@ -112,7 +115,7 @@ func (session *ChatSession) reserveIdle(ctx context.Context, intent HandoffInten
 		return nil, fault.Wrap(fault.CodeUserCancelled, "session handoff admission was cancelled", err)
 	}
 	permit := &ResumePermit{source: session, intent: intent}
-	if intent != hookAdministration {
+	if intent != hookAdministration && intent != mcpAdministration && intent != mcpRetirement {
 		permit.accepted = make(chan struct{})
 	}
 	session.mu.Lock()
@@ -217,7 +220,10 @@ func (state *agentLoopRunState) handleResume(request resumeRequest) error {
 	cancelled := func() bool {
 		return signalClosed(request.cancelled) || state.hostClosed(state.loop.interactiveStopped)
 	}
-	if request.permit.intent == hookAdministration {
+	if request.permit.intent == mcpAdministration && state.selectedProfile.WorkMode() != domain.WorkModeDefault {
+		return fault.New(fault.CodeSessionBusy, "MCP changes are disabled in Plan mode")
+	}
+	if request.permit.intent == hookAdministration || request.permit.intent == mcpAdministration || request.permit.intent == mcpRetirement {
 		if state.noticeDone != nil || state.loop.runtime.hookWorkBusy() {
 			return fault.New(fault.CodeSessionBusy, "hook work is still active")
 		}

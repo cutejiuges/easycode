@@ -66,19 +66,49 @@ func (t terminalState) stamp() string {
 	return chatFramePrefix + strconv.FormatUint(t.frame.serial, 10) + modelPageEnd
 }
 
+// 连续翻页可能合并到一次终端写入。只有写完的相邻页才扩展已阅范围。
+func (m *Model) markApprovalPage(f approvalFrame) {
+	if f.review != "" {
+		b := &m.mcp
+		if b.scroll <= b.seen {
+			b.seen = max(b.seen, b.scroll+m.mcpReviewHeight())
+		}
+		return
+	}
+	o := f.owner
+	if !f.full && o.request.MCP == nil {
+		return
+	}
+	p := m.approvalPanel()
+	if p.disabled {
+		return
+	}
+	end := p.scroll + p.area.bottom - p.area.top
+	if f.full && p.scroll <= o.exec.pathSeen {
+		o.exec.pathSeen = max(o.exec.pathSeen, min(o.exec.pathLines, end))
+	} else if o.request.MCP != nil && p.scroll <= o.seen {
+		o.seen = max(o.seen, end)
+	}
+}
+
 // Update 在所有局部按键、异步回执及换绑路径汇合后发布不可变布局。
 func (m StartupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.chat != nil {
+		chat := *m.chat
+		m.chat = &chat
+	}
 	before := m.approvalFrame()
-	if before.owner != nil {
+	if before.active() {
 		shown := m.terminal.measured && !m.terminal.blurred && m.presentation.page != 0 && m.presentation.shown.Load() == m.presentation.page
-		if shown && before.full {
-			p := m.chat.approvalPanel()
-			if !p.disabled && p.scroll <= before.owner.exec.pathSeen {
-				before.owner.exec.pathSeen = max(before.owner.exec.pathSeen, min(before.owner.exec.pathLines, p.scroll+p.area.bottom-p.area.top))
-			}
+		if shown {
+			m.chat.markApprovalPage(before)
 		}
 		if key, ok := msg.(tea.KeyMsg); ok && key.Type == tea.KeyEnter && !key.Paste && !shown && !before.submitted {
-			before.owner.note = "Wait for selection · Enter"
+			if before.review != "" {
+				m.chat.mcp.notice = "Wait for selection · Enter"
+			} else {
+				before.owner.note = "Wait for selection · Enter"
+			}
 			m.presentation.page++
 			if m.terminal.exchange != nil {
 				m.planFrame(false)
@@ -118,14 +148,16 @@ func (m StartupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		reset = true
 		extra = tea.WindowSize()
 	}
-	if m.chat != nil {
-		chat := *m.chat
-		m.chat = &chat
+	if chat := m.chat; chat != nil {
 		v := &chat.commands
 		v.shown = commandFrame{}
 		v.blurred = t.blurred || m.phase != shellChat
 		if reset || v.blurred {
 			v.confirm, v.stop = false, false
+			chat.mcp.yes = false
+			if o := chat.approval; o != nil && o.request.MCP != nil {
+				o.selected = 1
+			}
 		}
 		if t.exchange != nil && t.measured && !t.blurred && !reset && m.phase == shellChat {
 			if shown := t.exchange.shown.Load(); shown != nil && shown.epoch == t.frame.epoch && shown.scope == chat.scope {
@@ -136,7 +168,7 @@ func (m StartupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.update(msg)
 	updated := next.(StartupModel)
 	after := updated.approvalFrame()
-	if after.owner != nil && (reset || before != after || updated.presentation.page == 0) {
+	if after.active() && (reset || before != after || updated.presentation.page == 0) {
 		updated.presentation.page++
 	}
 	if updated.terminal.exchange == nil {

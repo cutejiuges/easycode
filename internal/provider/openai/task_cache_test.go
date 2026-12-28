@@ -20,7 +20,7 @@ import (
 	"easycode/internal/tool"
 )
 
-func taskCacheRecords(t *testing.T, c *Conversation, invocation tool.Invocation, result tool.InvocationResult, outputs []tool.ModelOutput) []provider.RestoreRecord {
+func singleCallRecords(t *testing.T, c *Conversation, invocation tool.Invocation, result tool.InvocationResult, outputs []tool.ModelOutput) []provider.RestoreRecord {
 	t.Helper()
 	var records []provider.RestoreRecord
 	for _, entry := range c.history.Entries() {
@@ -83,7 +83,7 @@ func taskCacheOutput(t *testing.T, invocation tool.Invocation) (tool.InvocationR
 	return result, []tool.ModelOutput{testsupport.DirectModelOutput(t, invocation, result, admission)}
 }
 
-func assertTaskCacheEquivalent(t *testing.T, left, right *Conversation, input provider.TurnInput) codec.CanonicalJSON {
+func assertToolCacheEquivalent(t *testing.T, left, right *Conversation, input provider.TurnInput) codec.CanonicalJSON {
 	t.Helper()
 	a, err := left.TestRequest(input)
 	if err != nil {
@@ -106,7 +106,7 @@ func assertTaskCacheEquivalent(t *testing.T, left, right *Conversation, input pr
 		t.Fatal(err)
 	}
 	evidenceB, err := right.TestEvidence(input)
-	if err != nil || evidenceA.NativeFingerprint() != evidenceB.NativeFingerprint() || !bytes.Equal(evidenceA.Properties().Bytes(), evidenceB.Properties().Bytes()) || websocketCacheSources(t, left) != websocketCacheSources(t, right) {
+	if err != nil || evidenceA.NativeFingerprint() != evidenceB.NativeFingerprint() || !bytes.Equal(evidenceA.Properties().Bytes(), evidenceB.Properties().Bytes()) || !websocketCacheSources(t, left).Equal(websocketCacheSources(t, right)) {
 		t.Fatal("task cache restore changed native or source fingerprints", err)
 	}
 	receiptA, err := left.describeRequest(a, evidenceA, evidenceA.Compare(left.baseline), domain.RequestSample)
@@ -312,7 +312,7 @@ func TestTaskCacheWebSocketSuffixCheckpointFailureAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := taskCacheState(t, live, invocation)
-	records := taskCacheRecords(t, live, invocation, result, outputs)
+	records := singleCallRecords(t, live, invocation, result, outputs)
 	checkpoint := taskCacheCheckpoint(t, live, input, state)
 	record, err := provider.NewCheckpointRestoreRecord(checkpoint, state)
 	if err != nil {
@@ -333,7 +333,7 @@ func TestTaskCacheWebSocketSuffixCheckpointFailureAndRestore(t *testing.T) {
 	}
 	restored := value.(*Conversation)
 	defer restored.closeWebsocket()
-	logical = assertTaskCacheEquivalent(t, live, restored, input)
+	logical = assertToolCacheEquivalent(t, live, restored, input)
 	_, before, err := live.ProjectContextWindow()
 	if err != nil {
 		t.Fatal(err)
@@ -377,4 +377,57 @@ func TestTaskCacheWebSocketSuffixCheckpointFailureAndRestore(t *testing.T) {
 		t.Fatal("task connection reset used an unexpected retry path", creates.Load(), connects.Load(), posts.Load())
 	}
 
+}
+
+func TestMCPNativeRestore(t *testing.T) {
+	instance, err := New(Config{BaseURL: "https://example.invalid", APIKey: secret.New("fixture-key"), Model: "fixture-model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.Close()
+	live := testConversation(t, instance)
+	const name = "mcp__notes__lookup"
+	const raw = `{"q":"你"}`
+	hist := testAssociatedHistory([]nativeHistoryEntry{testInputEntry(t, NewUserItem("notes")), {
+		Kind: nativeHistorySample, Outputs: []NativeItem{
+			{Type: "reasoning", ID: "reason", EncryptedContent: "opaque-task-cache"},
+			{Type: "message", Role: "assistant", Phase: "commentary", Content: []ContentPart{{Type: "output_text", Text: "lookup"}}},
+			{Type: "function_call", ID: "fc", Name: name, CallID: "call-notes", Arguments: raw}},
+	}})
+	for _, e := range hist {
+		live.history.Append(e)
+	}
+	ready, err := testsupport.MCPTools(t).DecodeReadyCall(domain.ProviderOpenAI, name, tool.WireStructured, "call-notes", []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := tool.NewInvocation("01900000-0000-7000-8000-000000000002", ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, _ := inv.MCP()
+	result := v.Finish(t.Context(), tool.DecodeMCPReply([]byte(`{"content":[],"isError":true}`)), 65536, nil)
+	outputs := []tool.ModelOutput{testsupport.ExecutedModelOutput(t, inv, result, 3)}
+	prepared, err := live.PrepareToolOutputs(outputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := prepared.Finalize(); e != nil {
+		t.Fatal(e)
+	}
+	records := singleCallRecords(t, live, inv, result, outputs)
+	value, err := testRestoreAfterPreview(t, instance, "01900000-0000-7000-8000-000000000001", records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, catalog := range []tool.CatalogSnapshot{testsupport.ToolCatalog(t), testsupport.MCPTools(t)} {
+		input, err := testsupport.BareSamplingInput(t, instance.config.Inference).WithToolCatalog(catalog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire := assertToolCacheEquivalent(t, live, value.(*Conversation), input)
+		if bytes.Count(wire.Bytes(), []byte("call-notes")) != 2 || !bytes.Contains(wire.Bytes(), []byte("function_call_output")) || !bytes.Contains(wire.Bytes(), []byte("mcp_tool_error")) {
+			t.Fatal("lost MCP error pairing")
+		}
+	}
 }

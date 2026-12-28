@@ -24,7 +24,7 @@ func (replay *artifactReplay) accept(result tool.InvocationResult) {
 		return
 	}
 	switch result.Capability() {
-	case tool.CapabilityExec, tool.CapabilityGlob, tool.CapabilityGrep:
+	case tool.CapabilityMCP, tool.CapabilityExec, tool.CapabilityGlob, tool.CapabilityGrep:
 		if replay.references.ValidatePending(result) != nil || replay.references.AuthorizeCommitted(result) != nil {
 			replay.err = replayCorrupt("artifact references conflict")
 		}

@@ -8,6 +8,7 @@ const (
 	ToolTaskProgress ToolName = "TaskProgress"
 	ToolRead         ToolName = "Read"
 	ToolGlob         ToolName = "Glob"
+	ToolMCP          ToolName = "MCP"
 	ToolGrep         ToolName = "Grep"
 	ToolPatch        ToolName = "Patch"
 	ToolWrite        ToolName = "Write"
@@ -19,7 +20,7 @@ const (
 // Valid 只接受实际实现且具有消费者的能力名称。
 func (name ToolName) Valid() bool {
 	switch name {
-	case ToolRead, ToolGlob, ToolGrep, ToolPatch, ToolWrite, ToolShell, ToolReadArtifact, ToolSkill, ToolQuestion, ToolTaskProgress:
+	case ToolMCP, ToolRead, ToolGlob, ToolGrep, ToolPatch, ToolWrite, ToolShell, ToolReadArtifact, ToolSkill, ToolQuestion, ToolTaskProgress:
 		return true
 	default:
 		return false

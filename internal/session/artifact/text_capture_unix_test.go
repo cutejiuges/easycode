@@ -144,3 +144,23 @@ func TestSearchObjectsRejectReplacedLinksAndSameLengthCorruption(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPReservation(t *testing.T) {
+	s, _ := testStore(t)
+	for _, complete := range []bool{true, false} {
+		id, _ := tool.GenerateInvocationID()
+		c, e := s.StartText(t.Context(), id, tool.CapabilityMCP)
+		requireOK(t, e)
+		requireOK(t, c.WriteText("one"))
+		total, _, err := s.usage(t.Context())
+		if err != nil || total < 1<<20 || total > 1<<20+3 {
+			t.Fatal("wrong live reservation", total, err)
+		}
+		saving := c.Finish(complete, true)
+		d, ok := saving.Descriptor()
+		if ok != complete || ok && (d.Stream() != tool.ArtifactMCPResult || !d.Complete()) || !ok && saving.Status() != tool.ArtifactUnavailable {
+			t.Fatal("partial MCP publication")
+		}
+		requireOK(t, c.Close())
+	}
+}

@@ -147,7 +147,7 @@ func (loop *AgentLoop) submitRequest(ctx context.Context, request loopCommandReq
 			return protocol.CommandResult{}, fault.New(fault.CodeInvalidInput, "work mode control requires an interactive host")
 		}
 		request.cancelled = ctx.Done()
-	case protocol.CommandManageHooks:
+	case protocol.CommandManageMCP, protocol.CommandManageHooks:
 		request.cancelled = ctx.Done()
 	case protocol.CommandWatchCommands, protocol.CommandBackgroundExec, protocol.CommandStopBackgroundExec, protocol.CommandQueryStatus, protocol.CommandWatchStatus, protocol.CommandApprovePlan:
 		if loop == nil || request.hostStopped == nil || request.hostStopped != loop.interactiveStopped {
@@ -251,6 +251,7 @@ type loopCommandRequest struct {
 	cancelled     <-chan struct{}
 	hostStopped   <-chan struct{}
 	inputRejected bool
+	mcpChange     *mcpChange
 	hookChange    *hookChange
 }
 

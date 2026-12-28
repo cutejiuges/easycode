@@ -192,7 +192,7 @@ Task 的正常语法 SHALL 为 ready -> started -> result，并与其他 exclusi
 
 ### Requirement: Sample usage is committed atomically with its sample
 
-每个成功 Provider sample SHALL 在一个 durable batch 中依次写入 `provider_native_commit`、`sample_usage` 以及该 sample 的后续边界。无 tool call 的 sample 接纳异步额外采样时，第三条必须为同一目标的 provider_native_commit(async_hook_context)。其余最终候选在无同步 Stop 且来源合法时后续边界为 turn_completed，有同步 Stop 或来源不可判定时为 turn_stop_hook_planned；含可执行 tool calls 的 sample 后续边界为一个或多个按 call index 排列的 `tool_call_ready`，输入联合覆盖 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question 与 Task。整批未执行时后续边界只允许 `tool_batch_rejected` 紧跟同组的 `provider_native_commit(tool_outputs)`。同一 batch MUST 使用相同 session/thread/turn 和 batch identity并获得连续seq；只有整个batch成功Sync后才能确认任一事实或读取Patch目标。
+每个成功 Provider sample SHALL 在一个 durable batch 中依次写入 `provider_native_commit`、`sample_usage` 以及该 sample 的后续边界。无 tool call 的 sample 接纳异步额外采样时，第三条必须为同一目标的 provider_native_commit(async_hook_context)。其余最终候选在无同步 Stop 且来源合法时后续边界为 turn_completed，有同步 Stop 或来源不可判定时为 turn_stop_hook_planned；含可执行 tool calls 的 sample 后续边界为一个或多个按 call index 排列的 `tool_call_ready`，输入联合覆盖 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question、Task 与 MCP。整批未执行时后续边界只允许 `tool_batch_rejected` 紧跟同组的 `provider_native_commit(tool_outputs)`。同一 batch MUST 使用相同 session/thread/turn 和 batch identity并获得连续seq；只有整个batch成功Sync后才能确认任一事实或读取Patch目标。
 
 普通工具执行组的 tool-output native commit MUST 在全部对应 result facts 已按 call index durable 后单独提交且不得带 `sample_usage`。`sample_usage` payload继续完整包含五个normalized metrics，不得包含Provider raw usage、价格、请求正文、tool result、approval或diff。
 
@@ -252,6 +252,10 @@ Stop 反馈 native commit SHALL 在 continued 冻结决定后的独立一/三记
 #### Scenario: Reject aggregate task encoding before execution
 - **WHEN** 多个合法 Task 调用聚合后超出现有 native commit 或 batch 上限
 - **THEN** 不提交部分 sample，不调用任何执行器，不更新任务列表或创建补偿式成功来源
+
+#### Scenario: Confirm a mixed group at one durable boundary
+- **WHEN** 一次 sample 先后产生内置调用和多个 MCP 调用
+- **THEN** sample、唯一用量与所有 ready 按原顺序同批确认，缺一项或任一实际编码超限均不得准入
 
 ## ADDED Requirements
 

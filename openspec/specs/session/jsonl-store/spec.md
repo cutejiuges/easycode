@@ -12,7 +12,7 @@
 
 每个 `turn_started` 的强类型 payload MUST 包含非空 `activation_id`，由实际取得该会话提交权的实例提供。同一实例的各 turn 沿用该身份，恢复、重入同一线程或切换到分支均建立新身份。缺失、空值及旧空对象在 repair 前拒绝。直接替换当前固定 fixture，不添加独立激活记录。激活身份仅供归属校验，不传入模型或稳定缓存前缀。
 
-当前记录词汇中的 `tool_call_ready`、`tool_approval_decided`、`tool_execution_started` 和 `tool_call_result` SHALL 具有专属 typed constructor、strict decoder 与 validator。`tool_call_ready` SHALL 保存 invocation ID、Provider call ID、Provider wire kind、sample/call index、capability，以及与 `Read`、`Glob`、`Grep`、`Patch`、`Write`、`Exec` 、`ReadArtifact`、`Skill`、`Question` 或 `Task` 匹配的完整 typed input；`tool_approval_decided` SHALL 保存 request/invocation identity、candidate fingerprint、typed outcome、decision_source 及仅适用于 hook 来源的封闭关联凭据、仅适用于 deny 的有界反馈与不含绝对路径、正文、环境值或命令输出的安全 metadata；`tool_execution_started` SHALL 引用同一 invocation 并表示 executor 接收线性化点；`tool_call_result` SHALL 保存终态 status、稳定 code、完整有界模型 preview 与 capability 对应的非敏感 typed metadata。Exec metadata SHALL包含相对workdir、exit/timeout/cancelled/truncated状态、duration、stdout/stderr计数及各流 typed 保存状态与 descriptor 和必需预算元数据，不得包含PID、绝对路径或环境。工具 records MUST NOT 保存 input revision、result codec revision、执行器额外采集的完整 base/final 文件快照、完整 diff、临时文件路径或可执行 Provider wire item。
+当前记录词汇中的 `tool_call_ready`、`tool_approval_decided`、`tool_execution_started` 和 `tool_call_result` SHALL 具有专属 typed constructor、strict decoder 与 validator。`tool_call_ready` SHALL 保存 invocation ID、Provider call ID、Provider wire kind、sample/call index、capability，以及与 `Read`、`Glob`、`Grep`、`Patch`、`Write`、`Exec` 、`ReadArtifact`、`Skill`、`Question`、`Task` 或 `MCP` 匹配的完整 typed input；`tool_approval_decided` SHALL 保存 request/invocation identity、candidate fingerprint、typed outcome、decision_source 及仅适用于 hook 来源的封闭关联凭据、仅适用于 deny 的有界反馈与不含绝对路径、正文、环境值或命令输出的安全 metadata；`tool_execution_started` SHALL 引用同一 invocation 并表示 executor 接收线性化点；`tool_call_result` SHALL 保存终态 status、稳定 code、完整有界模型 preview 与 capability 对应的非敏感 typed metadata。Exec metadata SHALL包含相对workdir、exit/timeout/cancelled/truncated状态、duration、stdout/stderr计数及各流 typed 保存状态与 descriptor 和必需预算元数据，不得包含PID、绝对路径或环境。工具 records MUST NOT 保存 input revision、result codec revision、执行器额外采集的完整 base/final 文件快照、完整 diff、临时文件路径或可执行 Provider wire item。
 
 Session envelope MUST NOT 包含 schema_version、payload_version、canary、format revision 或同义版本标记，不得按版本选择 decoder。completed sample 的 Provider entry 仍作为 native commit 并紧邻配对 `sample_usage`；tool results 编码为 tool-output native commit 时不生成 sample usage。高频参数 delta、approval request/焦点/按键、命令输出progress、elapsed tick、UI 状态和文件系统瞬时信息 MUST NOT 进入 JSONL。
 
@@ -634,9 +634,9 @@ Session Repository 的纯内存配置与外部资源获取 SHALL 分离。任何
 
 ### Requirement: Sample usage is committed atomically with its sample
 
-每个成功 Provider sample SHALL 在一个 durable batch 中依次写入 `provider_native_commit`、`sample_usage` 以及该 sample 的后续边界。无 tool call 的 sample 接纳异步额外采样时，第三条必须为同一目标的 provider_native_commit(async_hook_context)。其余最终候选在无同步 Stop 且来源合法时后续边界为 turn_completed，有同步 Stop 或来源不可判定时为 turn_stop_hook_planned；含 tool calls 的 sample 后续边界为一个或多个按 call index 排列的 `tool_call_ready`，输入联合覆盖 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question 与 Task。同一 batch MUST 使用相同 session/thread/turn 和 batch identity并获得连续seq；只有整个batch成功Sync后才能确认任一事实或读取Patch目标。
+每个成功 Provider sample SHALL 在一个 durable batch 中依次写入 `provider_native_commit`、`sample_usage` 以及该 sample 的后续边界。无 tool call 的 sample 接纳异步额外采样时，第三条必须为同一目标的 provider_native_commit(async_hook_context)。其余最终候选在无同步 Stop 且来源合法时后续边界为 turn_completed，有同步 Stop 或来源不可判定时为 turn_stop_hook_planned；含可执行 tool calls 的 sample 后续边界为一个或多个按 call index 排列的 `tool_call_ready`，输入联合覆盖 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question、Task 与 MCP。整批未执行时后续边界只允许 `tool_batch_rejected` 紧跟同组的 `provider_native_commit(tool_outputs)`。同一 batch MUST 使用相同 session/thread/turn 和 batch identity并获得连续seq；只有整个batch成功Sync后才能确认任一事实或读取Patch目标。
 
-tool-output native commit MUST 在全部对应 result facts 已按 call index durable 后单独提交且不得带 `sample_usage`。`sample_usage` payload继续完整包含五个normalized metrics，不得包含Provider raw usage、价格、请求正文、tool result、approval或diff。
+普通工具执行组的 tool-output native commit MUST 在全部对应 result facts 已按 call index durable 后单独提交且不得带 `sample_usage`。`sample_usage` payload继续完整包含五个normalized metrics，不得包含Provider raw usage、价格、请求正文、tool result、approval或diff。
 
 Write 的完整参数 SHALL 在该原子 batch 内验证并保存。多个 Write 的聚合原生记录或 ready record 超过既有上限时，系统 MUST 在任何 workspace I/O 前失败，不扩大通用 Session 限额。
 
@@ -685,7 +685,7 @@ Stop 反馈 native commit SHALL 在 continued 冻结决定后的独立一/三记
 - **WHEN** 成功 sample 无 calls 且已进入 Stop 计划
 - **THEN** sample/usage/plan 同批保存，无 turn_completed；后续失败仍保留该 sample usage
 
-任务调用 SHALL 与该 sample 的全部原生 items、usage 和有序 ready facts 原子提交，不因其执行纯内存而提前改变状态。多个各自合法的任务输入聚合后超过现有 native/record/batch 限额时，整个 sample MUST 在任务执行和清单更新之前拒绝，不扩大通用 Session 限额。任务确认 output 不产生 sample_usage，完整更新只在对应成功 result 中建立应用事实。
+可执行组中的任务调用 SHALL 与该 sample 的全部原生 items、usage 和有序 ready facts 原子提交，不因其执行纯内存而提前改变状态。多个各自合法的任务输入聚合后超过现有 native/record/batch 限额时，整个 sample MUST 在任务执行和清单更新之前拒绝，不扩大通用 Session 限额。任务确认 output 不产生 sample_usage，完整更新只在对应成功 result 中建立应用事实。
 
 #### Scenario: Commit a sample containing task updates atomically
 - **WHEN** completed sample 按 Read、Task、Write 排列
@@ -694,6 +694,10 @@ Stop 反馈 native commit SHALL 在 continued 冻结决定后的独立一/三记
 #### Scenario: Reject aggregate task encoding before execution
 - **WHEN** 多个合法 Task 调用聚合后超出现有 native commit 或 batch 上限
 - **THEN** 不提交部分 sample，不调用任何执行器，不更新任务列表或创建补偿式成功来源
+
+#### Scenario: Confirm a mixed group at one durable boundary
+- **WHEN** 一次 sample 先后产生内置调用和多个 MCP 调用
+- **THEN** sample、唯一用量与所有 ready 按原顺序同批确认，缺一项或任一实际编码超限均不得准入
 
 ### Requirement: Replay never treats command progress as durable state
 
@@ -1417,3 +1421,29 @@ payload MUST 恰含下列字段，全为必需。
 #### Scenario: Validate a complete line before repair
 - **WHEN** 有一条完整结算行含未知字段、非法来源、恢复携带文件、伪造状态或超限预览，尾部还有半行
 - **THEN** 拒绝加载且保留原文件字节，不投影或补写结论
+
+### Requirement: Dynamic evidence is closed and independently verifiable
+
+当前工具事实 SHALL 使用唯一的 MCP 分支，不新增连接记录或内部版本。ready 除原身份和顺序以外还须有来源枚举、服务和原名、模型名、有效输入与可选输出约束、定义元数据摘要、定义和执行绑定摘要及规范参数。按本次有效约束、元数据摘要及原生输入重算模型名映射、严格模式、参数和定义身份。执行绑定摘要须包含该服务发现与选择代次，离线只核对跨记录关联，不能从摘要推导执行资格。审批元数据须匹配该目标、绑定、候选、执行限时和真实预览额度。禁止混用文件目标或命令形态。执行只允许来自 `interactive` 的本次 `allow_once`。用户拒绝与中止分别按原决定关闭。`interruption` 只能中止。`mcp_invalidation` 只能拒绝该 MCP 候选，且必须与无用户反馈的 `denied / mcp_definition_changed` 结果同批。禁止授权、委托、Hook 或策略绕过。
+
+结果 MUST 验证与原输入、审批、准入、表示、字节预算、保存来源及原生输出的一致性。编码后单条记录与原生提交各不超过 16 MiB，整批不超过 64 MiB。无命令行、启动授权、服务目录全集、其他工具的选择、共享草稿、RPC ID、进度、可恢复的执行句柄、stderr、原始报文、凭据或未经披露检查的正文。封闭字段缺失、重复、未知或交叉错配时拒绝。
+
+#### Scenario: Detect a reassigned tool despite valid record checksums
+- **WHEN** 替换了服务、原始工具名、有效输入、候选绑定或冻结结果并重新计算普通记录校验和
+- **THEN** 与同批原生证据或后续关联不符时拒绝加载，不查在线配置修补
+
+#### Scenario: Refuse fabricated approval
+- **WHEN** 以会话授权允许 MCP、以失效来源批准调用、给内置工具构造失效来源或在失效拒绝后接纳 started
+- **THEN** 拒绝该状态转移，不能凭已有工具名或批准字段放行
+
+#### Scenario: Keep progress and unrelated capabilities out of the journal
+- **WHEN** 试图在某次 MCP 的 ready、审批或结果中混入进度令牌、未调用的共享清单，或将同名新选择的绑定摘要套到旧决定
+- **THEN** 拒绝额外字段与关联失配，不允许用进度代替执行准入或结果
+
+### Requirement: A rejected peer carries verification evidence only
+
+整批纠错中的 MCP 同伴 SHALL 只在既有 `provider_native_commit(sample)`、`sample_usage`、`tool_batch_rejected`、`provider_native_commit(tool_outputs)` 同批序列出现。除原同伴字段外仅保存证明原声明、约束和参数一致的有限证据与规范参数摘要。必须从同次原生调用重算，原因仅允许 `batch_not_executed`。不得包含参数副本、执行绑定、invocation、审批或可读引用。
+
+#### Scenario: Reject mismatched peer evidence
+- **WHEN** MCP 同伴的参数摘要、位置或输出与原生批次不一致，或组内没有可纠正文件问题
+- **THEN** 整批无效，不创建待执行项

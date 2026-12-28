@@ -32,6 +32,7 @@ type ToolActivityPayload struct {
 type ToolTerminalPayload struct {
 	Stdout ToolOutputInfo `json:"stdout"`
 	Stderr ToolOutputInfo `json:"stderr"`
+	MCP    ToolOutputInfo `json:"mcp"`
 	Search ToolOutputInfo `json:"search"`
 	ToolActivityPayload
 	ResultPreview string `json:"result_preview"`
@@ -142,7 +143,7 @@ func DecodeToolTerminal(event Event) (ToolTerminalPayload, error) {
 	if err := validateToolTerminal(payload); err != nil {
 		return ToolTerminalPayload{}, err
 	}
-	for _, info := range []ToolOutputInfo{payload.Stdout, payload.Stderr, payload.Search} {
+	for _, info := range []ToolOutputInfo{payload.Stdout, payload.Stderr, payload.Search, payload.MCP} {
 		if info.Reference != nil && event.ThreadID != "" && info.Reference.ThreadID != event.ThreadID {
 			return ToolTerminalPayload{}, fmt.Errorf("terminal artifact thread mismatch")
 		}

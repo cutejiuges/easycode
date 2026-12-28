@@ -91,6 +91,13 @@ func (o *approvalOverlay) prepareFile(width int) {
 		return
 	}
 	o.fileWidth = w
+	if v := o.request.MCP; v != nil {
+		o.seen, o.scroll, o.atEnd, o.selected = 0, 0, false, 1
+		o.fileHeader = []string{truncateRunes(v.Server+" · "+v.Tool, w)}
+		body := fmt.Sprintf("%s · %s · %s\n%s\n30s · result preview %d B\nArguments\n%s", v.Source, v.Server, v.Tool, v.ModelName, v.Allowance, protocol.VisibleApprovalText(v.Arguments))
+		o.fileRows = wrapApprovalDiff(body+"\n"+o.request.Reason, w)
+		return
+	}
 	path := "Path: " + protocol.VisibleApprovalText(o.request.RelativePath)
 	o.fileHeader = wrapApprovalDiff(path, w)
 	var rows []string
@@ -135,8 +142,15 @@ func (o *approvalOverlay) fileControls(w int, color, stopping bool) []string {
 	if o.createOnly() {
 		options = []string{"Yes, create once", "No"}
 	}
+	if o.request.MCP != nil {
+		options = []string{"Yes, allow once", "No"}
+	}
 	if o.feedback.text != "" {
-		options[len(options)-1] = "No + feedback"
+		for i, d := range o.request.Decisions {
+			if d == protocol.ApprovalDeny {
+				options[i] = "No + feedback"
+			}
+		}
 	}
 	var lines []string
 	for i, name := range options {
@@ -203,14 +217,18 @@ func (m Model) filePanel() approvalPanel {
 	w = o.fileWidth
 	color := m.history.markdown.color
 	title := "Approve file patch"
-	switch o.request.Presentation.Kind {
-	case protocol.PresentationWriteCreate:
-		title = "Create file"
-		if o.createOnly() {
-			title += " · " + o.request.Presentation.WriteCreate.Source
+	if o.request.MCP != nil {
+		title = "Allow MCP tool call?"
+	} else {
+		switch o.request.Presentation.Kind {
+		case protocol.PresentationWriteCreate:
+			title = "Create file"
+			if o.createOnly() {
+				title += " · " + o.request.Presentation.WriteCreate.Source
+			}
+		case protocol.PresentationWriteOverwrite:
+			title = "Overwrite file"
 		}
-	case protocol.PresentationWriteOverwrite:
-		title = "Overwrite file"
 	}
 	controls := o.fileControls(w, color, m.turnStop != nil)
 	if m.workMode.mode == domain.WorkModePlan {

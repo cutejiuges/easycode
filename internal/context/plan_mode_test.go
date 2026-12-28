@@ -51,7 +51,7 @@ func TestPlanModeStableSourcesAndCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, revertedSources := makePlan(reverted, full)
-	if baseSources != revertedSources {
+	if !baseSources.Equal(revertedSources) {
 		t.Fatal("returning to default changed cache sources")
 	}
 	change := CompareCacheSources(baseSources, planSources, "", domain.RequestReceipt{}, false)

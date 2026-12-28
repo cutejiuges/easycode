@@ -169,7 +169,7 @@ func (model Model) submitCandidate(head, remainder string, original composer) (t
 		// 撤销时返回的是原首词，不能让 /co 自动重开并选中 /compact。
 		model.editor.completion.suppress(completionModal)
 		return model.submitContextCommand(head, remainder, original)
-	case isStatusSlash(head), head == "/tasks", head == "/skills", head == "/plugins", head == "/hooks", head == "/rename" && !hasSessionTitleArgument(remainder):
+	case isStatusSlash(head), head == "/tasks", head == "/skills", head == "/plugins", head == "/hooks", head == "/mcp", head == "/rename" && !hasSessionTitleArgument(remainder):
 		model.restoreComposer(original)
 	}
 	return model.submitComposer(head, remainder)
@@ -188,7 +188,7 @@ func (model Model) submitComposer(head, remainder string) (tea.Model, tea.Cmd) {
 			return model, nil
 		}
 		return model.submitEffortCommand(command)
-	case "/tasks", "/plugins", "/hooks", "/skills", "/" + statusCommandName, "/" + usageCommandName:
+	case "/tasks", "/plugins", "/hooks", "/mcp", "/skills", "/" + statusCommandName, "/" + usageCommandName:
 		if strings.TrimSpace(remainder) != "" {
 			model.errorSummary = "invalid_command: " + head + " does not accept arguments"
 			return model, nil
@@ -201,6 +201,8 @@ func (model Model) submitComposer(head, remainder string) (tea.Model, tea.Cmd) {
 		case "/plugins":
 			model.directory.plugins.open, model.directory.plugins.detail = true, false
 			model.directory.plugins.selected, model.directory.plugins.skill = 0, 0
+		case "/mcp":
+			return model.openMCP()
 		case "/hooks":
 			return model.openHooks("")
 		case "/skills":

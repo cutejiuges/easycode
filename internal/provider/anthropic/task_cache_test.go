@@ -56,30 +56,7 @@ func taskCacheFixture(t *testing.T, instance *Provider) (*Conversation, []provid
 	if err := prepared.Finalize(); err != nil {
 		t.Fatal(err)
 	}
-	var records []provider.RestoreRecord
-	for _, entry := range c.history.Entries() {
-		envelope, err := encodeNativeCommit(entry)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var record provider.RestoreRecord
-		switch entry.Kind {
-		case nativeHistoryUserInputs:
-			association, _ := entry.InputMetadata.Association()
-			record, err = provider.NewInputRestoreRecord(association, envelope)
-		case nativeHistorySample:
-			record, err = provider.NewSampleRestoreRecord(entry.TurnID, envelope)
-			if err == nil {
-				record, err = record.WithReadyFacts([]tool.Invocation{invocation}, []tool.InvocationResult{result})
-			}
-		case nativeHistoryToolOutputs:
-			record, err = provider.NewToolOutputRestoreRecord(entry.TurnID, envelope, outputs)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		records = append(records, record)
-	}
+	records := singleCallRecords(t, c, invocation, result, outputs)
 	source, err := domain.NewTaskProgressSource(5, entries[0].TurnID, string(invocation.InvocationID()))
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +69,7 @@ func taskCacheFixture(t *testing.T, instance *Provider) (*Conversation, []provid
 	return c, records, state, sampling
 }
 
-func assertTaskCacheEquivalent(t *testing.T, left, right *Conversation, input provider.TurnInput) codec.CanonicalJSON {
+func assertToolCacheEquivalent(t *testing.T, left, right *Conversation, input provider.TurnInput) codec.CanonicalJSON {
 	t.Helper()
 	a, err := left.TestRequest(input)
 	if err != nil {
@@ -115,7 +92,7 @@ func assertTaskCacheEquivalent(t *testing.T, left, right *Conversation, input pr
 		t.Fatal(err)
 	}
 	evidenceB, err := right.TestEvidence(input)
-	if err != nil || evidenceA.NativeFingerprint() != evidenceB.NativeFingerprint() || !bytes.Equal(evidenceA.Properties().Bytes(), evidenceB.Properties().Bytes()) || left.TestCacheSources(t) != right.TestCacheSources(t) {
+	if err != nil || evidenceA.NativeFingerprint() != evidenceB.NativeFingerprint() || !bytes.Equal(evidenceA.Properties().Bytes(), evidenceB.Properties().Bytes()) || !left.TestCacheSources(t).Equal(right.TestCacheSources(t)) {
 		t.Fatal("task cache restore changed request or source fingerprints", err)
 	}
 	markersA, err := requestMarkerCount(a, left.provider.config.CachePolicy.Anthropic())
@@ -151,7 +128,7 @@ func TestTaskCacheTTLNativeCheckpointAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wire := assertTaskCacheEquivalent(t, live, value.(*Conversation), input)
+	wire := assertToolCacheEquivalent(t, live, value.(*Conversation), input)
 	markers, err := requestMarkerCount(wire, mode)
 	if err != nil || (mode == domain.AnthropicCacheDisabled && markers != 0) || (mode != domain.AnthropicCacheDisabled && markers != 2) {
 		t.Fatal("task result tail violated TTL marker budget", markers, err)
@@ -208,7 +185,7 @@ func TestTaskCacheTTLNativeCheckpointAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wire = assertTaskCacheEquivalent(t, live, value.(*Conversation), input)
+	wire = assertToolCacheEquivalent(t, live, value.(*Conversation), input)
 	after, _ := codec.MarshalStable(live.history.Entries())
 	restoredTranscript, _, err := value.(*Conversation).ProjectTranscriptFrom(0)
 	if err != nil || !bytes.Equal(before, after) || !reflect.DeepEqual(transcript, restoredTranscript) || bytes.Count(wire.Bytes(), []byte("检查中文代码")) != 1 || bytes.Contains(wire.Bytes(), []byte("result_sequence")) {
@@ -219,4 +196,87 @@ func TestTaskCacheTTLNativeCheckpointAndRestore(t *testing.T) {
 		t.Fatal("task checkpoint changed TTL overlay", err)
 	}
 
+}
+
+func singleCallRecords(t *testing.T, c *Conversation, invocation tool.Invocation, result tool.InvocationResult, outputs []tool.ModelOutput) []provider.RestoreRecord {
+	t.Helper()
+	var records []provider.RestoreRecord
+	for _, entry := range c.history.Entries() {
+		envelope, err := encodeNativeCommit(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record provider.RestoreRecord
+		switch entry.Kind {
+		case nativeHistoryUserInputs:
+			association, _ := entry.InputMetadata.Association()
+			record, err = provider.NewInputRestoreRecord(association, envelope)
+		case nativeHistorySample:
+			record, err = provider.NewSampleRestoreRecord(entry.TurnID, envelope)
+			if err == nil {
+				record, err = record.WithReadyFacts([]tool.Invocation{invocation}, []tool.InvocationResult{result})
+			}
+		case nativeHistoryToolOutputs:
+			record, err = provider.NewToolOutputRestoreRecord(entry.TurnID, envelope, outputs)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, record)
+	}
+
+	return records
+}
+
+func TestMCPNativeRestore(t *testing.T) {
+	instance, err := New(Config{BaseURL: "https://example.invalid", APIKey: secret.New("fixture-key"), Model: "fixture-model", Inference: testInference(t, 1024)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.Close()
+	live := testConversation(t, instance)
+	const name = "mcp__notes__lookup"
+	const raw = `{"q":"你"}`
+	hist := testAssociatedHistory([]nativeHistoryEntry{testInputEntry(t, newUserMessage("notes")), {
+		Kind: nativeHistorySample, Assistant: nativeMessage{Role: roleAssistant, Content: []NativeItem{
+			{Type: blockTypeThinking, Thinking: "private", Signature: "opaque-task-cache"},
+			{Type: blockTypeRedactedThinking, RedactedData: "opaque-task-redacted"},
+			{Type: blockTypeToolUse, ID: "call-notes", Name: name, Input: []byte(raw)}}}, Metadata: messageMetadata{ID: "msg", Model: instance.config.Model},
+	}})
+	for _, e := range hist {
+		live.history.Append(e)
+	}
+	ready, err := testsupport.MCPTools(t).DecodeReadyCall(domain.ProviderAnthropic, name, tool.WireStructured, "call-notes", []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := tool.NewInvocation("01900000-0000-7000-8000-000000000002", ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, _ := inv.MCP()
+	result := v.Finish(t.Context(), tool.DecodeMCPReply([]byte(`{"content":[],"isError":true}`)), 65536, nil)
+	outputs := []tool.ModelOutput{testsupport.ExecutedModelOutput(t, inv, result, 3)}
+	prepared, err := live.PrepareToolOutputs(outputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := prepared.Finalize(); e != nil {
+		t.Fatal(e)
+	}
+	records := singleCallRecords(t, live, inv, result, outputs)
+	value, err := testRestoreAfterPreview(t, instance, "01900000-0000-7000-8000-000000000001", records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, catalog := range []tool.CatalogSnapshot{testsupport.ToolCatalog(t), testsupport.MCPTools(t)} {
+		input, err := testsupport.BareSamplingInput(t, instance.config.Inference).WithToolCatalog(catalog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire := assertToolCacheEquivalent(t, live, value.(*Conversation), input)
+		if bytes.Count(wire.Bytes(), []byte("call-notes")) != 2 || !bytes.Contains(wire.Bytes(), []byte("is_error")) || !bytes.Contains(wire.Bytes(), []byte("mcp_tool_error")) {
+			t.Fatal("lost MCP error pairing")
+		}
+	}
 }

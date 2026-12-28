@@ -10,19 +10,27 @@ import (
 	"easycode/internal/tool"
 )
 
-// TextCapture 持有单一搜索文本流，复用私有发布与预留资源，不具备命令双流接口。
-type TextCapture struct{ storage *Capture }
+// TextCapture 持有单一文本流，复用私有发布与预留资源，不具备命令双流接口。
+type TextCapture struct {
+	storage *Capture
+	stream  tool.ArtifactStream
+	limit   int64
+}
 
-// StartText 在 started 事实之后预留单流额度；来源必须是已实现的搜索能力。
+// StartText 在 started 事实之后预留单流额度；来源决定预留额度和完整性要求。
 func (s *Store) StartText(ctx context.Context, id tool.InvocationID, capability tool.CapabilityID) (*TextCapture, error) {
-	if !tool.ArtifactSearchResult.SupportsCapability(capability) {
+	stream, spec := tool.ArtifactSearchResult, searchReservation()
+	if capability == tool.CapabilityMCP {
+		stream, spec = tool.ArtifactMCPResult, mcpReservation()
+	}
+	if !stream.SupportsCapability(capability) {
 		return nil, tool.ArtifactReadUnauthorized
 	}
-	c, err := s.start(ctx, id, searchReservation())
+	c, err := s.start(ctx, id, spec)
 	if err != nil {
 		return nil, err
 	}
-	return &TextCapture{storage: c}, nil
+	return &TextCapture{storage: c, stream: stream, limit: spec.bytes}, nil
 }
 
 // WriteText 保持 UTF-8 连续前缀；达到上限后继续计数但不再保存。
@@ -38,7 +46,7 @@ func (c *TextCapture) WriteText(text string) error {
 		s.observed += int64(len(text))
 		return nil
 	}
-	limit := min(len(text), int(tool.ArtifactStreamBytes-s.saved))
+	limit := min(len(text), int(c.limit-s.saved))
 	for limit > 0 && limit < len(text) && !utf8.RuneStart(text[limit]) {
 		limit--
 	}
@@ -74,7 +82,14 @@ func (c *TextCapture) Finish(complete, needed bool) tool.ArtifactSaving {
 	if c == nil || c.storage == nil || c.storage.closed {
 		return savingFailure("storage_unavailable")
 	}
-	return c.storage.finishStream(&c.storage.stdout, tool.ArtifactSearchResult, complete, needed)
+	if c.stream == tool.ArtifactMCPResult && needed {
+		s := &c.storage.stdout
+		if !complete || s.failure != "" || s.saved != s.observed {
+			s.finished = true
+			return savingFailure("write_failed")
+		}
+	}
+	return c.storage.finishStream(&c.storage.stdout, c.stream, complete, needed)
 }
 
 // Close 在文本生产者与发布结束后释放唯一预留。

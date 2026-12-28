@@ -27,6 +27,9 @@ func TestResultBudgetOrderedReservationAndActualCharge(t *testing.T) {
 			t.Fatal("invalid read charge")
 		}
 	}
+	if a, err := b.Allowance(CapabilityMCP); err != nil || a != 23<<10 {
+		t.Fatal("MCP used the last reservation", a, err)
+	}
 	ticket, err := b.Reserve(CapabilityExec, true)
 	if err != nil || ticket.Allowance() != 23<<10 || ticket.BaseAllowance() != 7<<10 {
 		t.Fatal("wrong base after reservation", err)

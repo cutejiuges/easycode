@@ -15,6 +15,7 @@ const (
 	focusWorkspaceDiff
 	focusStatus
 	focusHooks
+	focusMCP
 	focusSkills
 	focusCache
 	focusContext
@@ -48,6 +49,8 @@ func (model Model) focus() chatFocus {
 		return focusWorkspaceDiff
 	case model.statusPanel.phase != statusClosed:
 		return focusStatus
+	case model.mcp.open:
+		return focusMCP
 	case model.hooks.open:
 		return focusHooks
 	case model.directory.skillsOpen:
@@ -80,7 +83,7 @@ func (model Model) chatComposerEditable() bool {
 func (m Model) controlBusy() bool {
 	return m.activeRequest != "" || m.hasActiveOperation() || m.queue.blocksControl() ||
 		m.turnStop != nil || m.handoffIntent != nil || m.workMode.pending != nil ||
-		m.planReview.waiting() || m.hooks.managing()
+		m.planReview.waiting() || m.hooks.managing() || m.mcp.pending != nil
 }
 
 // decisionAction 只传递按键是否需要根发起提交或停止，不承载审批或问卷协议。

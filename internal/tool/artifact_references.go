@@ -1,9 +1,10 @@
 package tool
 
 import (
-	"easycode/internal/domain"
 	"errors"
 	"sync"
+
+	"easycode/internal/domain"
 )
 
 // ArtifactReferences 是一个线程内已提交引用的授权集合，锁内仅访问内存。
@@ -93,6 +94,8 @@ func (result InvocationResult) ArtifactDescriptors() []ArtifactDescriptor {
 	switch result.capability {
 	case CapabilityExec:
 		savings = []ArtifactSaving{result.execMetadata.StdoutSaving(), result.execMetadata.StderrSaving()}
+	case CapabilityMCP:
+		savings = []ArtifactSaving{result.mcpMetadata.Saving}
 	case CapabilityGlob, CapabilityGrep:
 		savings = []ArtifactSaving{result.SearchSaving()}
 	}

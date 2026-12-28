@@ -1,8 +1,6 @@
 package session
 
 import (
-	"easycode/internal/codec"
-	"easycode/internal/domain"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -10,6 +8,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"easycode/internal/codec"
+	"easycode/internal/domain"
+	"easycode/internal/secret"
 	"easycode/internal/tool"
 )
 
@@ -105,6 +106,9 @@ func DecodeToolCallReadyPayload(record Record) (ToolCallReadyPayload, error) {
 
 // Domain 重建已经分配 identity 的强类型工具调用。
 func (payload ToolCallReadyPayload) Domain() (tool.Invocation, error) {
+	if payload.Capability != tool.CapabilityMCP && payload.MCPInput != nil {
+		return tool.Invocation{}, fmt.Errorf("unexpected MCP input")
+	}
 	if payload.Capability != tool.CapabilityTaskProgress && payload.TaskInput != nil {
 		return tool.Invocation{}, fmt.Errorf("unexpected task input")
 	}
@@ -129,6 +133,15 @@ func (payload ToolCallReadyPayload) Domain() (tool.Invocation, error) {
 	var ready tool.ReadyCall
 	var err error
 	switch payload.Capability {
+	case tool.CapabilityMCP:
+		if payload.MCPInput == nil || payload.WireKind != tool.WireStructured || payload.ReadInput != nil || payload.GlobInput != nil || payload.GrepInput != nil || payload.PatchInput != nil {
+			return tool.Invocation{}, fmt.Errorf("invalid MCP ready payload")
+		}
+		input, e := payload.MCPInput.Restore()
+		if e != nil {
+			return tool.Invocation{}, e
+		}
+		ready, err = tool.NewMCPReadyCall(payload.ProviderCallID, input)
 	case tool.CapabilityTaskProgress:
 		if payload.TaskInput == nil || payload.WireKind != tool.WireStructured || payload.QuestionInput != nil || payload.SkillInput != nil || payload.ReadArtifactInput != nil || payload.ReadInput != nil || payload.GlobInput != nil || payload.GrepInput != nil || payload.PatchInput != nil || payload.WriteInput != nil || payload.ExecInput != nil {
 			return tool.Invocation{}, fmt.Errorf("invalid task input union")
@@ -266,6 +279,23 @@ func DecodeToolApprovalDecidedPayload(record Record) (ToolApprovalDecidedPayload
 	return payload, nil
 }
 func validateToolApprovalDecidedPayload(payload ToolApprovalDecidedPayload) error {
+	if payload.Metadata.Capability == tool.CapabilityMCP {
+		switch payload.Source {
+		case ApprovalSourceInteractive:
+			if payload.Outcome != tool.ApprovalOutcomeAllowOnce && payload.Outcome != tool.ApprovalOutcomeAbort && payload.Outcome != tool.ApprovalOutcomeDeny || secret.SensitiveText(payload.Feedback) {
+				return fmt.Errorf("invalid MCP user decision")
+			}
+		case ApprovalSourceInterruption:
+		case ApprovalSourceMCPInvalidation:
+			if payload.Outcome != tool.ApprovalOutcomeDeny || payload.Feedback != "" {
+				return fmt.Errorf("invalid MCP invalidation")
+			}
+		default:
+			return fmt.Errorf("invalid MCP approval source")
+		}
+	} else if payload.Source == ApprovalSourceMCPInvalidation {
+		return fmt.Errorf("unexpected MCP invalidation")
+	}
 	if !payload.validHookSource() || !payload.Source.Valid() || payload.Metadata.Validate() != nil ||
 		(payload.Source == ApprovalSourceHeadless && payload.Outcome != tool.ApprovalOutcomeDeny) ||
 		(payload.Source == ApprovalSourceInterruption && payload.Outcome != tool.ApprovalOutcomeAbort) ||

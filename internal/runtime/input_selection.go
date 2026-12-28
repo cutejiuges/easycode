@@ -15,6 +15,7 @@ import (
 
 // toolGroup 只推进一次已提交的样本。顺序表持有调用，索引只用于按身份定位。
 type toolGroup struct {
+	catalog      tool.CatalogSnapshot
 	session      *Runtime
 	emit         Emitter
 	skills       []domain.SkillAttachment
@@ -148,6 +149,12 @@ func (tg *toolGroup) admitToolExecution(ctx context.Context, turnID domain.TurnI
 	effective, ok := selection.EffectiveInvocation()
 	if !ok || !effective.Equal(inv) {
 		return false, fault.New(fault.CodeStreamProtocol, "tool admission input mismatch")
+	}
+	if v, ok := inv.MCP(); ok {
+		binding, found := tg.catalog.MCPFor(v.Input())
+		if !found || binding.Dispatcher().Recheck(ctx) != nil || invalidMCP(binding.Dispatcher().Invalidated()) {
+			return false, nil
+		}
 	}
 	started, err := session.NewToolExecutionStartedDraft(turnID, inv.InvocationID())
 	if err != nil {

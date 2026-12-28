@@ -2,6 +2,7 @@ package context
 
 import (
 	"fmt"
+	"slices"
 
 	"easycode/internal/codec"
 	"easycode/internal/domain"
@@ -15,15 +16,19 @@ type CacheSourceStamp struct {
 	Fingerprint string     `json:"fingerprint"`
 }
 
-// CacheSources 固定保存当前六种来源，内存不随会话长度增长。
+// CacheSources 保留六种固定来源及本次已选的动态工具，内存不随会话长度增长。
 type CacheSources struct {
-	Sources            [6]CacheSourceStamp `json:"sources"`
-	StableFingerprint  string              `json:"stable_fingerprint"`
-	ContentFingerprint string              `json:"content_fingerprint"`
+	Sources            []CacheSourceStamp `json:"sources"`
+	StableFingerprint  string             `json:"stable_fingerprint"`
+	ContentFingerprint string             `json:"content_fingerprint"`
 }
 
-func cacheSourceOrder() [6]SourceKind {
-	return [6]SourceKind{SourceProviderProfile, SourceToolCatalog, SourceProjectInstructions, SourceSkillCatalog, SourceCommittedHistory, SourceCurrentInput}
+func cacheSourceOrder(dynamic bool) []SourceKind {
+	order := []SourceKind{SourceProviderProfile, SourceToolCatalog}
+	if dynamic {
+		order = append(order, SourceMCPCatalog)
+	}
+	return append(order, SourceProjectInstructions, SourceSkillCatalog, SourceCommittedHistory, SourceCurrentInput)
 }
 
 // NewCacheSources 从已冻结计划提取有界来源，不保留 canonical 正文。
@@ -31,8 +36,15 @@ func NewCacheSources(plan ContextPlan) (CacheSources, error) {
 	if err := plan.Validate(); err != nil {
 		return CacheSources{}, err
 	}
-	result := CacheSources{}
-	for i, kind := range cacheSourceOrder() {
+	dynamic := false
+	for _, source := range plan.sources {
+		if source.kind == SourceMCPCatalog {
+			dynamic = true
+		}
+	}
+	order := cacheSourceOrder(dynamic)
+	result := CacheSources{Sources: make([]CacheSourceStamp, len(order))}
+	for i, kind := range order {
 		result.Sources[i].Kind = kind
 		for _, segment := range plan.cachePlan.segments {
 			if segment.ID() == string(kind) {
@@ -56,7 +68,11 @@ func NewCacheSources(plan ContextPlan) (CacheSources, error) {
 
 // Validate 拒绝无限来源、正文和不符合固定来源顺序的证据。
 func (s CacheSources) Validate() error {
-	for i, kind := range cacheSourceOrder() {
+	order := cacheSourceOrder(len(s.Sources) == 7)
+	if len(s.Sources) != len(order) {
+		return fmt.Errorf("cache source count is invalid")
+	}
+	for i, kind := range order {
 		source := s.Sources[i]
 		if source.Kind != kind {
 			return fmt.Errorf("cache source order is invalid")
@@ -103,8 +119,8 @@ func CompareCacheSources(previous, current CacheSources, priorNative string, rec
 	if previous.ContentFingerprint == "" {
 		return CacheChange{Reason: "first_request"}
 	}
-	for i, source := range current.Sources {
-		old := previous.Sources[i]
+	for _, kind := range cacheSourceOrder(true) {
+		source, old := current.lookup(kind), previous.lookup(kind)
 		if source.Present != old.Present {
 			if source.Present {
 				return CacheChange{"source_added", source.Kind}
@@ -128,4 +144,22 @@ func CompareCacheSources(previous, current CacheSources, priorNative string, rec
 		return CacheChange{"native_context_changed", SourceCommittedHistory}
 	}
 	return CacheChange{Reason: "unchanged"}
+}
+
+func (s CacheSources) lookup(kind SourceKind) CacheSourceStamp {
+	for _, stamp := range s.Sources {
+		if stamp.Kind == kind {
+			return stamp
+		}
+	}
+	return CacheSourceStamp{Kind: kind}
+}
+
+func (s CacheSources) Equal(other CacheSources) bool {
+	return s.StableFingerprint == other.StableFingerprint && s.ContentFingerprint == other.ContentFingerprint && slices.Equal(s.Sources, other.Sources)
+}
+
+func (s CacheSources) Clone() CacheSources {
+	s.Sources = slices.Clone(s.Sources)
+	return s
 }

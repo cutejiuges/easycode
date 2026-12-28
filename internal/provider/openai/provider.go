@@ -231,7 +231,7 @@ func (conversation *Conversation) sampleStream(turn domain.TurnID, catalog tool.
 			}
 			var rejection *provider.NativeRejection[nativeHistoryEntry]
 			if reducer.rejected {
-				rejection, err = rejectedOutputs(entry)
+				rejection, err = rejectedOutputs(entry, tool.RejectionScope{Catalog: reducer.catalog})
 				if err != nil {
 					return nil, fault.Wrap(fault.CodeStreamProtocol, "invalid rejected tool batch", err)
 				}

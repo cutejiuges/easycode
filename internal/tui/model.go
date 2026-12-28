@@ -117,6 +117,7 @@ type Model struct {
 	help        helpState
 	diff        workspaceDiff
 	directory   directoryState
+	mcp         mcpBrowser
 	hooks       hookBrowser
 	panelQuery  panelQuery
 	statusPanel sessionStatusPanel
@@ -368,13 +369,26 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			model.errorSummary = value.summary
 		}
 		return model, nil
+	case mcpReply:
+		return model.receiveMCP(value)
+	case mcpTick:
+		return model.pollMCP(value)
 	case hookRefreshMsg:
 		return model.refreshHooks(value)
 	case hookResultMsg:
 		return model.receiveHookResult(value)
 	case tea.WindowSizeMsg:
+		if model.mcp.page == mcpConfirm {
+			model.mcp.seen, model.mcp.scroll, model.mcp.yes = 0, 0, false
+		}
 		if model.approval != nil {
 			model.approval.prepare(value.Width)
+			if model.approval.request.MCP != nil {
+				model.approval.seen = 0
+				model.approval.selected = 1
+				model.approval.scroll = 0
+				model.approval.atEnd = false
+			}
 		}
 		if !model.planReviewFits() {
 			model.planReview.implement = false

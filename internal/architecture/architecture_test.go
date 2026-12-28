@@ -135,6 +135,9 @@ func forbiddenDependency(source, target string) bool {
 	}
 	layer, _, _ := strings.Cut(src, "/")
 	to, _, _ := strings.Cut(dst, "/")
+	if inPackage(src, "executor/stdio") {
+		return dst != "extension/localfile" && dst != "codec"
+	}
 	if inPackage(src, "executor/process") || inPackage(src, "extension/localfile") {
 		return true
 	}
@@ -146,7 +149,7 @@ func forbiddenDependency(source, target string) bool {
 	if strings.HasPrefix(dst, "provider/") && (layer == "runtime" || layer == "context" || shared) {
 		return !shared || dst != "provider/transport"
 	}
-	executor := inPackage(dst, "tool/builtin") || inPackage(dst, "executor/process")
+	executor := inPackage(dst, "executor/stdio") || inPackage(dst, "tool/builtin") || inPackage(dst, "executor/process")
 	switch layer {
 	case "domain":
 		return dst != "codec"

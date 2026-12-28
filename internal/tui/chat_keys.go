@@ -71,6 +71,8 @@ func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
 		return model.handleChangeKey(key)
 	case focusStatus:
 		return model.handleStatusKey(key)
+	case focusMCP:
+		return model.handleMCPKey(key)
 	case focusHooks:
 		return model.handleHooksKey(key)
 	case focusSkills:

@@ -182,6 +182,11 @@ func (q *transcriptQueries) ReadToolOutput(ctx context.Context, query protocol.T
 		if query.Stream == protocol.ToolStderr {
 			saving = entry.LocalResult().ExecMetadata().StderrSaving()
 		}
+	case protocol.ToolMCPResult:
+		if entry.Invocation.Capability() != tool.CapabilityMCP {
+			return protocol.ToolOutputPage{}, tool.ArtifactReadUnauthorized
+		}
+		saving = entry.Result.MCPMetadata().Saving
 	case protocol.ToolSearchResult:
 		if entry.Invocation.Capability() != tool.CapabilityGlob && entry.Invocation.Capability() != tool.CapabilityGrep {
 			return protocol.ToolOutputPage{}, tool.ArtifactReadUnauthorized

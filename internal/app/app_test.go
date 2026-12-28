@@ -55,6 +55,8 @@ func TestChatResourcesShutdownTimeoutEscalatesAndClosesDependencies(t *testing.T
 		force:    func() { releaseOnce.Do(func() { close(release) }) },
 	}
 	resources := &chatResources{provider: providerResource, writer: journal, session: chat}
+	var mcpClosed atomic.Int32
+	resources.closeMCP = func() error { mcpClosed.Add(1); return nil }
 	type lifetimeKey struct{}
 	parent, stop := context.WithTimeout(context.WithValue(t.Context(), lifetimeKey{}, 42), time.Minute)
 	defer stop()
@@ -77,7 +79,7 @@ func TestChatResourcesShutdownTimeoutEscalatesAndClosesDependencies(t *testing.T
 	go func() { closeDone <- resources.close(ctx) }()
 	cancel()
 	<-chat.Done()
-	if journal.closeCalls.Load() != 0 {
+	if mcpClosed.Load() != 0 || journal.closeCalls.Load() != 0 {
 		t.Error("released writer during live call")
 	}
 	close(releaseCall)
@@ -87,7 +89,7 @@ func TestChatResourcesShutdownTimeoutEscalatesAndClosesDependencies(t *testing.T
 	if err := <-closeDone; !errors.Is(err, context.Canceled) {
 		t.Fatalf("close timeout error = %v", err)
 	}
-	if journal.closeCalls.Load() != 1 || providerResource.closeCalls.Load() != 1 {
+	if mcpClosed.Load() != 1 || journal.closeCalls.Load() != 1 || providerResource.closeCalls.Load() != 1 {
 		t.Fatalf("dependencies not closed after escalation: journal=%d provider=%d", journal.closeCalls.Load(), providerResource.closeCalls.Load())
 	}
 	for range events {

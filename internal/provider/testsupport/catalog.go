@@ -132,3 +132,37 @@ func PluginSkillCatalog(t *testing.T) domain.SkillCatalog {
 	}
 	return catalog
 }
+
+type isolatedMCP struct{}
+
+func (isolatedMCP) Recheck(context.Context) error { return nil }
+func (isolatedMCP) Invalidated() <-chan struct{}  { return nil }
+func (isolatedMCP) Call(context.Context, tool.MCPInput, func(tool.MCPProgress)) tool.MCPReply {
+	return tool.DecodeMCPReply([]byte(`{"content":[{"type":"text","text":"found"}]}`))
+}
+
+// MCPTools 让两种协议在同一组严格、带边界和带可选属性的声明上回归。
+func MCPTools(t *testing.T) tool.CatalogSnapshot {
+	t.Helper()
+	var bindings []tool.MCPBinding
+	for _, raw := range []string{
+		`{"name":"lookup","description":"Look up a note","inputSchema":{"type":"object","properties":{"q":{"type":"string","maxLength":1}},"required":["q"]}}`,
+		`{"name":"empty","inputSchema":{"type":"object"}}`,
+		`{"name":"optional","inputSchema":{"type":"object","properties":{"scope":{"type":"object","properties":{"all":{"type":"boolean"}}}}},"outputSchema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}}`,
+	} {
+		d, err := tool.ParseMCPDefinition("user", "notes", []byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := tool.NewMCPBinding(d, tool.NewContentDigest([]byte("test-binding")), isolatedMCP{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bindings = append(bindings, b)
+	}
+	catalog, err := ToolCatalog(t).WithMCP(bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return catalog
+}

@@ -17,7 +17,7 @@
 Write 的稳定 schema/description SHALL 来自同一不可变 catalog；文件存在性、Read 证据、候选内容、目录清单、命令输入和批准状态不得注入稳定工具定义。
 
 #### Scenario: Compile the first Anthropic turn
-- **WHEN** 普通模式下的空会话收到用户文本且 catalog 包含当前十个 Anthropic facades
+- **WHEN** 普通模式下的空会话收到用户文本且 catalog 包含当前十个内置 Anthropic facades 且无动态后缀
 - **THEN** 请求包含用户message以及稳定排序的Read、Glob、Grep、Write、ReadArtifact、Edit、Bash、Skill、AskUserQuestion 和 TodoWrite schemas，并保持model、max_tokens和stream字段确定
 
 #### Scenario: Compile the first Anthropic turn without project instructions
@@ -68,7 +68,7 @@ TodoWrite SHALL 使用 tool/task-progress 定义的唯一 structured 输入 sche
 - **WHEN** 两次请求之间只成功更新、回退或清除任务，或改变任务面板折叠状态
 - **THEN** tools canonical bytes 与稳定 catalog fingerprint 不变；请求历史只按真实已提交调用/结果或 checkpoint 变化
 
-Plan Mode 的普通采样 SHALL 将本机固定的规划指令原样编译为 Messages 顶层 `system` 文本，并使用同一操作冻结的 Read、Glob、Grep、ReadArtifact、Skill、AskUserQuestion 和 TodoWrite 七项定义。缓存关闭及两种 TTL 的请求副本 SHALL 保留相同的规划指令与定义顺序。规划指令 SHALL 独立于项目指令，并只随本次请求发送。既有原生用户消息、助手消息及工具配对继续按原顺序回放。普通模式 MUST 省略 `system` 并使用原有完整目录。独立摘要 SHALL 使用既有完整工具定义、专用摘要提示和实际请求预算，保持 `tool_choice.type=none`，并省略普通 Plan Mode 的 `system`。
+Plan Mode 的普通采样 SHALL 将本机固定的规划指令原样编译为 Messages 顶层 `system` 文本，并使用同一操作冻结的 Read、Glob、Grep、ReadArtifact、Skill、AskUserQuestion 和 TodoWrite 七项定义。缓存关闭及两种 TTL 的请求副本 SHALL 保留相同的规划指令与定义顺序。规划指令 SHALL 独立于项目指令，并只随本次请求发送。既有原生用户消息、助手消息及工具配对继续按原顺序回放。普通模式 MUST 省略 `system` 并使用完整内置目录及当次获准的动态后缀。独立摘要 SHALL 只使用既有完整内置工具定义、专用摘要提示和实际请求预算，保持 `tool_choice.type=none`，并省略普通 Plan Mode 的 `system`。
 
 #### Scenario: Compile a Plan Mode request under each cache policy
 - **WHEN** 同一 Plan Mode 普通采样分别按关闭缓存、5m 或 1h 的策略编译
@@ -338,3 +338,15 @@ Anthropic SHALL 按既有 indexed content-block 状态机归并 `TodoWrite` tool
 #### Scenario: Keep task metadata out of the model confirmation
 - **WHEN** 成功 TodoWrite 含完整 20 项任务和较长 activeForm
 - **THEN** tool_result 只包含最多 1 KiB 的固定英文计数确认，完整语义任务从 typed ledger 保留，不重复回显在结果正文
+
+### Requirement: Messages preserves the declared MCP tool and its original block pairing
+
+Messages SHALL 在内置定义之后只编译本次已选工具的结构化 `name`、`description` 和 `input_schema`。完成工具块及整个 sample 前不接受调用。按同一冻结目录与 block 位置合并输入，保留原 `tool_use.id`、名称、参数、thinking、signature、redacted thinking 和原生顺序。对应 `tool_result.tool_use_id` 与原 ID 一致，使用冻结预览并按原错误语义标记 `is_error`。未经声明的入口不得进入执行历史。
+
+#### Scenario: Pair interleaved content with a denied call
+- **WHEN** 含推理、文字、分片 MCP 输入和内置工具的合法响应完成，用户拒绝 MCP
+- **THEN** 两项结果按原调用顺序回放，拒绝仅对相应 ID 标记错误，推理与文字块不发生移动或重写
+
+#### Scenario: Decode a previously advertised selection after a change
+- **WHEN** 请求只选 search，服务变化通知先于该次 tool_use 完成，回复引用 search 或未选 lookup
+- **THEN** 前者按原块及定义完成核验，失效后无 RPC，按原 ID 配对失败结果。后者仍属未声明，不能从新目录补入。工具进度与令牌均不进入原生块

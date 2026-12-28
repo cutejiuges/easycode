@@ -37,6 +37,8 @@ func (model Model) chatView() string {
 		return model.renderWorkspaceDiff()
 	case focusStatus:
 		return model.modalWorkModeView(model.renderStatusPanel())
+	case focusMCP:
+		return model.modalWorkModeView(model.renderMCP())
 	case focusHooks:
 		return model.modalWorkModeView(model.hooks.render(model.hookLayout()))
 	case focusSkills:

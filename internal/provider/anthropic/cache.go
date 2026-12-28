@@ -1,10 +1,11 @@
 package anthropic
 
 import (
-	"easycode/internal/codec"
-	"easycode/internal/domain"
 	"encoding/json"
 	"fmt"
+
+	"easycode/internal/codec"
+	"easycode/internal/domain"
 )
 
 type cacheControl struct {
@@ -158,8 +159,8 @@ func (plan samplingRequestPlan) compile(mode domain.AnthropicCacheMode) (compile
 	}
 	positions := messageCachePositions(plan)
 	markers := len(positions)
-	if len(wire.Tools) > 0 {
-		wire.Tools[len(wire.Tools)-1].CacheControl = &marker
+	if r.builtinTools > 0 {
+		wire.Tools[r.builtinTools-1].CacheControl = &marker
 		markers++
 	}
 	for _, p := range positions {

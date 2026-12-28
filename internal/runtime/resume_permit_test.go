@@ -86,7 +86,16 @@ func TestResumePermitSerializesPreparationAndDirectControls(t *testing.T) {
 	if _, err := source.ManageHooks(ctx, direct); err == nil {
 		t.Fatal("direct hook reset bypassed the reservation")
 	}
-	result, err := source.loop.Submit(ctx, direct)
+	raw := `{"activation":"` + strings.Repeat("c", 32) + `","server":"` + strings.Repeat("d", 64) + `","expected":1,"action":"revoke"}`
+	if _, err := protocol.DecodeManageMCPCommand("mcp-reserved", []byte(`{"command":"echo",`+raw[1:])); err == nil {
+		t.Fatal("MCP management accepted a shell command")
+	}
+	mcp, err := protocol.DecodeManageMCPCommand("mcp-reserved", []byte(raw))
+	requireNoError(t, err)
+	result, err := source.loop.Submit(ctx, mcp)
+	requireNoError(t, err)
+	assertRejectedCode(t, result, protocol.ControlErrorSessionBusy)
+	result, err = source.loop.Submit(ctx, direct)
 	requireNoError(t, err)
 	assertRejectedCode(t, result, protocol.ControlErrorSessionBusy)
 	if trust := value.hooks.trust[declaration.Reference.Key()]; trust != protocol.HookTrustSession {

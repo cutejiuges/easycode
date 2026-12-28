@@ -7,6 +7,7 @@ import (
 
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
+	"easycode/internal/secret"
 )
 
 // 终端可能把按住的回车连续上报为独立按键。只在审批决定后暂时保护后继界面。
@@ -75,6 +76,9 @@ func (m Model) approvalKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		n := len(o.request.Decisions)
+		if o.request.MCP != nil {
+			n = 2
+		}
 		switch key.Type {
 		case tea.KeyHome:
 			o.move(p, -p.count)
@@ -104,6 +108,18 @@ func (m Model) approvalKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if key.Type == tea.KeyEnter && !key.Alt && !key.Paste {
+		if o.request.MCP != nil {
+			if o.selected == 0 && o.seen < p.count {
+				o.scroll = o.seen
+				o.atEnd = false
+				o.note = "Review all arguments · PgDn"
+				return m, nil
+			}
+			if o.selected == 1 && secret.SensitiveText(o.feedback.text) {
+				o.note = "Remove sensitive feedback"
+				return m, nil
+			}
+		}
 		if o.selected == 0 && p.pathHidden {
 			o.note = "Review path with Ctrl+G"
 			return m, nil
@@ -131,14 +147,29 @@ func (o *approvalOverlay) move(p approvalPanel, delta int) {
 // 在处理事件前拷贝决定相关值，不能用可变指针推断当前选择已经画出。
 type approvalFrame struct {
 	owner                                                    *approvalOverlay
+	review                                                   string
+	allow                                                    bool
 	selection, scroll, reviewScroll, cursor                  int
 	revision                                                 uint64
 	editing, submitted, full, atEnd, stopping, blurred, plan bool
 	note                                                     string
 }
 
+func (f approvalFrame) active() bool { return f.owner != nil || f.review != "" }
+
 func (m StartupModel) approvalFrame() approvalFrame {
-	if m.closing || m.phase != shellChat || m.chat == nil || m.chat.focus() != focusApproval {
+	if m.closing || m.phase != shellChat || m.chat == nil {
+		return approvalFrame{}
+	}
+	focus := m.chat.focus()
+	if focus == focusMCP {
+		b := &m.chat.mcp
+		if b.page != mcpConfirm || b.pending != nil {
+			return approvalFrame{}
+		}
+		return approvalFrame{review: b.view.Review.Ref, allow: b.yes, scroll: b.scroll, note: b.notice, blurred: m.terminal.blurred}
+	}
+	if focus != focusApproval {
 		return approvalFrame{}
 	}
 	o := m.chat.approval

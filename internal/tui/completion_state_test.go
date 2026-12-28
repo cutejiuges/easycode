@@ -49,13 +49,15 @@ func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 	ps.Name, ps.Metadata.Name = "qa:ps", "qa:ps"
 	skills := []domain.SkillListEntry{
 		local, plugin, completionSkillEntry(t, "changes", "Skill"), completionSkillEntry(t, "status", "Inspect"), completionSkillEntry(t, "usage", "Usage"),
-		completionSkillEntry(t, "diff", "Local diff"), qualified, completionSkillEntry(t, "model", "Other model"), modelSkill, ps, completionSkillEntry(t, "ps", "Local ps"),
+		completionSkillEntry(t, "diff", "Local diff"), qualified, completionSkillEntry(t, "model", "Other model"), modelSkill, completionSkillEntry(t, "mcp", "Local MCP"),
+		ps, completionSkillEntry(t, "ps", "Local ps"),
 	}
 	for len(skills) < domain.MaxSkills {
 		skills = append(skills, completionSkillEntry(t, fmt.Sprintf("other-%d", len(skills)), "Other"))
 	}
 	base := NewModel(testOperations{context.Background()}, "test", session).WithFileQueries(files).WithSkills(skills)
 	for prefix, expected := range map[string]string{
+		"/mc": "/mcp ", "$mc": "$mcp ",
 		"/hel": "/help ", "/ps": "/ps ", "$ps": "$ps ", "/qa:ps": "/qa:ps ", "$hel": "$help ", "/qa:hel": "/qa:help ", "/cha": "/changes ", "$cha": "$changes ",
 		"/mo": "/model ", "$mo": "$model ", "/qa:mo": "/qa:model ",
 		"/di": "/diff ", "$di": "$diff ", "/qa:di": "/qa:diff ", "$other-255": "$other-255 ",
@@ -67,7 +69,7 @@ func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 		}
 	}
 	enter := tea.KeyMsg{Type: tea.KeyEnter}
-	invalid := []string{"/help @src", "/status @src", "/changes @src", "/diff @src"}
+	invalid := []string{"/mcp @src", "/help @src", "/status @src", "/changes @src", "/diff @src"}
 	if commandsSupported() {
 		invalid = append(invalid, "/ps @src")
 	}
@@ -83,7 +85,7 @@ func TestInteractiveCommandsPreserveCollidingSkills(t *testing.T) {
 	m := updateModel(t, base, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/skills")})
 	m = updateModel(t, m, enter)
 	panel := m
-	choices := []string{"$help ", "/qa:help ", "$changes ", "$status ", "$usage ", "$diff ", "/qa:diff ", "$model ", "/qa:model ", "/qa:ps "}
+	choices := []string{"$help ", "/qa:help ", "$changes ", "$status ", "$usage ", "$diff ", "/qa:diff ", "$model ", "/qa:model ", "$mcp ", "/qa:ps "}
 	if commandsSupported() {
 		choices = append(choices, "$ps ")
 	}

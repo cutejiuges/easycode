@@ -145,6 +145,12 @@ func (m Model) openApproval(event protocol.Event) (tea.Model, tea.Cmd) {
 		return m.invalidApproval("overlapping or finished approval request")
 	}
 	o := &approvalOverlay{request: p, turnID: turn, feedback: newComposer(), selected: slices.Index(p.Decisions, protocol.ApprovalDeny)}
+	if p.MCP != nil {
+		live, exists := m.history.toolActivities[p.InvocationID]
+		if turn != m.activeTurnID || !exists || live.activity.Tool != protocol.ToolMCP || live.activity.Status != "waiting" {
+			return m.invalidApproval("invalid MCP approval target")
+		}
+	}
 	if p.Capability == "process.exec" {
 		if prev.turn != turn {
 			prev = commandReceipt{}

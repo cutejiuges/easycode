@@ -140,7 +140,7 @@ func TestFileStopCacheBridgeUsesActualMessagesAndRestoresExactly(t *testing.T) {
 	unchangedNative, _ := codec.MarshalStable(c.history.Entries())
 	_, left, leftErr := c.ProjectContextWindow()
 	_, right, rightErr := restored.ProjectContextWindow()
-	if !bytes.Equal(beforeNative, afterNative) || !bytes.Equal(beforeNative, unchangedNative) || leftErr != nil || rightErr != nil || left != right || !reflect.DeepEqual(c.ProjectHistory(), restored.ProjectHistory()) || c.TestCacheSources(t) != restored.TestCacheSources(t) {
+	if !bytes.Equal(beforeNative, afterNative) || !bytes.Equal(beforeNative, unchangedNative) || leftErr != nil || rightErr != nil || left != right || !reflect.DeepEqual(c.ProjectHistory(), restored.ProjectHistory()) || !c.TestCacheSources(t).Equal(restored.TestCacheSources(t)) {
 		t.Fatal("cache overlay changed native content, projection, footprint or fingerprints")
 	}
 }

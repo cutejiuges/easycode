@@ -227,6 +227,8 @@ type ApprovalRequest struct {
 	createSource   FacadeID
 	writeMetadata  WriteResultMetadata
 	directories    []string
+	mcp            MCPInput
+	allowance      int
 	execInput      ExecInput
 }
 
@@ -298,6 +300,12 @@ func ValidateApprovalTarget(capability CapabilityID, path string, timeoutMillis 
 func (request ApprovalRequest) Validate() error {
 	if !request.requestID.Valid() || !request.sessionID.Valid() || !request.threadID.Valid() || !request.turnID.Valid() || !request.invocationID.Valid() || !request.providerCallID.Valid() || !request.capability.RequiresApproval() || !request.fingerprint.Valid() {
 		return errors.New("approval request identity is invalid")
+	}
+	if request.capability == CapabilityMCP {
+		return request.validateMCP()
+	}
+	if request.mcp.data != nil || request.allowance != 0 {
+		return errors.New("unexpected MCP approval")
 	}
 	if request.capability == CapabilityExec {
 		if request.execInput.Validate() != nil || request.diff != "" || request.relativePath != request.execInput.Workdir() || !validSafeText(request.reason, maxApprovalReasonBytes) || len(request.decisions) != 3 || request.decisions[0] != ApprovalAllowOnce || request.decisions[1] != ApprovalDeny || request.decisions[2] != ApprovalAbort {

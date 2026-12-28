@@ -68,6 +68,22 @@ func readCount(group []transcriptMessage) string {
 
 func toolStatus(m transcriptMessage) string {
 	a := m.activity
+	if a.Tool == protocol.ToolMCP {
+		switch a.Code {
+		case "mcp_definition_changed":
+			return "Selection expired · Not sent"
+		case "mcp_unavailable":
+			return "Offline · Not sent"
+		case "approval_denied":
+			return "Declined"
+		case "mcp_content_unsupported", "mcp_result_withheld":
+			return "Responded · Result withheld"
+		case "outcome_uncertain":
+			return "Outcome uncertain · Check service"
+		case "mcp_tool_error", "mcp_rpc_error":
+			return "Service error"
+		}
+	}
 	var labels []string
 	if m.approval == protocol.ApprovalAllowOnce {
 		labels = append(labels, "Allowed once")

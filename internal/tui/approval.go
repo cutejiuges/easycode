@@ -22,6 +22,7 @@ type approvalOverlay struct {
 	fileRows   []string
 	fileHeader []string
 	fileWidth  int
+	seen       int
 	editing    bool
 	submitted  bool
 }

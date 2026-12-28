@@ -121,6 +121,9 @@ func (inv Invocation) Equal(other Invocation) bool {
 	switch inv.Capability() {
 	case CapabilityTaskProgress:
 		return inv.task.input.Equal(other.task.input)
+	case CapabilityMCP:
+		a, b := inv.mcp.input.data, other.mcp.input.data
+		return a.binding == b.binding && a.definition.digest == b.definition.digest && a.arguments.Equal(b.arguments)
 	case CapabilityPatch:
 		return inv.patch.input.Equal(other.patch.input)
 	case CapabilityWrite:
@@ -157,6 +160,8 @@ func (inv Invocation) ReadyCall() (ReadyCall, error) {
 	switch inv.Capability() {
 	case CapabilityTaskProgress:
 		return NewTaskReadyCall(inv.ProviderCallID(), inv.task.input)
+	case CapabilityMCP:
+		return NewMCPReadyCall(inv.ProviderCallID(), inv.mcp.input)
 	case CapabilityPatch:
 		return NewPatchReadyCall(inv.ProviderCallID(), inv.WireKind(), inv.patch.input)
 	case CapabilityWrite:

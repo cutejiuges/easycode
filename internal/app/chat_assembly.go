@@ -33,6 +33,7 @@ type chatResourceHooks struct {
 }
 
 type chatResources struct {
+	closeMCP          func() error
 	target            *config.Config
 	binding           sessionProvider
 	operations        *chatOperations
@@ -150,6 +151,11 @@ func openChatResourcesWithHooks(
 	restored := resumeThreadID != "" || hooks.creation != nil && hooks.creation.origin != nil
 	journal := hooks.recovery.journalForRecovery(assembled.writer)
 	runtimeConfig := plan.runtimeConfig(&assembled, restored, journal, toolBinding, queries, reader)
+	source, closeMCP := attachMCP(creationCWD, plan, binding.serviceID, toolBinding.Catalog(), paths, applicationConfig)
+	if closeMCP != nil {
+		cleanup.add(closeMCP)
+		runtimeConfig.MCP = source
+	}
 	runtimeInstance, err := chatRuntime.New(assembled.bound, runtimeConfig)
 	if err != nil {
 		return nil, err
@@ -167,7 +173,7 @@ func openChatResourcesWithHooks(
 	if err != nil {
 		return nil, err
 	}
-	resources := &chatResources{target: applicationConfig, binding: binding, inference: plan.settings.Inference, title: assembled.title,
+	resources := &chatResources{closeMCP: closeMCP, target: applicationConfig, binding: binding, inference: plan.settings.Inference, title: assembled.title,
 		fileSource: fileSource,
 		plugins:    extensions.views,
 		roots:      roots, artifactStore: reader.store, transcriptQueries: queries, latestLocalTurn: assembled.latestLocalTurn,

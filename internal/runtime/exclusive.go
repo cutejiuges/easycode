@@ -29,7 +29,14 @@ func (action exclusiveAction) Matches(result tool.InvocationResult) bool {
 }
 
 func buildApprovalFact(request tool.ApprovalRequest, invocation tool.Invocation, resolution approvalResolution) (session.RecordDraft, error) {
-	metadata, err := session.NewApprovalMetadata(invocation)
+	var metadata session.ApprovalMetadataPayload
+	var err error
+	if v, ok := invocation.MCP(); ok {
+		_, allowance := request.MCP()
+		metadata, err = session.NewMCPApprovalMetadata(v, allowance)
+	} else {
+		metadata, err = session.NewApprovalMetadata(invocation)
+	}
 	if err != nil {
 		return session.RecordDraft{}, err
 	}
@@ -169,6 +176,8 @@ func (tg *toolGroup) executeExclusiveCall(ctx context.Context, emit Emitter, tur
 	call.running = true
 	defer func() { call.running = false }()
 	switch invocation.Capability() {
+	case tool.CapabilityMCP:
+		return tg.executeMCP(ctx, emit, turnID, invocation, allowance)
 	case tool.CapabilityQuestion:
 		return tg.executeQuestionCall(ctx, emit, turnID, invocation, allowance)
 	case tool.CapabilityTaskProgress:

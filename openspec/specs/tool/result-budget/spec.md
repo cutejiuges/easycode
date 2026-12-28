@@ -7,7 +7,7 @@
 
 ### Requirement: Tool preview budgets have explicit units and deterministic allocation
 
-系统 SHALL 计量最终模型 preview 的 UTF-8 bytes，包含行号、结果说明、省略提示和 artifact 引用。Read/Exec/ReadArtifact 单次上限为 256 KiB、Glob/Grep 为 64 KiB、Skill 为 128 KiB，每 sample 总上限 512 KiB、每 turn 总上限 2 MiB。Patch/Write 返回紧凑摘要且服从累计额度。task.progress 的成功 preview SHALL 仅为固定英文计数确认，最多 1 KiB，不回显任务正文、activeForm 或 explanation，沿同一每 call 1 KiB 安全预留及累计额度分配，不建立额外正文预算。计数不是 token window 或完整网络请求大小；实际序列化膨胀 MUST 仍经过 Provider 编译及既有请求检查。
+系统 SHALL 计量最终模型 preview 的 UTF-8 bytes，包含行号、结果说明、省略提示和 artifact 引用。Read/Exec/ReadArtifact 单次上限为 256 KiB、Glob/Grep/MCP 为 64 KiB、Skill 为 128 KiB，每 sample 总上限 512 KiB、每 turn 总上限 2 MiB。Patch/Write 返回紧凑摘要且服从累计额度。task.progress 的成功 preview SHALL 仅为固定英文计数确认，最多 1 KiB，不回显任务正文、activeForm 或 explanation，沿同一每 call 1 KiB 安全预留及累计额度分配，不建立额外正文预算。计数不是 token window 或完整网络请求大小；实际序列化膨胀 MUST 仍经过 Provider 编译及既有请求检查。
 
 分配 SHALL 按 call index 与已冻结结果计费，为当前 sample 后续 calls 和本 turn 剩余 64-call 上限位置各保留每项 1 KiB 安全结果空间；两者分别约束 sample/turn 剩余额度，不重复扣费。当前 allowance 为单次上限、sample 扣除后续预留的余额、turn 扣除后续预留的余额中的最小值。加减 MUST 检测溢出/下溢；并行完成时间不能改变分配。预算只处理新结果，同轮追加不重置，已 durable 结果不能重新裁剪。
 
@@ -203,7 +203,7 @@ Pre 段 SHALL 仅在同步门禁通过、最终选择已确认、真实工具执
 
 ### Requirement: A capability has one preview ceiling across result boundaries
 
-每项当前工具的模型预览静态上限 SHALL 对初始化、在线分配、最终冻结和已保存结果校验一致。按 UTF-8 bytes 计，Read、ReadArtifact、Patch、Write、Exec 上限为 256 KiB，Glob、Grep 为 64 KiB，Skill、Question 为 128 KiB，Task 为 1 KiB。更小的动态额度和工具语义约束仍然有效。未知能力、超静态上限的冻结额度或超出额度的实际字节 MUST 被拒绝，不得使用通用额度掩盖冲突。
+每项当前工具的模型预览静态上限 SHALL 对初始化、在线分配、最终冻结和已保存结果校验一致。按 UTF-8 bytes 计，Read、ReadArtifact、Patch、Write、Exec 上限为 256 KiB，Glob、Grep、MCP 为 64 KiB，Skill、Question 为 128 KiB，Task 为 1 KiB。更小的动态额度和工具语义约束仍然有效。未知能力、超静态上限的冻结额度或超出额度的实际字节 MUST 被拒绝，不得使用通用额度掩盖冲突。
 
 #### Scenario: Identical byte counts serve different purposes
 - **WHEN** ReadArtifact 受单页读取限制，或工具还有执行捕获、保存和显示限制
@@ -220,6 +220,10 @@ Pre 段 SHALL 仅在同步门禁通过、最终选择已确认、真实工具执
 #### Scenario: A larger capture limit does not expand the approved command result
 - **WHEN** Exec 已预留同步反馈空间，选中输入还需要完整改参说明
 - **THEN** 候选及其审批指纹绑定扣除预留和说明后的实际正文额度。完整说明与正文合计不超过基础额度，捕获上限、未使用的反馈额度均不能扩大已冻结预览
+
+#### Scenario: Share the budget with a long service result
+- **WHEN** MCP 前有已冻结的调用，后面还有未执行调用，本次剩余分配低于 64 KiB
+- **THEN** 按后续每次 1 KiB 预留后使用较小额度，实际预览、说明和引用都计费，仍受 sample 512 KiB 和 turn 2 MiB 约束
 
 ### Requirement: Live allocations and recovery use distinct budget evidence
 
@@ -244,3 +248,15 @@ Pre 段 SHALL 仅在同步门禁通过、最终选择已确认、真实工具执
 #### Scenario: Compensating a missing result preserves its planned base
 - **WHEN** 中断时已保存 Post 计划但原结果缺失
 - **THEN** 补偿沿用计划基础额度，实际预览含必要说明仍不超过 1 KiB。不得重新选择反馈、扩大额度或以当前配置重建计划。再次打开不会重复追加或扣费
+
+### Requirement: MCP previews preserve the confirmed result and its limits
+
+MCP SHALL 在批准前使用当前分配检查是否可执行。全局正文额度耗尽时不询问、不发送，沿用原有有界预算错误。已知成功文本超过分配时以 UTF-8 边界截短，长结构化内容只能提供明确的摘要，不得交付貌似完整的残缺 JSON。保留保存状态、实际省略范围和可用引用，按最终预览计费后冻结。额度 SHALL 对同次调用的唯一表示及其最终说明统一结算，先为必要说明和引用留足空间。并列返回的回退文本、进度提示及未交付的原始正文不能另占模型额度。错误计入最终安全提示的字节，不产生原始结果引用。已确认的执行结局不得因保存错误而重发或改写。
+
+#### Scenario: Fail to save a long object
+- **WHEN** 已确认的 JSON 结果放不进模型预览，完整保存又未取得配额
+- **THEN** 返回有界的明确摘要、范围与不可保存说明，无伪造引用，恢复保持同一实际字节和结局
+
+#### Scenario: Distinguish framing, disclosure and preview limits
+- **WHEN** 超过 1 MiB 的帧无法完整读取，另一次已确认的规范正文超过上限，第三次合格结构化内容仅超过当前预览额度
+- **THEN** 依次为执行不确定、已响应但扣留、已确认成功并按预算摘要和尝试完整保存。各自只计一次实际预览，无重复派发

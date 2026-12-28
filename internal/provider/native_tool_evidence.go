@@ -46,6 +46,17 @@ func (call NativeToolCall) ValidateFrozenResult(family domain.ProviderFamily, re
 	if tool.ValidateFrozenResult(result) != nil {
 		return errors.New(invalid)
 	}
+	if result.Capability() == tool.CapabilityMCP {
+		ready, err := tool.NewMCPReadyCall(result.ProviderCallID(), result.MCPInput())
+		if err != nil {
+			return err
+		}
+		v, err := tool.NewInvocation(result.InvocationID(), ready)
+		if err != nil {
+			return err
+		}
+		return call.validateInput(v, family)
+	}
 	capability := call.capability(family)
 	if result.ProviderCallID() != call.ID || result.Capability() != capability || result.WireKind() != call.Wire {
 		return errors.New(mismatch)
@@ -90,14 +101,16 @@ func ValidateNativeReadyFacts[C any](calls []C, ready []tool.Invocation, family 
 	return nil
 }
 
-// ValidateNativeRestoredResults 用已验证的原始调用比对冻结提问及任务结果。
+// ValidateNativeRestoredResults 用已验证的原始调用比对需要逐项绑定的冻结结果。
 func ValidateNativeRestoredResults[C any](calls, outputs []C, results []tool.InvocationResult, family domain.ProviderFamily, describe func(C) NativeToolCall, compare func(C, C, tool.InvocationResult) bool) error {
 	byCall := make(map[tool.ProviderCallID]*tool.InvocationResult, len(results))
-	var questions, tasks int
+	var questions, tasks, mcp int
 	for index := range results {
 		result := &results[index]
 		byCall[result.ProviderCallID()] = result
 		switch result.Capability() {
+		case tool.CapabilityMCP:
+			mcp++
 		case tool.CapabilityQuestion:
 			questions++
 		case tool.CapabilityTaskProgress:
@@ -108,7 +121,10 @@ func ValidateNativeRestoredResults[C any](calls, outputs []C, results []tool.Inv
 		matched := 0
 		for index, call := range calls {
 			info := describe(call)
-			actual, _ := tool.FacadeCapability(family, info.Name)
+			actual, builtin := tool.FacadeCapability(family, info.Name)
+			if !builtin && byCall[info.ID] != nil && byCall[info.ID].Capability() == tool.CapabilityMCP {
+				actual = tool.CapabilityMCP
+			}
 			if actual != capability {
 				continue
 			}
@@ -133,7 +149,10 @@ func ValidateNativeRestoredResults[C any](calls, outputs []C, results []tool.Inv
 	if err := match(tool.CapabilityQuestion, "question", questions); err != nil {
 		return err
 	}
-	return match(tool.CapabilityTaskProgress, "task", tasks)
+	if err := match(tool.CapabilityTaskProgress, "task", tasks); err != nil {
+		return err
+	}
+	return match(tool.CapabilityMCP, "MCP", mcp)
 }
 
 type nativeOutputPreflight[C any] struct {
@@ -165,10 +184,13 @@ func PreflightNativeToolOutput[C any](calls []C, invocation tool.Invocation, fam
 			continue
 		}
 		capability := info.capability(family)
+		if invocation.Capability() == tool.CapabilityMCP {
+			capability = tool.CapabilityMCP
+		}
 		if capability != invocation.Capability() {
 			return nil, fmt.Errorf("tool capability mismatch")
 		}
-		if capability == tool.CapabilityTaskProgress {
+		if capability == tool.CapabilityTaskProgress || capability == tool.CapabilityMCP {
 			if err := info.validateInput(invocation, family); err != nil {
 				return nil, err
 			}

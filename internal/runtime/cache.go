@@ -37,6 +37,7 @@ func (runtime *Runtime) cacheSnapshotForPlan(plan contextplan.ContextPlan) (prot
 func copyCacheSources(snapshot *protocol.CacheSnapshotPayload, sources contextplan.CacheSources) {
 	snapshot.ContentFingerprint = sources.ContentFingerprint
 	snapshot.StableFingerprint = sources.StableFingerprint
+	snapshot.Sources = make([]protocol.CacheSourcePayload, len(sources.Sources))
 	for i, s := range sources.Sources {
 		snapshot.Sources[i] = protocol.CacheSourcePayload{Kind: string(s.Kind), Present: s.Present, Revision: s.Revision, Fingerprint: s.Fingerprint}
 	}

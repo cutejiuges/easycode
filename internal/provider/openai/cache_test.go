@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"easycode/internal/codec"
 	"easycode/internal/domain"
 	"easycode/internal/provider/testsupport"
 	"easycode/internal/secret"
@@ -30,5 +31,40 @@ func TestOpenAICacheRequestGolden(t *testing.T) {
 	}
 	if !bytes.Equal(got.Bytes(), bytes.TrimSpace(want)) {
 		t.Fatal("thread cache golden differs")
+	}
+}
+
+func TestMCPResponsesDefinitions(t *testing.T) {
+	view, err := testsupport.MCPTools(t).View(domain.ProviderOpenAI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := samplingRequestPlan{request: buildResponsesRequest("fixture", nil, nil, view)}
+	http, err := plan.body()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := plan.websocketBody("", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range []codec.CanonicalJSON{http, ws} {
+		var body struct {
+			Tools []responseTool `json:"tools"`
+		}
+		if codec.Unmarshal(request.Bytes(), &body) != nil || len(body.Tools) != 13 {
+			t.Fatal("dynamic request")
+		}
+		for i, d := range body.Tools {
+			if (d.Type == "custom") != (d.Name == "apply_patch") {
+				t.Fatal("custom tool")
+			}
+			if i >= 10 && (d.Strict == nil || *d.Strict != (d.Name == "mcp__notes__empty") || d.Type != "function") {
+				t.Fatal("dynamic strictness")
+			}
+		}
+		if !bytes.Contains(body.Tools[11].Parameters, []byte(`"maxLength":1`)) || !bytes.Contains(body.Tools[12].Parameters, []byte(`"required":[]`)) {
+			t.Fatal("constraints changed")
+		}
 	}
 }

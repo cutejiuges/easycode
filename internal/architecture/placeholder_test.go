@@ -13,11 +13,10 @@ type placeholder struct {
 
 func approvedPlaceholders() map[string]placeholder {
 	return map[string]placeholder{
-		"internal/domain/types.go":      {"P3", "ItemID,CallID"},
-		"internal/protocol/event.go":    {"P3", "Event"},
-		"internal/extension/mcp/mcp.go": {"P6", "Client"},
-		"internal/subagent/control.go":  {"P7", "Control"},
-		"internal/telemetry/logger.go":  {"P8", "NewLogger"},
+		"internal/domain/types.go":     {"P3", "ItemID,CallID"},
+		"internal/protocol/event.go":   {"P3", "Event"},
+		"internal/subagent/control.go": {"P7", "Control"},
+		"internal/telemetry/logger.go": {"P8", "NewLogger"},
 	}
 }
 

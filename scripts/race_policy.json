@@ -1,5 +1,30 @@
 [
   {
+    "package": "easycode/internal/executor/stdio",
+    "tests": [
+      "TestOwnedProcess"
+    ],
+    "reason": "独立的挂起启动与进程组回收必须在并发停止后保留唯一等待者",
+    "platforms": [
+      "darwin"
+    ]
+  },
+  {
+    "package": "easycode/internal/extension/mcp",
+    "tests": [
+      "TestRPCCancellation",
+      "TestRPCDiscovery"
+    ],
+    "reason": "管道写入接纳与断开竞态，以及发现中的双向消息和目录失效"
+  },
+  {
+    "package": "easycode/internal/runtime",
+    "tests": [
+      "TestMCPAdmission"
+    ],
+    "reason": "交互批准与来源失效、开始提交失败的零派发边界"
+  },
+  {
     "package": "easycode/cmd/easycode",
     "tests": [
       "TestSinglePipeCancellationAndOwnership"
