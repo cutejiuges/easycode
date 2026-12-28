@@ -25,6 +25,11 @@ const (
 	Conflict          Failure = "conflicting_mcp_declarations"
 	UnsupportedLaunch Failure = "unsupported_launch_form"
 	SourceChanged     Failure = "source_changed"
+	PackageBlocked    Failure = "package_source_blocked"
+	BadPackage        Failure = "unsupported_package"
+	Integrity         Failure = "package_integrity_failed"
+	PackageLimit      Failure = "package_limit"
+	DeniedDownload    Failure = "download_denied"
 )
 
 func (f Failure) Error() string { return string(f) }

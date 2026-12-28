@@ -35,6 +35,20 @@ func (c *connection) recheck(ctx context.Context) error {
 	return err
 }
 
+// 来源失效与发送接纳使用同一把锁。只给已发出的调用保留一次答复机会，仍沿用原超时和取消。
+func (r *rpcPeer) retire() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if q := r.active; q != nil && q.sent && q.method == "tools/call" {
+		if !q.retireAfterReply {
+			q.retireAfterReply = true
+			r.invalidateLocked()
+		}
+		return
+	}
+	r.stopLocked()
+}
+
 type discovered struct {
 	view       protocol.MCPTool
 	definition tool.MCPDefinition

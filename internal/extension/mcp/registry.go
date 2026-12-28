@@ -1,8 +1,9 @@
+//go:build darwin || linux
+
 package mcp
 
 import (
 	"context"
-	"crypto/tls"
 	"io"
 	"mime"
 	"net"
@@ -18,16 +19,11 @@ import (
 )
 
 const (
-	PackageBlocked   Failure = "package_source_blocked"
-	BadPackage       Failure = "unsupported_package"
-	Integrity        Failure = "package_integrity_failed"
-	PackageLimit     Failure = "package_limit"
-	DeniedDownload   Failure = "download_denied"
-	npmHost                  = "registry.npmjs.org"
-	pythonHost               = "pypi.org"
-	wheelHost                = "files.pythonhosted.org"
-	maxDownloads             = 128 << 20
-	maxDistributions         = 512
+	npmHost          = "registry.npmjs.org"
+	pythonHost       = "pypi.org"
+	wheelHost        = "files.pythonhosted.org"
+	maxDownloads     = 128 << 20
+	maxDistributions = 512
 )
 
 type packageDialer struct {
@@ -80,12 +76,6 @@ func (d packageDialer) dial(ctx context.Context, network, address string) (net.C
 		return c, nil
 	}
 	return nil, PackageBlocked
-}
-
-func packageTransport() http.RoundTripper {
-	d := packageDialer{resolve: net.DefaultResolver.LookupNetIP, connect: (&net.Dialer{}).DialContext}
-	return &http.Transport{DialContext: d.dial, DisableCompression: true, MaxIdleConns: 3,
-		MaxResponseHeaderBytes: 64 << 10, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
 }
 
 // registry 归单次准备操作串行持有。元数据只开放已登记的名称，制品还须匹配锁内摘要。

@@ -2,7 +2,9 @@ package mcp
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -67,6 +69,12 @@ type preparation struct {
 
 type solver interface {
 	install(context.Context, *preparation) (packageLock, error)
+}
+
+func packageTransport() http.RoundTripper {
+	d := packageDialer{resolve: net.DefaultResolver.LookupNetIP, connect: (&net.Dialer{}).DialContext}
+	return &http.Transport{DialContext: d.dial, DisableCompression: true, MaxIdleConns: 3,
+		MaxResponseHeaderBytes: 64 << 10, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
 }
 
 func (r *downloadReview) prepare(ctx context.Context, loc Locations, key reviewKey, private string, transport http.RoundTripper) (packageLock, error) {

@@ -9,7 +9,6 @@ import (
 )
 
 var errStart = errors.New("stdio launch failed")
-var errExit = errors.New("stdio process failed")
 
 // Program 的路径仅来自宿主已核验的运行视图，工作目录与显式读授权分开。
 type Program struct {

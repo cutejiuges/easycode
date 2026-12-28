@@ -12,6 +12,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+var errExit = errors.New("stdio process failed")
+
 func start(ctx context.Context, program Program, preparation *Preparation) (*Process, error) {
 	const launcher = "/usr/bin/sandbox-exec"
 	if err := ctx.Err(); err != nil {
