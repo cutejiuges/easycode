@@ -9,6 +9,18 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+// 创建命令仅在标题末尾保留反斜杠。编辑框提示和普通回车共用这一判定。
+func (m Model) handoffOnEnter(head string, newline bool) bool {
+	c := m.editor.composer
+	return m.handoffEnabled && c.rewind.intent == domain.InputSkillDefault && isHandoffSlash(head) &&
+		(!newline || c.cursor == len(c.text) && isCreationSlash(head))
+}
+
+func (e *editorState) suppressPastedCandidates() {
+	e.completion.suppressPastedInput(e.composer)
+	e.suppressPastedFiles()
+}
+
 func (model Model) handleComposerKey(press *chatKey) (tea.Model, tea.Cmd) {
 	key := press.msg
 	newlineStart, newline := model.editor.composer.newlineStart(key)
@@ -45,8 +57,7 @@ func (model Model) handleComposerKey(press *chatKey) (tea.Model, tea.Cmd) {
 			press.local = true
 			return model, nil
 		}
-		if model.handoffEnabled && isHandoffSlash(head) && selectedHead == head &&
-			(!newline || isCreationSlash(head) && model.editor.composer.cursor == len(model.editor.composer.text)) {
+		if selectedHead == head && model.handoffOnEnter(head, newline) {
 			return model.submitHandoff(head, remainder)
 		}
 	}
@@ -113,15 +124,8 @@ func (model Model) handleComposerKey(press *chatKey) (tea.Model, tea.Cmd) {
 		}
 		return model, nil
 	}
-	if key.Type == tea.KeyCtrlR || key.Type == tea.KeyCtrlD {
-		model.effort.clearFeedback()
-		draft, err := model.queue.returned(key.Type == tea.KeyCtrlR, model.editor.composer)
-		if err != nil {
-			model.errorSummary = "input_too_large: returned input does not fit the draft"
-		} else {
-			model.editor.composer = draft
-		}
-		return model, nil
+	if key.Type == tea.KeyCtrlD {
+		return model.handleReturned(false), nil
 	}
 	if key.Type == tea.KeyEsc || (key.Type == tea.KeyUp && model.editor.composer.text == "" && model.editor.composer.rowIndex() == 0) {
 		if model.queue.hasQueuedInput() {
@@ -143,8 +147,7 @@ func (model Model) handleComposerKey(press *chatKey) (tea.Model, tea.Cmd) {
 		return model, nil
 	}
 	if key.Paste {
-		model.editor.completion.suppressPastedInput(model.editor.composer)
-		model.editor.suppressPastedFiles()
+		model.editor.suppressPastedCandidates()
 	}
 	if intent == composerSubmit {
 		if model.editor.composer.rewind.unedited {

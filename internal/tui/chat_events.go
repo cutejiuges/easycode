@@ -86,6 +86,7 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 			return model, nil
 		}
 		model.rememberCommittedPlanInput(payload)
+		model.confirmPromptIntent(payload)
 		model.history.appendInput(payload)
 		model.history.livePrompt = protocol.TranscriptPrompt{InputID: payload.InputID, TurnID: event.TurnID, Text: tool.ActivityText(payload.Text, 256)}
 		if r := &model.history.review; r.turn == event.TurnID && !r.readable {

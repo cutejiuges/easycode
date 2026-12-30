@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -154,3 +155,112 @@ func TestChatFrameAndEditor(t *testing.T) {
 type shortTerminal struct{}
 
 func (shortTerminal) Write(b []byte) (int, error) { return len(b) - 1, nil }
+
+func TestPromptSearchPaintedSelection(t *testing.T) {
+	chat := snapshotIdleModel(t)
+	const match = "e\u0301"
+	original := strings.Repeat("界", 1200) + "\n\x1b[2J\u202e" + match + " tail\n"
+	chat.editor.composer.history.add(original)
+	chat.editor.composer.history.add("later " + match)
+	m, _ := resumeTestShell(chat)
+	m = m.WithTerminalFrames(true)
+	out := m.ModelPageOutput(io.Discard)
+	paint := func(view string) {
+		t.Helper()
+		if _, err := out.Write([]byte(view)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkBlocked := func() {
+		t.Helper()
+		m = pickerKey(pickerKey(m, tea.KeyEnter), tea.KeyTab)
+		if m.chat.focus() != focusPromptSearch || m.chat.editor.composer.text != "" {
+			t.Fatal("accepted an unpainted selection")
+		}
+	}
+	size := tea.WindowSizeMsg{Width: 80, Height: 24}
+	m = pickerUpdate(m, size)
+	m = resumeType(pickerKey(m, tea.KeyCtrlR), "e")
+	checkBlocked()
+	paint(m.View())
+	m = resumeType(pickerKey(m, tea.KeyCtrlU), "E")
+	checkBlocked()
+	m = resumeType(pickerKey(m, tea.KeyCtrlU), "\u0301")
+	checkBlocked()
+	old := m.View()
+	m = pickerKey(m, tea.KeyUp)
+	paint(old)
+	checkBlocked()
+	if view := m.chat.View(); !strings.Contains(view, "["+match+"]") || !strings.Contains(view, "Find > ◌\u0301") ||
+		strings.ContainsAny(view, "\x1b\u202e") || !strings.Contains(view, "…") {
+		t.Fatalf("unsafe or unmarked hit: %q", view)
+	}
+	paint(m.View())
+	m = pickerUpdate(m, size)
+	checkBlocked()
+	paint(m.View())
+	m = pickerUpdate(m, tea.BlurMsg{})
+	checkBlocked()
+	m = pickerUpdate(m, tea.FocusMsg{})
+	checkBlocked()
+	paint(m.View())
+	send := func(msg tea.Msg) {
+		m = pickerUpdate(m, scopedChatMessage{generation: m.generation, value: msg})
+	}
+	approval := mustApprovalRequested(t)
+	send(RuntimeEventMsg{Event: approval})
+	if m.chat.focus() != focusApproval || m.terminal.frame.caret {
+		t.Fatal("approval did not cover the search")
+	}
+	send(approvalDeniedMsg(t, approval.TurnID))
+	checkBlocked()
+	paint(m.View())
+	// 用同一个时刻模拟审批后的连续回车，避免依赖终端刷新速度。
+	m.chat.approvalEnter = time.Unix(1, 0)
+	repeated := m.chat.repeatedApprovalEnter(tea.KeyMsg{Type: tea.KeyEnter}, m.chat.approvalEnter)
+	if !repeated || !strings.Contains(m.chat.View(), "Release Enter") {
+		t.Fatal("search silently ignored Enter after approval")
+	}
+	m = pickerKey(m, tea.KeyDown)
+	if strings.Contains(m.chat.View(), "Release Enter") {
+		t.Fatal("approval notice survived a new selection")
+	}
+	m = pickerKey(m, tea.KeyUp)
+	m = pickerUpdate(m, tea.WindowSizeMsg{})
+	m = resumeType(pickerKey(m, tea.KeyDown), "x")
+	checkBlocked()
+	for _, size := range []tea.WindowSizeMsg{{Width: 1, Height: 1}, {Width: 28, Height: 10}} {
+		m = pickerUpdate(m, size)
+		taskViewBounds(t, m.chat.View(), size.Width, size.Height)
+		if size.Width == 1 {
+			paint(m.View())
+			m = resumeType(pickerKey(m, tea.KeyDown), "x")
+		}
+		checkBlocked()
+	}
+	if _, err := m.ModelPageOutput(shortTerminal{}).Write([]byte(m.View())); err != io.ErrShortWrite {
+		t.Fatal(err)
+	}
+	checkBlocked()
+	view := m.View()
+	delta, _ := protocol.NewAssistantTextDelta("more")
+	send(RuntimeEventMsg{Event: delta})
+	paint(view)
+	if f := m.terminal.frame; !f.caret || f.y != 8 || f.controls {
+		t.Fatal("search did not own the caret")
+	}
+	m = pickerKey(pickerKey(pickerKey(m, tea.KeyTab), tea.KeyEnter), tea.KeyTab)
+	if m.chat.focus() != focusComposer || m.chat.editor.composer.text != original || m.chat.queue.pending != nil {
+		t.Fatal("restored the wrong input or confirmed it twice")
+	}
+	m = pickerUpdate(m, tea.WindowSizeMsg{Width: 1, Height: 1})
+	paint(m.View())
+	if m = pickerKey(m, tea.KeyEnter); m.chat.queue.pending != nil {
+		t.Fatal("invisible composer allowed a repeated Enter")
+	}
+	m = pickerUpdate(m, size)
+	paint(m.View())
+	if m = pickerKey(m, tea.KeyEnter); m.chat.queue.pending == nil {
+		t.Fatal("painted composer still blocked")
+	}
+}

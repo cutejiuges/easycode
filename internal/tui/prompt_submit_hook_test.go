@@ -65,7 +65,12 @@ func TestPromptSubmitHookReviewAndReturnedInput(t *testing.T) {
 		model = updateModel(t, model, tea.WindowSizeMsg{Width: 110, Height: 24})
 		pending := composerWithText(t, "original prompt")
 		model.queue.pending = &pending
+		model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyCtrlR})
 		model = updateModel(t, model, acceptedItem)
+		model = updateModel(t, model, tea.KeyMsg{Type: tea.KeyCtrlR})
+		if model.editor.search.revision != 0 {
+			t.Fatal("search opened before the accepted turn started")
+		}
 		model = updateModel(t, model, scope(protocol.NewTurnStarted()))
 		if err := model.editor.composer.replace(0, 0, "another draft"); err != nil {
 			t.Fatal(err)
@@ -73,6 +78,32 @@ func TestPromptSubmitHookReviewAndReturnedInput(t *testing.T) {
 		model.editor.composer.cursor = 3
 		return model, host
 	}
+
+	t.Run("return while searching", func(t *testing.T) {
+		m, host := newModel()
+		m.editor.composer.history.add("second prompt")
+		m = searchPrompts(t, m, "prompt")
+		m = updateModel(t, updateModel(t, m, claimedItem), scope(reviewEvent))
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyUp})
+		if m.focus() != focusHookTrust || m.editor.search.selected != 0 {
+			t.Fatal("trust review lost focus")
+		}
+		m = updateModel(t, updateModel(t, m, scope(resolution)), rejectedItem)
+		for _, key := range []tea.KeyMsg{{Type: tea.KeyCtrlR}, {Type: tea.KeyCtrlB}, {Type: tea.KeyCtrlO}, {Type: tea.KeyCtrlD}, {Type: tea.KeyShiftTab}, {Type: tea.KeyCtrlJ}, {Type: tea.KeyEnter, Alt: true}, {Type: tea.KeyEnter, Paste: true}} {
+			m = updateModel(t, m, key)
+		}
+		if m.focus() != focusPromptSearch || m.editor.search.selected != 1 || !strings.Contains(m.View(), "Returned") {
+			t.Fatal("queue or chat controls intercepted search")
+		}
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+		if m.editor.composer.cursor != 3 || m.turnStop != nil || host.interrupts != 0 {
+			t.Fatal("cancel changed the draft or stopped work")
+		}
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyCtrlR})
+		if m.editor.composer.text != "original prompt\nanother draft" || m.focus() != focusComposer {
+			t.Fatal("returned input was not recovered first")
+		}
+	})
 
 	t.Run("private preview and explicit recall", func(t *testing.T) {
 		model, host := newModel()
@@ -159,4 +190,43 @@ func TestPromptSubmitHookReviewAndReturnedInput(t *testing.T) {
 			t.Fatal("static browser offered management")
 		}
 	})
+}
+
+func TestPromptSearchInterruptTargets(t *testing.T) {
+	turn := domain.TurnID("01900000-0000-7000-8000-000000000008")
+	const compact = domain.CompactionID("01900000-0000-7000-8000-000000000009")
+	auto, err := domain.NewAutoCompactionScope(turn, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, work := range []string{"turn", "automatic", "manual"} {
+		session := &contextFixtureSession{}
+		m := NewModel(testOperations{context.Background()}, "test", session)
+		if work == "manual" {
+			m.prepareCompaction(compact, domain.ManualCompactionScope())
+		} else {
+			m.activeTurnID = turn
+			if work == "automatic" {
+				m.prepareCompaction(compact, auto)
+			}
+		}
+		m = searchPrompts(t, m, "query")
+		stop := tea.KeyMsg{Type: tea.KeyCtrlC}
+		m, cmd := updateModelWithCommand(t, m, stop)
+		if cmd == nil || m.focus() != focusComposer || m.quitRequested || m.interruptNext {
+			t.Fatal("missing targeted stop", work)
+		}
+		cmd()
+		m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyCtrlR})
+		if _, again := updateModelWithCommand(t, m, stop); again != nil || m.editor.search.revision != 0 {
+			t.Fatal("duplicate cancellation or re-entry while stopping", work)
+		}
+		if work == "manual" {
+			if session.cancelled != compact || session.interrupts != 0 {
+				t.Fatal("wrong compaction")
+			}
+		} else if session.interrupts != 1 || session.lastInterruptedTurn != turn || session.cancelled.Valid() {
+			t.Fatal("wrong turn", work)
+		}
+	}
 }

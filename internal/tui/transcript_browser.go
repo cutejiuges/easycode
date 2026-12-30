@@ -113,6 +113,7 @@ func (model Model) WithTranscriptQueries(thread domain.ThreadID, queries protoco
 		thread, queries = "", nil
 	}
 	h := &model.history
+	model.editor.search = promptSearch{}
 	h.review.cancel()
 	h.review = turnReview{}
 	h.browser.invalidate()
@@ -120,6 +121,10 @@ func (model Model) WithTranscriptQueries(thread domain.ThreadID, queries protoco
 	color := h.markdown.color
 	generation, mainGeneration := h.browser.generation, h.main.generation
 	if h.browser.thread.Valid() {
+		// 未绑定宿主身份时，转录端口是唯一线程来源，解绑时就要释放旧窗口。
+		if !model.scope.valid() && h.browser.thread != thread {
+			model.clearInputHistory()
+		}
 		*h = transcriptState{assistantItem: -1}
 	}
 	h.detailOpen, h.detailScroll = false, 0

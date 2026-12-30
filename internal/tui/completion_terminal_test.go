@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,6 +46,7 @@ func TestCompletionTerminalDecodedKeysAndFragmentedPaste(t *testing.T) {
 			s := &fakeChatSession{events: make(chan protocol.Event, 1)}
 			s.events <- mustRuntimeCompleted(t)
 			m := completionModel(t, "")
+			m.editor.composer.history.add("stored   value")
 			m.session = s
 			m.outputs = s.Outputs()
 			program := tea.NewProgram(completionObserver{m, observed}, tea.WithContext(ctx), tea.WithInput(input), tea.WithOutput(io.Discard), tea.WithoutRenderer(), tea.WithoutSignalHandler())
@@ -79,6 +81,17 @@ func TestCompletionTerminalDecodedKeysAndFragmentedPaste(t *testing.T) {
 					}
 				}
 			}
+			write("\x12")
+			if split {
+				write("\x1b[200~stored\r")
+				write("\n\tvalue\x1b[201~")
+			} else {
+				write("\x1b[200~stored\r\n\tvalue\x1b[201~")
+			}
+			write("\r")
+			await("stored   value", false, stateIdle)
+			write(strings.Repeat("\x7f", len("stored   value")))
+			await("", false, stateIdle)
 			write("$rev")
 			await("$rev", true, stateIdle)
 			write("\x1b")

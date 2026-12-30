@@ -82,6 +82,21 @@ func completionKey(t *testing.T, model *tea.Model, key tea.KeyMsg) {
 	runCompletionCommand(t, model, cmd)
 }
 
+// 在恢复侧先取回真实原文，再用编辑键替换，避免把查询框误当成输入框。
+func editRecalledSeed(t *testing.T, model *tea.Model, replacement tea.KeyMsg) {
+	t.Helper()
+	completionKey(t, model, tea.KeyMsg{Type: tea.KeyCtrlR})
+	completionKey(t, model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("SeEd")})
+	completionKey(t, model, tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains((*model).View(), "\n> seed|") {
+		t.Fatal("missing restored seed in editor", (*model).View())
+	}
+	for range len("seed") {
+		completionKey(t, model, tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+	completionKey(t, model, replacement)
+}
+
 func awaitCompletionTurn(t *testing.T, ctx context.Context, resources *chatResources, model *tea.Model) {
 	t.Helper()
 	commits := 0
@@ -329,9 +344,13 @@ func testCompletionRequestCases(t *testing.T, pluginPackage bool, selection stri
 				}
 				snapshots[branch] = completionCacheSnapshot(t, ctx, res)
 			}
-			if snapshots[0].StableFingerprint != snapshots[1].StableFingerprint || snapshots[0].ContentFingerprint != snapshots[1].ContentFingerprint || !reflect.DeepEqual(snapshots[0].Sources, snapshots[1].Sources) || snapshots[0].LastSample.NativeFingerprint != snapshots[1].LastSample.NativeFingerprint {
-				t.Fatal("completion changed cache/native fingerprints")
+			checkCache := func() {
+				t.Helper()
+				if snapshots[0].StableFingerprint != snapshots[1].StableFingerprint || snapshots[0].ContentFingerprint != snapshots[1].ContentFingerprint || !reflect.DeepEqual(snapshots[0].Sources, snapshots[1].Sources) || snapshots[0].LastSample.NativeFingerprint != snapshots[1].LastSample.NativeFingerprint {
+					t.Fatal("editing changed cache/native fingerprints")
+				}
 			}
+			checkCache()
 			_, left, err := resources[0].transcriptQueries.projector.(provider.Conversation).ProjectContextWindow()
 			if err != nil {
 				t.Fatal(err)
@@ -355,12 +374,31 @@ func testCompletionRequestCases(t *testing.T, pluginPackage bool, selection stri
 			}
 			models[1] = assembled
 			for branch := 0; branch < 2; branch++ {
-				completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("follow-up"), Paste: true})
+				followUp := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("follow-up"), Paste: true}
+				if branch == 1 && !pluginPackage {
+					path, err := resumed.service.repository.JournalPath(thread)
+					if err != nil {
+						t.Fatal(err)
+					}
+					before, count := readAppTestFile(t, path), len(recorder.snapshot())
+					editRecalledSeed(t, &models[branch], followUp)
+					if !bytes.Equal(before, readAppTestFile(t, path)) || count != len(recorder.snapshot()) {
+						t.Fatal("history search produced requests or durable facts")
+					}
+				} else {
+					completionKey(t, &models[branch], followUp)
+				}
 				completionKey(t, &models[branch], tea.KeyMsg{Type: tea.KeyEnter})
 				awaitCompletionTurn(t, ctx, resources[branch], &models[branch])
+				if !pluginPackage {
+					snapshots[branch] = queryFixtureCacheSnapshot(t, ctx, resources[branch], protocol.RequestID(fmt.Sprintf("continuation-%d", branch)))
+				}
+			}
+			if !pluginPackage {
+				checkCache()
 			}
 			captured := recorder.snapshot()
-			if len(captured) != 5 || !bytes.Equal(captured[1], captured[2]) || !bytes.Equal(captured[3], captured[4]) {
+			if len(captured) != 5 || !bytes.Equal(captured[1], captured[2]) || !bytes.Equal(captured[3], captured[4]) || bytes.Contains(captured[4], []byte("SeEd")) {
 				t.Fatal("manual/completed/restored canonical request bytes differ", len(captured))
 			}
 			assertRequestFingerprintEqual(t, captured[1], captured[2])

@@ -401,6 +401,8 @@ func (m StartupModel) stop(code int, notice string) (tea.Model, tea.Cmd) {
 }
 
 func (m *StartupModel) mount(chat Model, resumed bool) {
+	chat.editor.search = promptSearch{}
+	m.terminal.leavingSearch = false
 	if _, available := m.host.(InteractivePickerHost); available {
 		chat.handoffEnabled = true
 		chat.rebuildCompletion()

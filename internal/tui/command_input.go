@@ -22,8 +22,13 @@ func (m *Model) repeatedApprovalEnter(k tea.KeyMsg, now time.Time) bool {
 	m.approvalEnter = now
 	if o := m.approval; o != nil && !o.submitted {
 		o.note = "Release Enter or reselect"
-	} else if m.focus() == focusComposer {
-		m.selectionNotice = "Release Enter to continue"
+	} else {
+		switch m.focus() {
+		case focusComposer:
+			m.selectionNotice = "Release Enter to continue"
+		case focusPromptSearch:
+			m.selectionNotice = "Release Enter"
+		}
 	}
 	return true
 }

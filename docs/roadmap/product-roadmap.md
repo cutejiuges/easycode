@@ -919,3 +919,7 @@ Claude 风格的短通知、静态帮助和既有 `/context` 提供当前捕获�
 `add-workspace-file-mentions` 复用多行 composer、工作区 no-follow 读取、冻结 Skill 输入、双 Provider native facts 和 transcript owner，补齐正文 @ 路径/引号/行范围、元数据补全、提交冻结、queued/取回、安全点和离线恢复的完整链路。此阶段优先提高日常选取代码上下文的效率；MCP 仍需服务生命周期和动态能力契约，Subagent 仍需线程/预算/调度前置条件，不据此宣称 P5/P6/P7 整体完成。
 
 交互采用 Claude Code 的正文文件建议与“先填入、后独立提交”，保留 Codex 的光标目标、失效代次、完整路径插入和有界搜索 owner。语义/读取/查询/摘要分层，原生事实不由统一显示消息反向生成。各项实际额度与平台限制见 README、总体架构及[验证记录](../../openspec/changes/archive/2026-11-17-add-workspace-file-mentions/verification.md)。没有目录/图片/PDF、外部文件、文件 watcher、自动 rehydrate、MCP、Subagent 或格式迁移；change 已于 2026-11-17 归档。
+
+## 当前会话输入历史搜索（2026-12-30）
+
+F04 交付的会话选择器继续检索元数据。聊天编辑器提供[当前线程输入搜索](../usage.md#搜索当前会话的输入)，有返还输入时每次按 Ctrl+R 只取回一条。没有返还项时，按 Ctrl+R 可按连续片段检索打开时的召回窗口。搜索期间保留工作稿，确认只回填，另行提交才准备技能和文件。已接纳的输入可能尚未提交，恢复后的窗口取自当次载入的用户原文。此项不涉及跨会话正文索引、历史分支或后台任务控制。

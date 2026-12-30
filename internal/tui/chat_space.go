@@ -317,16 +317,17 @@ func (m Model) chatAction(a chatAuxiliaryLayout, c composer) string {
 			head, _ := domain.SplitInputHead(c.text)
 			_, newline := c.newlineStart(tea.KeyMsg{Type: tea.KeyEnter})
 			switch {
-			case m.handoffEnabled && isCreationSlash(head) && c.cursor == len(c.text):
+			case isCreationSlash(head) && m.handoffOnEnter(head, newline):
 				add("Enter create")
 			case newline:
 				add("Enter newline")
 			case c.rewind.unedited:
 				add("Enter review")
+			case (m.activeTurnID.Valid() || m.state == stateStreaming) &&
+				(c.rewind.intent != domain.InputSkillDefault || !strings.HasPrefix(head, "/")):
+				add("Enter queue")
 			case strings.HasPrefix(head, "/"):
 				add("Enter submit")
-			case m.activeTurnID.Valid() || m.state == stateStreaming:
-				add("Enter queue")
 			default:
 				add("Enter send")
 			}

@@ -32,21 +32,41 @@ func historicalInputIntent(hasSkill bool) domain.InputSkillIntent {
 	return domain.InputSkillLiteral
 }
 
+func inputIntentHead(text string) string {
+	head, _ := domain.SplitInputHead(text)
+	if strings.HasPrefix(head, "/") || strings.HasPrefix(head, "$") {
+		return head
+	}
+	return ""
+}
+
+func protectInputHead(text string, intent domain.InputSkillIntent) recalledDraft {
+	if intent != domain.InputSkillDefault {
+		if head := inputIntentHead(text); head != "" {
+			return recalledDraft{head: strings.Clone(head), intent: intent}
+		}
+	}
+	return recalledDraft{}
+}
+
 func (m *editorState) installRewindDraft(draft RewindDraft) error {
 	if err := domain.ValidateUserText(draft.Text); err != nil {
 		return err
 	}
-	if err := m.composer.replace(0, len(m.composer.text), draft.Text); err != nil {
+	protection := protectInputHead(draft.Text, historicalInputIntent(draft.HasSkill))
+	protection.unedited = true
+	return m.restoreHistoricalInput(draft.Text, protection)
+}
+
+// 历史分支和搜索共用整稿替换。旧文件目标的偏移只对替换前的正文有效。
+func (m *editorState) restoreHistoricalInput(text string, protection recalledDraft) error {
+	if err := m.composer.replace(0, len(m.composer.text), text); err != nil {
 		return err
 	}
-	m.composer.rewind = recalledDraft{unedited: true}
-	head, _ := domain.SplitInputHead(m.composer.text)
-	if strings.HasPrefix(head, "/") || strings.HasPrefix(head, "$") {
-		m.composer.rewind.head = strings.Clone(head)
-		m.composer.rewind.intent = historicalInputIntent(draft.HasSkill)
-	}
-	m.completion.suppressPastedInput(m.composer)
-	m.suppressPastedFiles()
+	m.composer.rewind = protection
+	m.files.valid = false
+	m.suppressPastedCandidates()
+	m.search = promptSearch{}
 	return nil
 }
 

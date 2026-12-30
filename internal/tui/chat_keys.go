@@ -39,6 +39,23 @@ func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
 		press.local = true
 		return model, nil
 	}
+	if focus == focusPromptSearch {
+		press.local = true
+		return model.promptSearchKey(key)
+	}
+	if focus == focusComposer && key.Type == tea.KeyCtrlR {
+		if !key.Alt {
+			switch model.promptShortcut() {
+			case promptTake:
+				return model.handleReturned(true), nil
+			case promptFind:
+				model.effort.clearFeedback()
+				model.editor.openPromptSearch()
+			}
+		}
+		press.local = true
+		return model, nil
+	}
 	if key.Paste && len(key.Runes) == 0 {
 		return model, nil
 	}

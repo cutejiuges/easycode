@@ -18,6 +18,8 @@ type composerDraft struct {
 type historyEntry struct {
 	text   string
 	intent domain.InputSkillIntent
+	// 仅给默认分派的交互首词关联提交事实。普通上下键仍按接纳时的默认规则处理。
+	admitted domain.InputID
 }
 
 type composerHistory struct {
@@ -35,50 +37,96 @@ func (h *composerHistory) endNavigation() {
 }
 
 func (h *composerHistory) add(text string) {
-	h.addWithIntent(text, domain.InputSkillDefault)
+	h.appendEntry(historyEntry{text: text}, false)
 }
 
-func (h *composerHistory) addWithIntent(text string, intent domain.InputSkillIntent) {
+func (h *composerHistory) admit(draft composer, id domain.InputID) {
+	entry := historyEntry{text: draft.text, intent: draft.rewind.intent}
+	if entry.intent == domain.InputSkillDefault && inputIntentHead(entry.text) != "" {
+		entry.admitted = id
+	}
+	h.appendEntry(entry, false)
+}
+
+func (h *composerHistory) appendEntry(entry historyEntry, keepNavigation bool) {
 	// 编辑器快照按值复制，写入前与正被浏览或等待确认的快照分离。
 	entries := make([]historyEntry, len(h.entries), len(h.entries)+1)
 	copy(entries, h.entries)
 	h.entries = entries
-	h.record(text, intent)
+	h.record(entry, keepNavigation)
 }
 
-func (h *composerHistory) record(text string, intent domain.InputSkillIntent) {
-	text = normalizeComposerText(text)
+func (h *composerHistory) record(entry historyEntry, keepNavigation bool) {
+	text := normalizeComposerText(entry.text)
 	if len(text) > protocol.MaxInputBytes || !utf8.ValidString(text) || strings.TrimSpace(text) == "" {
 		return
 	}
-	h.endNavigation()
-	if intent != domain.InputSkillDefault {
-		head, _ := domain.SplitInputHead(text)
-		if !isFreshSlash(head) && head != "/"+diffCommandName && !isCommandsSlash(head) && head != "/"+modelCommandName {
-			intent = domain.InputSkillDefault
-		}
+	if !keepNavigation {
+		h.endNavigation()
 	}
+	entry.text = text
 	if n := len(h.entries); n > 0 && h.entries[n-1].text == text {
-		h.entries[n-1].intent = intent
+		h.entries[n-1] = entry
 		return
 	}
-	h.entries = append(h.entries, historyEntry{text: text, intent: intent})
+	h.entries = append(h.entries, entry)
 	h.bytes += len(text)
 	for len(h.entries) > 100 || h.bytes > 8<<20 {
 		h.bytes -= len(h.entries[0].text)
 		h.entries[0] = historyEntry{}
 		h.entries = h.entries[1:]
+		if h.browsing {
+			// 浏览项已淘汰时，下翻从剩余窗口的最早一条继续。
+			h.index = max(-1, h.index-1)
+		}
 	}
+}
+
+// 旧线程的召回窗口不能在待定输入结算时重新装回编辑器。
+func (m *Model) clearInputHistory() {
+	m.editor.composer.history = composerHistory{}
+	m.queue.updateDraftHistory(func(h *composerHistory) { *h = composerHistory{} })
+}
+
+func (m *Model) confirmPromptIntent(input protocol.UserInputCommittedPayload) {
+	intent := historicalInputIntent(input.Skill != nil)
+	if m.editor.composer.history.confirmIntent(input.InputID, intent) {
+		m.queue.updateDraftHistory(func(h *composerHistory) { h.confirmIntent(input.InputID, intent) })
+	}
+}
+
+// confirmIntent 不按正文反查，同文折叠后的旧提交没有资格覆盖最近一次接纳。
+func (h *composerHistory) confirmIntent(id domain.InputID, intent domain.InputSkillIntent) bool {
+	for i, entry := range h.entries {
+		if entry.admitted == id {
+			h.entries = slices.Clone(h.entries)
+			h.entries[i].intent = intent
+			return true
+		}
+	}
+	return false
+}
+
+func (e historyEntry) recallProtection() recalledDraft {
+	if e.admitted != "" || e.intent == domain.InputSkillDefault {
+		return recalledDraft{}
+	}
+	head, _ := domain.SplitInputHead(e.text)
+	if isFreshSlash(head) || head == "/"+diffCommandName || isCommandsSlash(head) || head == "/"+modelCommandName {
+		return recalledDraft{head: head, intent: e.intent}
+	}
+	return recalledDraft{}
 }
 
 // WithInputHistory 一次分离召回列表，批量载入时不为每条历史输入复制整个窗口。
 func (model Model) WithInputHistory(history domain.SemanticHistoryView) Model {
+	model.editor.search = promptSearch{}
 	h := &model.editor.composer.history
 	h.entries = slices.Clone(h.entries)
 	for _, turn := range history.Turns {
 		for _, message := range turn.Messages {
 			if message.Role == domain.SemanticUser {
-				h.record(message.Text, historicalInputIntent(message.HasSkill))
+				h.record(historyEntry{text: message.Text, intent: historicalInputIntent(message.HasSkill)}, false)
 			}
 		}
 	}
@@ -113,11 +161,8 @@ func (c *composer) recall(delta int) {
 		c.cursor = len(c.text)
 		if c.text == h.saved.text && h.saved.rewind != (recalledDraft{}) {
 			c.rewind = h.saved.rewind
-		} else if entry.intent != domain.InputSkillDefault {
-			head, _ := domain.SplitInputHead(entry.text)
-			c.rewind = recalledDraft{head: head, intent: entry.intent}
 		} else {
-			c.rewind = recalledDraft{}
+			c.rewind = entry.recallProtection()
 		}
 	}
 	c.revision++
