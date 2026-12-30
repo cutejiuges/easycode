@@ -17,6 +17,7 @@ const (
 
 // replayPosition 只保留当前采样点的后继和证据。工具结果齐备后仍须等待原生配对。
 type replayPosition struct {
+	delivered bool
 	rejected  bool
 	hasAgent  bool
 	closeOnly bool
@@ -36,7 +37,9 @@ func (p replayPosition) owesStopFeedback() bool {
 }
 
 type activeReplayTurn struct {
+	agent         *agentLedger
 	agentStarts   int
+	cancelledWait bool
 	command       *commandLedger
 	turnID        domain.TurnID
 	activationID  string
@@ -66,9 +69,14 @@ func (active *activeReplayTurn) nextSample() domain.AssistantSampleReference {
 	return domain.AssistantSampleReference{TurnID: active.turnID, SampleIndex: active.nextSampleIndex}
 }
 
+// 被中断的等待与恢复补偿都只能按序收尾。只有后者限定恢复失败码。
+func (active *activeReplayTurn) closingTools() bool {
+	return active.cancelledWait || active.position.closeOnly
+}
+
 // 工具后的输入准备需要两种额度。单纯采样和 Stop 的反馈不占用新的工具调用名额。
 func (active *activeReplayTurn) allowsAfterTools() bool {
-	return !active.position.closeOnly && active.rejections < 2 && active.position.phase == pairedToolOutputs &&
+	return !active.position.delivered && !active.closingTools() && active.rejections < 2 && active.position.phase == pairedToolOutputs &&
 		active.providerCallIDs.Count() < tool.MaxBudgetCalls && active.nextSample().Validate() == nil
 }
 
@@ -97,11 +105,11 @@ func (active *activeReplayTurn) advanceSample(next replayPosition, sequence uint
 }
 
 func acceptSampleBatch(plan *replayAccumulator, active *activeReplayTurn, batch []Record, seenInvocations map[tool.InvocationID]struct{}) (bool, error) {
-	if active.position.closeOnly || !active.position.canSample() || active.nextSample().Validate() != nil || active.rejections >= 2 || active.providerCallIDs.Count() >= tool.MaxBudgetCalls || len(batch) < 3 || batch[1].EventKind != EventSampleUsage {
+	if active.closingTools() || !active.position.canSample() || active.nextSample().Validate() != nil || active.rejections >= 2 || active.providerCallIDs.Count() >= tool.MaxBudgetCalls || len(batch) < 3 || batch[1].EventKind != EventSampleUsage {
 		return false, replayCorrupt("sample batch placement is invalid")
 	}
 	commit, err := DecodeNativeCommitPayload(batch[0])
-	if err != nil || commit.Async != nil {
+	if err != nil || (commit.Async != nil || commit.Agent != nil) {
 		return false, replayCorrupt("provider native commit payload is invalid")
 	}
 	usagePayload, err := DecodeSampleUsagePayload(batch[1])
@@ -153,7 +161,7 @@ func (active *activeReplayTurn) acceptRejected(plan *replayAccumulator, batch []
 		return replayCorrupt("invalid rejection evidence")
 	}
 	out, err := DecodeNativeCommitPayload(batch[3])
-	if err != nil || out.Async != nil || out.Provider != p.Provider || out.Wire != sample.Wire {
+	if err != nil || (out.Async != nil || out.Agent != nil) || out.Provider != p.Provider || out.Wire != sample.Wire {
 		return replayCorrupt("invalid rejected output")
 	}
 	for _, call := range p.Calls {

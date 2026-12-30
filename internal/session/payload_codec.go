@@ -56,6 +56,9 @@ func DecodeNativeCommitPayload(record Record) (NativeCommitPayload, error) {
 	if err := validateNativeCommitPayload(payload); err != nil {
 		return NativeCommitPayload{}, err
 	}
+	if d := payload.Agent; d != nil && (record.TurnID != d.TurnID || record.BatchSize != 0 && (record.BatchSize != 1 || record.BatchIndex != 0 || record.ThreadID != d.Thread || record.Sequence <= d.Finished)) {
+		return NativeCommitPayload{}, fmt.Errorf("invalid subagent delivery placement")
+	}
 	if payload.Async != nil && !validAsyncRecord(record, *payload.Async) {
 		return NativeCommitPayload{}, fmt.Errorf("invalid async delivery placement")
 	}
@@ -431,6 +434,9 @@ func validateThreadMetaPayload(payload ThreadMetaPayload) error {
 }
 
 func validateNativeCommitPayload(payload NativeCommitPayload) error {
+	if payload.Agent != nil && (payload.Async != nil || payload.Agent.Validate() != nil) {
+		return fmt.Errorf("invalid subagent delivery metadata")
+	}
 	if payload.Async != nil && payload.Async.Validate() != nil {
 		return fmt.Errorf("invalid async hook delivery")
 	}
@@ -583,6 +589,9 @@ func decodeKnownRecord(record Record) error {
 		return err
 	case EventToolApprovalDecided:
 		_, err := DecodeToolApprovalDecidedPayload(record)
+		return err
+	case EventBackgroundAgentFinished:
+		_, err := DecodeBackgroundAgentFinished(record)
 		return err
 	case EventBackgroundExecFinished:
 		_, err := DecodeBackgroundExecFinished(record)

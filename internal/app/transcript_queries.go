@@ -41,8 +41,8 @@ func transcriptListItem(thread domain.ThreadID, node transcriptNode, entry sessi
 		source := *item.HookSource
 		item.HookSource = &source
 	}
-	if item.Kind == domain.TranscriptPromptContext || item.Kind == domain.TranscriptAsyncHookContext {
-		return protocol.NewSavedHookContextListItem(node.cursor, item.Kind, item.TurnID, item.InputID)
+	if item.Kind == domain.TranscriptPromptContext || item.Kind == domain.TranscriptAsyncHookContext || item.Kind == domain.TranscriptAgentReport {
+		return protocol.NewSavedContextListItem(node.cursor, item.Kind, item.TurnID, item.InputID)
 	}
 	if node.item.Kind == domain.TranscriptSessionStartContext {
 		return protocol.NewSessionStartTranscriptListItem(node.cursor, node.item.SessionStart.Target)
@@ -144,6 +144,9 @@ func transcriptToolItem(thread domain.ThreadID, cursor protocol.TranscriptCursor
 		item.PreviewMore = inline && len(item.Preview) < len(preview) && r.Capability() != tool.CapabilityQuestion && r.Capability() != tool.CapabilitySkill
 		item.Activity.Status, item.Activity.Code = string(r.Status()), r.Code()
 		item.TranscriptResultNotes = transcriptResultNotes(&entry)
+		if r.Status() == tool.ResultBackgrounded && r.Capability() == tool.CapabilityAgent {
+			item.Agent = agentHistory(thread, &entry)
+		}
 		switch r.Capability() {
 		case tool.CapabilityAgent:
 			if receipt := r.AgentResult().Receipt; receipt != nil {
@@ -217,6 +220,20 @@ func (q *transcriptQueries) ListTranscript(ctx context.Context, query protocol.T
 		end = sort.Search(end, func(i int) bool { return at(i).cursor.Sequence > query.Through })
 	}
 	lower := 0
+	if query.Agent != "" {
+		id, _ := tool.ParseInvocationID(query.Agent)
+		entry := q.tools[id]
+		if entry == nil || entry.Origin.ThreadID != q.thread || entry.Result.Capability() != tool.CapabilityAgent || entry.Result.Status() != tool.ResultBackgrounded {
+			q.mu.Unlock()
+			return protocol.TranscriptListPage{}, tool.ArtifactReadUnavailable
+		}
+		cursor := q.toolCursorLocked(entry)
+		end = sort.Search(end, func(i int) bool { return cursor.Before(at(i).cursor) })
+		if !cursor.Valid() || end == 0 || at(end-1).cursor != cursor {
+			q.mu.Unlock()
+			return protocol.TranscriptListPage{}, tool.ArtifactReadUnavailable
+		}
+	}
 	if query.FromStart {
 		end = min(end, int(query.Limit))
 	} else if query.Newer && query.Before.Valid() {
@@ -385,12 +402,29 @@ func (q *transcriptQueries) ReadTranscriptBody(ctx context.Context, query protoc
 				return protocol.TranscriptBodyPage{}, tool.ArtifactReadUnavailable
 			}
 			notes = transcriptResultNotes(&entry)
-			if query.DetailSequence != notes.CommandSequence {
+			if entry.Result.Capability() == tool.CapabilityAgent && entry.Result.Status() == tool.ResultBackgrounded {
+				notes.Agent = agentHistory(q.thread, &entry)
+			}
+			if query.DetailSequence != notes.ResultSequence() {
 				return protocol.TranscriptBodyPage{}, protocol.TranscriptChanged
 			}
 			text = entry.Result.Preview().Text()
 			if entry.Result.Status() == tool.ResultBackgrounded {
-				text = "Background receipt (sent to model)\n" + text
+				if a := notes.Agent; a != nil {
+					text = "Handoff receipt · " + domain.AgentReference(a.Started) + "\n" + text
+					if s := entry.Settlement; s != nil {
+						text += "\n\nAgent result · " + a.Status
+						if a.Code != "" {
+							text += " · " + a.Code
+						}
+						if a.Truncated {
+							text += " · truncated"
+						}
+						text += "\n" + s.Outcome.Preview
+					}
+				} else {
+					text = "Background receipt (sent to model)\n" + text
+				}
 				if entry.Finished != nil {
 					text += "\n\nCommand result (local only)\n" + commandPreview(q.thread, &entry, true)
 				}
@@ -477,7 +511,7 @@ func (q *transcriptQueries) ReadTranscriptBody(ctx context.Context, query protoc
 	if end == start && end < uint64(len(text)) {
 		return protocol.TranscriptBodyPage{}, tool.ArtifactReadInvalidRange
 	}
-	detailSequence := notes.CommandSequence
+	detailSequence := notes.ResultSequence()
 	if query.Source == protocol.TranscriptPostHooks {
 		detailSequence = entry.DetailSequence
 	}

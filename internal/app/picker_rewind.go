@@ -85,6 +85,12 @@ func newRewindPickerExecutor(cwd string) pickerRewindExecutor {
 		if replay.HasBlockedHookCuts() {
 			result.Warning = "Some turns hidden because a hook was still running at the cut"
 		}
+		if replay.HasBlockedAgentCuts() {
+			if result.Warning != "" {
+				result.Warning += ". "
+			}
+			result.Warning += "Some turns hidden because a background agent had not settled at the cut"
+		}
 		if replay.HasBlockedCommandCuts() {
 			if result.Warning != "" {
 				result.Warning += ". "

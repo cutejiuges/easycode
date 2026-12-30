@@ -151,7 +151,7 @@ Runtime 构造时深拷贝该快照，并在每轮把同一值分别交给 Conte
 
 ### 4.1 建议的 Go Module 结构
 
-下列结构同时包含当前实现与目标边界。默认工具目录包括十一项能力。子代理已接入前台只读执行。telemetry 仍保留 P8 的结构化 TODO。
+下列结构同时包含当前实现与目标边界。默认工具目录包括十一项能力。子代理支持前台只读执行和单项手动转后台。telemetry 仍保留 P8 的结构化 TODO。
 
 ```text
 cmd/
@@ -174,7 +174,7 @@ internal/
     catalog/                可重建 Catalog 快照 与前台 reconciliation
   executor/process/         Exec/Hook 共用进程生命周期
   extension/                本地 Skills、显式 Plugin 贡献、17 种命令 Hook、macOS 本地 stdio MCP
-  subagent/                 前台委派名额、单项取消权和两层 token 预算
+  subagent/                 委派名额、交接与单项取消仲裁、两层 token 预算
   tui/                      Bubble Tea、输入、消息 view、overlay 和 diff
   telemetry/                P8 目标：slog、redaction、metrics 和 diagnostics
 pkg/                        仅放需要对外稳定复用的 API，默认保持为空
@@ -675,7 +675,7 @@ fs.patch
 
 P3 当前已实现 Read、Glob、Grep、Anthropic structured Edit/OpenAI custom freeform apply_patch、Anthropic Bash/OpenAI exec_command、双 Provider structured Write、durable approval/ledger、最多 8 路只读并发、Patch/Write/Exec 独占屏障、有序结果提交和本地恢复补偿。Patch 限于一个已有 UTF-8 工作区常规文件，在 Unix 使用 descriptor-relative 重验与同目录原子替换；其他平台失败关闭。Write 的 structured facade 支持原子创建/整文件覆盖：覆盖要求先前已回传的完整 Read，新目录链通过私有树和 no-replace 发布；审批展示区分 create/overwrite，独立 Write grant 不在 resume 恢复。详见 [Tool 已实现边界](tool-system.md#101-write-已实现边界)。Darwin 和 Linux amd64/arm64 的前台 Exec 使用 non-login `/bin/sh`，逐次批准，最小环境，工作区可写，禁止网络。Darwin 监督原进程组，脱离组的后代仍继承隔离。Linux 由独立 PID 空间首进程管理后代，宿主以 pidfd 持有身份。无适配构建返回 `unsupported_platform`，隔离条件不足返回 `sandbox_unavailable`。输出或回收无法确认时封闭 Runtime。详细预算与测试边界见 [Tool 系统架构](tool-system.md#93-进程工具)。write_stdin、PTY 和跨会话进程接管、全工具 artifact、跨能力通用 sandbox 和跨平台等价执行仍按独立 change 增加。
 
-已接入本地 Skill、本地 Plugin 技能与原生 Hook 声明、17 种命令 Hook。macOS 已接入本地 stdio MCP，远程传输属于 P6 后续范围，前台只读子代理和配对 Hook 已接入，完整跨平台 sandbox 矩阵属于 P8。尚未交付的能力不暴露 schema、event kind、facade 或 capability flag。
+已接入本地 Skill、本地 Plugin 技能与原生 Hook 声明、17 种命令 Hook。macOS 已接入本地 stdio MCP，远程传输属于 P6 后续范围，只读子代理、单项交接和配对 Hook 已接入，完整跨平台 sandbox 矩阵属于 P8。尚未交付的能力不暴露 schema、event kind、facade 或 capability flag。
 
 ## 9. Context 与 Compaction
 
@@ -734,7 +734,7 @@ TUI 提供 `/context`、`/compact [instructions]`、定向取消及 Ctrl+O 完�
 
 - `session`：一个逻辑会话和持久化命名空间，拥有一棵线程树，不等同于单条消息历史。
 - `root thread`：Session 创建时的根线程，承载默认用户交互历史。
-- `thread`：Session 内一条线性的 turn/native history；原生分支和摘要分支都在同一 Session 创建子线程。前台子代理使用独立私有日志。手动与自动压缩始终留在原 thread。
+- `thread`：Session 内一条线性的 turn/native history；原生分支和摘要分支都在同一 Session 创建子线程。只读子代理使用独立私有日志。手动与自动压缩始终留在原 thread。
 - `turn`：Thread 内一次用户输入到模型停止/工具循环结束的完整生命周期。
 
 `session_id` 用于定位逻辑会话，`thread_id` 用于定位具体执行链；EventEnvelope 同时携带二者，不能只用其中一个替代另一个。线程树决策见 [ADR-0003](adr/0003-session-thread-tree.md)。
@@ -778,7 +778,7 @@ EventEnvelope
 - 会话元数据与标题使用 `session_meta`、`thread_meta` 和 `session_title_updated`，复制原生前缀时使用 `thread_forked`，跨协议的独立首批使用 `thread_summary_forked`。
 - Turn 使用 `turn_started`、`turn_inputs_committed`、`turn_completed` 和 `turn_failed`。每条 `turn_started` 必须带 `activation_id`，用于核对后台任务所属的激活实例。
 - Provider 原生提交与用量使用 `provider_native_commit` 和 `sample_usage`。
-- 工具调用使用 `tool_call_ready`、`tool_approval_decided`、`tool_execution_started` 和 `tool_call_result`。
+- 工具调用使用 `tool_call_ready`、`tool_approval_decided`、`tool_execution_started` 和 `tool_call_result`。后台命令和委派独立结算为 `background_exec_finished` 与 `background_subagent_finished`。子私有日志使用 `subagent_created`、`subagent_finished`。
 - 压缩使用 `compaction_started`、`compaction_completed` 和 `compaction_failed`。
 - 分支摘要生成使用 `fork_summary_started` 和 `fork_summary_finished`，与安装压缩共用 PreCompact 检查记录。
 - 工具与回合 Hook 使用 `tool_hook_gate_planned`、`tool_hook_gate_decided`、`tool_post_hook_planned`、`tool_post_hook_completed`、`turn_stop_hook_planned`、`turn_stop_hook_decided`、`hook_execution_started` 和 `hook_execution_finished`。
@@ -925,7 +925,7 @@ Session 的 compaction_started/completed/failed 具有强类型 scope（manual�
 
 [单项停止](../../internal/runtime/agent_control.go)只对当前交互宿主开放。父 `tool_execution_started` 已同步并安装历史、保留已确认并登记取消权后才发启动事件。[Ctrl+O 确认](../../internal/tui/agent_confirmation.go)依据终端已写完的目标和选择发起 `stop_foreground_subagent`。序号只用于显示。控制循环核对宿主、会话、直接父线程和活动回合，执行树在同一把锁下核对本地调用 ID、子线程、期限和撤销信号。仅可取走一次本项的取消函数，在锁外调用后按序回复 `stopping`。子终态经核验或已确定未启动时撤销资格。每项在自身清理完成后立即释放期限计时器，名额由父调度器在整批清理结束后统一归还。
 
-回执不写入历史，不触发父中断，不替代工具结果。首输入前确定取消可在父调用处交付无凭据的 `subagent_cancelled`，实际启动后按私有完成凭据结算。恢复只核验缺失的结果，不能从停止回执或单独的子终态重建凭据和控制权。
+前台停止回执不写入历史，不触发父中断，不替代工具结果。首输入前确定取消可在父调用处交付无凭据的 `subagent_cancelled`，实际启动后按私有完成凭据结算。恢复只核验缺失的结果，不能从停止回执或单独的子终态重建凭据和控制权。
 
 父中断传播到两项，独立超时只结束本项。子终答与工具候选以写入方接收为取消边界。执行者负责关闭私有资源，取消和正常收尾共用一个连接关闭者。发布、写入或清理失去确认时，知情方先撤销父结果提交资格并中断同伴，再等待清理。父结果写入只响应这类封锁，已接收的仍等真实回执。父侧排空完成值并等全部执行者退出才释放名额。
 
@@ -937,7 +937,22 @@ Session 的 compaction_started/completed/failed 具有强类型 scope（manual�
 
 共享日期路径按实际目录句柄核验，并发建成和已有目录都要自行确认父目录项已同步。正式目标仍独占发布。父侧只提交已完成的连续前缀，再一次提交整组原生 outputs。回放按已有序号识别一对，拒绝前项已交付、后项未结清时又启动第三项。
 
-当已启动调用缺父结果时，先持父租约，再按调用顺序持有并核验至多两份私有日志，全部通过后才修复父尾或补写。冲突、占用或损坏时保留原状并逆序释放。缺失或合法未完成前缀按 `outcome_uncertain` 补偿，同伴的完整凭据仍按原额度补交。已交付项不再读取私有内容。配对后若再次中断，离线恢复只补缺失的失败终态。普通分支、Catalog、搜索和继续入口只处理用户线程。跨回合驻留、消息投递和上下文继承留给后续设计。
+当已启动调用缺父结果时，先持父租约，再按调用顺序持有并核验至多两份私有日志，全部通过后才修复父尾或补写。冲突、占用或损坏时保留原状并逆序释放。缺失或合法未完成前缀按 `outcome_uncertain` 补偿，同伴的完整凭据仍按原额度补交。已交付项不再读取私有内容。配对后若再次中断，离线恢复只补缺失的失败终态。普通分支、Catalog、搜索和继续入口只处理用户线程。多轮跟进和继承父任务上下文留给后续设计。
+
+### 11.3 单项只读委派转后台
+
+仅当普通交互聊天的一组调用只有一个委派时，[执行树](../../internal/subagent/control.go)才可能授予一次交接。`watch_background_subagent` 观察当前激活，`background_subagent_update` 提供带修订号的快照。子首输入确认满两秒后，运行时须先发布可交接快照。用户在空稿中按下 Ctrl+B 时，界面核对提示已写到终端且仍指向当前调用，才发送 `background_subagent`。停止、交接与终态撤权在同一把树锁内裁决。[执行者](../../internal/runtime/agent_handoff.go)继续持有原连接、子日志、超时和额度，父回合交出等待责任，名额保留至结算。控制回执不能证明落盘。
+
+| 父日志事实 | 对执行和显示的影响 |
+| --- | --- |
+| `tool_call_result`，`backgrounded` 与 `subagent_backgrounded` | 原调用唯一的结果是交接回执，含 `A<父 started 序号>`。按实际字节扣原调用预算。回执同步成功后由父会话负责等候子执行者清理。 |
+| `provider_native_commit`，`tool_outputs` | 回执配对并安装后才放行父采样，仍有停止权时可用 `stop_background_subagent`。仅中断活动的来源回合会传播到该子任务。 |
+| `background_subagent_finished` | 子资源关闭后由[父提交者](../../internal/runtime/agent_settlement.go)独立结算。原行可查看冻结结论，解除修改、命令、MCP 和新委派的等待。[通知](../../internal/tui/background_panel.go)首次完整写出后，离开可见区域或到期即消费。未写出的通知保留，恢复时从已有结算上界开始。 |
+| `provider_native_commit`，`subagent_result_context` | [报告](../../internal/runtime/agent_delivery.go)通过 `subagent_delivery` 绑定来源线程、回执、结算、调用、子身份、消费样本和摘要。安装后释放本线程唯一的交接位置。 |
+
+运行时只在普通首输入或工具配对后的可用采样点尝试交付。压缩和适用的 Hook 反馈在前，冻结缓存和请求观察在后。先编译基础请求，再以相同参数预览含报告的请求。仅报告导致容量不足时撤回候选，保留结算和真实输入。报告只带编号、原短描述、角色、状态、结果码、预览和截断标记。两家 Provider 分别追加独立原生上下文，原工具结果始终只配对一次。安装后断流也不重投。空闲、Plan、专用续轮、探测与摘要不能消费报告。
+
+[恢复](../../internal/session/background_agent.go)先验证整条链，缺结算时先核验私有完成凭据，再补缺失的配对及结算。结算后不依赖子日志。已交接且未结算的切点不能建分支。分支可回看切点前已结算的结果，未交付报告仍只属于原线程。已安装的报告按原生窗口参与恢复和压缩。
 
 ## 12. Hooks、Skills、Plugins 与 MCP
 
@@ -1137,7 +1152,7 @@ Bubble Tea 根循环消费有序的 `ControlItem`。模型只保存操作身份�
 
 当前提供只读帮助与快捷键速查、用户/assistant 流式 Markdown、代码/表格/原文阅读、思考与工具原位开合、前台 Shell 进度、输入区 Patch/Write/Exec 批准、结构化问卷、Hook 浏览/信任、上下文与缓存面板、会话状态与用量面板、压缩边界、Ctrl+O 分页详情、会话命名、启动和聊天内恢复选择器、历史回合分支，以及命名配置之间的原生历史转移和跨协议摘要分支。视图保持无 I/O，按需查询由宿主处理并用身份/generation 拒绝迟到响应。
 
-启动 thinking/display/summary 与普通输出配置已经实现，effort 由 thread owner 为每次操作捕获，`/context` 展示来源与当前捕获；其余运行中推理切换、后台 Subagent、MCP elicitation、Subagent/task 与跨祖先段或回合内切点尚未实现。测试中使用真实 PTY 验收界面，不表示模型命令工具支持 PTY。
+启动 thinking/display/summary 与普通输出配置已经实现，effort 由 thread owner 为每次操作捕获，`/context` 展示来源与当前捕获；其余运行中推理切换、自动后台派发、MCP elicitation、子代理与任务清单联动、跨祖先段或回合内切点尚未实现。测试中使用真实 PTY 验收界面，不表示模型命令工具支持 PTY。
 
 ### 13.3 REPL 行为
 

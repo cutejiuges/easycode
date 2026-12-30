@@ -41,6 +41,9 @@ func NewProviderNativeCommitDraft(turnID domain.TurnID, payload NativeCommitPayl
 	if err := validateTurnID(turnID); err != nil {
 		return RecordDraft{}, err
 	}
+	if payload.Agent != nil && payload.Agent.TurnID != turnID {
+		return RecordDraft{}, fmt.Errorf("mismatched subagent delivery turn")
+	}
 	if payload.Async != nil && payload.Async.TurnID != turnID {
 		return RecordDraft{}, fmt.Errorf("mismatched async delivery turn")
 	}
@@ -335,7 +338,7 @@ func validateDraftPlacement(draft RecordDraft) error {
 		}
 	case EventPromptSubmitHookPlanned, EventPromptSubmitHookDecided, EventPromptSubmitHookClosed,
 		EventTurnStopHookPlanned, EventTurnStopHookDecided, EventToolPostHookPlanned, EventToolPostHookCompleted, EventToolHookGatePlanned, EventHookExecutionStarted, EventHookExecutionFinished, EventToolHookGateDecided, EventTurnInputsCommitted, EventTurnStarted, EventProviderNativeCommit, EventSampleUsage, EventToolBatchRejected, EventToolCallReady,
-		EventToolApprovalDecided, EventToolExecutionStarted, EventToolCallResult, EventBackgroundExecFinished, EventAgentFinished, EventTurnCompleted, EventTurnFailed:
+		EventToolApprovalDecided, EventToolExecutionStarted, EventToolCallResult, EventBackgroundAgentFinished, EventBackgroundExecFinished, EventAgentFinished, EventTurnCompleted, EventTurnFailed:
 		if draft.parentThreadID != "" || !draft.turnID.Valid() {
 			return fmt.Errorf("turn draft placement is invalid")
 		}

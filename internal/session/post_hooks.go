@@ -292,7 +292,7 @@ func (active *activeReplayTurn) acceptPostHookBatch(batch []Record) error {
 		if err != nil {
 			return err
 		}
-		if active.commandBlocks(call) || call.PostHooks != nil || active.reviewing(p.InvocationID) || call.State != ReplayedToolCallReady || call.ApprovalSequence != 0 {
+		if active.workspaceBlocks(call) || call.PostHooks != nil || active.reviewing(p.InvocationID) || call.State != ReplayedToolCallReady || call.ApprovalSequence != 0 {
 			return replayCorrupt("duplicate or late post hook plan")
 		}
 		for _, branch := range p.Branches {

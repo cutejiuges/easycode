@@ -84,6 +84,7 @@ type Config struct {
 
 // Runtime 持有一条会话级 Provider Conversation 和同一 thread journal。
 type Runtime struct {
+	agents               agentSlot
 	agentHost            AgentHost
 	rootID               domain.ThreadID
 	serviceID            domain.ServiceID
@@ -246,7 +247,7 @@ func newRuntime(bound BoundConversation, config Config, agent *agentRun) (*Runti
 		}
 	}
 	usage := config.ThreadUsage
-	return &Runtime{tree: tree, agentHost: config.AgentHost, agent: agent, rootID: config.RootThreadID, serviceID: config.ServiceID,
+	r := &Runtime{tree: tree, agentHost: config.AgentHost, agent: agent, rootID: config.RootThreadID, serviceID: config.ServiceID,
 		commands:               commandSlot{wake: make(chan struct{}, 1)},
 		background:             newHookBackground(),
 		parentThreadID:         config.ParentThreadID,
@@ -274,7 +275,14 @@ func newRuntime(bound BoundConversation, config Config, agent *agentRun) (*Runti
 		mcp:     config.MCP, toolCatalog: catalog, planToolCatalog: planCatalog, tools: config.ToolBinding.Components(),
 		newApprovalRequestID: config.GenerateApprovalRequestID, interactiveApprovals: config.InteractiveApprovals, projectInstructions: projectInstructions,
 		budget: config.ContextBudget, planner: config.ContextPlanner,
-	}, nil
+	}
+	if agent == nil {
+		r.agents.wake = make(chan struct{}, 1)
+		if tree != nil {
+			r.journal = agentJournal{Journal: config.Journal, slot: &r.agents}
+		}
+	}
+	return r, nil
 }
 
 // releaseFailedContinuation 在失败或取消的操作收口时，由原 worker 清除瞬态续写资格。

@@ -253,13 +253,13 @@ Load SHALL 只读扫描并返回完整 committed 前缀和私有待修复凭据�
 
 ### Requirement: Replay validation enforces record state transitions
 
-Loader 完成字节、envelope 和 batch 校验后，ReplayPlanner SHALL 在创建 Provider Conversation 前对全部当前 typed records 执行语义回放。首个 batch MUST 恰好属于以下三种起点之一。根日志以 `session_meta` 和 root `thread_meta` 同批起步，摘要分支用独立 `thread_summary_forked` 起步，私有子日志用独立 `subagent_created` 起步。三者互斥且不可再现。第一种由根起步，后两种直接建立各自受限的非根线程。私有子日志禁止换段，必须符合本规格的子线程状态约束。同一已验证线程段最多有一个活动 turn。其后仅原生继承标记 `thread_forked` 可以换段，且仅可置于已有提交用户输入、所有 turn、工具调用与原生 outputs、Stop、Compaction、分支摘要生成、PostCompact、SessionStart 与独立 Hook 运行生命周期均已闭合的边界，且标记 MUST NOT 关闭、补偿或重新开始此前操作。只有最终线程段的合法活动尾部可生成恢复计划。
+Loader 完成字节、envelope 和 batch 校验后，ReplayPlanner SHALL 在创建 Provider Conversation 前对全部当前 typed records 执行语义回放。首个 batch MUST 恰好属于以下三种起点之一。根日志以 `session_meta` 和 root `thread_meta` 同批起步，摘要分支用独立 `thread_summary_forked` 起步，私有子日志用独立 `subagent_created` 起步。三者互斥且不可再现。第一种由根起步，后两种直接建立各自受限的非根线程。私有子日志禁止换段，必须符合本规格的子线程状态约束。同一已验证线程段最多有一个活动 turn。其后仅原生继承标记 `thread_forked` 可以换段，且仅可置于已有提交用户输入、所有 turn、工具调用与原生 outputs、Stop、Compaction、分支摘要生成、PostCompact、SessionStart、独立 Hook、后台命令及后台委派结算生命周期均已闭合的边界，且标记 MUST NOT 关闭、补偿或重新开始此前操作。只有最终线程段的合法活动尾部可生成恢复计划。
 
 文本 turn SHALL 在 turn_started 后完成适用的压缩和 SessionStart 检查及 initial 输入 batch，之后才允许普通 sample；仅拟完成且未接纳异步续轮的无 calls sample 进入原完成路径，无同步 Stop 且来源合法时才可通过 [provider_native_commit(sample), sample_usage, turn_completed] 完成，有同步 Stop 或来源不可判定时必须先按独立完成检查 grammar 保存 sample/usage/plan 再收口。已接纳的异步额外采样独立使用本规格的续轮批次。单个 turn_failed 可在输入提交前或后收口，保留此前全部已提交事实。Tool Loop 中，一个含 calls 的 sample batch MUST 严格为 `[provider_native_commit, sample_usage, tool_call_ready...]`，ready records 的 sample/call index 连续且 identity 唯一。ReplayPlanner SHALL 按 capability 验证每个 call slot：自动允许的读取正常为 `ready -> execution_started -> result`；Patch 可为 `ready -> approval_decided(allow*) -> execution_started -> result`、`ready -> [approval_decided(deny), result(denied)]`，或在候选准备失败/取消时从 ready 直接进入匹配的 error/cancelled result。`abort` SHALL 使当前及尚未完成 slots 按取消契约收口。approval identity、candidate fingerprint、outcome 和 decision source MUST 与同一 invocation 一致，且每个 Patch 至多一个 approval fact。
 
-调度 records SHALL 符合连续 `parallel_read` batch 与 `exclusive` 屏障：一个 read batch 的 starts 按 call index先于该 batch 的 results，Patch 的 started/result 位于前后 batch 之间；全部 result records仍按原 call index单调提交。全部 results 存在后，恰好一个按 call index与原 wire kind 配对的 tool-output `provider_native_commit` 关闭该 call group，之后才可出现本采样点的可选异步上下文及适用 steering 输入、下一 sample 或 turn failure。
+调度 records SHALL 符合连续 `parallel_read` batch 与 `exclusive` 屏障：一个 read batch 的 starts 按 call index先于该 batch 的 results，Patch 的 started/result 位于前后 batch 之间；全部 result records仍按原 call index单调提交。全部 results 存在后，恰好一个按 call index与原 wire kind 配对的 tool-output `provider_native_commit` 关闭该 call group，之后才可出现本采样点的可选异步上下文及适用 steering 输入、符合条件的独立 subagent_result_context、下一 sample 或 turn failure。
 
-ReplayPlanner MUST 拒绝孤立/重复 approval、result 或 started、allow 后缺失 candidate fingerprint、deny 后出现 started、started 早于必需 allow、started/result index 非法、越过 exclusive 屏障、ready 后直接开始下一 sample、outputs 数量/wire kind/call identity 不匹配、sample usage 缺失/重复、tool-output commit 携带 usage、terminal 后继续该 turn 的业务记录 或新 turn 覆盖活动 turn。只有 journal 末尾已承诺的活动状态可作为显式 reconciliation 计划返回；它不是可由 Loader 截断的文件损坏。
+ReplayPlanner MUST 拒绝孤立/重复 approval、result 或 started、allow 后缺失 candidate fingerprint、deny 后出现 started、started 早于必需 allow、started/result index 非法、越过 exclusive 屏障、ready 后直接开始下一 sample、outputs 数量/wire kind/call identity 不匹配、sample usage 缺失/重复、tool-output commit 携带 usage、terminal 后继续该 turn 的业务记录或新 turn 覆盖活动 turn。已配对交接的独立结算按原来源定位，不重新开启该 turn。只有 journal 末尾已承诺的活动状态可作为显式 reconciliation 计划返回；它不是可由 Loader 截断的文件损坏。
 
 本条中 Patch 的 approval/started/result、exclusive 屏障和恢复规则 SHALL 同样适用于 Write。Write 准备失败可从 ready 进入 error/conflict/cancelled，但 success 或 outcome_uncertain 必须具有合法 started；write_no_changes 为 error。Write input/result 联合与 operation 的已知/未知状态必须严格验证，恢复不通过文件系统补齐。
 
@@ -354,7 +354,7 @@ ReplayPlanner MUST 拒绝孤立/重复 approval、result 或 started、allow 后
 - **WHEN** journal 在完整 initial 或 steering 输入 batch 后中断
 - **THEN** 回放保留输入及关联，并返回本地 lifecycle reconciliation，不请求模型或执行工具
 
-普通 turn grammar 保持以上规则；手动压缩是与 turn 互斥的独立生命周期。compaction_started 必须为单记录 batch，绑定当前来源 revisions/前驱/digest 和 scope。manual 仅在 idle 开始；auto 仅在关联 turn 的首次输入提交前、完整工具 outputs 已提交，或 Stop continued 冻结决定已保存、native 交付缺失且 prepared 候选已 discard、下一 sample 尚未开始时允许，target sample_index 必须精确匹配。同一 sample 最多一次 auto started，未闭合调用、已保存当前 sample 输入、已交付目标 sample 异步上下文或重复自动摘要必须拒绝。started 之后恰好一个同身份、同 scope 的 completed 或 failed 才允许普通事实继续，期间不能插入 turn/input/sample/tool 记录。completed 必须含有界 checkpoint envelope、normalized usage、前后估算并原子提交；failed 必须含 typed 原因和 observed/unavailable 计量状态。compaction record 的 envelope TurnID 始终为空，普通 turn 关联只在 scope 中表达，不冒充普通 native sample/usage。
+普通 turn grammar 保持以上规则；手动压缩是与 turn 互斥的独立生命周期。compaction_started 必须为单记录 batch，绑定当前来源 revisions/前驱/digest 和 scope。manual 仅在 idle 开始；auto 仅在关联 turn 的首次输入提交前、完整工具 outputs 已提交，或 Stop continued 冻结决定已保存、native 交付缺失且 prepared 候选已 discard、下一 sample 尚未开始时允许，target sample_index 必须精确匹配。同一 sample 最多一次 auto started，未闭合调用、已保存当前 sample 输入、已交付目标 sample 异步上下文或委派结论、重复自动摘要必须拒绝。started 之后恰好一个同身份、同 scope 的 completed 或 failed 才允许普通事实继续，期间不能插入 turn/input/sample/tool 记录。completed 必须含有界 checkpoint envelope、normalized usage、前后估算并原子提交；failed 必须含 typed 原因和 observed/unavailable 计量状态。compaction record 的 envelope TurnID 始终为空，普通 turn 关联只在 scope 中表达，不冒充普通 native sample/usage。
 
 #### Scenario: Replay a compacted thread
 - **WHEN** 完整 turn 之后记录 started/completed，再记录新 turn
@@ -1466,7 +1466,7 @@ payload MUST 恰含下列字段，全为必需。
 
 ### Requirement: A child journal freezes at most one verifiable completion
 
-私有起点后 SHALL 至多运行一个回合。只接受独立的 `turn_started`，其后最多一次 `turn_inputs_committed` 与 `provider_native_commit(user_inputs)` 同批的初始输入对。输入必须是新身份、采样位置 0 且逐字匹配父 prompt 的单条文本，不带附件、异步交付或 Hook 内容。启动后只允许匹配角色的原生历史和已提交采样、用量、受限读取调用及配对、唯一回合终态和其后至多一次独立单条 `subagent_finished`。完成凭据绑定起点、原准入、子回合与终态序号、适用的末次采样引用、状态和错误码、分项计数、归一化用量、耗时、最终预览与预算。只有成功交付正文才有原始字节数。分项计数按四项读取的真实执行准入重算，归一化用量按已提交采样核验，耗时为名额保留到子终态确认的非负毫秒数。该凭据只作子完成证明，唯一父交付为原位置的 `tool_call_result`。已启动且完整结算的父结果必须携带对应子凭据序号和摘要及必要冻结证据。父已有结果后可独立校验并恢复。
+私有起点后 SHALL 至多运行一个回合。只接受独立的 `turn_started`，其后最多一次 `turn_inputs_committed` 与 `provider_native_commit(user_inputs)` 同批的初始输入对。输入必须是新身份、采样位置 0 且逐字匹配父 prompt 的单条文本，不带附件、异步交付或 Hook 内容。启动后只允许匹配角色的原生历史和已提交采样、用量、受限读取调用及配对、唯一回合终态和其后至多一次独立单条 `subagent_finished`。完成凭据绑定起点、原准入、子回合与终态序号、适用的末次采样引用、状态和错误码、分项计数、归一化用量、耗时、最终预览与预算。只有成功交付正文才有原始字节数。分项计数按四项读取的真实执行准入重算，归一化用量按已提交采样核验，耗时为名额保留到子终态确认的非负毫秒数。该凭据只作子完成证明。前台结论交付于原位置的 `tool_call_result`。已交接的原位置只记录交接回执，实际结论在 `background_subagent_finished` 结算。已启动且完整结算的父侧实际结论必须携带对应子凭据序号和摘要及必要冻结证据。父已有实际结论后可独立校验并恢复。
 
 #### Scenario: Verify a successful answer
 - **WHEN** 子回合已正常完成并准备冻结成功凭据
@@ -1551,3 +1551,60 @@ payload MUST 恰含下列字段，全为必需。
 #### Scenario: Do not infer recovery from valid execution results
 - **WHEN** 两份结果均为有据可验的正常执行结果，日志没有显式补偿或不确定事实
 - **THEN** 按普通配对规则允许合法续写，不能以相邻启动、完成时间或子文件现状推测发生过恢复
+
+### Requirement: A sole Agent receipt has one independent settlement
+
+只有同组唯一的 structured Agent 在真实父 started 后 SHALL 允许执行来源的 `tool_call_result` 使用 `backgrounded/subagent_backgrounded`。单行严格验证角色、输入摘要、能力、码、固定回执形状、实际 UTF-8 字节、preserved 及无子完成凭据。回放再核对启动序号对应的关联号、调用、动态额度、工作区屏障及未占用的交接位置。禁止附带 Shell 字段、审批、改写和保存引用。回执不授权读取，不改变原样本配对义务。
+
+父侧 `background_subagent_finished` MUST 是原 session、thread、turn 下的独立单条批次。必需的 `receipt_sequence` 指向已配对的原调用回执，另含 `invocation_id`、`child_thread_id`、`source`、`status`、`code`、`preview`、`budget` 与 `agent_metadata`。角色与输入摘要沿用原调用证据，子身份与原准入一致。严格核对原生输出使用同一调用和回执字节。以下两种来源互斥，不得改写原结果、再配一次输出、计入父用量或重开来源回合。
+
+| 来源 | 允许的状态与码 | 证据与正文 |
+| --- | --- | --- |
+| `execution` | `success/ok`、`cancelled/subagent_cancelled`、`error` 配 `subagent_timeout`、`subagent_budget_exceeded`、`subagent_run_failed` 或 `subagent_no_final_answer` | 必须含同一子完成凭据的序号、摘要、用量和分项统计。沿用原额度和冻结预览。仅成功可记录正的原始字节数和截断。其余为固定英文错误 |
+| `recovery` | 仅 `outcome_uncertain/background_subagent_interrupted` | 仅限离线确认缺证。固定文本 `The background agent ended without a verified result.`，预算为 recovery 的 1 KiB 安全额度及实际字节，禁止携带完成凭据、统计、部分正文或授权 |
+
+已有交接证明子首输入曾经确认。独立结算 MUST 拒绝未启动、启动失败、未准入拒绝、Shell 退出、再次交接及把不确定结算冒充子完成的组合。历史已具备独立结算时只依据父日志校验冻结证据，不要求可访问子文件。
+
+结算 SHALL 只在原生配对完成后的安全位置接纳。空闲时允许单独结算。活动回合允许在普通可采样边界或尚未准备下一工具位置且此前各项已完整收口时结算。不得插入输入与检查、审批、正在执行的工具批、最后一项结果至工具配对之间、Stop 反馈、压缩、SessionStart 或只能收尾的前缀。离线补结算先结清相冲突的其他独立义务及未完成回合。确认缺证的恢复来源只允许无活动回合且相关检查已关闭的位置。
+
+交接未结算时 MUST 阻止后续 Patch、Write、Exec、MCP 或 Agent 的候选检查、审批或启动，包括异步检查的真实执行准入。已经记录的调用仍允许按原序取消或离线补偿。未结算期间允许原激活继续普通回合，禁止新激活跨过该位置开始回合或独立工作。不得在分支标记或分支摘要生成起点留下未结算项。完整回放与元数据回放按相同外层结构和次序校验，合法尾部必须与可补偿的业务状态区分。
+
+#### Scenario: Close a completed source while another turn is active
+- **WHEN** A 回合已提交回执并配对完成，B 回合正处于已确认首输入后的普通可写位置
+- **THEN** 可以为 A 追加一次独立结算。B 的身份、采样序号、输入、工具位置、用量及 A 的终态均保持不变
+
+#### Scenario: Reject an illegal receipt or outcome before repair
+- **WHEN** 交接出现在双项组、带提前终答、引用伪造的启动序号，或结算早于配对、重复、越过等待屏障、绑定其他子任务或混入未知字段，末尾另有可修复半行
+- **THEN** 对错误完整记录拒绝加载，不修复、不安装前缀、不执行工作。不得因为末尾已有合法结算而接受更早的非法启动
+
+#### Scenario: Reject a second activation or an impossible outcome
+- **WHEN** 保留未结算的交接回执，在新激活开始另一回合或独立检查，或者后来出现带子统计的恢复不确定、无凭据的成功或启动失败
+- **THEN** 即使外层 checksum 正确也拒绝该前缀，尾部半行不允许先行修复。若已经合法结算，仅剩待交付，则同一线程可以换激活
+
+#### Scenario: Keep the cancellation of a blocked group replayable
+- **WHEN** A 交接后 B 记录 Read、Write、Grep，Read 已完成，Write 尚在等待，B 被中断
+- **THEN** 未准入的 Write、Grep 可以按原序取消并完成 B 的配对与失败收尾。若 B 先放行修改检查或启动 Grep 则拒绝。两种情形都不得把 B 的结果当作 A 的结论
+
+### Requirement: Native delivery consumes the local settled identity once
+
+父日志 SHALL 只允许一个未结算或未交付的本线程交接位置。唯一消费事实为消费回合的单条独立 `provider_native_commit`。其中 `subagent_delivery` 必须且只含 `source_thread_id`、`receipt_sequence`、`finished_sequence`、`invocation_id`、`child_thread_id`、`turn_id`、`sample_index` 和 `text_digest`。来源线程为当前所属段，来源调用与子身份对应同一回执，交接、配对、结算与投递的真实序号严格递增。目标回合与当前 envelope 一致，样本下标为下一合法值。依据已验证调用、准入和结算核对完整模型文本的小写十六进制 SHA-256。不得使用显示编号作为证据。
+
+该分支 MUST 与 `async_delivery` 互斥，且不得在任何其他原生位置出现，包括用户输入、工具输出、采样、纠错、Stop、SessionStart、私有子线程及分支摘要。禁止单独的消费标志。元数据回放核对外层顺序、身份及可重算的摘要，完整原生恢复另须按本地已验证事实逐字验证真实载荷。
+
+只有本回合已提交真实首输入的样本 0，或正常工具组已配对且适用输入已闭合的下一合法样本，才可接纳此提交。已有首输入、工具后单独的异步反馈或同批异步反馈与真实追加输入均不占用委派结论位置。未决检查、未配对调用、压缩中、被拒批次的纠错、Stop 及纯异步专用续轮、样本或工具循环额度不足、只能收尾时 MUST 拒绝投递。禁止在同一采样位置再准入输入、异步上下文、压缩或第二个委派上下文。允许后续真实采样或失败收口。本次不增加 sample 计数、不携带 usage、没有输入身份。回放依据已保存的时序与关联事实，不从当前设置推断历史模式、时钟或按键。
+
+#### Scenario: Separate single-record commits at the same sampling point
+- **WHEN** 正常配对之后保存一次工具后的独立异步反馈，再保存指向该采样点的一份合法委派交付
+- **THEN** 三种增量依次成为 outputs、异步上下文、委派上下文，各推进一次真实原生位置。目标样本序号保持不变。若投递后插入追加输入或再次投递则拒绝
+
+#### Scenario: Reject an illegal complete line in an unfinished batch
+- **WHEN** 结算或投递行可完整解码，但声称属于更长批次，其后只有半行或未写入下一行
+- **THEN** 在修复之前按非法批次拒绝，不得截去完整坏行。没有完整投递行的真实半行不消费已结算身份
+
+#### Scenario: Reopen after a torn delivery
+- **WHEN** 结算是一条完整合法记录，投递记录只写出半行
+- **THEN** 完成全部验证后只修复未提交尾部，原身份保留一次待交付资格。反之，已确认的投递不能因其后的 sample 缺失而被撤销
+
+#### Scenario: Reject false provenance across history boundaries
+- **WHEN** 无结算就提交、在分支中消费祖先待交付身份、在 checkpoint 之后重复消费，或关联正文、序号、目标与原生增量不符
+- **THEN** 拒绝该前缀。不得通过重新读取子日志、当前工具目录、当前配置或摘要来填补不一致

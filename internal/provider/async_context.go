@@ -9,63 +9,64 @@ import (
 
 // AsyncContextPreparer 只处理工具结果之后没有追加输入的独立增量。
 type AsyncContextPreparer interface {
-	PrepareAsyncContext(domain.AsyncHookContext) (*PreparedAsyncContext, error)
+	PrepareAsyncContext(domain.AsyncHookContext) (*PreparedModelContext, error)
 }
 
 // asyncExtension 在既有候选上预览组合，不取得第二次提交权。
 type asyncExtension struct {
-	previewAsync func(domain.AsyncHookContext) (*PreparedAsyncContext, error)
+	previewAsync func(domain.AsyncHookContext) (*PreparedModelContext, error)
 }
 
-func (p asyncExtension) PreviewAsync(value domain.AsyncHookContext) (*PreparedAsyncContext, error) {
+func (p asyncExtension) PreviewAsync(value domain.AsyncHookContext) (*PreparedModelContext, error) {
 	if p.previewAsync == nil {
 		return nil, fmt.Errorf("async context preparation unavailable")
 	}
 	return p.previewAsync(value)
 }
 
-// PreparedAsyncContext 与被扩展的原候选共用唯一的提交或丢弃裁决。
+// PreparedModelContext 与被扩展的原候选共用唯一的提交或丢弃裁决。
 // 放弃纯预览时仍可选择原候选，不执行任何回调。
-type PreparedAsyncContext struct {
+type PreparedModelContext struct {
 	commit   preparedNativeCommit
 	finalize func()
 	preview  InputPreview
 }
 
-func (p *PreparedAsyncContext) Finalize() error {
+func (p *PreparedModelContext) Finalize() error {
 	if p == nil || p.finalize == nil {
-		return fmt.Errorf("invalid async context candidate")
+		return fmt.Errorf("invalid model context candidate")
 	}
 	return p.commit.resolution.resolveWith(p.finalize)
 }
-func (p *PreparedAsyncContext) Discard() error {
+func (p *PreparedModelContext) Discard() error {
 	if p == nil {
-		return fmt.Errorf("invalid async context candidate")
+		return fmt.Errorf("invalid model context candidate")
 	}
 	return p.commit.resolve(false)
 }
-func (p *PreparedAsyncContext) Finalized() bool { return p != nil && p.commit.resolution.finalized() }
-func (p *PreparedAsyncContext) Envelope() (NativeCommitEnvelope, error) {
+func (p *PreparedModelContext) Finalized() bool { return p != nil && p.commit.resolution.finalized() }
+func (p *PreparedModelContext) Envelope() (NativeCommitEnvelope, error) {
 	if p == nil {
-		return NativeCommitEnvelope{}, fmt.Errorf("invalid async context candidate")
+		return NativeCommitEnvelope{}, fmt.Errorf("invalid model context candidate")
 	}
 	return p.commit.envelopeCopy()
 }
-func (p *PreparedAsyncContext) Preview() (domain.ActiveContextView, domain.NativeHistoryFootprint, error) {
+func (p *PreparedModelContext) Revision() uint64 { return p.preview.history.Revision() }
+func (p *PreparedModelContext) Preview() (domain.ActiveContextView, domain.NativeHistoryFootprint, error) {
 	if p == nil || !p.commit.resolution.pending() {
-		return domain.ActiveContextView{}, domain.NativeHistoryFootprint{}, fmt.Errorf("async context is not pending")
+		return domain.ActiveContextView{}, domain.NativeHistoryFootprint{}, fmt.Errorf("model context is not pending")
 	}
 	return p.preview.history.Clone(), p.preview.footprint, nil
 }
-func (p *PreparedAsyncContext) CheckRequest(input TurnInput) error {
+func (p *PreparedModelContext) CheckRequest(input TurnInput) error {
 	if p == nil || !p.commit.resolution.pending() {
-		return fmt.Errorf("async context is not pending")
+		return fmt.Errorf("model context is not pending")
 	}
 	return p.preview.checkRequest(input)
 }
 
 func (p NativeInputPreparation[E]) extend(entries []E, sample bool, resolution *preparedResolution, publish func([]E)) asyncExtension {
-	return asyncExtension{previewAsync: func(value domain.AsyncHookContext) (*PreparedAsyncContext, error) {
+	return asyncExtension{previewAsync: func(value domain.AsyncHookContext) (*PreparedModelContext, error) {
 		if !resolution.pending() || p.Async == nil || sample != (value.Delivery.Placement == domain.AsyncContinuation) {
 			return nil, fmt.Errorf("invalid async extension owner")
 		}
@@ -90,17 +91,26 @@ func (p NativeInputPreparation[E]) extend(entries []E, sample bool, resolution *
 		if err != nil {
 			return nil, err
 		}
-		return &PreparedAsyncContext{commit: preparedNativeCommit{envelope, resolution}, finalize: func() { publish(candidate) }, preview: preview}, nil
+		return &PreparedModelContext{commit: preparedNativeCommit{envelope, resolution}, finalize: func() { publish(candidate) }, preview: preview}, nil
 	}}
 }
 
 // PrepareAsyncContext 只在完整配对的工具输出之后占有独立的原生提交。
-func (p NativeInputPreparation[E]) PrepareAsyncContext(value domain.AsyncHookContext) (*PreparedAsyncContext, error) {
+func (p NativeInputPreparation[E]) PrepareAsyncContext(value domain.AsyncHookContext) (*PreparedModelContext, error) {
 	if value.Delivery.Placement != domain.AsyncAfterTools {
 		return nil, fmt.Errorf("async context requires paired outputs")
 	}
-	return prepareNativeCommit(p.Operations, "conversation is active", "conversation has an unresolved commit", func() (*PreparedAsyncContext, error) {
-		entry := p.Async(value)
+	return p.prepareContext(p.Async(value))
+}
+
+type AgentContextPreparer interface {
+	CheckAgentBase(TurnInput) error
+	PrepareAgentContext(domain.AgentContext) (*PreparedModelContext, error)
+}
+
+// prepareContext 只共享单条增量的占有、预检和裁决。来源准入由各入口决定。
+func (p NativeInputPreparation[E]) prepareContext(entry E) (*PreparedModelContext, error) {
+	return prepareNativeCommit(p.Operations, "conversation is active", "conversation has an unresolved commit", func() (*PreparedModelContext, error) {
 		envelope, err := p.Encode(entry)
 		if err != nil {
 			return nil, err
@@ -117,7 +127,7 @@ func (p NativeInputPreparation[E]) PrepareAsyncContext(value domain.AsyncHookCon
 		if err != nil {
 			return nil, err
 		}
-		return &PreparedAsyncContext{commit: preparedNativeCommit{envelope, resolve}, finalize: resolve.finalize, preview: preview}, nil
+		return &PreparedModelContext{commit: preparedNativeCommit{envelope, resolve}, finalize: resolve.finalize, preview: preview}, nil
 	})
 }
 
@@ -154,4 +164,8 @@ func (p NativeInputPreparation[E]) PrepareSample(entry E, rejection *NativeRejec
 		sample.asyncExtension = p.extend(entries, true, sample.resolution, publish)
 	}
 	return sample, err
+}
+
+func (p NativeInputPreparation[E]) PrepareAgentContext(value domain.AgentContext) (*PreparedModelContext, error) {
+	return p.prepareContext(p.Agent(value))
 }

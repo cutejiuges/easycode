@@ -39,6 +39,9 @@ type chatRuntimeJournal interface {
 }
 
 type assembledSession struct {
+	pendingAgent    *checkedAgent
+	pendingReport   *session.PendingAgentReport
+	agentHigh       uint64
 	rootThreadID    domain.ThreadID
 	pendingCommand  session.BackgroundCommand
 	latestLocalTurn domain.TurnID
@@ -171,13 +174,30 @@ func (service *sessionService) resume(
 		}
 	}()
 	// 只读还原不移交执行权。确认分支后才能修复或接管日志。
+	if source, ok := plan.PendingAgent(); ok {
+		validated.agentLeases = &resourceCleanup{}
+		checked, err := service.checkBackgroundAgent(ctx, binding, plan, source, validated.agentLeases)
+		if err != nil {
+			return assembledSession{}, err
+		}
+		validated.pendingAgent = checked
+	} else if p, ok := plan.PendingReport(); ok {
+		validated.pendingReport = &p
+	}
+	for _, e := range plan.Tools {
+		if e.Origin.ThreadID == threadID && e.Settlement != nil {
+			validated.agentHigh = max(validated.agentHigh, e.Settlement.Sequence)
+		}
+	}
 	var interrupted *session.InterruptedTail
 	switch recovery := plan.TurnRecovery().(type) {
 	case nil:
 	case session.InterruptedTail:
 		interrupted = &recovery
 	case session.ToolRecoveryPlan:
-		validated.agentLeases = &resourceCleanup{}
+		if validated.agentLeases == nil {
+			validated.agentLeases = &resourceCleanup{}
+		}
 		checked, err := service.checkAgents(ctx, binding, plan, recovery, validated.agentLeases)
 		if err != nil {
 			return assembledSession{}, err
@@ -417,6 +437,11 @@ func nativeRestoreRecords(ctx context.Context, records []session.NativeCommitRec
 		}
 		var restored provider.RestoreRecord
 		switch record.Role {
+		case domain.NativeCommitAgentReport:
+			if record.Agent == nil {
+				return nil, fault.New(fault.CodeSessionCorruption, "missing subagent report")
+			}
+			restored, buildErr = provider.NewAgentRestoreRecord(*record.Agent, commit)
 		case domain.NativeCommitAsyncHookContext:
 			if record.Commit.Async == nil {
 				return nil, fault.New(fault.CodeSessionCorruption, "missing async context delivery")

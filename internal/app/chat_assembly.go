@@ -281,6 +281,16 @@ func recoverChatRuntime(ctx context.Context, runtimeInstance *chatRuntime.Runtim
 			return err
 		}
 	}
+	if b := assembled.pendingAgent; b != nil {
+		attempt.mutating()
+		if err := runtimeInstance.ReconcileBackgroundAgent(ctx, b.source, b.origin, b.result); err != nil {
+			return err
+		}
+	} else if assembled.agentHigh > 0 {
+		if err := runtimeInstance.RestoreAgentReport(assembled.agentHigh, assembled.pendingReport); err != nil {
+			return err
+		}
+	}
 	attempt.finishJournalRecovery()
 	return ctx.Err()
 }

@@ -12,10 +12,10 @@ import (
 // ControlCommand 仅转交当前交互宿主的命令观察和定向控制。
 func (session *ChatSession) ControlCommand(ctx context.Context, c protocol.Command) (protocol.CommandResult, error) {
 	switch c.Kind() {
-	case protocol.CommandWatchCommands, protocol.CommandBackgroundExec, protocol.CommandStopBackgroundExec:
+	case protocol.CommandWatchBackgroundAgent, protocol.CommandBackgroundAgent, protocol.CommandStopBackgroundAgent, protocol.CommandWatchCommands, protocol.CommandBackgroundExec, protocol.CommandStopBackgroundExec:
 		return session.submitInteractive(ctx, c)
 	default:
-		return protocol.CommandResult{}, fault.New(fault.CodeInvalidInput, "invalid shell control")
+		return protocol.CommandResult{}, fault.New(fault.CodeInvalidInput, "invalid background control")
 	}
 }
 

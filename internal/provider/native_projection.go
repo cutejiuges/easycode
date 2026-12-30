@@ -31,6 +31,9 @@ func ProjectNativeHistory[E nativeSequenceEntry, U any](entries []E, family doma
 		messages := &view.Turns[len(view.Turns)-1].Messages
 		before := len(*messages)
 		switch role {
+		case domain.NativeCommitAgentReport:
+			v := entry.NativeAgentContext()
+			*messages = append(*messages, domain.SemanticMessage{Role: domain.SemanticAgentReport, Text: v.Text, Agent: &v.Delivery})
 		case domain.NativeCommitAsyncHookContext:
 			if message, err := domain.NewSemanticAsyncContext(entry.NativeAsyncContext()); err == nil {
 				*messages = append(*messages, message)
@@ -79,6 +82,9 @@ func ProjectNativeTranscript[E nativeSequenceEntry, U any](entries []E, start ui
 	for ordinal, entry := range entries {
 		position := domain.TranscriptPosition{Entry: start + uint64(ordinal)}
 		switch entry.NativeRole() {
+		case domain.NativeCommitAgentReport:
+			v := entry.NativeAgentContext()
+			items = append(items, domain.TranscriptItem{Position: position, Kind: domain.TranscriptAgentReport, Text: v.Text, Agent: &v.Delivery, TurnID: v.Delivery.TurnID})
 		case domain.NativeCommitAsyncHookContext:
 			item, err := domain.NewTranscriptAsyncContext(position, entry.NativeAsyncContext())
 			if err != nil {

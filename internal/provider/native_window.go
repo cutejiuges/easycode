@@ -126,7 +126,7 @@ func ReadSamplingHistory[E nativeWindowEntry[E], C any](window NativeWindow[E], 
 	sequence := activeSequence(window, rules)
 	if sequence.complete() == nil && sequence.sampleAllowed {
 		switch sequence.lastRole {
-		case domain.NativeCommitUserInputs, domain.NativeCommitToolOutputs, domain.NativeCommitHookFeedback, domain.NativeCommitAsyncHookContext:
+		case domain.NativeCommitUserInputs, domain.NativeCommitToolOutputs, domain.NativeCommitHookFeedback, domain.NativeCommitAsyncHookContext, domain.NativeCommitAgentReport:
 			return SamplingHistory[E]{Window: window, TurnID: sequence.turn}, true
 		}
 	}

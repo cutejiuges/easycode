@@ -169,6 +169,8 @@ const (
 
 // nativeHistoryEntry 是 Responses 原生历史唯一的当前内存模型。
 type nativeHistoryEntry struct {
+	AgentInput           *NativeItem
+	AgentDelivery        *domain.AgentDelivery
 	AsyncInput           *NativeItem
 	AsyncDelivery        *domain.AsyncHookDelivery
 	SessionStartInput    *NativeItem
@@ -190,6 +192,14 @@ func (entry nativeHistoryEntry) clone() nativeHistoryEntry {
 		ToolOutputs: cloneNativeItems(entry.ToolOutputs), Usage: entry.Usage,
 	}
 	cloned.TurnID = entry.TurnID
+	if entry.AgentInput != nil {
+		input := entry.AgentInput.clone()
+		cloned.AgentInput = &input
+	}
+	if entry.AgentDelivery != nil {
+		delivery := *entry.AgentDelivery
+		cloned.AgentDelivery = &delivery
+	}
 	if entry.AsyncInput != nil {
 		input := entry.AsyncInput.clone()
 		cloned.AsyncInput = &input

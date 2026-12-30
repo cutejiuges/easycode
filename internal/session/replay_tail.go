@@ -12,7 +12,7 @@ func collectTornInputAssociations(batch []Record) []Record {
 	}
 	if len(batch) != 0 && batch[0].EventKind == EventProviderNativeCommit {
 		commit, err := DecodeNativeCommitPayload(batch[0])
-		if err != nil || commit.Async != nil {
+		if err != nil || commit.Async != nil || commit.Agent != nil {
 			return slices.Clone(batch)
 		}
 	}
@@ -36,7 +36,7 @@ func (c *replayCursor) validateTornInputs(batch []Record) error {
 	stopDelivery := false
 	if first := batch[0]; first.EventKind == EventProviderNativeCommit {
 		commit, err := DecodeNativeCommitPayload(first)
-		if err != nil {
+		if err != nil || commit.Agent != nil {
 			return replayCorrupt("invalid torn native delivery")
 		}
 		if commit.Async != nil {

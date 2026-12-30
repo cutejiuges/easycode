@@ -149,6 +149,9 @@ func (b *transcriptBrowser) invalidate() {
 	b.errorText = ""
 }
 func (model *transcriptState) openTranscriptBrowser(target protocol.TranscriptCursor) *detailRead {
+	return model.openAtCall(target, "")
+}
+func (model *transcriptState) openAtCall(target protocol.TranscriptCursor, agent string) *detailRead {
 	model.browser.invalidate()
 	model.main.cancelMove()
 	model.detailOpen = !model.detailOpen
@@ -182,6 +185,12 @@ func (model *transcriptState) openTranscriptBrowser(target protocol.TranscriptCu
 	model.browser.waitingForEntry = model.reading.detached && !model.browser.entryCursor.Valid()
 	model.browser.preferLive = !model.reading.detached && !target.Valid()
 	key := transcriptPageKey{mode: protocol.TranscriptDetail, kind: transcriptListPage, through: model.detailThrough()}
+	if agent != "" {
+		model.browser.entryCursor, model.browser.entrySource = protocol.TranscriptCursor{}, protocol.TranscriptCursor{}
+		model.browser.preferLive, model.browser.waitingForEntry = false, false
+		key.invocation, key.through = agent, 0
+		return model.loadTranscriptPage(key)
+	}
 	if c := model.browser.entryCursor; c.Valid() && model.main.newer {
 		upper, ok := afterCursor(c)
 		if ok {
@@ -312,6 +321,15 @@ func (model *transcriptState) receiveDetailList(p cachedTranscriptPage) *detailR
 	if !validDetailList(p.list, p.key) {
 		b.errorText = "Invalid transcript page"
 		return nil
+	}
+	if id := p.key.invocation; id != "" {
+		if len(p.list.Items) == 0 || p.list.Items[0].Activity.InvocationID != id || p.list.Items[0].Agent == nil {
+			b.errorText = "Agent unavailable"
+			return nil
+		}
+		b.entryCursor = p.list.Items[0].Cursor
+		p.key.invocation = ""
+		p.key.cursor, _ = afterCursor(b.entryCursor)
 	}
 	if p.key.backward && len(p.list.Items) == 0 {
 		// 空回复只确认到顶。保留当前位置，翻页期间失效的原列表仍须刷新。
@@ -495,7 +513,7 @@ func (p cachedTranscriptPage) validDetail() bool {
 		if key.source != protocol.TranscriptResult && p.body.TranscriptResultNotes != (protocol.TranscriptResultNotes{}) {
 			return false
 		}
-		if p.body.Validate() != nil || p.body.DetailSequence != key.detailSequence || key.source == protocol.TranscriptResult && p.body.CommandSequence != key.detailSequence {
+		if p.body.Validate() != nil || p.body.DetailSequence != key.detailSequence || key.source == protocol.TranscriptResult && p.body.ResultSequence() != key.detailSequence {
 			return false
 		}
 	case transcriptOutputPage:
@@ -557,7 +575,7 @@ func (item transcriptDetailItem) pageKey(source protocol.TranscriptBodySource, s
 		// 首个前置检查将输入摘要切换为原始请求，后续检查不再改变原文。
 		key.originalInput = item.PreHook != nil
 	case protocol.TranscriptResult:
-		key.detailSequence = item.CommandSequence
+		key.detailSequence = item.ResultSequence()
 		// Shell 结果连同输入一起预取，不能命中另一个输入来源的组合。
 		key.originalInput = item.Activity.Tool == protocol.ToolShell && item.PreHook != nil
 	case protocol.TranscriptStopHooks:

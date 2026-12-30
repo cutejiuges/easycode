@@ -79,7 +79,7 @@ func (g *toolGroup) executeAgents(ctx context.Context, turn domain.TurnID, index
 		}
 		if next.resultSequence == 0 {
 			peer, err := g.agentCandidate(next.original)
-			if err == nil && r.tree.CanPair(&g.turn.agentBudget, candidates[0].cost, peer.cost) {
+			if err == nil && r.tree.CanPair(g.turn.agentBudget, candidates[0].cost, peer.cost) {
 				candidates[1] = peer
 				end++
 			}
@@ -93,9 +93,17 @@ func (g *toolGroup) executeAgents(ctx context.Context, turn domain.TurnID, index
 		}
 		positions[i] = subagent.Position{Ready: c.readySequence, Child: id}
 	}
-	slots := r.tree.Reserve(&g.turn.agentBudget, r.threadID, time.Now(), positions[:end-index]...)
+	slots := r.tree.Reserve(g.turn.agentBudget, r.threadID, time.Now(), positions[:end-index]...)
 	if len(slots) == 0 {
 		return reject("subagent_limit_exceeded")
+	}
+	if len(g.ordered) == 1 && g.turn.op.profile.WorkMode() == domain.WorkModeDefault && r.agents.canOffer() {
+		call.running = true
+		defer func() { call.running = false }()
+		if err := g.runSingle(ctx, call, candidates[0], slots[0], allowance); err != nil {
+			return end, fault.Wrap(fault.CodeSessionWrite, "subagent handoff failed", err)
+		}
+		return end, ctx.Err()
 	}
 	for i, slot := range slots {
 		defer slot.Release()
@@ -111,7 +119,7 @@ func (g *toolGroup) executeAgents(ctx context.Context, turn domain.TurnID, index
 }
 
 // admitAgent 只由父提交者调用。启动投影失败也必须归还已接收位置的取消收尾责任。
-func (g *toolGroup) admitAgent(ctx context.Context, stop context.CancelFunc, c *toolExecutionCall, plan agentCandidate, sealed <-chan struct{}, slot *subagent.Reservation, allowance int) (*agentRun, error) {
+func (g *toolGroup) admitAgent(ctx context.Context, control subagent.ExecutionControl, c *toolExecutionCall, plan agentCandidate, sealed <-chan struct{}, slot *subagent.Reservation, allowance int) (*agentRun, error) {
 	inv := plan.inv
 	input, _ := inv.Agent()
 	link := domain.AgentLink{Child: slot.Child(), Role: input.Role, Input: input.Digest(), Config: plan.config.Digest(), Allowance: allowance}
@@ -127,9 +135,10 @@ func (g *toolGroup) admitAgent(ctx context.Context, stop context.CancelFunc, c *
 	if err == nil && g.emit != nil {
 		event, err = g.toolStarted(c.origin.TurnID, inv)
 	}
-	var control subagent.ExecutionControl
 	if err == nil {
-		control = subagent.ExecutionControl{Invocation: string(inv.InvocationID()), Done: ctx.Done(), Cancel: stop}
+		control.Invocation = string(inv.InvocationID())
+	} else {
+		control = subagent.ExecutionControl{}
 	}
 	if !slot.Confirm(sealed, control) {
 		return nil, errors.New("subagent reservation lost")
@@ -167,7 +176,7 @@ func (g *toolGroup) runAgents(ctx context.Context, calls []*toolExecutionCall, p
 	for i, c := range calls {
 		child, stop := context.WithDeadlineCause(execution, slots[i].Deadline(), errAgentTimeout)
 		children[i], releaseDeadline[i] = child, stop
-		runs[i], failure = g.admitAgent(child, stop, c, plans[i], commit.Done(), slots[i], allowance)
+		runs[i], failure = g.admitAgent(child, subagent.ExecutionControl{Done: child.Done(), Cancel: stop}, c, plans[i], commit.Done(), slots[i], allowance)
 		if failure != nil {
 			abort()
 			break
@@ -199,17 +208,7 @@ func (g *toolGroup) runAgents(ctx context.Context, calls []*toolExecutionCall, p
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			input, _ := plan.inv.Agent()
-			result, err := r.executeChild(children[i], run, plan.profile, input.Prompt, plan.inv)
-			if err != nil {
-				abort()
-			}
-			// 执行和清理都已结束，期限无需等同伴或父写入。名额仍由整批归还。
-			releaseDeadline[i]()
-			if !run.slot.Finish() {
-				abort()
-				err = errors.Join(err, errors.New("subagent already finished"))
-			}
+			result, err := r.executeReservedAgent(children[i], run, plan, releaseDeadline[i])
 			done <- agentDelivery{index: i, result: result, err: err}
 		}()
 	}
@@ -288,7 +287,7 @@ func (g *toolGroup) deliverAgent(ctx context.Context, call *toolExecutionCall, r
 	if err := g.session.requireExecution(); err != nil {
 		return err
 	}
-	if result.AgentResult().Receipt == nil {
+	if result.AgentResult().Receipt == nil && result.Status() != tool.ResultBackgrounded {
 		return g.persistToolResult(ctx, call.origin.TurnID, result)
 	}
 	ticket, err := g.resultBudget.Reserve(tool.CapabilityAgent, false)

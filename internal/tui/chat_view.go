@@ -58,7 +58,7 @@ func (model Model) chatView() string {
 		if frame.confirm {
 			return model.renderAgentConfirmation()
 		}
-		return model.modalWorkModeView(model.history.renderTranscriptBrowser(model.widthOrDefault(), model.heightOrDefault(), model.turnStop != nil, frame.selection.target.Child != ""))
+		return model.modalWorkModeView(model.history.renderTranscriptBrowser(model.widthOrDefault(), model.heightOrDefault(), model.turnStop != nil, frame.selection != (agentSelection{})))
 	case focusTitle:
 		if model.title.editor != nil {
 			return model.modalWorkModeView(model.renderSessionTitleEditor())

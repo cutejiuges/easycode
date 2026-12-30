@@ -126,6 +126,8 @@ func (state *agentLoopRunState) handleCommand(ctx context.Context, request loopC
 	}
 
 	switch request.command.Kind() {
+	case protocol.CommandWatchBackgroundAgent, protocol.CommandBackgroundAgent, protocol.CommandStopBackgroundAgent:
+		state.controlAgent(request)
 	case protocol.CommandStopForegroundSubagent:
 		state.stopForegroundSubagent(request)
 	case protocol.CommandWatchCommands, protocol.CommandBackgroundExec, protocol.CommandStopBackgroundExec:
@@ -176,6 +178,7 @@ func (state *agentLoopRunState) handleCommand(ctx context.Context, request loopC
 	case protocol.CommandResolveToolApproval:
 		state.resolveApproval(request)
 	case protocol.CommandShutdown:
+		state.loop.runtime.agents.cancel("")
 		state.loop.runtime.commands.cancelTurn("")
 		state.clearResumePermit()
 		state.mode = loopModeClosing
@@ -203,6 +206,9 @@ func (state *agentLoopRunState) interruptTurn(ctx context.Context, request loopC
 		state.active.stopping = true
 	}
 	effective := !state.active.terminalSeen && !state.active.worker.cancelRequested
+	if effective {
+		state.loop.runtime.agents.cancel(state.active.turnID)
+	}
 	state.cancelActiveTurn()
 	if effective {
 		state.loop.runtime.cancelHookWork(state.active.turnID)

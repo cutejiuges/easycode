@@ -21,7 +21,7 @@ func linuxCommandsSupported() bool {
 func isCommandsName(name string) bool  { return name == commandsName && commandsSupported() }
 func isCommandsSlash(head string) bool { return head == "/"+commandsName && commandsSupported() }
 
-type shellControls interface {
+type interactiveControls interface {
 	ControlCommand(context.Context, protocol.Command) (protocol.CommandResult, error)
 }
 
@@ -75,10 +75,17 @@ func (v *commandPanel) reset() {
 
 // WithCommandControl 由交互宿主在转录和线程身份安装后绑定。
 func (m Model) WithCommandControl(tmux bool) Model {
+	m.background.reset()
+	if queries, ok := m.history.browser.queries.(agentQueries); ok && m.scope.valid() && m.outputs != nil {
+		if _, enabled := m.session.(interactiveControls); enabled {
+			m.background.queries, m.background.tmux = queries, tmux
+			m.background.watch = protocol.RequestID(fmt.Sprintf("tui-agent-watch-%d", m.background.sequence))
+		}
+	}
 	v := &m.commands
 	v.reset()
 	queries, ok := m.history.browser.queries.(commandQueries)
-	if _, enabled := m.session.(shellControls); ok && enabled && commandsSupported() && m.scope.valid() && m.outputs != nil {
+	if _, enabled := m.session.(interactiveControls); ok && enabled && commandsSupported() && m.scope.valid() && m.outputs != nil {
 		v.queries, v.tmux = queries, tmux
 		v.watch = protocol.RequestID(fmt.Sprintf("tui-commands-%d", v.sequence))
 	}
@@ -97,7 +104,7 @@ func (m Model) watchCommands() tea.Cmd {
 }
 
 func (m Model) deliverCommand(c protocol.Command) tea.Cmd {
-	host := m.session.(shellControls)
+	host := m.session.(interactiveControls)
 	failure := commandFailed{c.RequestID()}
 	return m.operation(nil, func(ctx context.Context) tea.Msg {
 		if _, err := host.ControlCommand(ctx, c); err != nil {
@@ -299,7 +306,7 @@ func (m *Model) receiveCommands(reply commandReply) tea.Cmd {
 		v.cursor = row.Call.CommandSequence
 		v.notice = ""
 		v.notices = append(v.notices, commandConclusion(row.Call.Activity))
-		if next := m.installCommand(row.Call); next != nil {
+		if next := m.installBackgroundResult(row.Call); next != nil {
 			read = next
 		}
 	}
@@ -336,13 +343,13 @@ func (m *Model) receiveCommands(reply commandReply) tea.Cmd {
 }
 
 // 迟到结论只替换原调用，不移动阅读位置或当前审阅回合。
-func (m *Model) installCommand(call protocol.TranscriptListItem) *detailRead {
+func (m *Model) installBackgroundResult(call protocol.TranscriptListItem) *detailRead {
 	h := &m.history
 	id := call.Activity.InvocationID
 	for _, rows := range [][]transcriptMessage{h.transcript, h.main.items} {
 		for i := range rows {
 			msg := &rows[i]
-			if msg.activity != nil && msg.activity.InvocationID == id {
+			if msg.activity != nil && msg.activity.InvocationID == id && msg.notes.ResultSequence() <= call.ResultSequence() {
 				msg.activity = &call.Activity
 				msg.preview, msg.previewMore, msg.notes = call.Preview, call.PreviewMore, call.TranscriptResultNotes
 				msg.saving = savingNotice(call.Stdout, call.Stderr)
@@ -351,7 +358,15 @@ func (m *Model) installCommand(call protocol.TranscriptListItem) *detailRead {
 	}
 	b := &h.browser
 	item, selected := b.currentCall(id)
-	cursor, _ := b.pruneCallLists(id, item, func(x protocol.TranscriptListItem) bool { return x.Activity == call.Activity })
+	cursor, confirmed := b.pruneCallLists(id, item, func(x protocol.TranscriptListItem) bool {
+		if call.Agent != nil {
+			return x.ResultSequence() >= call.ResultSequence()
+		}
+		return x.Activity == call.Activity && x.ResultSequence() == call.ResultSequence()
+	})
+	if item != nil && confirmed && call.Agent != nil {
+		return nil
+	}
 	b.invalidateSource(id, protocol.TranscriptResult, false)
 	if h.review.open {
 		if h.review.turn == call.TurnID {
@@ -363,7 +378,11 @@ func (m *Model) installCommand(call protocol.TranscriptListItem) *detailRead {
 		*item = call
 		if selected && b.detail && b.source == protocol.TranscriptResult {
 			b.invalidate()
-			b.offset, b.previous = 0, nil
+			if call.Agent == nil {
+				b.offset, b.previous = 0, nil
+			} else {
+				b.resumeScroll = h.detailScroll
+			}
 			return h.loadTranscriptDetail()
 		}
 	}

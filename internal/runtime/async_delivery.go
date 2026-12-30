@@ -11,13 +11,13 @@ import (
 
 // asyncSelection 只冻结本次采样点可用的前缀。收口前不会从内存移除候选正文。
 type asyncSelection struct {
-	change   *provider.PreparedAsyncContext
+	change   *provider.PreparedModelContext
 	items    []domain.AsyncHookItem
 	drafts   []session.RecordDraft
 	revision uint64
 }
 
-type previewAsync func(domain.AsyncHookContext) (*provider.PreparedAsyncContext, error)
+type previewAsync func(domain.AsyncHookContext) (*provider.PreparedModelContext, error)
 
 // selectAsync 只缩短已选中的后缀，未选项留到下一次合法消费点。
 // 有原始候选时预览沿用该候选的提交权；独立的工具后增量则必须先释放才能再次预览。
@@ -65,19 +65,8 @@ func (op *operation) selectAsync(ctx context.Context, turn domain.TurnID, index 
 	return asyncSelection{}, nil
 }
 
-func (op *operation) checkAsyncCandidate(candidate *provider.PreparedAsyncContext, delivery domain.AsyncHookDelivery, base []session.RecordDraft) (asyncSelection, error) {
-	view, footprint, err := candidate.Preview()
-	if err != nil {
-		return asyncSelection{}, err
-	}
-	sampling, _, err := op.planHistory(view, footprint)
-	if err != nil {
-		return asyncSelection{}, err
-	}
-	if err := candidate.CheckRequest(sampling); err != nil {
-		return asyncSelection{}, err
-	}
-	envelope, err := candidate.Envelope()
+func (op *operation) checkAsyncCandidate(candidate *provider.PreparedModelContext, delivery domain.AsyncHookDelivery, base []session.RecordDraft) (asyncSelection, error) {
+	_, _, envelope, err := op.previewModelContext(candidate)
 	if err != nil {
 		return asyncSelection{}, err
 	}
@@ -98,7 +87,7 @@ func (op *operation) checkAsyncCandidate(candidate *provider.PreparedAsyncContex
 	if err := session.ValidateDraftBatchSize(drafts); err != nil {
 		return asyncSelection{}, err
 	}
-	return asyncSelection{change: candidate, drafts: drafts, revision: view.Revision()}, nil
+	return asyncSelection{change: candidate, drafts: drafts, revision: candidate.Revision()}, nil
 }
 
 // commitAsyncAfterTools 仅在工具输出已独立提交、没有真实追加时执行。

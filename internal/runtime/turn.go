@@ -14,7 +14,7 @@ import (
 
 // turnRun 的生存期从接纳到所有续轮退出。只有本次 worker 能推进它。
 type turnRun struct {
-	agentBudget    subagent.Turn
+	agentBudget    *subagent.Turn
 	op             *operation
 	id             domain.TurnID
 	control        turnInputControl
@@ -46,7 +46,7 @@ func (op *operation) runTurn(ctx context.Context, inputs []domain.UserInput, con
 	if err != nil {
 		return err
 	}
-	tr := turnRun{
+	tr := turnRun{agentBudget: &subagent.Turn{},
 		op: op, id: id, control: control,
 		resultBudget: tool.NewResultBudget(),
 		usages:       make([]domain.SampleUsage, 0, maxSamplesPerTurn),
@@ -156,16 +156,18 @@ type sampleResult struct {
 
 func (tr *turnRun) runSamples(ctx context.Context) error {
 	r, emit := tr.op.session, tr.op.emit
+	ordinary := true
 	for tr.index < maxSamplesPerTurn {
 		if err := r.collectCommand(ctx, false); err != nil {
 			return tr.fail(ctx, err, nil)
 		}
-		batch := sampleBatch{op: tr.op, correcting: tr.correcting}
+		batch := sampleBatch{op: tr.op, correcting: tr.correcting, ordinary: ordinary}
 		tr.correcting = false
 		step, err := tr.sampleOnce(ctx, &batch)
 		if err != nil {
 			return tr.fail(ctx, err, batch.presentation)
 		}
+		ordinary = step.action == sampleTools
 		wasActive := tr.stopBudget.continuations > 0
 		switch step.action {
 		case sampleComplete:

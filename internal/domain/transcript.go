@@ -12,6 +12,7 @@ type TranscriptKind string
 
 const (
 	TranscriptPromptContext       TranscriptKind = "prompt_context"
+	TranscriptAgentReport         TranscriptKind = "subagent_result_context"
 	TranscriptAsyncHookContext    TranscriptKind = "async_hook_context"
 	TranscriptHook                TranscriptKind = "hook"
 	TranscriptSessionStartContext TranscriptKind = "session_start_context"
@@ -49,6 +50,7 @@ func (p AssistantPresentation) ValidFor(k TranscriptKind) bool {
 type TranscriptItem struct {
 	Presentation AssistantPresentation `json:"presentation,omitempty"`
 	Prompt       *PromptReceipt        `json:"prompt_context,omitempty"`
+	Agent        *AgentDelivery        `json:"subagent_delivery,omitempty"`
 	Async        *AsyncHookContext     `json:"async_hook_context,omitempty"`
 	Files        FileAttachments       `json:"files,omitempty,omitzero"`
 	HookSource   *HookMessageSource    `json:"hook_source,omitempty"`
@@ -94,7 +96,7 @@ func (v TranscriptItem) Validate() error {
 	if !v.Presentation.ValidFor(v.Kind) {
 		return errors.New("invalid assistant presentation")
 	}
-	if (v.Prompt != nil) != (v.Kind == TranscriptPromptContext) || (v.Async != nil) != (v.Kind == TranscriptAsyncHookContext) {
+	if (v.Prompt != nil) != (v.Kind == TranscriptPromptContext) || (v.Agent != nil) != (v.Kind == TranscriptAgentReport) || (v.Async != nil) != (v.Kind == TranscriptAsyncHookContext) {
 		return errors.New("unexpected transcript hook context")
 	}
 	if v.Files.Len() > 0 && (v.Kind != TranscriptUser || ValidateFileAttachments(v.Text, v.Files) != nil) {
@@ -123,6 +125,10 @@ func (v TranscriptItem) Validate() error {
 	case TranscriptPromptContext:
 		if v.Prompt.Validate() != nil || v.InputID != v.Prompt.InputID || v.CallID != "" || v.CallName != "" || v.Prompt.Bytes != len(v.Text) || v.Prompt.Digest != HookDigest([]byte(v.Text)) {
 			return errors.New("invalid prompt context")
+		}
+	case TranscriptAgentReport:
+		if v.TurnID != v.Agent.TurnID || v.InputID != "" || v.CallID != "" || v.CallName != "" || (AgentContext{Delivery: *v.Agent, Text: v.Text}).Validate() != nil {
+			return errors.New("invalid transcript subagent context")
 		}
 	case TranscriptAsyncHookContext:
 		if v.Async.Validate() != nil || v.TurnID != v.Async.Delivery.TurnID || v.InputID != "" || v.CallID != "" || v.CallName != "" || v.Text != v.Async.ModelText() {
@@ -221,6 +227,10 @@ func NewTranscriptView(family ProviderFamily, items []TranscriptItem) (Transcrip
 		if v.Items[i].Prompt != nil {
 			proof := *v.Items[i].Prompt
 			v.Items[i].Prompt = &proof
+		}
+		if v.Items[i].Agent != nil {
+			d := *v.Items[i].Agent
+			v.Items[i].Agent = &d
 		}
 		if v.Items[i].Async != nil {
 			delivery := v.Items[i].Async.Clone()

@@ -136,7 +136,7 @@ owner SHALL 复用既有 Runtime 单 turn durable 生命周期。当前 turn 只
 
 `interrupt` SHALL 只在其 expected turn ID 与当前活动 turn 完全匹配时请求取消，并返回 `interrupting` 结果。空闲状态 SHALL 返回 `no_active_turn`，目标已被新 turn 替换 SHALL 返回 `turn_mismatch`；两种拒绝都不得取消任何 turn、改变队列或产生 Provider 副作用。重复 interrupt 和 interrupt 与 terminal 的竞态 MUST 保持当前 turn 唯一 durable terminal，且不得误取消随后启动的 turn。
 
-仅活动 turn 首次接纳匹配的 interrupt 或 stop_turn 且实际开始取消时，SHALL 在取消和应答之后按 extension/lifecycle-hooks 派发一次 Interrupt 观察。仅取消该回合在中断接纳前的关联后台任务，作废尚未交付的关联结果，保留已提交事实。重复、错目标、已决定成功、宿主关闭及空闲时均不产生这项观察。观察不能重新接管前台操作或影响以后回合。其后的 Interrupt 和适用的 PostModelRequest(cancelled) 用实例仍可控制的独立清理期限完成，不复用已取消的任务上下文。
+仅活动 turn 首次接纳匹配的 interrupt 或 stop_turn 且实际开始取消时，SHALL 在取消和应答之后按 extension/lifecycle-hooks 派发一次 Interrupt 观察。仅向该回合中断时仍活动的关联后台任务传播取消，覆盖已受理交接但仍在提交回执或配对的项，作废尚未交付的关联 Hook 反馈，保留已提交事实。已接纳的委派交接仍须按真实结果收尾，已结算的委派结论仍归原线程。重复、错目标、已决定成功、宿主关闭及空闲时均不产生这项观察。观察不能重新接管前台操作或影响以后回合。其后的 Interrupt 和适用的 PostModelRequest(cancelled) 用实例仍可控制的独立清理期限完成，不复用已取消的任务上下文。
 
 #### Scenario: Interrupt the expected active turn
 
@@ -153,6 +153,10 @@ owner SHALL 复用既有 Runtime 单 turn durable 生命周期。当前 turn 只
 
 - **WHEN** 同一活动 turn 收到重复的有效 interrupt
 - **THEN** Provider cancellation 最多被有效触发一次，Runtime 仍只发布一个 terminal
+
+#### Scenario: Preserve a background child after the parent terminal
+- **WHEN** 父终态已经确认，原 worker 仍在收尾，此时收到指向原回合的迟到中断
+- **THEN** 不再向已交接子任务传播取消，不派发新的 Interrupt。后续若需停止该项，仍须经匹配的后台停止或宿主关闭
 
 #### Scenario: Keep observer identity across cancellation
 - **WHEN** 同一活动审批期间先接纳 stop_turn，随后迟到 interrupt 与审批响应
@@ -364,7 +368,7 @@ Stop 的本地反馈交付 SHALL 独立于真实用户输入的 admission。无�
 
 此许可仅供进程内交互宿主使用。分支与新根 journal 的创建、发布结果和清理由宿主分别按 `session/branch` 和 `session/fresh-session` 契约负责。交接许可本身 MUST NOT 创建 RuntimeCommand/Event kind、Session record 或 headless wire 操作，也不得发起 Provider、Tool 或 Hook 调用。用户另行确认的分支摘要生成独立于申请许可。已有后台运行的结算属于源实例，接管被接受后触发的源退役独立于创建和许可。
 
-交接接纳前 SHALL 将已接管但尚未完成结算的 Shell 视为源仍忙碌，保留原工作，不能据此默认为用户同意停止。接纳后关闭其他后台工作的既有规则不变。
+交接接纳前 SHALL 将已接管但尚未完成结算的 Shell 或子代理视为源仍忙碌，保留原工作，不能据此默认为用户同意停止。接纳后关闭其他后台工作的既有规则不变。
 
 #### Scenario: Reject while an operation is actually finishing
 - **WHEN** 源回合或手动摘要的 terminal 已发布，但其 worker 或 stream 清理被确定性屏障暂停，用户请求切换
@@ -433,6 +437,10 @@ Stop 的本地反馈交付 SHALL 独立于真实用户输入的 admission。无�
 #### Scenario: Require explicit stop before changing sessions
 - **WHEN** 后台命令仍在执行、停止或等待安装结算，用户尝试取得恢复、新根或分支许可
 - **THEN** 立即拒绝并提示等待或使用 `/ps`，不终止命令，不准备目标。结算后可重新申请
+
+#### Scenario: Avoid switching away from the only background owner
+- **WHEN** 仍有后台委派在运行、停止、关闭或等待结算安装时用户请求恢复、新根、换模型接管或分支
+- **THEN** 返回 `session_busy` 并提示 Ctrl+O。不得启动交接准备、自动停止、修改子设置或读取切点。仅待进入原生历史的结果不阻止申请，不随申请转移
 
 ### Requirement: Hook controls apply only to the current idle generation
 
@@ -664,3 +672,31 @@ Stop 的本地反馈交付 SHALL 独立于真实用户输入的 admission。无�
 #### Scenario: Recheck an unavailable target at admission
 - **WHEN** 合法请求到达仍在执行的同一父回合，但当前没有可用的委派执行树，或核对期间目标进入清理、宿主已停止或批次封锁
 - **THEN** 无可匹配目标时拒绝为 `subagent_mismatch`。观察到宿主关闭或执行封锁时分别按 `session_closing` 或 `session_failed` 拒绝。不得为匹配目标创建执行树、打开连接、加载子日志或递交父停止
+
+### Requirement: Background delegation controls bind one interactive activation
+
+仅当前交互宿主 SHALL 通过有序命令入口使用 `watch_background_subagent`、`background_subagent`、`stop_background_subagent`。均须有独立有效请求身份，遵守接纳前撤销、接纳后等确定回执及未决去重。目标封闭绑定观察激活、会话、直接父线程、来源回合、父本地调用、子线程及父启动序号。停止后台项还须有已配对的交接回执序号。观察无目标。拒绝无效身份、混入其他命令的字段、相同父子、过期目标和缺失字段。禁止经模型、Hook、headless 控制流、历史或转录查询取得控制权。
+
+控制者 MUST 在实际接收时复核宿主、撤销、执行健康与目标资格。交接只适用于活动来源回合。后台停止不要求来源回合仍在运行。三种进程内命令接纳后分别用 `watching`、`resolving`、`stopping` 应答，停止回执须晚于发出取消，不能等到连接关闭才应答。失配的交接或停止目标使用仅限这两类命令的 `background_subagent_mismatch` 与固定英文 `background subagent target is no longer available`。宿主关闭及会话失效沿用专属拒绝。禁止扩大前台 `subagent_mismatch` 或公开流式响应的取值范围。
+
+#### Scenario: Stop a background task from a later turn
+- **WHEN** 原线程已开始新回合，同挂载用户按已显示的原目标确认停止，随后重复或改用其他调用身份再请求
+- **THEN** 只向匹配的原执行发一次取消。不得停止新回合、等待同名替代项、追加用户消息、触发父 Interrupt 或虚构取消成功
+
+#### Scenario: Reject a stale session and wrong control kind
+- **WHEN** 同一线程重新激活后重放旧目标，或向 Shell、前台停止、公开 stream-json 入口发送后台委派目标
+- **THEN** 拒绝且无控制效果，不能重新打开子线程或通过错误响应泄漏任务内容
+
+### Requirement: Observation distinguishes control replies from replaceable progress
+
+每个交互挂载 SHALL 最多建立一个有效观察，不依赖 Shell 可用性。先发有序观察回执，再发可靠首份 `background_subagent_update`。首份含非空观察身份、单调修订、已安装结算序号和当前可见状态。观察请求身份、观察实例身份与持久激活身份必须分别核对。恢复后的待交付项仅可查看。快照限一项，无子正文，区分可交接、交接中、运行、停止中、清理中、保存中和待交付，按阶段提供目标、统计、允许动作、父是否在等待和已知容量限制。无当前项仍保留结算高位。
+
+后续更新 SHALL 可合并，统计每项最多每 100 ms 一次，资格改变独立唤醒。控制回执不得合并，回执之后不得再交付其前准备的过期权限。观察结束撤销控制资格，不撤销已接受动作、不丢失待结算值。未结算项阻止变更模式、Hook 和 MCP。已配对且可停的项在父空闲时同样允许单停。
+
+#### Scenario: Start without Shell or without a usable observer
+- **WHEN** 当前平台没有受管 Shell，或宿主未能建立可靠的委派观察
+- **THEN** 前者仍能独立观察和控制符合条件的委派。后者不得显示交接资格，保留原前台执行和前台单项停止，不产生新的外部命令
+
+#### Scenario: Recover a gap in progress updates
+- **WHEN** 前台进度全部丢失，或一次界面更新合并了两次结算、一次停止回执和迟到的旧状态
+- **THEN** 仍能依据当前观察判定操作。停止回执有序且不合并。按已安装的原线程序号可有界取得两个独立结论，旧帧不能复活控制或重复通知

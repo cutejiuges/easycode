@@ -145,9 +145,9 @@ func toolHeader(group []transcriptMessage, width int, color, expanded bool) []st
 	marker = styled(color, tone, marker)
 	summary := strings.NewReplacer("\t", "\\t", "\n", " ↵ ").Replace(commandDisplayText(a.Summary))
 	if a.Tool == protocol.ToolAgent {
-		label := agentLabel(a.Target, m.agentNumber)
+		label, outcome, stats := m.agentPresentation(a)
 		title := styled(color, "1", label) + "(" + truncateRunes(summary, max(1, space-len(label)-2)) + ")"
-		details := append([]string{m.agentOutcome(a)}, agentDetails(a)...)
+		details := append([]string{outcome}, agentDetails(stats)...)
 		if hasToolResult(a) {
 			details = append(details, "Ctrl+O")
 		}

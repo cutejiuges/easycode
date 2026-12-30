@@ -67,6 +67,9 @@ func (model Model) projectContextItem(id protocol.RequestID, event protocol.Even
 		}
 		next, cmd := model.projectTaskSnapshot(event)
 		return next, cmd, true
+	case protocol.EventBackgroundAgentUpdate:
+		changed := model.background.project(id, event)
+		return model, nil, changed
 	case protocol.EventCommandUpdate:
 		changed := model.commands.project(id, event)
 		return model, nil, changed
@@ -139,6 +142,9 @@ func (model Model) projectCommandItem(item protocol.ControlItem) (tea.Model, tea
 		switch result.CommandKind() {
 		case protocol.CommandStopForegroundSubagent:
 			changed = model.agentStopResult(result)
+		case protocol.CommandWatchBackgroundAgent, protocol.CommandBackgroundAgent, protocol.CommandStopBackgroundAgent:
+			model.background.resolve(result)
+			changed = true
 		case protocol.CommandWatchCommands, protocol.CommandBackgroundExec, protocol.CommandStopBackgroundExec:
 			model.commands.resolve(result)
 			changed = true

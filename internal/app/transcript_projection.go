@@ -77,6 +77,8 @@ func (q *transcriptQueries) joinTranscript(view domain.TranscriptView, start uin
 				return transcriptAppend{}, errors.New("duplicate transcript input")
 			}
 			suffix.inputs[item.InputID] = struct{}{}
+		case domain.TranscriptAgentReport:
+			suffix.samples[item.TurnID] = item.Agent.SampleIndex
 		case domain.TranscriptAsyncHookContext:
 			suffix.samples[item.TurnID] = item.Async.Delivery.SampleIndex
 		case domain.TranscriptHook:
@@ -187,6 +189,9 @@ func (q *transcriptQueries) bindTranscript(projector provider.TranscriptProjecto
 	q.inputs, q.samples = initial.inputs, initial.samples
 	for _, entry := range entries {
 		q.tools[entry.Invocation.InvocationID()] = entry
+		if entry.Settlement != nil && entry.Origin.ThreadID == q.thread {
+			q.agentFinishes = append(q.agentFinishes, entry.Invocation.InvocationID())
+		}
 		if entry.Finished != nil && entry.Origin.ThreadID == q.thread {
 			q.finished = append(q.finished, entry.Invocation.InvocationID())
 			q.firstLive = len(q.finished)
@@ -350,7 +355,7 @@ func indexTranscript(thread domain.ThreadID, changes *turnChangeIndex, nodes []t
 		if err := changes.observe(thread, node, start+index, live); err != nil {
 			return nil, err
 		}
-		if node.item.Kind != domain.TranscriptReasoning && node.item.Kind != domain.TranscriptSessionStartContext && node.item.Kind != domain.TranscriptPromptContext && node.item.Kind != domain.TranscriptAsyncHookContext {
+		if node.item.Kind != domain.TranscriptReasoning && node.item.Kind != domain.TranscriptSessionStartContext && node.item.Kind != domain.TranscriptPromptContext && node.item.Kind != domain.TranscriptAgentReport && node.item.Kind != domain.TranscriptAsyncHookContext {
 			result = append(result, start+index)
 		}
 	}

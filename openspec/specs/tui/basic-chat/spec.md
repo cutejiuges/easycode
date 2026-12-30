@@ -366,7 +366,7 @@ TUI 只能消费 typed RuntimeEvent 和宿主 typed transcript/detail 查询结�
 
 ### Requirement: Composer editing preserves grapheme boundaries
 
-除空稿速查快捷键外，聊天 composer SHALL 支持在光标处插入文本、按扩展字素移动左右光标、用 Backspace 删除前一字素和 Delete 删除后一字素。光标 MUST 始终处于合法字素边界。Home/End 与 Ctrl+A/E SHALL 移到逻辑行首/尾，Ctrl+B/F SHALL 等价于左/右，只有受限 Shell 就绪满 2 秒、符合 tui/background-commands 且空稿中已呈现转后台提示的 Ctrl+B 例外。输入补全激活时上下键 SHALL 选择候选；未激活补全时，上下键 SHALL 优先在软折行后的视觉行之间移动并保留目标显示列；较短行不得使光标越界或落在字素中间。水平移动、修改文本、resize 和历史切换 SHALL 重置目标列。
+除空稿速查快捷键外，聊天 composer SHALL 支持在光标处插入文本、按扩展字素移动左右光标、用 Backspace 删除前一字素和 Delete 删除后一字素。光标 MUST 始终处于合法字素边界。Home/End 与 Ctrl+A/E SHALL 移到逻辑行首/尾，Ctrl+B/F SHALL 等价于左/右，只有空稿中已实际呈现唯一合格的转后台提示时 Ctrl+B 例外。Shell 须就绪满 2 秒并符合 tui/background-commands。单项只读委派须在子首输入确认满 2 秒后符合 tui/tool-transcript。两种资格独立，委派不要求平台提供 Shell。同一按键至多交接一个当前可见的确定目标，目标混淆或帧过期时不触发交接。输入补全激活时上下键 SHALL 选择候选；未激活补全时，上下键 SHALL 优先在软折行后的视觉行之间移动并保留目标显示列；较短行不得使光标越界或落在字素中间。水平移动、修改文本、resize 和历史切换 SHALL 重置目标列。
 
 Alt+Enter 与 Ctrl+J SHALL 插入 LF。普通 Enter 且光标前一字素为反斜杠时 SHALL 以 LF 替换该反斜杠，不提交。交互式 `/branch` 或 `/fork` 的明确标题末尾是例外，普通 Enter 提交时 SHALL 保留该反斜杠作为标题字符。输入中的 CRLF 和独立 CR SHALL 规范化为 LF，不做其他 Unicode 规范化。输入补全可见且激活时手动 Tab SHALL 只接受候选；当前合法目标因 Esc、粘贴或 modal 返回而被抑制且有可显示匹配时，手动 Tab SHALL 只重新打开列表；其他未激活补全时手动 Tab SHALL 保持无操作。粘贴中的 Tab 属于正文，不接受候选。空闲 Esc SHALL 先关闭激活补全并保留草稿；无激活补全的空闲 Esc 和空闲非空草稿 Ctrl+C SHALL 保持草稿，空闲空草稿 Ctrl+C 的退出语义不变。
 
@@ -437,6 +437,14 @@ Alt+Enter 与 Ctrl+J SHALL 插入 LF。普通 Enter 且光标前一字素为反�
 #### Scenario: Keep cursor motion when the composer contains text
 - **WHEN** 有可交接的命令但草稿中有一个由多个字符组成的字素，用户按 Ctrl+B
 - **THEN** 按原规则左移一个完整字素，不转后台。仅空草稿显示该操作且满足交互条件时才允许交接
+
+#### Scenario: Choose the action shown for the foreground target
+- **WHEN** 终端刚显示 Agent 的交接提示，该项已经结束，另一条 Shell 命令正在准备
+- **THEN** 旧按键不交接任何任务。只有 Shell 自身就绪且对应提示实际显示后才可交接。编辑框内含空格、组合字符或文字时 Ctrl+B 保持原编辑动作
+
+#### Scenario: Keep the agent shortcut independent of the Shell panel
+- **WHEN** 平台没有受管 Shell，当前聊天仍支持前台只读委派，原行已经实际显示该项的交接提示
+- **THEN** 空稿按 Ctrl+B 只对该委派生效。不新增 Shell 控制、命令审批或 /ps。非空稿和粘贴保持编辑语义
 
 ### Requirement: Explicit text paste is atomic and bounded
 

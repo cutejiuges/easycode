@@ -50,6 +50,8 @@ func (m Model) chatShortcuts() []helpShortcut {
 		{"", "Up", "Edit queued input when the draft is empty", ""},
 		{"", "Ctrl+D", "Discard the first returned input", discard},
 		{"Reading", "Ctrl+O", "Browse transcript details", "Transcript"},
+		{"", "Ctrl+B", "Empty input and hint shown: move one Explore or Review to background", ""},
+		{"", "Ctrl+O", "A handoff receipt lets work continue. Find the result here when ready", ""},
 		{"", "x", "In Ctrl+O, stop one agent. Ctrl+C stops the turn", ""},
 		{"", "Ctrl+Y", "Expand or collapse a tool or thinking in chat", "Fold"},
 		{"", "Alt+Up/Down", "Select a visible group. Click its heading to toggle", ""},

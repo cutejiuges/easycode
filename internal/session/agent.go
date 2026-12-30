@@ -123,6 +123,8 @@ func (c ReplayedToolCall) validAgentSettlement(r tool.InvocationResult) bool {
 		return started && proof.Child == c.Agent.Child
 	}
 	switch r.Code() {
+	case "subagent_backgrounded":
+		return started && r.Preview().Text() == domain.AgentHandoffText(c.StartedSequence)
 	case "subagent_cancelled", "subagent_start_failed":
 		return started
 	case "result_budget_exceeded":

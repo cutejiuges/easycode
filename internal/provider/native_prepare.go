@@ -10,6 +10,7 @@ import (
 
 // NativeInputPreparation 组合候选输入构造、验证与原生窗口预检所需的策略。
 type NativeInputPreparation[E nativeClone[E]] struct {
+	Agent        func(domain.AgentContext) E
 	History      *NativeHistory[E]
 	Operations   *ConversationOperations
 	UserEntry    func(domain.InputAssociation, []domain.UserInput) (E, error)

@@ -11,6 +11,7 @@ import (
 
 // agentSelection 关联可见页和本次挂载。任务序号及摘要只用于显示。
 type agentSelection struct {
+	background  protocol.BackgroundTarget
 	target      protocol.ForegroundTarget
 	cursor      protocol.TranscriptCursor
 	mount, page uint64
@@ -44,33 +45,43 @@ func (m *Model) selectedAgent() agentSelection {
 	h, v := &m.history, &m.agents
 	b := &h.browser
 	if !v.enabled || v.disabled || m.focus() != focusTranscript || m.width < 36 || m.height < 6 || m.turnStop != nil ||
-		!m.scope.valid() || m.scope != m.activeTurnScope || !m.activeTurnID.Valid() || m.outputs == nil || m.operations == nil ||
+		!m.scope.valid() || m.outputs == nil || m.operations == nil ||
 		b.thread != m.scope.threadID || b.queries == nil || b.loading || b.errorText != "" || b.waitingForEntry ||
 		b.selected < 0 || b.selected >= len(b.items) {
 		return agentSelection{}
 	}
-	if _, ok := m.session.(foregroundSession); !ok {
-		return agentSelection{}
-	}
 	item := b.items[b.selected]
 	call := item.Activity
-	if item.Kind != domain.TranscriptCall || call.Tool != protocol.ToolAgent || item.TurnID != m.activeTurnID || !item.Cursor.Valid() || hasToolResult(call) {
+	if item.Kind != domain.TranscriptCall || call.Tool != protocol.ToolAgent || !item.Cursor.Valid() {
 		return agentSelection{}
 	}
-	live := h.toolActivities[call.InvocationID]
-	if live.agent == nil || live.activity.Status != "running" || live.activity.Target != call.Target || live.agent.request != "" {
-		return agentSelection{}
+	selection := agentSelection{cursor: item.Cursor, mount: v.mount, page: b.generation, row: b.selected - b.listTop}
+	panel := &m.background
+	if a := panel.update.Current; a != nil && a.Target.Invocation == call.InvocationID && (a.Phase != protocol.BackgroundAgentOffered || panel.pending != "") {
+		t, p := a.Target, item.Agent
+		if !panel.accepted || panel.pending != "" || a.Phase != protocol.BackgroundAgentRunning || m.commands.blurred || t.Session != m.scope.sessionID || t.Thread != b.thread || t.Turn != item.TurnID || string(a.Role) != call.Target || p == nil || p.HistoryOnly || p.Started != t.Started || p.Receipt != t.Receipt || p.Finished != 0 || call.Status != "backgrounded" {
+			return agentSelection{}
+		}
+		selection.background = t
+	} else {
+		if _, ok := m.session.(foregroundSession); !ok || m.scope != m.activeTurnScope || !m.activeTurnID.Valid() || item.TurnID != m.activeTurnID || hasToolResult(call) {
+			return agentSelection{}
+		}
+		live := h.toolActivities[call.InvocationID]
+		if live.agent == nil || live.activity.Status != "running" || live.activity.Target != call.Target || live.agent.request != "" {
+			return agentSelection{}
+		}
+		target := live.agent.target
+		if target.Session != m.scope.sessionID || target.Parent != b.thread || target.Turn != item.TurnID || target.Child != live.activity.AgentChild ||
+			call.AgentChild != "" && call.AgentChild != target.Child {
+			return agentSelection{}
+		}
+		line := h.transcript[h.toolItems[call.InvocationID]]
+		if line.agentNumber == 0 || !line.agentStop.eligible() {
+			return agentSelection{}
+		}
+		selection.target = target
 	}
-	target := live.agent.target
-	if target.Session != m.scope.sessionID || target.Parent != b.thread || target.Turn != item.TurnID || target.Child != live.activity.AgentChild ||
-		call.AgentChild != "" && call.AgentChild != target.Child {
-		return agentSelection{}
-	}
-	line := h.transcript[h.toolItems[call.InvocationID]]
-	if line.agentNumber == 0 || !line.agentStop.eligible() {
-		return agentSelection{}
-	}
-	selection := agentSelection{target: target, cursor: item.Cursor, mount: v.mount, page: b.generation, row: b.selected - b.listTop}
 	if b.detail {
 		if b.stream != "" || b.source != protocol.TranscriptInput && b.source != protocol.TranscriptResult {
 			return agentSelection{}
@@ -95,16 +106,26 @@ func (m *Model) agentFrame() agentFrame {
 	return agentFrame{selection: s, confirm: v.confirm == s, stop: v.stop, scroll: v.scroll}
 }
 
+func (m *Model) confirmedAgent() (protocol.ToolActivityPayload, string) {
+	s := m.agents.confirm
+	if s.background.Child != "" {
+		a := m.history.browser.items[m.history.browser.selected].Activity
+		return a, domain.AgentReference(s.background.Started) + " " + a.Target
+	}
+	id := s.target.Invocation
+	a := m.history.toolActivities[id].activity
+	return a, agentLabel(a.Target, m.history.agentNumber(id))
+}
+
 func (m *Model) agentSummary() []string {
-	a := m.history.toolActivities[m.agents.confirm.target.Invocation].activity
+	a, _ := m.confirmedAgent()
 	return wrapApprovalDiff(commandDisplayText(a.Summary), m.width-2)
 }
 
 func (m *Model) renderAgentConfirmation() string {
 	v := m.agents
-	id := v.confirm.target.Invocation
-	a := m.history.toolActivities[id].activity
-	lines := []string{"Stop " + agentLabel(a.Target, m.history.agentNumber(id)) + "?"}
+	_, label := m.confirmedAgent()
+	lines := []string{"Stop " + label + "?"}
 	summary := m.agentSummary()
 	end := min(len(summary), v.scroll+m.height-4)
 	lines = append(lines, summary[v.scroll:end]...)
@@ -127,7 +148,7 @@ func (m *Model) agentKey(key tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	if v.confirm == (agentSelection{}) {
-		if agentStopKey(key) && frame.selection.target.Child != "" && v.shown == frame {
+		if agentStopKey(key) && frame.selection != (agentSelection{}) && v.shown == frame {
 			v.confirm = frame.selection
 		}
 		return nil
@@ -149,6 +170,9 @@ func (m *Model) agentKey(key tea.KeyMsg) tea.Cmd {
 		v.stop = true
 	case tea.KeyEnter:
 		if v.stop {
+			if frame.selection.background.Child != "" {
+				return m.sendAgentControl(frame.selection.background, true)
+			}
 			return m.submitAgentStop(frame.selection.target)
 		}
 		v.dismiss()

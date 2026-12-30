@@ -14,6 +14,7 @@ type nativeSequenceEntry interface {
 	NativeInputMetadata() *InputMetadata
 	NativeSessionStartTarget() domain.SessionStartTarget
 	NativeAsyncContext() domain.AsyncHookContext
+	NativeAgentContext() domain.AgentContext
 }
 
 // NativeSequenceRules 提供时序检查所需的协议验证和原生配对。
@@ -34,6 +35,8 @@ type nativePosition struct {
 	sampleAllowed   bool
 	steeringAllowed bool
 	asyncContinued  bool
+	reportAllowed   bool
+	lastReport      uint64
 }
 
 type nativeIdentities struct {
@@ -102,6 +105,13 @@ func (s *nativeSequence[E, C]) advance(entry E) error {
 		return fmt.Errorf("session start context requires adjacent initial user inputs")
 	}
 	switch entry.NativeRole() {
+	case domain.NativeCommitAgentReport:
+		d := entry.NativeAgentContext().Delivery
+		if !s.reportAllowed || !s.sampleAllowed || d.TurnID != s.turn || entry.NativeTurn() != s.turn || d.SampleIndex != s.nextSample || d.Receipt <= s.lastReport {
+			return fmt.Errorf("invalid subagent report position")
+		}
+		s.lastReport = d.Receipt
+		s.reportAllowed, s.steeringAllowed = false, false
 	case domain.NativeCommitAsyncHookContext:
 		return s.acceptAsyncContext(entry)
 	case domain.NativeCommitSessionStartContext:
@@ -120,6 +130,7 @@ func (s *nativeSequence[E, C]) advance(entry E) error {
 			return fmt.Errorf("sample history position is invalid")
 		}
 		s.sampleAllowed, s.steeringAllowed = false, false
+		s.reportAllowed = false
 		s.nextSample++
 		s.pending = s.rules.Calls(entry)
 	case domain.NativeCommitHookFeedback:
@@ -143,6 +154,7 @@ func (s *nativeSequence[E, C]) advance(entry E) error {
 			return err
 		}
 		s.pending = nil
+		s.reportAllowed = true
 		s.sampleAllowed, s.steeringAllowed = true, true
 	}
 	return nil
@@ -215,6 +227,7 @@ func (s *nativeSequence[E, C]) acceptInputs(entry E) error {
 		}
 		s.local.turns[association.TurnID()] = true
 		s.asyncContinued = false
+		s.reportAllowed = true
 		s.turn, s.nextSample, s.stopCount = association.TurnID(), 0, 0
 	} else if !s.steeringAllowed || s.turn != association.TurnID() || s.nextSample != association.SampleIndex() {
 		return fmt.Errorf("steering input position is invalid")

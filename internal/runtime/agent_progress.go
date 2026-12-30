@@ -7,6 +7,8 @@ import (
 	"easycode/internal/protocol"
 )
 
+const agentProgressInterval = 100 * time.Millisecond
+
 // 每个调用只保留一份无正文快照。普通进度允许丢弃，等待交付期间没有新进度，故保留原值重试。
 type agentProgressSlot struct {
 	id       string
@@ -67,7 +69,7 @@ func (w *agentProgressWindow) publish(out chan<- protocol.ControlItem, now time.
 				attempted = true
 			}
 			tryProgress(out, slot.latest)
-			slot.next = now.Add(100 * time.Millisecond)
+			slot.next = now.Add(agentProgressInterval)
 			if !slot.retry {
 				slot.latest = protocol.ControlItem{}
 				continue

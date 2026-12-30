@@ -73,21 +73,15 @@ func (q *transcriptQueries) commandRows(query protocol.CommandQuery) ([]changeSn
 	rows := make([]changeSnapshot, 0, 1+2*protocol.RecentCommands)
 	add := func(id tool.InvocationID) bool {
 		entry := q.tools[id]
-		if entry == nil || entry.Origin.ThreadID != q.thread || entry.Result.Status() != tool.ResultBackgrounded {
+		if entry == nil || entry.Origin.ThreadID != q.thread || entry.Result.Capability() != tool.CapabilityExec || entry.Result.Status() != tool.ResultBackgrounded {
 			return false
 		}
-		at := sort.Search(q.nodes.len(), func(i int) bool { return q.nodes.at(i).cursor.Sequence >= entry.NativeSequence })
-		for ; at < q.nodes.len(); at++ {
-			n := q.nodes.at(at)
-			if n.cursor.Sequence != entry.NativeSequence {
-				break
-			}
-			if n.tool == entry {
-				rows = append(rows, changeSnapshot{n.cursor, *entry})
-				return true
-			}
+		cursor := q.toolCursorLocked(entry)
+		if !cursor.Valid() {
+			return false
 		}
-		return false
+		rows = append(rows, changeSnapshot{cursor, *entry})
+		return true
 	}
 	if query.Active != "" {
 		id, err := tool.ParseInvocationID(query.Active)
@@ -138,4 +132,19 @@ func commandPreview(thread domain.ThreadID, entry *session.ToolHistoryEntry, det
 		}
 	}
 	return refs.String() + text
+}
+
+// toolCursorLocked 只在原生提交的有界条目中寻找原调用。
+func (q *transcriptQueries) toolCursorLocked(entry *session.ToolHistoryEntry) protocol.TranscriptCursor {
+	at := sort.Search(q.nodes.len(), func(i int) bool { return q.nodes.at(i).cursor.Sequence >= entry.NativeSequence })
+	for ; at < q.nodes.len(); at++ {
+		n := q.nodes.at(at)
+		if n.cursor.Sequence != entry.NativeSequence {
+			break
+		}
+		if n.tool == entry {
+			return n.cursor
+		}
+	}
+	return protocol.TranscriptCursor{}
 }

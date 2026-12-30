@@ -34,20 +34,11 @@ func (s *sessionService) checkAgents(ctx context.Context, b sessionProvider, pla
 		if c.State != session.ReplayedToolCallStarted || c.Invocation.Capability() != tool.CapabilityAgent {
 			continue
 		}
-		lease, err := s.repository.OpenAgent(ctx, c.Agent)
-		var result tool.InvocationResult
-		switch {
-		case err == nil:
-			leases.add(lease.Close)
-			result, err = s.verifyAgent(ctx, lease, b, plan.SessionMetadata, c)
-		case session.IsJournalBusy(err):
-			return p, fault.New(fault.CodeSessionBusy, "subagent is still active")
-		case errors.Is(err, fs.ErrNotExist):
-			err = nil
+		result, err := s.readAgentEvidence(ctx, b, plan.SessionMetadata, c, leases)
+		if err != nil {
+			return p, err
 		}
-		if err == nil {
-			p, err = p.WithAgentEvidence(c.Invocation.InvocationID(), result)
-		}
+		p, err = p.WithAgentEvidence(c.Invocation.InvocationID(), result)
 		if err != nil {
 			return p, resumeValidationError("verify subagent evidence failed", err)
 		}
@@ -95,4 +86,45 @@ func (s *sessionService) verifyAgent(ctx context.Context, lease *session.Journal
 	}
 	// 只有当前租约仍对应唯一的正式文件，未完成前缀才足以证明缺证。
 	return result, s.repository.ConfirmJournalDurability(ctx, lease)
+}
+
+func (s *sessionService) readAgentEvidence(ctx context.Context, b sessionProvider, meta session.SessionMetaPayload, c session.ReplayedToolCall, leases *resourceCleanup) (tool.InvocationResult, error) {
+	lease, err := s.repository.OpenAgent(ctx, c.Agent)
+	var result tool.InvocationResult
+	switch {
+	case err == nil:
+		leases.add(lease.Close)
+		result, err = s.verifyAgent(ctx, lease, b, meta, c)
+	case session.IsJournalBusy(err):
+		return result, fault.New(fault.CodeSessionBusy, "subagent is still active")
+	case errors.Is(err, fs.ErrNotExist):
+		err = nil
+	}
+
+	if err != nil {
+		return result, resumeValidationError("verify subagent evidence failed", err)
+	}
+	return result, nil
+}
+
+type checkedAgent struct {
+	source session.BackgroundAgent
+	origin tool.InputResultOrigin
+	result tool.InvocationResult
+}
+
+func (s *sessionService) checkBackgroundAgent(ctx context.Context, b sessionProvider, plan session.ReplayPlan, source session.BackgroundAgent, leases *resourceCleanup) (*checkedAgent, error) {
+	c := session.ReplayedToolCall{Invocation: source.Invocation, Agent: source.Link, Origin: source.Parent, StartedSequence: source.Started}
+	result, err := s.readAgentEvidence(ctx, b, plan.SessionMetadata, c, leases)
+	if err != nil {
+		return nil, err
+	}
+	origin := tool.InputResultExecution
+	if result.InvocationID() == "" {
+		origin = tool.InputResultRecovery
+	}
+	if _, _, err := session.NewBackgroundAgentFinishedDraft(source, origin, result); err != nil {
+		return nil, resumeValidationError("invalid background agent evidence", err)
+	}
+	return &checkedAgent{source, origin, result}, nil
 }

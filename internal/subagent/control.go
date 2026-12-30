@@ -41,6 +41,7 @@ type Position struct {
 
 // Reservation 以指针身份阻止过期确认和释放。采样与补差由单个子回合串行执行。
 type Reservation struct {
+	handed              bool
 	tree                *Tree
 	turn                *Turn
 	position            Position
@@ -134,7 +135,7 @@ func (t *Tree) TakeStop(invocation string, child domain.ThreadID, revoked ...<-c
 		if r == nil {
 			continue
 		}
-		if r.position.Child != child || r.control.Invocation != invocation || r.control.Cancel == nil {
+		if r.handed || r.position.Child != child || r.control.Invocation != invocation || r.control.Cancel == nil {
 			if r.Blocked() {
 				return nil, true
 			}
@@ -235,4 +236,58 @@ func (r *Reservation) Settle(usage domain.SampleUsage) {
 		r.turn.used += min(diff, TurnTokens-r.turn.used)
 	}
 	r.pending = 0
+}
+
+// ClaimBackground 与前台停止和子终态串行裁决。转移后保留同一执行的取消权。
+func (r *Reservation) ClaimBackground(revoked ...<-chan struct{}) bool {
+	r.tree.mu.Lock()
+	defer r.tree.mu.Unlock()
+	if r.handed || !r.runnable() {
+		return false
+	}
+	for _, ch := range revoked {
+		if signalClosed(ch) {
+			return false
+		}
+	}
+	r.handed = true
+	return true
+}
+
+func (r *Reservation) runnable() bool {
+	return r.current() && r.control.Cancel != nil && !r.Blocked() && !signalClosed(r.control.Done) && time.Now().Before(r.Deadline())
+}
+
+func (r *Reservation) Runnable() bool {
+	r.tree.mu.Lock()
+	defer r.tree.mu.Unlock()
+	return r.runnable()
+}
+
+// CancelForeground 在确认前也允许原调用撤销，不能越过交接点。
+func (r *Reservation) CancelForeground() bool {
+	r.tree.mu.Lock()
+	defer r.tree.mu.Unlock()
+	if r.handed {
+		return false
+	}
+	r.control = ExecutionControl{}
+	return true
+}
+
+// TakeBackgroundStop 先撤销资格，调用者在锁外执行取消。
+func (r *Reservation) TakeBackgroundStop(revoked ...<-chan struct{}) context.CancelFunc {
+	r.tree.mu.Lock()
+	defer r.tree.mu.Unlock()
+	if !r.handed || !r.runnable() {
+		return nil
+	}
+	for _, ch := range revoked {
+		if signalClosed(ch) {
+			return nil
+		}
+	}
+	cancel := r.control.Cancel
+	r.control = ExecutionControl{}
+	return cancel
 }

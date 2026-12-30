@@ -10,6 +10,7 @@ import (
 
 // RestoreRecord 将 opaque 原生增量绑定到已校验的 turn 和提交角色。
 type RestoreRecord struct {
+	agent          *domain.AgentContext
 	rejected       []tool.RejectedCall
 	feedback       *domain.StopFeedback
 	sessionStart   *SessionStartMetadata
@@ -49,6 +50,16 @@ func NewInputRestoreRecord(association domain.InputAssociation, envelope NativeC
 		return RestoreRecord{}, err
 	}
 	return RestoreRecord{turnID: association.TurnID(), role: domain.NativeCommitUserInputs, association: association, envelope: cloned}, nil
+}
+
+// NewAgentRestoreRecord 使用父日志重建的来源核对原生正文。
+func NewAgentRestoreRecord(value domain.AgentContext, envelope NativeCommitEnvelope) (RestoreRecord, error) {
+	record, err := newRestoreRecord(value.Delivery.TurnID, domain.NativeCommitAgentReport, envelope)
+	if err != nil {
+		return RestoreRecord{}, err
+	}
+	record.agent = &value
+	return record, record.Validate()
 }
 
 // NewAsyncRestoreRecord 绑定已验证的交付凭据及真实模型增量。
@@ -134,6 +145,9 @@ func (record RestoreRecord) Association() (domain.InputAssociation, bool) {
 
 // Validate 拒绝零值或不匹配的恢复角色。
 func (record RestoreRecord) Validate() error {
+	if (record.role == domain.NativeCommitAgentReport) != (record.agent != nil) || record.agent != nil && (record.agent.Delivery.TurnID != record.turnID || record.agent.Validate() != nil) {
+		return fmt.Errorf("invalid subagent restore evidence")
+	}
 	if (record.role == domain.NativeCommitAsyncHookContext) != (record.async != nil) || record.async != nil && (record.async.TurnID != record.turnID || record.async.Validate() != nil) {
 		return fmt.Errorf("invalid async context restore evidence")
 	}
@@ -266,7 +280,7 @@ func (record RestoreRecord) Validate() error {
 		if record.association.Validate() != nil || record.association.TurnID() != record.turnID {
 			return fmt.Errorf("restore input association is invalid")
 		}
-	case domain.NativeCommitSample, domain.NativeCommitToolOutputs, domain.NativeCommitHookFeedback, domain.NativeCommitAsyncHookContext:
+	case domain.NativeCommitSample, domain.NativeCommitToolOutputs, domain.NativeCommitHookFeedback, domain.NativeCommitAsyncHookContext, domain.NativeCommitAgentReport:
 		if record.association.TurnID() != "" {
 			return fmt.Errorf("restore record has unrelated input association")
 		}

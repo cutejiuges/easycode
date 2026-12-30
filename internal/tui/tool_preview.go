@@ -29,6 +29,10 @@ func shortExecOutput(a protocol.ToolActivityPayload, preview string) (string, st
 func previewLines(m transcriptMessage, width int, color, expanded bool) []string {
 	a := *m.activity
 	body, diagnostic := m.preview, ""
+	// 模型交接回执可在详情核对，主线只展示短状态与独立结论。
+	if a.Tool == protocol.ToolAgent && a.Status == "backgrounded" && !expanded {
+		return nil
+	}
 	// 拒绝的反馈只在授权的详情入口读取。
 	if a.Status == "denied" || a.Code == "user_aborted" {
 		return nil

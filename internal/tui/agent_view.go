@@ -64,6 +64,8 @@ func (m *Model) applyAgentProgress(event protocol.Event) {
 
 func agentOutcome(a protocol.ToolActivityPayload, phase protocol.AgentProgressPhase) string {
 	switch a.Status {
+	case "backgrounded":
+		return "Handoff receipt"
 	case "waiting":
 		return "Waiting"
 	case "running":

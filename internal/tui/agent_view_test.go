@@ -124,6 +124,11 @@ type stopAgentFixture struct {
 	sent []protocol.Command
 }
 
+func (s *stopAgentFixture) ControlCommand(_ context.Context, c protocol.Command) (protocol.CommandResult, error) {
+	s.sent = append(s.sent, c)
+	return protocol.NewAcceptedCommandResult(c, protocol.CommandDispositionStopping)
+}
+
 func (s *stopAgentFixture) StopForegroundSubagent(_ context.Context, id protocol.RequestID, target protocol.ForegroundTarget) (protocol.CommandResult, error) {
 	command, err := protocol.NewStopForegroundSubagentCommand(id, target)
 	if err != nil {
@@ -175,6 +180,121 @@ func TestForegroundStopPaintAndDelivery(t *testing.T) {
 		b.items = append(detailItems([]protocol.TranscriptListItem{item}), b.items...)
 	}
 	start("A")
+	// 同一任务先检查可见交接，再从父空闲、无实时行的独立挂载核对后台单停。
+	t.Run("background", func(t *testing.T) {
+		view := chat
+		sink := &stopAgentFixture{fakeChatSession: &fakeChatSession{}}
+		view.session = sink
+		view.editor.composer = composerWithText(t, "")
+		view.history.detailOpen = false
+		target := protocol.BackgroundTarget{Activation: "watching", Session: s, Thread: parent, Turn: turn, Child: targets[0].Child, Invocation: targets[0].Invocation, Started: 3}
+		current := &protocol.BackgroundAgentActivity{Target: target, Phase: protocol.BackgroundAgentOffered, Role: domain.Explore}
+		view.background = backgroundPanel{accepted: true, watch: "watch", update: protocol.BackgroundAgentUpdatePayload{Activation: target.Activation, Revision: 1, Current: current}}
+		shell, _ := resumeTestShell(view)
+		shell = shell.WithTerminalFrames(true)
+		size := tea.WindowSizeMsg{Width: 72, Height: 14}
+		shell = pickerUpdate(shell, size)
+		paint := func() string {
+			v := shell.View()
+			if _, err := shell.ModelPageOutput(io.Discard).Write([]byte(v)); err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		if v := paint(); !strings.Contains(v, "Ctrl+B to run") {
+			t.Fatal(v)
+		}
+		shell = resumeType(shell, " ")
+		if strings.Contains(paint(), "Ctrl+B to run") {
+			t.Fatal("offered with draft")
+		}
+		shell = pickerKey(shell, tea.KeyBackspace)
+		shell = pickerKey(shell, tea.KeyCtrlB)
+		if shell.chat.background.pending != "" {
+			t.Fatal("accepted unpainted handoff")
+		}
+		paint()
+		shell = pickerKey(shell, tea.KeyCtrlB)
+		if shell.chat.background.pending == "" {
+			t.Fatal("lost handoff")
+		}
+		// 只留下列表回执与本次挂载的已配对目标。之前的前台控制无权参与。
+		target.Receipt = 4
+		item := chat.history.browser.items[0].TranscriptListItem
+		item.Activity.Status, item.Activity.Code = "backgrounded", "subagent_backgrounded"
+		item.Agent = &protocol.AgentHistory{Started: 3, Receipt: 4}
+		// 两份结算被同一更新合并，已交付项和未交付项都须等真实显示。
+		t.Run("notices", func(t *testing.T) {
+			ui := *shell.chat
+			ui.background = backgroundPanel{accepted: true, watch: "notices", update: protocol.BackgroundAgentUpdatePayload{Finished: 12}}
+			ui.history = transcriptState{}
+			for _, seq := range []uint64{5, 12} {
+				row := item
+				row.Agent = &protocol.AgentHistory{Started: seq - 2, Receipt: seq - 1, Finished: seq, Status: "cancelled", Code: "subagent_cancelled", Stats: &domain.AgentStats{}}
+				if seq == 5 {
+					row.Agent.Delivered = 6
+				}
+				if err := row.Validate(); err != nil {
+					t.Fatal(err)
+				}
+				ui.background.request = &operationHandle{}
+				ui = updateModel(t, ui, agentResultReply{handle: ui.background.request, item: row})
+				tick := ui.background.notice
+				if !ui.background.timing || tick.sequence != seq {
+					t.Fatal("notice missing", ui.View())
+				}
+				ui = updateModel(t, ui, tick)
+				if ui.background.cursor >= seq || ui.background.notice == nil {
+					t.Fatal("unpainted notice consumed")
+				}
+				// 同一次遮挡在首帧写完前后含义不同。仅已写出的通知不能在倒计时内再次出现。
+				window := shell
+				window.chat = &ui
+				narrow := tea.WindowSizeMsg{Width: 16, Height: 8}
+				window = pickerUpdate(pickerUpdate(window, narrow), size)
+				if window.terminal.frame.agentNotice != tick {
+					t.Fatal("lost obscured notice before first paint")
+				}
+				if _, err := window.ModelPageOutput(io.Discard).Write([]byte(window.View())); err != nil {
+					t.Fatal(err)
+				}
+				window = pickerUpdate(pickerUpdate(window, narrow), size)
+				if window.terminal.frame.agentNotice == tick || strings.Contains(window.View(), tick.line) {
+					t.Fatal("painted notice reappeared before expiry")
+				}
+				ui = updateModel(t, *window.chat, tick)
+				if ui.background.cursor != seq || ui.background.notice != nil {
+					t.Fatal("notice replayed")
+				}
+			}
+		})
+		shell.chat.history.browser.items = detailItems([]protocol.TranscriptListItem{item})
+		shell.chat.history.detailOpen = true
+		shell.chat.history.toolActivities = nil
+		shell.chat.history.toolItems = nil
+		shell.chat.activeTurnID = ""
+		shell.chat.background.pending = ""
+		shell.chat.background.update.Current = &protocol.BackgroundAgentActivity{Target: target, Role: domain.Explore, Phase: protocol.BackgroundAgentRunning}
+		shell = pickerUpdate(shell, size)
+		if v := paint(); !strings.Contains(v, "A3 Explore") || !strings.Contains(v, "x stop agent") {
+			t.Fatal(v)
+		}
+		shell = resumeType(shell, "x")
+		if !strings.Contains(paint(), "Keep running") {
+			t.Fatal("unsafe default")
+		}
+		shell = pickerKey(shell, tea.KeyRight)
+		shell = pickerKey(shell, tea.KeyEnter)
+		if shell.chat.background.pending != "" {
+			t.Fatal("unpainted choice")
+		}
+		paint()
+		next, cmd := shell.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		shell = next.(StartupModel)
+		if cmd == nil || cmd() != nil || len(sink.sent) != 1 || sink.sent[0].Kind() != protocol.CommandStopBackgroundAgent || sink.sent[0].BackgroundTarget() != target || shell.chat.background.pending == "" {
+			t.Fatal("invalid background stop")
+		}
+	})
 	start("B")
 	m, _ := resumeTestShell(chat)
 	m = m.WithTerminalFrames(true)

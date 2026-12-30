@@ -63,6 +63,7 @@ const (
 	EventToolCallReady            EventKind = "tool_call_ready"
 	EventToolApprovalDecided      EventKind = "tool_approval_decided"
 	EventToolExecutionStarted     EventKind = "tool_execution_started"
+	EventBackgroundAgentFinished  EventKind = "background_subagent_finished"
 	EventBackgroundExecFinished   EventKind = "background_exec_finished"
 	EventToolCallResult           EventKind = "tool_call_result"
 	EventTurnCompleted            EventKind = "turn_completed"
@@ -137,6 +138,7 @@ type TurnStartedPayload struct {
 
 // NativeCommitPayload 保存 Provider-owned opaque 原生历史增量。
 type NativeCommitPayload struct {
+	Agent    *domain.AgentDelivery     `json:"subagent_delivery,omitempty"`
 	Async    *domain.AsyncHookDelivery `json:"async_delivery,omitempty"`
 	Provider domain.ProviderFamily     `json:"provider"`
 	Wire     string                    `json:"wire"`
@@ -384,5 +386,5 @@ type recordPayload interface {
 		TurnInputsPayload | promptSubmitPlanWire | PromptSubmitDecision | promptSubmitClosure |
 		SessionMetaPayload | ThreadMetaPayload | ThreadForkedPayload | sessionTitleUpdatedPayload | TurnStartedPayload | NativeCommitPayload |
 		SampleUsagePayload | ToolBatchRejectedPayload | ToolCallReadyPayload | ToolExecutionStartedPayload |
-		ToolApprovalDecidedPayload | ToolCallResultPayload | BackgroundExecFinished | TurnCompletedPayload | TurnFailedPayload
+		ToolApprovalDecidedPayload | ToolCallResultPayload | BackgroundAgentFinished | BackgroundExecFinished | TurnCompletedPayload | TurnFailedPayload
 }

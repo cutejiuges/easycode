@@ -51,6 +51,8 @@ func (m Model) chatSpace() (inputLayout, int) {
 }
 
 type chatAuxiliaryLayout struct {
+	agentOffer                                          protocol.BackgroundTarget
+	agentNotice                                         *agentNotice
 	offer, commandNotice                                bool
 	readingLine                                         string
 	latest, question                                    screenArea
@@ -172,6 +174,14 @@ func (m Model) auxiliaryLayout(completionRows int) chatAuxiliaryLayout {
 		a.notifications, a.offer, a.commandNotice = m.commandLines(w, left)
 		left -= len(a.notifications)
 	}
+	if left > 0 {
+		line, notice := m.backgroundLine(w)
+		if line != "" {
+			a.notifications = append(a.notifications, line)
+			a.agentNotice = notice
+			left--
+		}
+	}
 	lines := m.feedbackLines()
 	take := min(len(lines), max(0, left))
 	if take > 0 {
@@ -279,6 +289,9 @@ func (m Model) auxiliaryLayout(completionRows int) chatAuxiliaryLayout {
 	if a.action != "" {
 		a.caretY--
 		a.action = m.chatAction(a, c)
+		if target, hint := m.agentShortcut(a); hint != "" {
+			a.action, a.agentOffer = hint, target
+		}
 	}
 	if a.bottomRule {
 		a.caretY--

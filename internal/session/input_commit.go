@@ -53,7 +53,7 @@ func acceptBoundInputBatch(plan *replayAccumulator, active *activeReplayTurn, ba
 		return err
 	}
 	commit, err := DecodeNativeCommitPayload(batch[1])
-	if err != nil || commit.Async != nil {
+	if err != nil || (commit.Async != nil || commit.Agent != nil) {
 		return replayCorrupt("invalid native input delivery")
 	}
 	a, err := domain.NewInputAssociation(active.turnID, payload.Placement, payload.TargetSampleIndex, payload.InputIDs)

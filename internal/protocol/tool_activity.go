@@ -67,6 +67,12 @@ func validateToolActivity(payload ToolActivityPayload, kind EventKind) error {
 		}
 		return nil
 	}
+	if payload.Code == "subagent_backgrounded" {
+		if payload.Tool != ToolAgent || payload.Status != "backgrounded" || payload.AgentStats != nil || payload.Truncated {
+			return fmt.Errorf("invalid subagent handoff")
+		}
+		return nil
+	}
 	if payload.Status == "backgrounded" || payload.Code == "user_backgrounded" {
 		if payload.Status != "backgrounded" || payload.Code != "user_backgrounded" || payload.Tool != ToolShell || payload.ExitKnown || payload.ExitCode != 0 || payload.ElapsedMillis != 0 || payload.StdoutBytes != 0 || payload.StderrBytes != 0 || payload.Truncated || payload.Recent != "" {
 			return fmt.Errorf("invalid background receipt")
@@ -140,6 +146,9 @@ func validateToolTerminal(payload ToolTerminalPayload) error {
 	}
 	if (payload.Tool == ToolShell && len(payload.ResultPreview) == 0) || len(payload.ResultPreview) > 4096 || !utf8.ValidString(payload.ResultPreview) {
 		return fmt.Errorf("invalid command result preview")
+	}
+	if payload.Code == "subagent_backgrounded" && !domain.ValidAgentHandoff(payload.ResultPreview) {
+		return fmt.Errorf("invalid subagent handoff text")
 	}
 	return validateToolActivity(payload.ToolActivityPayload, EventToolTerminal)
 }

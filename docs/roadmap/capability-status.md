@@ -53,7 +53,7 @@
 | 保存输出读取 | `ReadArtifact` / `ReadArtifact` | 当前线程已授权 artifact 的有界 raw 范围；不产生 Write 的读取资格 |
 | 本地技能正文 | `Skill` / `Skill` | 只读加载主文档/同来源资源；主文档/资源各 64 KiB，最终包装正文 128 KiB，受共享 sample/turn 预算约束；不执行脚本或提升权限 |
 | 结构化提问 | `AskUserQuestion` / `request_user_input` | 1–4 题，单选/多选/其他文字/说明/明确跳过及复核；exclusive 但不需权限批准；headless 返回 `user_input_unavailable`，恢复不重问 |
-| [前台委派](../usage.md#委派只读调查和审阅) | `Agent` / `run_agent` | 同服务单层 Explore、Review，同批相邻两项只读并行，逐项进度、双层预算、原序交付及本地恢复。交互聊天用 Ctrl+O 选中单项，按 `x` 确认停止，headless 不提供此操作。见[终端确认](../../internal/tui/agent_view_test.go)、[双协议验证](../../internal/app/agent_test.go)与[预算验证](../../internal/subagent/control_test.go) |
+| [只读委派](../usage.md#委派只读调查和审阅) | `Agent` / `run_agent` | 同服务单层 Explore、Review，同批相邻两项只读并行，逐项进度、双层预算、原序交付及本地恢复。交互聊天可将独立单项用 Ctrl+B 转后台。Ctrl+O 跨回合查看并按 `x` 确认停止。结算提示一次，原线程下一次可容纳结论的普通采样交付，空闲不唤醒。无头模式可发起前台委派，恢复原线程也可交付已有报告。见[终端确认](../../internal/tui/agent_view_test.go)、[双协议验证](../../internal/app/agent_test.go)、[预算验证](../../internal/subagent/control_test.go)与[双端验收](../../openspec/changes/archive/2026-12-30-background-subagent-handoff/verification.md#归档前真实端到端复验) |
 | 任务进度 | `TodoWrite` / `update_plan` | 完整替换、空数组清除、最多 20 项，成功 result Sync 后应用；无普通批准/Tool Hook，`completed` 仅模型报告 |
 
 十一项工具共享原生 call/output 配对、结果预算和恢复。同一回合内重复的 Provider 调用 ID 会使整次采样在提交前被拒绝，新回合可复用。连续只读批次最多 8 路；Patch/Write/Exec/Question/Task/Agent 为独占屏障，只有前三项需要普通副作用批准。验证入口包括 `internal/app/tool_loop_e2e_test.go`、`internal/app/questions_e2e_test.go` 与 `internal/app/hook_e2e_darwin_test.go`。
@@ -97,7 +97,7 @@ UserPromptSubmit 在输入进入自动压缩预算、SessionStart 或原生交�
 
 | 领域 | 当前实现 | 仍未实现 |
 | --- | --- | --- |
-| 原生历史 | 两家共用会话准入、原生窗口、普通采样、独立摘要与有序回放，各自负责 request、reducer 和 native codec。保留 thinking/signature/redacted thinking、encrypted reasoning、message phase 与未知 opaque 扩展，单向投影供读取 | 跨 Provider/wire 转换、后台 Subagent |
+| 原生历史 | 两家共用会话准入、原生窗口、普通采样、独立摘要与有序回放，各自负责 request、reducer 和 native codec。保留 thinking/signature/redacted thinking、encrypted reasoning、message phase 与未知 opaque 扩展，单向投影供读取 | 跨 Provider/wire 转换、自动后台派发 |
 | Session | append-only JSONL、批次/seq/checksum、typed 当前 decoder、跨进程 lease、验证后 repair、原生恢复与本地中断补偿；私有原子快照为可重建根线程和分支索引，投影最后已验证会话标题及线程有效服务 | tag、项目/worktree 聚合、全文搜索、实时索引、迁移器/历史 reader；内部 Session/native/checkpoint 无格式版本标记 |
 | 上下文 | `provider_profile -> tool_catalog -> [mcp_catalog] -> [project_instructions] -> [skill_catalog] -> committed_history -> current_input`，确定性 CachePlan、来源 fingerprint、本地 `byte_heuristic_v1`、显式窗口预算 | 远端精确 token count、自动文件 rehydrate、动态 git/env/world-state 注入 |
 | 项目指令 | 从启动目录发现并冻结分层的 AGENTS.md/CLAUDE.md，临时注入双 Provider 请求。交互式 [`/context`](../usage.md#查看项目指令来源) 只读展示实际保留的项目根相对路径、顺序和整体字节截断状态 | 正文查看、逐文件计量、全局用户指令、includes、`.claude/rules`、热加载 |
@@ -137,7 +137,7 @@ SessionStart 在新根线程首轮使用 `startup`，在成功创建并进入分
 
 ## 后续能力与审阅入口
 
-P6 已提供本地 Skills、17 种命令 Hook、显式插件目录和手动 Hook 重载。macOS 已接入本地 stdio MCP。远程 MCP、插件脚本执行、marketplace、安装和自动热加载仍是后续目标。P7 已支持前台只读委派、相邻两项并行和单项停止。后台委派、跟进和 P8 telemetry 尚未接入。`doctor` 已提供离线检查，`provider probe` 已支持显式在线检查。同线程原地换模、通用后台任务和通用迁移尚未交付。
+P6 已提供本地 Skills、17 种命令 Hook、显式插件目录和手动 Hook 重载。macOS 已接入本地 stdio MCP。远程 MCP、插件脚本执行、marketplace、安装和自动热加载仍是后续目标。P7 已支持前台只读委派、相邻两项并行、单项停止及手动转后台。自动派发、跟进和 P8 telemetry 尚未接入。`doctor` 已提供离线检查，`provider probe` 已支持显式在线检查。同线程原地换模、通用后台任务和通用迁移尚未交付。
 
 - [快速开始](../../README.md) · [使用与配置](../usage.md) · [本地命令 Hooks](../hooks.md)
 - 长期目标及剩余验收：[产品 Roadmap](product-roadmap.md)。
@@ -173,4 +173,4 @@ P6 已提供本地 Skills、17 种命令 Hook、显式插件目录和手动 Hook
 
 4 KiB 摘要只保存完整来源项前缀和 total/items/omitted，预先构造并验证提交事件；正文由 transcript owner 分页提供，离线 picker 只保留摘要。外部 headless JSONL 沿用现有字段，普通 @ 不读文件。Darwin PTY 验证两家 Provider、NO_COLOR、光标/范围、过期候选、忽略规则、准备中 effort、排队取回、strict-next、停止和终端恢复；真实 input-only 子进程崩溃验证 lease/repair/单调 seq 与重复恢复零重读。具体命令、数值和平台限制见[验收记录](../../openspec/changes/archive/2026-11-17-add-workspace-file-mentions/verification.md)。
 
-任务清单通过 Ctrl+T、只读 `/tasks` 和 stream-json `tasks.query` 观察，Ctrl+O 保留原调用详情。精确成功来源进入 checkpoint，内容 stamp 仅参与既有 committed_history 缓存身份；不新增估算来源或普通请求附件。验证见 `internal/runtime/task_progress_test.go`、`internal/app/task_transcript_test.go` 及[任务进度验收](../../openspec/changes/archive/2026-11-18-add-task-progress/verification.md)。Subagent、后台任务与协作依赖仍属后续能力。
+任务清单通过 Ctrl+T、只读 `/tasks` 和 stream-json `tasks.query` 观察，Ctrl+O 保留原调用详情。精确成功来源进入 checkpoint，内容 stamp 仅参与既有 committed_history 缓存身份；不新增估算来源或普通请求附件。验证见 `internal/runtime/task_progress_test.go`、`internal/app/task_transcript_test.go` 及[任务进度验收](../../openspec/changes/archive/2026-11-18-add-task-progress/verification.md)。清单与子代理的联动、后台任务管理和协作依赖仍属后续能力。

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
 	"easycode/internal/protocol"
 	"easycode/internal/session"
@@ -113,6 +114,81 @@ func TestAgentCommitCancellation(t *testing.T) {
 		if accept != (err == nil) || !accept && !errors.Is(err, context.Canceled) || installed != accept || (len(gate.journal.batches) != 0) != accept || r.executionUnavailable() {
 			t.Fatalf("%s installed=%v err=%v", variant, installed, err)
 		}
+	}
+}
+
+// 显式推进观察时刻。来源关闭与后续回合中断均不得撤销已交接的项。
+func TestAgentHandoffBarriers(t *testing.T) {
+	g := agentPairFixture(t, &fakeJournal{}, nil)
+	call := g.ordered[0]
+	child, _ := domain.GenerateThreadID()
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	now := time.Now()
+	slot := g.session.tree.Reserve(g.turn.agentBudget, g.session.threadID, now, subagent.Position{Ready: call.readySequence, Child: child})[0]
+	defer slot.Release()
+	if !slot.Confirm(nil, subagent.ExecutionControl{Invocation: string(call.original.InvocationID()), Done: ctx.Done(), Cancel: stop}) {
+		t.Fatal("admission")
+	}
+	s := &g.session.agents
+	s.activation = "watching"
+	w := &singleAgent{slot: slot, stop: stop, offerAt: now.Add(agentOfferDelay), done: make(chan struct{}), source: session.BackgroundAgent{Parent: call.origin, Invocation: call.original, Started: 3, Link: domain.AgentLink{Child: child, Role: domain.Explore}}}
+	s.current = w
+	target := agentTarget(s.activation, w)
+	if s.view(1, now.Add(2*time.Second-time.Nanosecond)).Current != nil || s.control(target, false) {
+		t.Fatal("early handoff")
+	}
+	offer := s.view(2, now.Add(2*time.Second))
+	if offer.Current == nil || offer.Current.Target != target || s.control(target, false) {
+		t.Fatal("undelivered offer authorized a handoff")
+	}
+	state := agentLoopRunState{loop: &AgentLoop{runtime: g.session}}
+	state.agents.revision = offer.Revision
+	state.sentAgentUpdate()
+	if !s.control(target, false) || s.control(target, false) || s.control(target, true) {
+		t.Fatal("invalid claim")
+	}
+	requireNoError(t, s.acknowledge(call.original.InvocationID(), 4))
+	target.Receipt = 4
+	if s.control(target, true) || s.view(3, now).Current.Phase != protocol.BackgroundAgentTransferring {
+		t.Fatal("receipt enabled stop before pairing")
+	}
+	requireNoError(t, s.pair(4))
+	later, _ := domain.GenerateTurnID()
+	s.cancel(later)
+	w.closedTurn = true
+	s.cancel(call.origin.TurnID)
+	if ctx.Err() != nil || !s.control(target, true) || ctx.Err() == nil || s.control(target, true) {
+		t.Fatal("wrong cancellation owner")
+	}
+}
+
+// 子操作失去确认时，普通取消无法打断的父写入也只允许保留已接收的批次。
+func TestBackgroundAgentWriteFence(t *testing.T) {
+	for _, accepted := range []bool{false, true} {
+		gate := &agentCommitGate{accepted: accepted}
+		r := newTestRuntime(t, &fakeConversation{}, gate)
+		child, stop := context.WithCancel(t.Context())
+		worker, cancel := context.WithCancel(t.Context())
+		r.agents.current = &singleAgent{claimed: true, stop: stop}
+		r.journal = agentJournal{Journal: gate, slot: &r.agents}
+		release := r.agents.gate.register(&r.agents.gate.worker, cancel)
+		gate.cancel = r.abortSingleAgent
+		d, err := session.NewTurnCompletedDraft(runtimeTurnID)
+		requireNoError(t, err)
+		records, err := r.journal.AppendBatch(context.WithoutCancel(worker), []session.RecordDraft{d})
+		release()
+		if (err == nil) != accepted || (len(records) == 1) != accepted || child.Err() == nil || worker.Err() == nil || !r.executionUnavailable() {
+			t.Fatal("lost commit boundary", accepted, err)
+		}
+		later, retire := context.WithCancel(t.Context())
+		r.agents.gate.register(&r.agents.gate.worker, retire)()
+		if later.Err() == nil {
+			t.Fatal("admitted a new worker")
+		}
+		cancel()
+		stop()
+		retire()
 	}
 }
 
@@ -241,7 +317,7 @@ func agentPairFixture(t *testing.T, j Journal, host agentPublisher) *toolGroup {
 	t.Helper()
 	r := newTestRuntime(t, &fakeConversation{}, j)
 	r.tree, r.rootID, r.serviceID, r.agentHost = subagent.NewTree(r.threadID), r.threadID, domain.ServiceID(domain.ContentFingerprint(nil)), host
-	g := &toolGroup{session: r, turn: &turnRun{op: &operation{session: r, profile: r.profile}}, resultBudget: tool.NewResultBudget(), emit: func(protocol.Event) {}}
+	g := &toolGroup{session: r, turn: &turnRun{agentBudget: &subagent.Turn{}, op: &operation{session: r, profile: r.profile}}, resultBudget: tool.NewResultBudget(), emit: func(protocol.Event) {}}
 	for i, name := range []string{"first", "second"} {
 		call, err := tool.NewAgentReadyCall(tool.ProviderCallID(name), tool.AgentInput{Description: "Trace", Role: domain.Explore, Prompt: name})
 		requireNoError(t, err)
@@ -253,6 +329,45 @@ func agentPairFixture(t *testing.T, j Journal, host agentPublisher) *toolGroup {
 	return g
 }
 
+// 使用同一原生窗口先放弃超限候选，再跨写入接纳点确认取消和安装。
+func TestAgentContextAdmission(t *testing.T) {
+	for _, mode := range []string{"cancel", "accepted", "missing-receipt"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		j := &agentCommitGate{cancel: func() {}, accepted: true}
+		j.journal.sequence = 10
+		r, calls := newHookProviderFixture(t, j, domain.ProviderOpenAI, nil, func(int) string { return "unexpected" })
+		tr := fixtureTurn(r, nil, func(protocol.Event) {})
+		requireNoError(t, tr.commitInputs(ctx, runtimeInputs("next")).err)
+		base, plan, err := tr.op.planTurnInput()
+		requireNoError(t, err)
+		child, _ := domain.GenerateThreadID()
+		p := session.PendingAgentReport{Source: domain.AgentDelivery{Thread: r.threadID, Receipt: 4, Finished: 8, Invocation: string(runtimeTurnID), Child: child}, Report: domain.AgentReport{Role: domain.Explore, Description: "trace", Reference: "A3", Status: "success", Code: "ok", Result: "result"}}
+		r.agents.pending = &p
+		ref := domain.AssistantSampleReference{TurnID: tr.id}
+		count := j.journal.calls
+		n, known := plan.TotalEstimate().Tokens()
+		if !known {
+			t.Fatal("missing base estimate")
+		}
+		r.budget, err = contextplan.NewBudget(n, 0, 0)
+		requireNoError(t, err)
+		_, _, err = tr.op.deliverAgentReport(ctx, p, ref, base, plan)
+		if err != nil || !r.agents.limited || r.agents.report() == nil || j.journal.calls != count {
+			t.Fatal("lost pending report on capacity limit", err)
+		}
+		r.budget = contextplan.Budget{}
+		j.cancel, j.accepted = cancel, mode != "cancel"
+		if mode == "missing-receipt" {
+			j.journal.omitReceiptAt = count + 1
+		}
+		_, _, err = tr.op.deliverAgentReport(ctx, p, ref, base, plan)
+		cancel()
+		if (err == nil) != (mode == "accepted") || (r.agents.report() == nil) != (mode == "accepted") || r.executionUnavailable() != (mode == "missing-receipt") || calls.Load() != 0 || (j.journal.calls == count) != (mode == "cancel") {
+			t.Fatal("invalid report decision", mode, err)
+		}
+	}
+}
+
 // B 已关闭，A 尚未交付。单项停止后父取消不能撤销已经冻结的 B。
 func TestAgentStopThenInterrupt(t *testing.T) {
 	g := agentPairFixture(t, &fakeJournal{sequence: 2}, nil)
@@ -262,7 +377,7 @@ func TestAgentStopThenInterrupt(t *testing.T) {
 	first, _ := domain.GenerateThreadID()
 	second, _ := domain.GenerateThreadID()
 	tree := g.session.tree
-	slots := tree.Reserve(&g.turn.agentBudget, g.session.threadID, time.Now(),
+	slots := tree.Reserve(g.turn.agentBudget, g.session.threadID, time.Now(),
 		subagent.Position{Ready: a.readySequence, Child: first}, subagent.Position{Ready: b.readySequence, Child: second})
 	requireNoError(t, g.resultBudget.BeginSample(len(g.ordered)))
 	allowance, err := g.resultAllowance(a.original)
@@ -273,7 +388,7 @@ func TestAgentStopThenInterrupt(t *testing.T) {
 		defer stop()
 		plan, err := g.agentCandidate(c.original)
 		requireNoError(t, err)
-		_, err = g.admitAgent(child, stop, c, plan, nil, slots[i], allowance)
+		_, err = g.admitAgent(child, subagent.ExecutionControl{Done: child.Done(), Cancel: stop}, c, plan, nil, slots[i], allowance)
 		requireNoError(t, err)
 	}
 	usage := testRuntimeUsage(t).Fields()
@@ -371,6 +486,23 @@ func (j *agentStartGate) AppendBatch(ctx context.Context, d []session.RecordDraf
 }
 
 func TestAgentAdmissionInterruption(t *testing.T) {
+	t.Run("before single admission", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		gate := &agentCommitGate{cancel: cancel}
+		gate.journal.sequence = 2
+		g := agentPairFixture(t, gate, func(context.Context, session.AgentOrigin, func()) (*session.JournalWriter, session.Publication, error) {
+			t.Error("unexpected child")
+			return nil, session.NotPublished, context.Canceled
+		})
+		g.ordered = g.ordered[:1]
+		g.session.agents.activation = "watch"
+		outcome, err := g.executeToolCalls(ctx, runtimeTurnID)
+		requireNoError(t, err)
+		if !errors.Is(outcome.cause, context.Canceled) || g.ordered[0].admission.Sequence() != 0 || g.ordered[0].result.Code() != "cancelled" {
+			t.Fatal("single delegation admitted after cancellation", g.ordered[0].admission.Sequence(), g.ordered[0].result.Code(), outcome.cause)
+		}
+	})
 	for _, mode := range []string{"first", "second", "between", "projection", "stop-first", "stop-both", "stop-only", "low-balance", "last-slot"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -423,7 +555,7 @@ func TestAgentAdmissionInterruption(t *testing.T) {
 			default:
 				for i := 0; i < 3; i++ {
 					id, _ := domain.GenerateThreadID()
-					slot := g.session.tree.Reserve(&g.turn.agentBudget, g.session.threadID, time.Now(), subagent.Position{Ready: uint64(10 + i), Child: id})[0]
+					slot := g.session.tree.Reserve(g.turn.agentBudget, g.session.threadID, time.Now(), subagent.Position{Ready: uint64(10 + i), Child: id})[0]
 					if !slot.Confirm(nil, subagent.ExecutionControl{}) {
 						t.Fatal("missing setup admission")
 					}

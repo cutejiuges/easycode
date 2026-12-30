@@ -177,6 +177,10 @@ func (r *nativeReplay[E, C]) commit(index int, record RestoreRecord) error {
 		return err
 	}
 	switch entry.NativeRole() {
+	case domain.NativeCommitAgentReport:
+		if record.agent == nil || entry.NativeAgentContext() != *record.agent {
+			return fmt.Errorf("subagent report differs from committed evidence")
+		}
 	case domain.NativeCommitAsyncHookContext:
 		if record.async == nil || !entry.NativeAsyncContext().Delivery.Equal(*record.async) {
 			return fmt.Errorf("native async context differs from committed evidence")
@@ -228,6 +232,9 @@ func (r *nativeReplay[E, C]) commit(index int, record RestoreRecord) error {
 	r.verifiedSource = CompactionSource{}
 	// 提前计算时序，保留首错到原先读取历史前缀的时刻再报告。
 	r.sequence.observe(frozen)
+	if record.role == domain.NativeCommitToolOutputs && len(record.rejected) != 0 {
+		r.sequence.reportAllowed = false
+	}
 	return nil
 }
 

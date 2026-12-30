@@ -106,7 +106,7 @@ func TestReservation(t *testing.T) {
 		return cancel
 	}
 	control := ExecutionControl{Invocation: "first", Done: ctx.Done(), Cancel: cancel}
-	for _, mode := range []string{"expired", "sealed", "withdrawn", "active"} {
+	for _, mode := range []string{"expired", "sealed", "withdrawn", "handoff", "active"} {
 		start := time.Now()
 		if mode == "expired" {
 			start = at
@@ -140,9 +140,20 @@ func TestReservation(t *testing.T) {
 				t.Fatal("accepted a revoked request")
 			}
 		}
+		if slot.ClaimBackground(closed) || slot.TakeBackgroundStop() != nil {
+			t.Fatal("stale background control")
+		}
+		if mode == "handoff" {
+			if !slot.ClaimBackground() || slot.CancelForeground() || take("first", c) != nil || slot.ClaimBackground() || slot.TakeBackgroundStop(closed) != nil || slot.TakeBackgroundStop() == nil || slot.TakeBackgroundStop() != nil || ledger.starts != 1 {
+				t.Fatal("background cancellation changed owners twice")
+			}
+		}
 		stop, sealed := root.TakeStop("first", c)
 		if sealed != (mode == "sealed") || (stop != nil) != (mode == "active") || take("first", c) != nil || ctx.Err() != nil {
 			t.Fatal("unexpected cancellation", mode)
+		}
+		if slot.ClaimBackground() {
+			t.Fatal("claimed after retirement", mode)
 		}
 		if stop != nil {
 			if !slot.Charge(ctx, 1, 10) {

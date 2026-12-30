@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -100,6 +101,94 @@ func TestReplayDuplicateAgentAcrossTurns(t *testing.T) {
 		}
 	}
 	requireReplayRejection(t, f.loaded(), "repeated subagent identity")
+}
+
+func TestReplayBackgroundAgent(t *testing.T) {
+	f := newReplayFixture(t)
+	f.appendMetadata()
+	f.appendBatch(mustDraft(t, EventTurnStarted, testTurnID, TurnStartedPayload{}))
+	f.appendInitialInputs(testTurnID)
+	a := tool.AgentInput{Role: domain.Explore, Description: "配置 \"A\"", Prompt: "private task"}
+	ready, _ := tool.NewAgentReadyCall("trace", a)
+	inv, _ := tool.NewInvocation("01890f3e-7bcd-7abc-8abc-0123456789ac", ready)
+	link := domain.AgentLink{Child: "01890f3e-7bcd-7abc-8abc-0123456789ae", Role: a.Role, Input: a.Digest(), Config: domain.ContentFingerprint(nil), Allowance: domain.MaxAgentPreviewBytes}
+	f.appendBatch(mustDraft(t, EventProviderNativeCommit, testTurnID, validNativeCommit()), mustDraft(t, EventSampleUsage, testTurnID, testSampleUsage(t)), mustReadyDraftForReplay(t, inv, 0, 0))
+	start, err := NewAgentStartedDraft(testTurnID, inv.InvocationID(), link)
+	requireNoError(t, err)
+	pos := f.next
+	f.appendBatch(start)
+	for _, seq := range []uint64{pos + 1, pos} {
+		h, err := tool.NewAgentHandoff(inv, seq, link.Allowance)
+		requireNoError(t, err)
+		d, err := NewToolCallResultDraft(testTurnID, h)
+		requireNoError(t, err)
+		f.appendBatch(d)
+		if seq != pos {
+			requireReplayRejection(t, f.loaded(), "input evidence")
+			f.records = f.records[:len(f.records)-1]
+			f.next--
+		}
+	}
+	b, ok := replayBoth(t, f.loaded()).PendingAgent()
+	if !ok {
+		t.Fatal("missing independent obligation")
+	}
+	d, _, err := NewBackgroundAgentFinishedDraft(b, tool.InputResultRecovery, tool.InvocationResult{})
+	requireNoError(t, err)
+	raw, err := os.ReadFile("testdata/current/background_agent_interrupted.json")
+	if err != nil || strings.TrimSpace(string(raw)) != string(d.PayloadBytes()) {
+		t.Fatalf("frozen settlement %s", d.PayloadBytes())
+	}
+	f.appendBatch(d)
+	requireReplayRejection(t, f.loaded(), "settlement out of order")
+	f.records = f.records[:len(f.records)-1]
+	f.next--
+	f.appendBatch(mustDraft(t, EventProviderNativeCommit, testTurnID, validToolOutputsCommit()))
+	// 取消等待中的写入后，排在它后面的只读调用也只能取消或补偿。
+	wait := *f
+	in, _ := tool.NewWriteInput("note", "new")
+	write, _ := tool.NewWriteReadyCall("write", in)
+	blocked, _ := tool.NewInvocation("01890f3e-7bcd-7abc-8abc-0123456789af", write)
+	later := testReplayGlobInvocation(t, "01890f3e-7bcd-7abc-8abc-0123456789ab", "later")
+	wait.appendBatch(mustDraft(t, EventProviderNativeCommit, testTurnID, validNativeCommit()), mustDraft(t, EventSampleUsage, testTurnID, testSampleUsage(t)),
+		mustReadyDraftForReplay(t, blocked, 1, 0), mustReadyDraftForReplay(t, later, 1, 1))
+	cancel := func(inv tool.Invocation) RecordDraft {
+		draft, err := NewToolCallResultDraft(testTurnID, tool.NewInvocationErrorResult(inv, tool.ResultCancelled, "cancelled", "Tool cancelled"))
+		requireNoError(t, err)
+		return draft
+	}
+	wait.appendBatch(cancel(blocked))
+	invalid := wait
+	invalid.appendBatch(mustStartedDraftForReplay(t, later))
+	requireReplayRejection(t, invalid.loaded(), "cancelled wait")
+	wait.appendBatch(cancel(later))
+	wait.appendBatch(mustDraft(t, EventProviderNativeCommit, testTurnID, validToolOutputsCommit()))
+	wait.appendBatch(mustDraft(t, EventTurnFailed, testTurnID, TurnFailedPayload{Code: "user_cancelled", Cancelled: true}))
+	replayBoth(t, wait.loaded())
+	f.appendBatch(mustDraft(t, EventTurnFailed, testTurnID, TurnFailedPayload{Code: "session_interrupted"}))
+	f.appendBatch(d)
+	plan := replayBoth(t, f.loaded())
+	report, ok := plan.PendingReport()
+	if !ok || plan.HasRecoveryWork() {
+		t.Fatal("settled report requires no repair")
+	}
+	turn, _ := domain.GenerateTurnID()
+	f.appendBatch(mustDraft(t, EventTurnStarted, turn, TurnStartedPayload{}))
+	f.appendInitialInputs(turn)
+	value, err := report.Context(domain.AssistantSampleReference{TurnID: turn})
+	if err != nil || strings.Contains(value.Text, a.Prompt) || !strings.Contains(value.Text, "配置") {
+		t.Fatal("wrong public report", err)
+	}
+	commit := validNativeCommit()
+	commit.Agent = &value.Delivery
+	delivery := mustDraft(t, EventProviderNativeCommit, turn, commit)
+	f.appendBatch(delivery)
+	plan = replayBoth(t, f.loaded())
+	if _, pending := plan.PendingReport(); pending || plan.Tools[0].Settlement.Delivered == 0 {
+		t.Fatal("unconsumed delivery")
+	}
+	f.appendBatch(delivery)
+	requireReplayRejection(t, f.loaded(), "unexpected subagent report")
 }
 
 func TestReplayAgentPairs(t *testing.T) {

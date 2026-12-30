@@ -45,13 +45,13 @@
 
 默认同步运行且 `feedback` 为 `none`。除 `SessionEnd` 禁止出现 `async` 字段外，均可用 `"async":true` 后台观察。后台命令不能阻断、改参或审批。`PreToolUse`、两种工具后置、`UserPromptSubmit`、`SessionStart` 可显式设 `"feedback":"model"` 并返回对应事件的 `hookSpecificOutput.additionalContext`。异步反馈只在合适的模型请求边界进入历史，不唤醒空闲会话。异步前置检查只看到最初的工具参数。同步 `Stop`、`PreCompact` 另有专用的模型反馈格式，详见[架构说明](architecture/overall-architecture.md)。
 
-## 观察前台子代理
+## 观察只读子代理
 
 按事件分别预审。每组只写一个 `matcher`，支持大小写精确的 `Explore`、`Review` 或 `*`。可同步或异步观察，不接受模型反馈，不能阻止委派或更改结果。每个事件最多匹配 8 项，共享一秒期限。非交互模式、平台不支持、未预审或已关闭启动权限时不会运行。
 
 输入仅有 `hook_event_name`、`session_id`、`thread_id`、`turn_id`、`cwd`、`subagent_thread_id` 和 `subagent_type`。线程和回合指向直接父。停止时额外提供 `status`，取值为 `success`、`failed`、`timeout` 或 `cancelled`。不包含任务、路径列表、答案或推理。只创建线程没有启动观察，缺完成凭据没有停止观察。取消后仅保留已确认停止的清理机会，恢复不补发。子内部不执行普通 Hook。
 
-在 Ctrl+O 中[只停止一项委派](usage.md#委派只读调查和审阅)不会触发父回合的 `Interrupt`，同伴和已启动的父回合后台 Hook 继续运行。停止回执本身不触发 `SubagentStop`。若首输入前取消，没有启停观察。若终答已获接收并最终成功，停止观察仍报告 `success`。
+在 Ctrl+O 中[只停止一项委派](usage.md#委派只读调查和审阅)不会触发父回合的 `Interrupt`，同伴和已启动的父回合后台 Hook 继续运行。转后台沿用原子线程和来源回合，不重复启动观察。交接回执和停止回执本身不触发 `SubagentStop`。若首输入前取消，没有启停观察。若终答已获接收并最终成功，停止观察仍报告 `success`。
 
 ## 压缩结果检查
 

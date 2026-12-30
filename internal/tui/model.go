@@ -57,6 +57,7 @@ type transcriptMessage struct {
 	more                     bool
 	excerpt                  bool
 	activity                 *protocol.ToolActivityPayload
+	background               *protocol.BackgroundAgentActivity
 	agentPhase               protocol.AgentProgressPhase
 	agentNumber              int
 	agentStop                agentStopState
@@ -125,6 +126,7 @@ type Model struct {
 	panelQuery  panelQuery
 	statusPanel sessionStatusPanel
 	profile     mountedProfile
+	background  backgroundPanel
 	commands    commandPanel
 	agents      agentPanel
 	statusLine  statusLineView
@@ -172,7 +174,7 @@ func NewModel(
 
 // Init 返回初始命令。
 func (model Model) Init() tea.Cmd {
-	return tea.Batch(waitForControl(model.outputs), model.initialTranscriptQuery(), model.initialTaskQuery(), model.initialStatusWatch(), model.watchCommands(), model.editor.initialFileWait())
+	return tea.Batch(waitForControl(model.outputs), model.initialTranscriptQuery(), model.initialTaskQuery(), model.initialStatusWatch(), model.watchCommands(), model.watchAgents(), model.editor.initialFileWait())
 }
 
 // chatKey 只在本次分派中存活。纯本地浏览不能触发主线补读或提前结束转录交接。
@@ -197,6 +199,21 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		key.msg = value
 		next, cmd = model.handleKey(&key)
+	case agentResultReply:
+		cmd = model.receiveAgentResult(value)
+		next = model
+	case backgroundFailure:
+		model.background.failure(value)
+		next = model
+	case *agentNotice:
+		v := &model.background
+		if value == nil || value != v.notice || !v.timing {
+			return model, nil
+		}
+		if !v.finishNotice() {
+			v.timing = false
+		}
+		next = model
 	case commandReply:
 		cmd = model.receiveCommands(value)
 		next = model
@@ -280,6 +297,9 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	updated := next.(Model)
 	updated.retireSupersededInspection()
 	updated.invalidateStaleStatus()
+	if extra := updated.scheduleAgents(); extra != nil {
+		cmd = tea.Batch(cmd, extra)
+	}
 	if extra := updated.scheduleCommands(); extra != nil {
 		cmd = tea.Batch(cmd, extra)
 	}

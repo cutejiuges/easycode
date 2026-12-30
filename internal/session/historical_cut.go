@@ -221,13 +221,14 @@ type historicalCutCollector struct {
 	blocked                        bool
 	hasBlockedCuts                 bool
 	commandBlocked, hasCommandCuts bool
+	agentBlocked, hasAgentCuts     bool
 	cuts                           []HistoricalCut
 	number                         uint64
 	next                           int
 	more                           bool
 }
 
-func (history *historicalCutCollector) begin(record Record, hasCommittedInput, openRuns, openCommand bool) {
+func (history *historicalCutCollector) begin(record Record, hasCommittedInput, openRuns, openCommand, openAgent bool) {
 	offset, ok := history.snapshot.turnStarts[record.Sequence]
 	if !ok {
 		return
@@ -236,6 +237,7 @@ func (history *historicalCutCollector) begin(record Record, hasCommittedInput, o
 	if hasCommittedInput {
 		history.blocked = openRuns
 		history.commandBlocked = openCommand
+		history.agentBlocked = openAgent
 		history.active = HistoricalCut{
 			branchSelection: branchSelection{tip: history.snapshot.tip, sequence: record.Sequence - 1, bytes: offset},
 			turn:            record.TurnID, number: history.number,
@@ -254,6 +256,13 @@ func (history *historicalCutCollector) bindInput(ids []domain.InputID, sequence 
 func (history *historicalCutCollector) finish() {
 	cut := history.active
 	history.active = HistoricalCut{}
+	if history.agentBlocked {
+		history.agentBlocked = false
+		history.hasAgentCuts = history.hasAgentCuts || cut.input != ""
+		if !history.blocked && !history.commandBlocked {
+			return
+		}
+	}
 	if history.commandBlocked {
 		history.commandBlocked = false
 		history.hasCommandCuts = history.hasCommandCuts || cut.input != ""
@@ -295,4 +304,8 @@ func (plan ReplayPlan) HistoricalCuts() ([]HistoricalCut, bool) {
 // HasBlockedCommandCuts 报告保留前缀会遗漏后台结论的切点。
 func (plan ReplayPlan) HasBlockedCommandCuts() bool {
 	return plan.historical != nil && plan.historical.hasCommandCuts
+}
+
+func (plan ReplayPlan) HasBlockedAgentCuts() bool {
+	return plan.historical != nil && plan.historical.hasAgentCuts
 }

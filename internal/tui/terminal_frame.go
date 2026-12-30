@@ -17,6 +17,8 @@ func (a screenArea) contains(x, y int) bool {
 }
 
 type terminalGeometry struct {
+	agentOffer            protocol.BackgroundTarget
+	agentNotice           *agentNotice
 	command               commandFrame
 	agent                 agentFrame
 	scope                 chatScope
@@ -168,6 +170,7 @@ func (m StartupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		v := &chat.commands
 		v.shown = commandFrame{}
 		chat.agents.shown = agentFrame{}
+		chat.background.shown = protocol.BackgroundTarget{}
 		v.blurred = t.blurred || m.phase != shellChat
 		if reset || v.blurred {
 			v.confirm, v.stop = false, false
@@ -181,6 +184,7 @@ func (m StartupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if shown := t.exchange.shown.Load(); shown != nil && shown.epoch == t.frame.epoch && shown.scope == chat.scope {
 				v.shown = shown.command
 				chat.agents.shown = shown.agent
+				chat.background.shown = shown.agentOffer
 			}
 		}
 	}
@@ -197,6 +201,10 @@ func (m StartupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		updated.terminal.leavingSearch = true
 	}
 	updated.planFrame(reset)
+	// 已经展示的通知被面板或裁剪取代后结束，不能在原倒计时内重新弹出。
+	if chat := updated.chat; chat != nil && updated.terminal.frame.agentNotice == nil && chat.background.finishNotice() {
+		cmd = tea.Batch(cmd, scopeChatCommand(updated.generation, chat.scheduleAgents()))
+	}
 	mode := updated.mouseCommand()
 	return updated, tea.Batch(cmd, extra, mode)
 }
@@ -225,6 +233,7 @@ func (m *StartupModel) planFrame(reset bool) {
 		}
 		if frame.focus == focusComposer {
 			layout := c.auxiliaryLayout(c.editor.candidateRows())
+			frame.agentOffer, frame.agentNotice = layout.agentOffer, layout.agentNotice
 			if layout.offer {
 				frame.command = commandFrame{target: c.commands.update.Current.Target}
 			}

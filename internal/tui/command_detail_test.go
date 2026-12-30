@@ -407,7 +407,7 @@ func TestCommandOutcomeSurvivesEarlierTranscriptPage(t *testing.T) {
 	m.history = m.history.installWindow(page, true)
 	item.Activity.Status, item.Activity.Code = "success", "ok"
 	item.CommandSequence, item.Preview, item.PreviewMore = 8, "last chunk", true
-	m.installCommand(item)
+	m.installBackgroundResult(item)
 	m.history = m.history.installWindow(protocol.TranscriptListPage{Items: []protocol.TranscriptListItem{old}}, false)
 	row, ok := m.history.mainItem(item.Cursor)
 	if !ok || row.notes.CommandSequence != 8 || row.preview != "last chunk" || !row.previewMore {

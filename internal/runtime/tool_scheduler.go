@@ -75,7 +75,13 @@ func (tg *toolGroup) run(ctx context.Context, turn domain.TurnID) toolTurnDecisi
 		return tg.preservePrefix(err)
 	}
 	if last := tg.ordered[len(tg.ordered)-1]; last.result.Status() == tool.ResultBackgrounded {
-		tg.session.commands.pair(last.resultSequence)
+		if last.result.Capability() == tool.CapabilityAgent {
+			if err := tg.session.agents.pair(last.resultSequence); err != nil {
+				return tg.preservePrefix(err)
+			}
+		} else {
+			tg.session.commands.pair(last.resultSequence)
+		}
 	}
 	if err := tg.session.collectCommand(ctx, false); err != nil {
 		return tg.preservePrefix(err)
@@ -91,9 +97,13 @@ func (tg *toolGroup) run(ctx context.Context, turn domain.TurnID) toolTurnDecisi
 		return toolTurnDecision{failPairedTurn, settled.cause}
 	case ctx.Err() != nil:
 		return toolTurnDecision{failPairedTurn, fault.Wrap(fault.CodeUserCancelled, "turn was cancelled", context.Canceled)}
-	default:
-		return toolTurnDecision{action: continuePairedTurn}
 	}
+	if tg.turn != nil && tg.turn.canContinue() {
+		if err := tg.session.collectAgent(ctx, false); err != nil {
+			return tg.preservePrefix(err)
+		}
+	}
+	return toolTurnDecision{action: continuePairedTurn}
 }
 
 func (s toolSettlement) failure() error {
@@ -138,8 +148,17 @@ func (tg *toolGroup) executeToolCalls(ctx context.Context, turnID domain.TurnID)
 func (tg *toolGroup) scheduleToolCalls(ctx context.Context, turnID domain.TurnID) (toolSettlement, error) {
 	for index := 0; index < len(tg.ordered); {
 		call := tg.ordered[index]
-		if err := tg.session.collectCommand(ctx, call.original.Capability().WaitsForCommand()); err != nil {
+		if err := tg.session.collectBackground(ctx, call.original.Capability().WaitsForWorkspace()); err != nil {
 			return toolSettlement{}, err
+		}
+		if ctx.Err() != nil && tg.session.agents.busy() {
+			for _, next := range tg.ordered[index:] {
+				result := tool.NewInvocationErrorResult(next.original, tool.ResultCancelled, "cancelled", "Tool cancelled")
+				if err := tg.persistToolResult(context.WithoutCancel(ctx), turnID, &result); err != nil {
+					return toolSettlement{}, err
+				}
+			}
+			return toolSettlement{cause: ctx.Err()}, nil
 		}
 		if !call.original.Capability().Exclusive() {
 			end := index + 1

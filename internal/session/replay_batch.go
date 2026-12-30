@@ -35,6 +35,8 @@ func (c *replayCursor) acceptBatch(batch []Record) error {
 		return replayCorrupt("record interrupts fork summary hook settlement")
 	}
 	switch first.EventKind {
+	case EventBackgroundAgentFinished:
+		return c.acceptAgentSettlement(batch)
 	case EventBackgroundExecFinished:
 		return c.acceptBackgroundFinished(batch)
 	case EventHookRunStarted, EventHookRunFinished:
@@ -43,6 +45,9 @@ func (c *replayCursor) acceptBatch(batch []Record) error {
 		}
 		if err := c.plan.runs.accept(first, active, &c.compaction); err != nil {
 			return err
+		}
+		if b := &c.plan.agent; b.pending() && c.plan.runs.activations[b.source.Parent.TurnID] != c.plan.runs.current {
+			return replayCorrupt("background agent crossed activation")
 		}
 		if b := &c.plan.command; b.call != nil && c.plan.runs.activations[b.command.TurnID] != c.plan.runs.current {
 			return replayCorrupt("background command crossed activation")
@@ -59,10 +64,16 @@ func (c *replayCursor) acceptBatch(batch []Record) error {
 		c.compaction.sessionStartTarget = domain.SessionStartTarget{}
 		return nil
 	case EventForkSummaryStarted:
+		if c.plan.agent.pending() {
+			return replayCorrupt("branch cuts an open background agent")
+		}
 		if c.plan.command.call != nil {
 			return replayCorrupt("summary cuts an open background command")
 		}
 	case EventThreadForked:
+		if c.plan.agent.pending() {
+			return replayCorrupt("branch cuts an open background agent")
+		}
 		if c.plan.command.call != nil {
 			return replayCorrupt("branch cuts an open background command")
 		}
@@ -233,6 +244,7 @@ func (c *replayCursor) acceptFork(record Record) error {
 	if !c.claimThread(record.ThreadID) {
 		return replayCorrupt("repeated thread identity")
 	}
+	plan.agent = agentLedger{}
 	plan.ServiceID = payload.ServiceID
 	plan.LatestLocalTurn = ""
 	plan.Identity.ThreadID = record.ThreadID
@@ -254,6 +266,9 @@ func (c *replayCursor) beginTurn(batch []Record) error {
 	if err != nil || plan.runs.activations[record.TurnID] != "" {
 		return replayCorrupt("turn_started payload is invalid")
 	}
+	if b := &plan.agent; b.pending() && plan.runs.activations[b.source.Parent.TurnID] != started.ActivationID {
+		return replayCorrupt("background agent crossed activation")
+	}
 	if b := &plan.command; b.call != nil && plan.runs.activations[b.command.TurnID] != started.ActivationID {
 		return replayCorrupt("background command crossed activation")
 	}
@@ -261,12 +276,12 @@ func (c *replayCursor) beginTurn(batch []Record) error {
 		return err
 	}
 	if plan.historical != nil {
-		plan.historical.begin(record, plan.hasCommittedInput, len(plan.runs.pending) != 0, plan.command.call != nil)
+		plan.historical.begin(record, plan.hasCommittedInput, len(plan.runs.pending) != 0, plan.command.call != nil, plan.agent.pending())
 	}
 	plan.runs.activations[record.TurnID] = started.ActivationID
 	plan.LatestLocalTurn = record.TurnID
 	c.active = &activeReplayTurn{
-		command:  &plan.command,
+		command: &plan.command, agent: &plan.agent,
 		position: replayPosition{phase: awaitingInitialInput},
 		runs:     &plan.runs, activationID: started.ActivationID, artifacts: &c.artifacts,
 		turnID: record.TurnID, startSequence: record.Sequence, lastSequence: record.Sequence,
@@ -283,6 +298,9 @@ func (c *replayCursor) acceptNative(batch []Record) error {
 		return replayCorrupt("provider native commit placement is invalid")
 	}
 	if len(batch) == 1 {
+		if active.position.phase != awaitingToolOutputs {
+			return c.acceptAgentReport(batch[0])
+		}
 		return acceptToolOutputs(&c.plan, active, batch[0])
 	}
 	completed, err := acceptSampleBatch(&c.plan, active, batch, c.seenInvocations)

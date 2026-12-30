@@ -14,7 +14,7 @@ func savedContextTitle(item protocol.TranscriptListItem) string {
 	switch item.Kind {
 	case domain.TranscriptSessionStartContext:
 		return "SessionStart (" + string(item.SessionStartSource) + ") · Saved model context"
-	case domain.TranscriptImportedSummary, domain.TranscriptPromptContext, domain.TranscriptAsyncHookContext:
+	case domain.TranscriptImportedSummary, domain.TranscriptPromptContext, domain.TranscriptAsyncHookContext, domain.TranscriptAgentReport:
 		return item.Text
 	}
 	return ""
@@ -43,7 +43,13 @@ func (model *transcriptState) transcriptToolTitle(item transcriptDetailItem) str
 		if a.Status == "waiting" && item.ExecutionAdmitted {
 			a.Status = "running"
 		}
-		title := agentLabel(a.Target, model.agentNumber(a.InvocationID)) + " · " + row.agentOutcome(a)
+		row.agentNumber = model.agentNumber(a.InvocationID)
+		row.notes = item.TranscriptResultNotes
+		if bg := model.background; bg != nil && bg.Target.Invocation == a.InvocationID {
+			row.background = bg
+		}
+		label, outcome, _ := row.agentPresentation(a)
+		title := label + " · " + outcome
 		if live && (liveAgentPair(model.transcript, i) || liveAgentPair(model.transcript, i-1)) {
 			title += " · 2 agents"
 		}
@@ -218,6 +224,12 @@ func (model *transcriptState) detailLayout(screenWidth, screenHeight int, title,
 
 	headers := []string{title}
 	if activity.Tool == protocol.ToolAgent {
+		if item.Agent != nil {
+			activity.AgentStats = item.Agent.Stats
+		}
+		if bg := model.background; bg != nil && bg.Target.Invocation == activity.InvocationID && bg.Stats != nil {
+			activity.AgentStats = bg.Stats
+		}
 		headers = append(headers, agentRows(agentDetails(activity), width)...)
 	}
 	headers = append(headers, b.detailNotices()...)
