@@ -12,7 +12,7 @@
 
 [近期功能开发计划](feature-development-plan.md)第一迭代已实现 F01a 启动错误与帮助、F01b 离线配置诊断、F03 运行中回合审阅。三个变更已于 2026-12-25 完成[联合验收](../../openspec/changes/archive/2026-12-25-add-turn-change-review/tasks.md#归档前联合验收)并分别归档，当前范围见[能力清单](capability-status.md)。
 
-**2026-12-20 结束集中架构治理，正式恢复新功能开发。** [全仓复审](architecture-governance.md#本次全仓复审)未发现新增 P1 故障，[G28 单人仓库主线保护](../testing.md#g28-单人仓库主线保护方案)已启用并核验。按[恢复开发决定](architecture-governance.md#恢复开发决定)继续以独立功能切片走 OpenSpec 和 PR。[剩余治理](architecture-governance.md#后续治理顺序)优先安排 G29，G30–G33、G34 其余维护和 G28 静态检查补强随实际变化推进。
+**2026-12-20 结束集中架构治理，正式恢复新功能开发。** [全仓复审](architecture-governance.md#本次全仓复审)未发现新增 P1 故障，[G28 单人仓库主线保护](../testing.md#g28-单人仓库主线保护方案)已启用并核验。按[恢复开发决定](architecture-governance.md#恢复开发决定)继续以独立功能切片走 OpenSpec 和 PR。[G29](architecture-governance.md#后续治理顺序)已实现保存前的分批核算与线程内取消。G30–G33、G34 其余维护和 G28 静态检查补强随实际变化推进。
 
 2026-12-18 暂停新功能开发后，按[架构治理与重构计划](architecture-governance.md)推进八个阶段。G01–G04 已合入并归档，第一阶段 G08 和 G05 已完成 Session 回放取消与恢复状态治理，四份主规格已同步，两个变更均已归档。第二阶段的 Provider 能力绑定（G10）与 Runtime 回合状态隔离（G06）已通过实现复核、全量 race、联合回归与真实双协议兼容端点验收，两份主规格已同步，两个变更均已归档并合入。第三阶段的[工具组提交、结果校验与预览限额](architecture-governance.md#第三阶段工具组治理)已于 2026-12-19 按 G07、G15、G16 顺序完成实施和独立验收。实现复核修复了回执顺序、执行证据及恢复额度问题，全量 race 与双协议真实兼容端点联合回归通过，三份主规格已同步，三个变更均已归档并合入。[第四阶段资源生命周期治理](architecture-governance.md#第四阶段资源生命周期治理)按 G09、G11 顺序完成 HTTP SSE 与宿主生命周期治理，实现复核修复了取消交接、并行关闭、错误保留和候选发布身份问题。全量 race 和两种真实兼容协议的跨进程续写、流式中断与再次恢复均通过，两份主规格已同步，两个变更已归档并通过 [PR #66](https://github.com/cutejiuges/easycode/pull/66) 合入。HTTP SSE 已禁止自动重定向，使用网关时填写最终 API 前缀。
 
@@ -370,7 +370,7 @@ P3 不采用一个覆盖全部工具的长线 change。以下名称是推荐顺�
 
 Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘要与展开详情决定交互；Codex `c248f6d48b` 的 unified_exec、Seatbelt 和进程生命周期分层决定内核边界。当前固定 non-login `/bin/sh`、环境 allowlist、workspace 写入和禁用网络；缺少适配时返回 `unsupported_platform`。Darwin 清理原进程组，Linux 用独立 PID 命名空间收回后代。输出或清理无法确认仍报告不确定并停止续写。P8 的完整平台矩阵尚未完成。
 
-F10 `add-linux-command-sandbox` 已在 Linux amd64 和 arm64 客户机验证非特权前台命令、双协议批准及恢复、断网、清理和真实宿主 PTY 交互。Claude Code 的审批和反馈路径、Codex 的目录身份校验及退出监督分别用于交互与执行边界。详情见[平台隔离](../architecture/tool-system.md#linux-前台命令隔离)。Linux 上 Hook 进程、宿主 Git 审阅和子进程 PTY 仍未开放。
+F10 `add-linux-command-sandbox` 已在 Linux amd64 和 arm64 客户机验证非特权前台命令、双协议批准及恢复、断网、清理和真实宿主 PTY 交互。Claude Code 的审批和反馈路径、Codex 的目录身份校验及退出监督分别用于交互与执行边界。Ubuntu 26.04.1 两种架构已验证发行版受限 Bubblewrap 和手动转后台。Ubuntu 24.04 默认保护下仍可能拒绝执行。见[平台隔离](../architecture/tool-system.md#linux-前台命令隔离)和[安装条件](../usage.md#linux-执行条件)。Linux 上 Hook 进程、宿主 Git 审阅和子进程 PTY 仍未开放。
 
 1. `add-read-tool-loop`（已实现）：以 Read 建立 catalog、双 Provider wire、多 sample Runtime、durable ready/result、ledger 和恢复的最小闭环。
 2. `add-search-tools-and-ordered-parallelism`（已实现）：增加 Glob/Grep、连续只读并发和按调用顺序提交。

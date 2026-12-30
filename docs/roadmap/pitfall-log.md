@@ -20,6 +20,24 @@
 
 沙箱的 `localhost:端口` 规则仍能访问本机非回环地址的同端口服务。准备与常驻进程都禁止 IP 网络。只有宿主在单独批准后访问官方源。npm 可能为不同版本约束查询同一包，适配器在本次求解内回放核验过的元数据。受管 DNS 返回保留网段时按来源受阻处理，不能跳过目标地址校验。参见[来源边界](../../internal/extension/mcp/registry_test.go)和[离线安装](../../internal/extension/mcp/preparation_darwin_test.go)。
 
+## Ubuntu 上的命令准备和退出要分别核实
+
+2026-12-30 在 Ubuntu 26.04.1 上复验，系统已带受限 AppArmor 规则并不意味着已安装 Bubblewrap。系统工具的从属绑定允许接收上游事件。检查最终挂载的可选字段时仍须排除 `shared:`，四个设备按实际对象和用途核对。放行后上游挂卸载可见，见[使用边界](../usage.md#linux-执行条件)。
+
+外层进程结束不能证明内层和用户命令都已结束。失联验收还需核对终端的最后一屏与会话事实。实测强停外层时，已写入唯一不确定终态，随后控制流关闭却覆盖了命令提示。现在复用[命令详情](../../internal/tui/command_decision.go)和原会话错误，避免将其误报为会话目录故障。
+
+安装目录检查会在上下文取消时返回拒绝。若把所有拒绝都归为存储冲突，用户按 Esc 也可能看到 `unsafe_storage_layout`。身份交接因取消中止时，观察者还可能先于所有者进入排空。现在[存储检查](../../internal/tool/builtin/sandbox_sources_linux.go)保留取消原因，[收尾回归](../../internal/tool/builtin/process_execution_test.go)固定这一顺序，核对无用户退出码、捕获器只结算一次。
+
+## 目录短批与取消都不能当作扫描结束
+
+2026-12-27 复验 G29 时，在同一线程首笔预留打开前取消，旧实现仍打开剩余 1,023 笔。新实现用独立目录游标，在批次和调用之间检查上下文。正数读取可能返回短批，仍需读到 EOF。成功返回的末批也要先查取消。[对账回归](../../internal/session/artifact/store_unix_test.go)还用另一句柄验证了阻塞期间不能提前交出根锁。
+
+首轮分批后，macOS 上目录名驻留减少，累计分配增加 21%。Go 1.24.13 的 Darwin 目录读取每次都会分配临时目录项，小目录也要再读一次确认 EOF。试过 cgo 和 Go 内部绑定，分别增加了构建分支和工具链升级风险。`unix.ReadDirent` 在 Darwin 续读会重开并跳过前若干项，不能用来追踪正在改名的暂存。最终两端[共用公开接口](../../internal/session/artifact/quota_unix.go)，保留明确的 EOF 检查。衡量代价时区分[累计分配与 GC 后存活堆](../../openspec/changes/archive/2026-12-30-bound-artifact-quota-scan/verification.md)。
+
+2026-12-28 复查还复现了单流预留已经出现两个不同暂存 ID，先打开的暂存消失，重查只剩一个 ID 后误放行。应在打开输出前先检查整批候选，区分两条独立流和同一流的两种名称。回归见 `TestQuotaExcessBeforeStageRetry`。
+
+同日在 Ubuntu 的 ext4 目录里，唯一的 `reservation.pending` 排在第 44 项。准备项不允许存在输出，前两个名称已证明目录损坏。此时未读到准备项，不能推断该名字已消失。[维护与对账共用的检查](../../internal/session/artifact/quota_unix.go)保留超量证据，只有读完仍未见预留时才据此报告不可用。`TestInterruptedPreparation` 固定前两个返回名称，避免依赖文件系统顺序。
+
 ## 后台命令的回执和本地结果属于不同的读取时刻
 
 2026-12-27 验证 F12 时，超过 4 KiB 的合法改参被通用 JSON 键序检查误判。使用 Hook 的强类型解码和输入摘要校验后，回执可以完整保留来源与有效参数。大输出实测也发现，复用原命令详情时会把本地截断误标成模型已读。详情改用独立结算序号标识本地预览，旧页不能顶替新结果。回归见[交接与预算](../../internal/runtime/exec_runtime_test.go)、[通知与过期查询](../../internal/app/task_transcript_test.go)和[详情呈现](../../internal/tui/command_detail_test.go)。
@@ -33,6 +51,8 @@ Ubuntu 上若命令尚未到达审批就报 `hook_config_invalid`，先核对工
 2026-12-27 在 Ubuntu 24.04.4 LTS 实测，构建支持命令执行，但默认 AppArmor 策略拒绝了非特权账号的身份映射。系统 Bubblewrap 也无法完成最小启动。只给受保护的程序副本临时授权后，普通账号成功执行。参见[主机检查步骤](../usage.md#linux-执行条件)。
 
 另一次 Shell 已经运行，两家协议却都缺少大输出引用。原因是测试使用的 `/usr/bin/awk` 经 `/etc/alternatives/awk` 跳转到 `/usr/bin/mawk`，中间目录在沙箱内不可见。[恢复测试](../../internal/app/artifact_resume_unix_test.go)改为在私有临时工程生成固定内容并用 `cat` 输出。保留 17,000,000 字节、保存前缀、流间隔离和恢复等价断言，未扩大系统读根。
+
+2026-12-28 在同一台 Ubuntu 上复验 G29 时，预留发布成功，内核审计随后记录 `unprivileged_userns` 拒绝执行 `/proc/self/exe`。此时还没有启动 Shell。模拟服务因缺少引用返回空响应，又引出了流协议错误。现在[专项](../testing.md#linux-前台命令验收)先由同一程序做最小执行检查，模拟服务始终结束响应，再按命令终态、保存结果和原生请求逐层定位，避免把启动失败归因于配额或服务端。
 
 ## Linux 取消不能抢在准备帧之前
 

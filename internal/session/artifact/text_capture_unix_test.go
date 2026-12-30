@@ -146,15 +146,25 @@ func TestSearchObjectsRejectReplacedLinksAndSameLengthCorruption(t *testing.T) {
 }
 
 func TestMCPReservation(t *testing.T) {
+	const text = "one"
 	s, _ := testStore(t)
+	want := int64(tool.MCPResultBytes)
 	for _, complete := range []bool{true, false} {
 		id, _ := tool.GenerateInvocationID()
 		c, e := s.StartText(t.Context(), id, tool.CapabilityMCP)
 		requireOK(t, e)
-		requireOK(t, c.WriteText("one"))
+		requireOK(t, c.WriteText(text))
 		total, _, err := s.usage(t.Context())
-		if err != nil || total < 1<<20 || total > 1<<20+3 {
+		if err != nil || total != want {
 			t.Fatal("wrong live reservation", total, err)
+		}
+		if !complete {
+			// 暂存超出 MCP 预留时，不能按搜索流的上限核验后仍只收取 1 MiB。
+			requireOK(t, c.storage.stdout.file.Truncate(tool.MCPResultBytes+1))
+			if _, _, err := s.usage(t.Context()); !errors.Is(err, tool.ArtifactReadCorrupt) {
+				t.Errorf("accepted oversized MCP stage: %v", err)
+			}
+			requireOK(t, c.storage.stdout.file.Truncate(int64(len(text))))
 		}
 		saving := c.Finish(complete, true)
 		d, ok := saving.Descriptor()
@@ -162,5 +172,7 @@ func TestMCPReservation(t *testing.T) {
 			t.Fatal("partial MCP publication")
 		}
 		requireOK(t, c.Close())
+		// 下一笔申请只计入前一笔已经释放的实占。
+		want += int64(len(text))
 	}
 }

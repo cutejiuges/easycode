@@ -22,12 +22,18 @@ EASYCODE_TEST_MCP_IMAGE=1 go test -count=1 -timeout 220s \
 
 ```sh
 make verify
-go test -count=1 -tags linux_sandbox -run '^Test(Linux|BackgroundExecPairAndRecover|ReadPatchExecApprovedLoopForBothProviders|ArtifactResumeKeepsNativeRequestAndReadOnlyHistory)' ./internal/tool/builtin ./internal/app
+go test -count=1 -tags linux_sandbox -run '^Test(Linux|ProcessExecutionSettlesOnlyAcquiredStreams|BackgroundExecPairAndRecover|ReadPatchExecApprovedLoopForBothProviders|ArtifactResumeKeepsNativeRequestAndReadOnlyHistory)' ./internal/tool/builtin ./internal/app
 ```
 
 `make verify` 保留普通测试和选定 race 用例，专属正向验收单独运行。还需在一次性 Linux 主机内建立回环、受控非回环和工作区 Unix 套接字对照，确认宿主可连接，命令和后代实际报告拒绝且服务端无新连接。用屏障替换来源和挂载，用持锁后代验证前台或宿主退出后的清理。禁用必要隔离能力的反例只能在专用客户机中进行，核对零执行。宿主 PTY 验收需核对拒绝反馈、调整尺寸、一次同意、中断、双流分页、恢复和退出后的终端属性。Linux 的交互验收独立于 macOS `make smoke`。
 
-在限制非特权用户命名空间的主机上，先按[运行条件](usage.md#linux-执行条件)用实际安装的程序做一次最小检查。`unshare`、`bwrap` 与 EasyCode 可能匹配不同的 AppArmor 规则，另一个程序的测试结果无法代表 EasyCode。不要用 root 跑命令。若需单独授权测试，请管理员复核通过 `go test -c -tags linux_sandbox` 构建的 `builtin.test` 和 `app.test`，核对摘要后只为受保护的固定副本临时授权。测试结束卸载临时规则，删除副本，并复查原先的限制。不要授权整个临时目录或用户可写的构建目录。
+[大输出恢复专项](../internal/app/artifact_resume_unix_test.go)在 Linux 上先由 `app.test` 在独立会话批准一次限时 `/bin/true`。探测不通过时专项直接失败。若提示 `sandbox_unavailable`，按[运行条件](usage.md#linux-执行条件)核对当前测试程序的隔离条件和审计记录。探测通过后，分别检查两种协议的真实命令终态、双流保存、请求内的标准输出引用和恢复等价性。日常 CLI 和离线 `doctor` 不执行这项探测。
+
+Ubuntu 26.04 需区分日常 CLI 和测试程序。保持默认保护，核对发行版工具、规则和[安装位置](usage.md#linux-执行条件)。`go test` 的临时程序通常在授权读根外。此时可用 `go test -c -tags linux_sandbox` 分别构建 `builtin.test` 和 `app.test`，核对摘要，在一次性客户机已核准的系统读根中放置固定副本。由普通账号执行相同的 `-test.run`，不得给测试进程增加授权或把整个临时目录加入读根。带同一标签的测试失败时检查实际运行对象，不能用直接执行系统工具的结果替代。
+
+发行版路径还应验证首次没有工具时的结果、PATH 同名程序不生效、私有安装与放行前子挂载被拒绝、工作区及公开程序可用。通过屏障在命令已经运行后挂入和卸载空只读文件系统，核对单向可见性及宿主恢复。交接前整体移动程序所在读根，确认不下发命令。核对外层工具的执行文件，确认 CLI、内层实际程序和只读别名的设备与 inode 一致，Shell 无控制附件。在公开程序目录检查和内层交接复核中分别触发取消，核对没有放行、未误报目录冲突或启动失败，且双流只结算一次。固定内层先退、外层转交退出码的顺序，区分主动强停、监督意外失联和真实 Shell 退出 137。单独结束外层时，必须核对进程和后代消失、双流收尾、原生输出仅配对一次、以 `outcome_uncertain` 封闭且无模型续调。终端保留命令检查提示和失败退出。检查前后 AppArmor 规则、限制开关及宿主挂载变化。
+
+2026-12-30 在 Ubuntu 26.04.1 arm64 硬件虚拟化和 amd64 整机模拟客户机上分别运行同架构内核、系统工具、CLI、双 Provider 模拟服务及上述专项。另在 Debian 13 arm64 保持原生隔离对照。详见[本次验收](../openspec/changes/archive/2026-12-30-integrate-distro-bubblewrap/verification.md)。
 
 2026-12-27 的 F10 使用 Alpine Linux 7.3.9-0-virt 客户机，arm64 为硬件虚拟化，amd64 为 QEMU 整机模拟。两者均运行目标架构内核、CLI、专属测试和宿主 PTY，arm64 另跑全仓质量门。另在 Ubuntu 24.04.4 LTS 物理 amd64 主机上验证了默认策略拒绝和临时应用级授权后的成功路径。未验证 Windows 原生执行。
 
@@ -54,9 +60,13 @@ go test -count=1 -tags linux_sandbox -run '^Test(Linux|BackgroundExecPairAndReco
 
 [依赖方向](../internal/architecture/architecture_test.go)按每份生产文件的原始导入路径判断，受限包的来源和目标均以完整路径段匹配。Runtime 依赖抽象入口，禁止具体适配器、传输、工具执行及会话存储捷径。Provider 自身可用精确的传输入口，装配、家族选择和类型断言另由 [Provider 流程](../internal/architecture/provider_flow_test.go)检查。共享流程子包沿用所属层的限制，绑定例外核对包、函数和接收者，避免同名方法绕过。核心层资源包及 `path/filepath` 的文件系统操作见 [checkImports](../internal/architecture/contract_boundaries_test.go)，纯路径运算保留。
 
-[TestConstructorBuildBoundaries](../internal/architecture/current_contract_test.go) 用文件名和构建条件区分 darwin/arm64、linux/amd64、windows/amd64 及只用于识别回退文件的 freebsd/amd64，均禁用 cgo。按组合检查 `New*`、可解析的调用与隐藏协程。静态路径包含可辨认的文件描述符操作、`unix.Openat` 等系统调用和实际被调用的局部函数别名。函数值按声明与赋值顺序解析，仅保存回调不会触发检查。诊断包括目标、构造入口、实际文件及符号。出现 `build-coverage` 或 `build-constraint` 时核对文件条件和组合是否需要更新，不跳过文件。静态组合不构成平台运行验收。动态回调、外部工厂返回值和资源退出仍靠有针对性的行为验证。
+[TestConstructorBuildBoundaries](../internal/architecture/current_contract_test.go) 用文件名和构建条件区分 darwin/arm64、linux/amd64、linux/arm64、windows/amd64 及只用于识别回退文件的 freebsd/amd64，均禁用 cgo。按组合检查 `New*`、可解析的调用与隐藏协程。静态路径包含可辨认的文件描述符操作、`unix.Openat` 等系统调用和实际被调用的局部函数别名。函数值按声明与赋值顺序解析，仅保存回调不会触发检查。诊断包括目标、构造入口、实际文件及符号。出现 `build-coverage` 或 `build-constraint` 时核对文件条件和组合是否需要更新，不跳过文件。静态组合不构成平台运行验收。动态回调、外部工厂返回值和资源退出仍靠有针对性的行为验证。
 
 导入图取所有平台文件的并集。同名类型保留各平台定义。预留身份检查覆盖可识别的 `protocol.Event` 值和指针。版本分派要求各分支实际选用不同解码器，共享头部不会遮蔽分派，仅读取额外元数据不会触发诊断。语法检查不能证明跨包间接别名、多层包装或动态派发的行为。无法确定接收者类型的字段访问、无标记的新占位及内容修订的业务含义仍需评审。
+
+## 产物目录读取
+
+macOS 与 Linux 共用[配额扫描](../internal/session/artifact/quota_unix.go)。两端运行 `CGO_ENABLED=0 go test -count=1 ./internal/session/artifact`，核对短批续读、正式与准备预留、超量、活动暂存改名、取消、维护和真实进程竞争。用 [MCP 预留回归](../internal/session/artifact/text_capture_unix_test.go)区分 1 MiB 活动预留、超限一字节和释放后的实占。比较性能时分开采集扫描耗时、累计分配与 GC 后存活量，保留明确 EOF 和超量拒绝。见 [G29 验收](../openspec/changes/archive/2026-12-30-bound-artifact-quota-scan/verification.md)。
 
 ## 当前规则（2026-12-22）
 

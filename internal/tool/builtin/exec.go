@@ -72,7 +72,7 @@ func NewExecPlanner() *ExecPlanner {
 	var inherit []string
 	switch runtime.GOOS {
 	case "linux":
-		sandboxID, environmentID = "linux-workspace-offline", "linux-minimal-command-environment"
+		sandboxID, environmentID = "linux-workspace-offline-cli-inbound", "linux-minimal-command-environment"
 	case "darwin":
 		sandboxID, environmentID = "darwin-workspace-offline", "minimal-command-environment"
 		inherit = []string{"PATH", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_NUMERIC"}

@@ -3,11 +3,93 @@
 package builtin
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"easycode/internal/executor/process"
 	"easycode/internal/tool"
+	"golang.org/x/sys/unix"
 )
+
+// 切换发生在选中和复核之间。即使原句柄仍可用，也不能接受消失或同名替代的程序。
+func TestLinuxPinnedProgram(t *testing.T) {
+	root := t.TempDir()
+	name := filepath.Join(root, "bwrap")
+	if err := os.WriteFile(name, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := openLinuxPath(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	f, err := openLinuxPath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	check := func(system bool) error { return verifyLinuxFile(f, dir, "bwrap", system) }
+	if check(true) == nil || check(false) != nil {
+		t.Fatal("unexpected system or workspace access")
+	}
+	// 目录检查只报告拒绝，调用方须区分检查期间的取消和真实的存储冲突。
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := verifyLinuxSystemFile(ctx, "/easycode", f, nil, func(context.Context, *os.File) error {
+		cancel()
+		return os.ErrPermission
+	}); err != context.Canceled {
+		t.Fatal("lost cancellation during directory check", err)
+	}
+	if err = os.Chmod(name, os.ModeSetuid|0755); err != nil || check(false) == nil {
+		t.Fatal("accepted privileged program", err)
+	}
+	if err = os.Chmod(name, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(name, name+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if check(false) == nil {
+		t.Fatal("accepted removed program")
+	}
+	if err = os.WriteFile(name, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if check(false) == nil {
+		t.Fatal("accepted replacement")
+	}
+}
+
+func TestLinuxPreparedMounts(t *testing.T) {
+	table, err := parseLinuxMounts(strings.NewReader("11 1 1:1 / /workspace rw master:3 propagate_from:4 - ext4 root rw\n12 1 1:1 / /bin ro master:3 shared:7 - ext4 root rw\n"))
+	if err != nil || len(table) != 2 || table[0].shared || !table[1].shared {
+		t.Fatal("unexpected mount propagation", err)
+	}
+	table[1].path, table[1].device = "/workspace", "2:2"
+	if checkSourceMount(table, linuxSource{path: "/workspace", mountID: 11}) == nil {
+		t.Fatal("accepted stacked mount")
+	}
+	zero, err := openLinuxPath("/dev/zero")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zero.Close()
+	if matchLinuxBinding("/dev/null", int(zero.Fd()), int(zero.Fd())) {
+		t.Fatal("accepted wrong device")
+	}
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0777); err != nil {
+		t.Fatal(err)
+	}
+	if dir, err := trustedLinuxDirectory(parent); err == nil {
+		dir.Close()
+		t.Fatal("trusted replaceable directory")
+	}
+}
 
 func TestLinuxRejectsUnboundEntryAndInvalidReceipt(t *testing.T) {
 	for _, args := range [][]string{{"--internal-command-child"}, {"--internal-command-child", "extra"}, {"--internal-git-child"}} {
@@ -15,12 +97,43 @@ func TestLinuxRejectsUnboundEntryAndInvalidReceipt(t *testing.T) {
 			t.Fatal("unbound child accepted")
 		}
 	}
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(pair[0])
+	defer unix.Close(pair[1])
+	// 没有内核身份、截断的报文和附加文件都不能成为执行许可。
+	for _, payload := range [][]byte{{innerIdentity, 0}, {innerIdentity, 0, 0}} {
+		if _, err := unix.Write(pair[1], payload); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := readLinuxIdentity(pair[0]); err == nil {
+			t.Fatal("accepted invalid identity")
+		}
+	}
+	var pipe [2]int
+	if unix.Pipe2(pipe[:], unix.O_CLOEXEC|unix.O_NONBLOCK) != nil {
+		t.Fatal("pipe failed")
+	}
+	defer unix.Close(pipe[0])
+	err = unix.Sendmsg(pair[1], []byte{innerIdentity, 0}, unix.UnixRights(pipe[1]), nil, 0)
+	unix.Close(pipe[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = readLinuxIdentity(pair[0]); err == nil {
+		t.Fatal("accepted attached file")
+	}
+	if n, e := unix.Read(pipe[0], make([]byte, 1)); n != 0 || e != nil {
+		t.Fatal("leaked received descriptor", e)
+	}
 	p := linuxProcess{}
 	advance := func(kind byte) error {
 		return p.advance(t.Context(), kind, 0, func() bool { t.Fatal("duplicate release"); return false })
 	}
-	if advance(commandStopped) != process.CleanupUnknown {
-		t.Fatal("stop confirmed before preparation")
+	if advance(innerIdentity) != process.CleanupUnknown || advance(commandStopped) != process.CleanupUnknown {
+		t.Fatal("invalid frame accepted before preparation")
 	}
 	p.phase = releaseCommand
 	if advance(commandExited) != process.CleanupUnknown || advance(commandStarted) != nil || advance(commandStarted) != process.CleanupUnknown || advance(commandExited) != nil || advance(commandExited) != process.CleanupUnknown {
@@ -31,7 +144,7 @@ func TestLinuxRejectsUnboundEntryAndInvalidReceipt(t *testing.T) {
 func TestLinuxApprovalBindsActualSandbox(t *testing.T) {
 	inv := processTestCandidate(t).Invocation()
 	candidate, err := NewExecPlanner().Prepare(inv)
-	if err != nil || candidate.Sandbox().Revision() != "linux-workspace-offline" || candidate.Environment().Revision() != "linux-minimal-command-environment" {
+	if err != nil || candidate.Sandbox().Revision() != "linux-workspace-offline-cli-inbound" || candidate.Environment().Revision() != "linux-minimal-command-environment" {
 		t.Fatal("wrong Linux approval profile", err)
 	}
 	env, _ := tool.NewEnvironmentPolicy("minimal-command-environment", nil)
@@ -43,6 +156,14 @@ func TestLinuxApprovalBindsActualSandbox(t *testing.T) {
 	planner := NewSandboxPlanner()
 	if _, err := planner.Plan(foreign, "/src"); err == nil {
 		t.Fatal("another platform's approval accepted")
+	}
+	previous, _ := tool.NewSandboxProfile("linux-workspace-offline", false, true)
+	prior, err := tool.NewExecCandidate(inv, candidate.Shell(), candidate.Environment(), previous)
+	if err != nil || prior.Fingerprint() == candidate.Fingerprint() {
+		t.Fatal("old approval still matches")
+	}
+	if _, err = planner.Plan(prior, "/src"); err == nil {
+		t.Fatal("accepted previous sandbox")
 	}
 	first, err := planner.Plan(candidate, "/src")
 	other, e := planner.Plan(candidate, "/elsewhere")

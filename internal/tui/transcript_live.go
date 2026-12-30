@@ -10,7 +10,7 @@ import (
 
 func (h *transcriptState) startTurn() {
 	h.sampleIndex = 0
-	h.mcpUncertain = false
+	h.uncertainToolNotice = ""
 	h.folds.selected = foldKey{}
 	h.sampleStartID = h.nextTextID
 	h.main.liveBytes = 0
@@ -180,8 +180,13 @@ func (m *Model) applyTool(event protocol.Event) (*detailRead, string) {
 	if event.Kind == protocol.EventToolTerminal {
 		h.toolClosed[payload.InvocationID] = true
 		// 历史换页和同组后续取消都不能覆盖已确认的核实提醒。
-		if payload.Tool == protocol.ToolMCP && payload.Status == string(tool.ResultOutcomeUncertain) {
-			h.mcpUncertain = true
+		if payload.Status == string(tool.ResultOutcomeUncertain) {
+			switch payload.Tool {
+			case protocol.ToolMCP:
+				h.uncertainToolNotice = "MCP outcome is uncertain. Verify effects before retrying."
+			case protocol.ToolShell:
+				_, h.uncertainToolNotice = commandFailure(payload)
+			}
 		}
 	}
 	if h.reading.detached && (h.transcript[index].activity == nil || *h.transcript[index].activity != payload) {

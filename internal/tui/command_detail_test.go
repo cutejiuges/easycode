@@ -243,6 +243,14 @@ func TestCommandResultGuidanceUsesOnlyRecordedOutcome(t *testing.T) {
 		if strings.Contains(m.View(), tc.note) || !strings.Contains(m.View(), "full command first line") {
 			t.Fatal("wrong input", m.View())
 		}
+		if tc.status == "outcome_uncertain" {
+			shell, _ := pickerTestModel(t)
+			shell.mount(m, false)
+			shell = pickerUpdate(shell, scopedChatMessage{generation: shell.generation, value: eventStreamClosedMsg{}})
+			if shell.ExitCode() != 1 || !strings.Contains(shell.View(), tc.note) {
+				t.Fatal("lost command outcome on shutdown", shell.View())
+			}
+		}
 	}
 }
 

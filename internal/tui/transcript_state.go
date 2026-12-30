@@ -455,7 +455,7 @@ type transcriptState struct {
 	postHooks                 map[string]protocol.PostHookCommittedPayload
 	toolItems                 map[string]int
 	toolClosed                map[string]bool
-	mcpUncertain              bool
+	uncertainToolNotice       string
 	toolActivities            map[string]toolActivityState
 	detailOpen                bool
 	detailScroll              int
