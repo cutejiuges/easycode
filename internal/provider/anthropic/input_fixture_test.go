@@ -51,23 +51,12 @@ func testCommitHistory(t *testing.T, history *nativeHistory, entries ...nativeHi
 
 func testCommitUserInput(t *testing.T, conversation *Conversation, text string) {
 	t.Helper()
-	id := testInputID(text)
-	user, err := domain.NewUserInput(id, text)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, err := domain.NewInputAssociation(domain.TurnID(id), domain.InputInitial, 0, []domain.InputID{id})
-	if err != nil {
-		t.Fatal(err)
-	}
-	prepared, err := conversation.PrepareUserInputs(a, []domain.UserInput{user})
-	if err != nil {
-		t.Fatal(err)
-	}
+	prepared := testsupport.PrepareUserInput(t, conversation, testInputID(text), text)
 	if err := prepared.Finalize(); err != nil {
 		t.Fatal(err)
 	}
 }
+
 func testRestoreRecords(t *testing.T, envelopes []provider.NativeCommitEnvelope, outputEvidence ...[]tool.ModelOutput) []provider.RestoreRecord {
 	t.Helper()
 	var turnID domain.TurnID
@@ -207,23 +196,12 @@ func (conversation *Conversation) TestRequest(input provider.TurnInput) (codec.C
 	return plan.body(conversation.provider.config.CachePolicy.Anthropic())
 }
 
-func compileMessagesRequest(
-	model string,
-	maxTokens int,
-	history []nativeHistoryEntry,
-	projectInstructions *domain.ProjectInstructionsSnapshot,
-	toolView tool.FacadeView,
-) (codec.CanonicalJSON, error) {
-	if projectInstructions != nil {
-		if err := projectInstructions.Validate(); err != nil {
-			return codec.CanonicalJSON{}, fmt.Errorf("project instructions snapshot is invalid: %w", err)
-		}
+func testSamplingPlan(t *testing.T, model string, history []nativeHistoryEntry, project *domain.ProjectInstructionsSnapshot, catalog tool.CatalogSnapshot) samplingRequestPlan {
+	t.Helper()
+	input := testsupport.RequestInput(t, domain.ProviderAnthropic, catalog, project)
+	plan, err := planWindowSamplingRequest(model, input, domain.RequestSample, func() []nativeHistoryEntry { return history })
+	if err != nil {
+		t.Fatal(err)
 	}
-	if toolView.Family() != domain.ProviderAnthropic || len(toolView.Facades()) != 11 {
-		return codec.CanonicalJSON{}, fmt.Errorf("anthropic tool catalog view is invalid")
-	}
-	return codec.MarshalCanonical(
-		buildMessagesRequest(model, maxTokens, history, projectInstructions, toolView),
-		maxMessagesRequestBytes,
-	)
+	return plan
 }

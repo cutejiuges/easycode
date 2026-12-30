@@ -17,6 +17,7 @@ import (
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/provider"
+	"easycode/internal/provider/testsupport"
 	"easycode/internal/secret"
 )
 
@@ -194,17 +195,17 @@ func TestConversationUsesNativeHistoryAcrossTwoTurnsAndBaseURLForms(t *testing.T
 			if len(requests) != 2 {
 				t.Fatalf("request count: %d", len(requests))
 			}
-			firstCompiled, err := compileResponsesRequest("gpt-test", append([]nativeHistoryEntry(nil), testInputEntry(t, NewUserItem("first"))), nil, testOpenAIToolView(t))
+			firstCompiled, err := testSamplingPlan(t, "gpt-test", []nativeHistoryEntry{testInputEntry(t, NewUserItem("first"))}, nil, testsupport.ToolCatalog(t)).body()
 			if err != nil {
 				t.Fatalf("compile first expected request: %v", err)
 			}
-			secondCompiled, err := compileResponsesRequest("gpt-test", append(testAssociatedHistory([]nativeHistoryEntry{testInputEntry(t, NewUserItem("first")), {
+			secondCompiled, err := testSamplingPlan(t, "gpt-test", append(testAssociatedHistory([]nativeHistoryEntry{testInputEntry(t, NewUserItem("first")), {
 				Kind: nativeHistorySample,
 				Outputs: []NativeItem{{
 					Type: "message", ID: "msg-1", Role: "assistant",
 					Content: []ContentPart{{Type: "output_text", Text: "answer"}},
 				}},
-			}}), testInputEntry(t, NewUserItem("second"))), nil, testOpenAIToolView(t))
+			}}), testInputEntry(t, NewUserItem("second"))), nil, testsupport.ToolCatalog(t)).body()
 			if err != nil {
 				t.Fatalf("compile second expected request: %v", err)
 			}

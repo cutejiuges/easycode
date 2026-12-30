@@ -17,6 +17,8 @@ func TestContractBoundaryExamples(t *testing.T) {
 		{"session/sub", `import _ "easycode/internal/app/host"`, "dependency", internalPath + "app/host"},
 		{"tui/view", `import . "easycode/internal/session/artifact/storage"`, "dependency", internalPath + "session/artifact/storage"},
 		{"runtime", `import "easycode/internal/tool/builtin/fs"`, "dependency", internalPath + "tool/builtin/fs"},
+		{"executor/linuxinstall", `import "easycode/internal/tool/builtin"`, "dependency", internalPath + "tool/builtin"},
+		{"runtime", `import "easycode/internal/executor/linuxinstall"`, "dependency", internalPath + "executor/linuxinstall"},
 		{"runtime/sub", `import . "easycode/internal/provider"`, "provider-flow", internalPath + "provider"},
 		{"provider/shared", `import "easycode/internal/provider/openai/wire"`, "dependency", internalPath + "provider/openai/wire"},
 		{"provider", `import "easycode/internal/provider/transport"`, "", ""},

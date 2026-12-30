@@ -51,23 +51,12 @@ func testCommitHistory(t *testing.T, history *nativeHistory, entries ...nativeHi
 
 func testCommitUserInput(t *testing.T, conversation *Conversation, text string) {
 	t.Helper()
-	id := testInputID(text)
-	user, err := domain.NewUserInput(id, text)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, err := domain.NewInputAssociation(domain.TurnID(id), domain.InputInitial, 0, []domain.InputID{id})
-	if err != nil {
-		t.Fatal(err)
-	}
-	prepared, err := conversation.PrepareUserInputs(a, []domain.UserInput{user})
-	if err != nil {
-		t.Fatal(err)
-	}
+	prepared := testsupport.PrepareUserInput(t, conversation, testInputID(text), text)
 	if err := prepared.Finalize(); err != nil {
 		t.Fatal(err)
 	}
 }
+
 func testRestoreRecords(t *testing.T, envelopes []provider.NativeCommitEnvelope, outputEvidence ...[]tool.ModelOutput) []provider.RestoreRecord {
 	t.Helper()
 	var turnID domain.TurnID
@@ -203,24 +192,14 @@ func (conversation *Conversation) TestRequest(input provider.TurnInput) (codec.C
 	return plan.body()
 }
 
-func compileResponsesRequest(
-	model string,
-	history []nativeHistoryEntry,
-	projectInstructions *domain.ProjectInstructionsSnapshot,
-	toolView tool.FacadeView,
-) (codec.CanonicalJSON, error) {
-	if projectInstructions != nil {
-		if err := projectInstructions.Validate(); err != nil {
-			return codec.CanonicalJSON{}, fmt.Errorf("project instructions snapshot is invalid: %w", err)
-		}
+func testSamplingPlan(t *testing.T, model string, history []nativeHistoryEntry, project *domain.ProjectInstructionsSnapshot, catalog tool.CatalogSnapshot) samplingRequestPlan {
+	t.Helper()
+	input := testsupport.RequestInput(t, domain.ProviderOpenAI, catalog, project)
+	plan, err := planWindowSamplingRequest(model, "", domain.DefaultCachePolicy(), input, domain.RequestSample, func() []nativeHistoryEntry { return history })
+	if err != nil {
+		t.Fatal(err)
 	}
-	if toolView.Family() != domain.ProviderOpenAI || len(toolView.Facades()) != 11 {
-		return codec.CanonicalJSON{}, fmt.Errorf("OpenAI tool catalog view is invalid")
-	}
-	return codec.MarshalCanonical(
-		buildResponsesRequest(model, history, projectInstructions, toolView),
-		maxResponsesRequestBytes,
-	)
+	return plan
 }
 
 // websocketBody 独立保留既有字段顺序，防止生产编码改变 WebSocket canonical 字节。
@@ -240,13 +219,14 @@ func websocketBody(request codec.CanonicalJSON, responseID string, offset int) (
 		ToolChoice         string         `json:"tool_choice,omitempty"`
 		MaxOutputTokens    uint64         `json:"max_output_tokens,omitempty"`
 		Model              string         `json:"model"`
+		Instructions       string         `json:"instructions,omitempty"`
 		Input              []NativeItem   `json:"input"`
 		Tools              []responseTool `json:"tools"`
 		Store              bool           `json:"store"`
 		Include            []string       `json:"include"`
 	}{
 		Reasoning: logical.Reasoning, Type: "response.create", PreviousResponseID: responseID, PromptCacheKey: logical.PromptCacheKey,
-		ToolChoice: logical.ToolChoice, MaxOutputTokens: logical.MaxOutputTokens, Model: logical.Model,
+		ToolChoice: logical.ToolChoice, MaxOutputTokens: logical.MaxOutputTokens, Model: logical.Model, Instructions: logical.Instructions,
 		Input: logical.Input[offset:], Tools: logical.Tools, Store: logical.Store, Include: logical.Include,
 	}
 	return codec.MarshalCanonical(expected, maxResponsesRequestBytes)

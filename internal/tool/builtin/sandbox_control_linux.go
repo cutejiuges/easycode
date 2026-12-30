@@ -88,6 +88,9 @@ func (p *linuxProcess) ObserveExit(ctx context.Context, tryRelease func() bool, 
 		return nil
 	}
 	if b := p.distro; b != nil {
+		if p.grant.evidence != nil {
+			p.grant.evidence.Stage = CheckHandoff
+		}
 		if err := b.handoff(ctx, p, fds); err != nil {
 			_ = unix.Shutdown(p.control, unix.SHUT_WR)
 			p.failure = process.SandboxUnavailable
@@ -99,6 +102,9 @@ func (p *linuxProcess) ObserveExit(ctx context.Context, tryRelease func() bool, 
 			}
 			return nil
 		}
+	}
+	if p.grant.evidence != nil {
+		p.grant.evidence.Stage = CheckPreparation
 	}
 	if n, err := unix.Write(p.control, p.prepare); err != nil || n != len(p.prepare) {
 		p.failure = process.SandboxUnavailable
@@ -151,6 +157,9 @@ func (p *linuxProcess) advance(ctx context.Context, kind, value byte, tryRelease
 	switch {
 	case p.phase == 0 && kind == sandboxReady:
 		p.phase = sandboxReady
+		if p.grant.evidence != nil {
+			p.grant.evidence.Stage = CheckView
+		}
 		if p.failure == nil {
 			p.failure = p.verifySources(ctx)
 		}
@@ -165,6 +174,9 @@ func (p *linuxProcess) advance(ctx context.Context, kind, value byte, tryRelease
 				_ = unix.Shutdown(p.control, unix.SHUT_WR)
 			}
 			return nil
+		}
+		if p.grant.evidence != nil {
+			p.grant.evidence.Stage = CheckLaunch
 		}
 		p.phase = releaseCommand
 		if err := sendLinuxFrame(p.control, releaseCommand, 0); err != nil {

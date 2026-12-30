@@ -3,6 +3,7 @@ package anthropic
 import (
 	"bytes"
 	"os"
+	"slices"
 	"testing"
 
 	"easycode/internal/domain"
@@ -53,6 +54,12 @@ func TestPluginFixedNativeRestorePreservesOpaqueOrderCacheAndPrivateRevision(t *
 	private := testsupport.RestoredRequest(t, live, changed, sampling)
 	if !bytes.Equal(before.Bytes(), private.Bytes()) || !live.TestCacheSources(t).Equal(changed.TestCacheSources(t)) {
 		t.Fatal("private attachment revision polluted model-visible bytes")
+	}
+	instance.config.CachePolicy = testCachePolicy(t, domain.AnthropicCache5m)
+	body := testsupport.CheckSkillRequestSources(t, live, restored, sampling, testAnthropicProjectInstructions(t, "AGENTS.md", "Project rule"))
+	markers := fileBridgeMarkers(t, body.Bytes(), domain.AnthropicCache5m)
+	if !slices.Equal(markers, []string{"tool/10", "message/1/block/0", "message/4/block/0"}) {
+		t.Fatal("cache markers misplaced with both project and skill prefixes", markers)
 	}
 	forged := bytes.Replace(bytes.Split(bytes.TrimSpace(fixture), []byte("\n"))[0], []byte(`"directory":"qa"`), []byte(`"directory":"docs"`), 1)
 	envelope, err := provider.NewNativeCommitEnvelope(domain.ProviderAnthropic, "messages", forged)

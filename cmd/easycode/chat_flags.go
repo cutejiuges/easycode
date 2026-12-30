@@ -28,12 +28,16 @@ const rootHelp = `Usage:
   easycode --version                           print the version
 
 Commands:
+  easycode install --user                      install for the current Linux user
+  easycode sandbox check                       test this Linux installation offline
   easycode doctor [--config PATH] [--profile NAME]  check configuration offline
   easycode provider probe [--config PATH] [--profile NAME]  test text online (may incur charges)
   easycode resume [--all] [--config PATH] [--profile NAME]  select a session interactively
   ` + sessionsUsage + `
                                                search and page local sessions offline
   Use easycode provider probe --help, easycode resume --help or easycode sessions list --help for details.
+
+` + setupGuide + `
 
 ` + profileHelp + `
 

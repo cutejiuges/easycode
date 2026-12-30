@@ -6,9 +6,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
+	"easycode/internal/executor/linuxfs"
+	"easycode/internal/executor/linuxinstall"
 	"easycode/internal/executor/process"
 	"golang.org/x/sys/unix"
 )
@@ -41,8 +42,8 @@ func trustedLinuxDirectory(path string) (*os.File, error) {
 	}
 }
 
-// 只有已授权目录树内的映像可以由用户持有。额外公开的程序必须是指定系统安装文件。
-func (b *linuxBubblewrap) verifyFiles(ctx context.Context, g *linuxGrant, table []linuxMount) error {
+// 读根之外只接受已批准的单文件。每次交接及放行前都从实际映像复核来源。
+func (b *linuxBubblewrap) verifyFiles(ctx context.Context, g *linuxGrant, table linuxfs.Mounts) error {
 	for _, file := range []*os.File{b.rule, b.tool} {
 		if err := verifyLinuxSystemFile(ctx, file.Name(), file, table, nil); err != nil {
 			return err
@@ -56,13 +57,28 @@ func (b *linuxBubblewrap) verifyFiles(ctx context.Context, g *linuxGrant, table 
 			return verifyLinuxFile(b.image, source.file, rel, false)
 		}
 	}
-	if b.imagePath != linuxPublicCLI {
+	if b.imagePath == linuxPublicCLI {
+		return verifyLinuxSystemFile(ctx, linuxPublicCLI, b.image, table, g.check)
+	}
+	dir, err := linuxinstall.OpenUserProgram(b.imagePath, b.image, table)
+	if err != nil {
+		if g.evidence != nil {
+			g.evidence.Stage = CheckProgram
+		}
 		return process.SandboxUnavailable
 	}
-	return verifyLinuxSystemFile(ctx, linuxPublicCLI, b.image, table, g.check)
+	if b.installDir == nil {
+		b.installDir = dir
+	} else {
+		defer dir.Close()
+		if !linuxfs.SameEntry(int(dir.Fd()), int(b.installDir.Fd())) {
+			return process.SandboxUnavailable
+		}
+	}
+	return checkLinuxStorage(ctx, dir, g.check)
 }
 
-func verifyLinuxSystemFile(ctx context.Context, path string, file *os.File, table []linuxMount, check func(context.Context, *os.File) error) error {
+func verifyLinuxSystemFile(ctx context.Context, path string, file *os.File, table linuxfs.Mounts, check func(context.Context, *os.File) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -76,7 +92,7 @@ func verifyLinuxSystemFile(ctx context.Context, path string, file *os.File, tabl
 			return err
 		}
 	}
-	mid, err := mountID(int(file.Fd()))
+	mid, err := linuxfs.MountID(int(file.Fd()))
 	if err != nil || checkSourceMount(table, linuxSource{path, path, file, mid}) != nil {
 		return process.SandboxUnavailable
 	}
@@ -84,26 +100,8 @@ func verifyLinuxSystemFile(ctx context.Context, path string, file *os.File, tabl
 }
 
 func verifyLinuxFile(file, dir *os.File, relative string, system bool) error {
-	fd := int(file.Fd())
-	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&06000 != 0 || st.Nlink != 1 {
-		return process.SandboxUnavailable
-	}
-	if system && (st.Uid != 0 || st.Mode&0022 != 0 || file.Name() != linuxSystemRule && st.Mode&5 != 5) {
-		return process.SandboxUnavailable
-	}
-	// O_PATH 不触发设备或管道的打开语义。通过本进程的固定句柄查询同一文件的扩展属性。
-	if _, err := unix.Getxattr("/proc/self/fd/"+strconv.Itoa(fd), "security.capability", nil); err != unix.ENODATA {
-		return process.SandboxUnavailable
-	}
-	current, err := unix.Openat2(int(dir.Fd()), relative, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
-	if err != nil {
-		return process.SandboxUnavailable
-	}
-	defer unix.Close(current)
-	oldID, e := mountID(fd)
-	id, err := mountID(current)
-	if e != nil || err != nil || id != oldID || !sameLinuxObject(fd, current) {
+	st, err := linuxfs.VerifyFile(file, dir, relative)
+	if err != nil || system && (st.Uid != 0 || st.Mode&0022 != 0 || file.Name() != linuxSystemRule && st.Mode&5 != 5) {
 		return process.SandboxUnavailable
 	}
 	return nil

@@ -46,7 +46,18 @@ func TestPlanModeStableSourcesAndCatalog(t *testing.T) {
 	}
 	base, baseSources := makePlan(profile, full)
 	var previous string
-	for _, role := range []domain.AgentRole{domain.Explore, domain.Review} {
+	for _, worker := range []struct {
+		role   domain.AgentRole
+		digest string
+		tokens uint64
+	}{
+		{domain.Explore, "25094e8bbc7e7ed3e531aef5f0fad483e07016fc24698fb3c40f3976fbb55f53", 112},
+		{domain.Review, "df67c46f7f4bfe6916ef4434df5c331fe5add272e53e192d962dd69a51a7a309", 128},
+	} {
+		role := worker.role
+		if domain.ContentFingerprint([]byte(ExecutionInstructions(domain.WorkModeDefault, role))) != worker.digest {
+			t.Fatalf("%s instruction digest changed", role)
+		}
 		child, err := profile.ForAgent(role, DisabledBudget())
 		if err != nil {
 			t.Fatal(err)
@@ -55,7 +66,10 @@ func TestPlanModeStableSourcesAndCatalog(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, sources := makePlan(child, catalog)
+		childPlan, sources := makePlan(child, catalog)
+		if tokens, known := childPlan.Sources()[0].Estimate().Tokens(); !known || tokens != worker.tokens {
+			t.Fatalf("unexpected %s instruction estimate %d", role, tokens)
+		}
 		if len(catalog.Facades()) != 8 || sources.StableFingerprint == baseSources.StableFingerprint || sources.StableFingerprint == previous || catalog.ValidateForWorkMode(domain.WorkModeDefault) == nil {
 			t.Fatal("agent sources not isolated")
 		}
@@ -79,9 +93,12 @@ func TestPlanModeStableSourcesAndCatalog(t *testing.T) {
 			t.Fatalf("unrelated source changed on Plan mode: %+v", source)
 		}
 	}
-	const digest = "1f12ca556656133166a2f1fc8e7352eb166d286c6e704f0a61491a411f3995e1"
+	const planDigest = "1f12ca556656133166a2f1fc8e7352eb166d286c6e704f0a61491a411f3995e1"
+	const defaultDigest = "992151e1705b19bea7a460c062c5ce5a818f4877fe9f9dc4252789d9f9f382d3"
 	instructions := WorkModeInstructions(domain.WorkModePlan)
-	if domain.ContentFingerprint([]byte(instructions)) != digest || WorkModeInstructions(domain.WorkModeDefault) != "" {
+	ordinary := WorkModeInstructions(domain.WorkModeDefault)
+	if len(ordinary) != 1024 || domain.ContentFingerprint([]byte(ordinary)) != defaultDigest ||
+		domain.ContentFingerprint([]byte(instructions)) != planDigest || WorkModeInstructions("") != "" {
 		t.Fatal("ordinary mode instructions changed")
 	}
 	sources := filtered.Sources()
@@ -89,10 +106,15 @@ func TestPlanModeStableSourcesAndCatalog(t *testing.T) {
 		sources[1].Estimate() != estimate.Bytes(planView.CanonicalJSON()) || sources[1].Revision() != planView.Fingerprint() {
 		t.Fatal("planning estimate differs from actual instructions or advertised catalog")
 	}
-	profileIdentity := filtered.CachePlan().Segments()[0].CanonicalJSON()
-	if !bytes.Contains(profileIdentity, []byte(`"planning_instructions_digest":"`+digest+`"`)) || bytes.Contains(profileIdentity, []byte(instructions)) ||
-		bytes.Contains(base.CachePlan().Segments()[0].CanonicalJSON(), []byte(`"planning_instructions_digest"`)) {
-		t.Fatal("profile evidence differs from the actual planning instruction digest")
+	for _, tc := range []struct {
+		plan   ContextPlan
+		digest string
+	}{{base, defaultDigest}, {filtered, planDigest}} {
+		identity := tc.plan.CachePlan().Segments()[0].CanonicalJSON()
+		if !bytes.Contains(identity, []byte(`"planning_instructions_digest":"`+tc.digest+`"`)) ||
+			bytes.Contains(identity, []byte("You are ")) || tc.plan.Sources()[0].Revision() != domain.ContentFingerprint(identity) {
+			t.Fatal("profile evidence differs from the actual instruction digest or canonical identity")
+		}
 	}
 	if planSources.Sources[1].Fingerprint == baseSources.Sources[1].Fingerprint {
 		t.Fatal("advertised catalog change was omitted from the stable evidence")

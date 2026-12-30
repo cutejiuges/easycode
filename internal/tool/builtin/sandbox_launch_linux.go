@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"syscall"
 
+	"easycode/internal/executor/linuxinstall"
 	"easycode/internal/executor/process"
 	"easycode/internal/tool"
 	"golang.org/x/sys/unix"
@@ -24,30 +25,11 @@ type linuxLauncher struct {
 	check       func(context.Context, *os.File) error
 }
 
-func unprivilegedCaller() bool {
-	r, u, s := unix.Getresuid()
-	rg, g, sg := unix.Getresgid()
-	if u == 0 || g == 0 || r != u || s != u || rg != g || sg != g {
-		return false
-	}
-	groups, err := unix.Getgroups()
-	if err != nil {
-		return false
-	}
-	for _, group := range groups {
-		if group == 0 {
-			return false
-		}
-	}
-	var caps [2]unix.CapUserData
-	return unix.Capget(&unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}, &caps[0]) == nil && caps == [2]unix.CapUserData{}
-}
-
 func (l linuxLauncher) start(ctx context.Context, candidate tool.ExecCandidate) (process.Handle, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !unprivilegedCaller() {
+	if !linuxinstall.OrdinaryCaller() {
 		return nil, process.SandboxUnavailable
 	}
 	root := l.workspace.handle.(*unixWorkspaceHandle).root
@@ -59,12 +41,22 @@ func (l linuxLauncher) start(ctx context.Context, candidate tool.ExecCandidate) 
 	if err != nil {
 		return nil, err
 	}
+	h, err := l.startPlan(ctx, plan, candidate.Invocation().Input().Command(), nil)
+	if err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// startPlan 在同一所有权边界准备日常调用与固定检查。
+func (l linuxLauncher) startPlan(ctx context.Context, plan SandboxPlan, command string, check *SandboxEvidence) (*linuxProcess, error) {
+	root := l.workspace.handle.(*unixWorkspaceHandle).root
 	dir, err := l.workspace.handle.openDirectory(plan.Workdir(), l.workspace.hooks)
 	if err != nil {
 		return nil, process.StartFailed
 	}
-	grant := &linuxGrant{cwd: dir.(*unixWorkspaceNode), check: l.check}
-	h, err := l.launch(ctx, grant, plan, candidate.Invocation().Input().Command(), root)
+	grant := &linuxGrant{cwd: dir.(*unixWorkspaceNode), check: l.check, evidence: check}
+	h, err := l.launch(ctx, grant, plan, command, root)
 	if err != nil {
 		grant.close()
 		return nil, err
@@ -99,12 +91,15 @@ func (l linuxLauncher) launch(ctx context.Context, g *linuxGrant, plan SandboxPl
 			}
 		}
 	}()
-	p.distro, err = selectBubblewrap(namespaces)
+	p.distro, err = selectBubblewrap(namespaces, g.evidence)
 	if err != nil {
 		return nil, process.SandboxUnavailable
 	}
 	if err = p.verifySources(ctx); err != nil {
 		return nil, err
+	}
+	if g.evidence != nil {
+		g.evidence.Stage = CheckPreparation
 	}
 	var out, stderr *os.File
 	p.out, out, err = os.Pipe()

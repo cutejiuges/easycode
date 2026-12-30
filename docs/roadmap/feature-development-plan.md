@@ -8,6 +8,8 @@
 
 下表说明各阶段的规划分工，交付进度见各迭代的实施记录。P3 的 [F06 工作区审阅](../usage.md#查看工作区-git-差异) 已可在 macOS 交互聊天中使用，[F07 修改草稿](../usage.md#查看生成中的修改草稿)已完成双协议验收并归档。
 
+**独立改进**　[普通模式主代理编程指令](../usage.md#普通模式的编程指令)已接入双协议采样、预算和缓存。模型按任务区分咨询、审阅与实施，遵循项目规则，保留无关改动并报告实际验证情况。独立摘要按用途排除普通指令。Responses 在可使用 WebSocket 时预检完整帧。这项改进独立于 F14 的子代理调度。
+
 | 领域 | 已有基础 | 对下一阶段的影响 |
 |---|---|---|
 | P0–P1 工程与双 Provider | 严格 JSON 配置、单目标环境覆盖与命名整项选择，Responses 与 Messages 原生请求、流式响应和恢复 | 空 HOME 下能区分命令错误和配置缺失。离线检查和显式联网探测分别验证配置与最小生成 |
@@ -85,7 +87,7 @@ F05b 的[提案](../../openspec/changes/archive/2026-12-26-add-project-instructi
 | 顺序 | 功能 | 优先级 / 成本 | 最小可验收结果 |
 |---|---|---|---|
 | 12 | [F07 渐进式 Patch 展示](../../openspec/changes/archive/2026-12-26-add-progressive-patch-preview/design.md) | 已验收归档 | [任务](../../openspec/changes/archive/2026-12-26-add-progressive-patch-preview/tasks.md)和[验收记录](../../openspec/changes/archive/2026-12-26-add-progressive-patch-preview/verification.md)覆盖两家生成进度、可撤下的片段和正式交接。缓冲响应可直接交接。沿用完整解码、Hook 改写和审批，不依赖 F09 的分支与恢复 |
-| 13 | [F10 Linux 安全命令执行](../usage.md#linux-执行条件) | 已实现 | 非特权 amd64、arm64 上逐次批准离线前台命令，核实隔离、取消、后代清理、双流和恢复。缺少条件时拒绝执行。Hook 进程、子进程 PTY 和宿主 Git 审阅保持关闭。 |
+| 13 | [F10 Linux 安全命令执行](../usage.md#linux-执行条件) | 已实现 | 非特权 amd64、arm64 上逐次批准离线前台命令，核实隔离、取消、后代清理、双流和恢复。[Linux 安装与实测](../usage.md#linux-安装与更新)已分项交付，默认 24.04 仍缺免管理员本机 Shell。Hook 进程、子进程 PTY 和宿主 Git 审阅保持关闭。 |
 | 14 | [F11 MCP 本地 stdio](../usage.md#连接本地-mcp-服务) | macOS 交互已实现 | 分开授权下载、只读快照启动、工具子集共享和逐次调用。双协议目录、结果预算和离线恢复已[验收](../../openspec/changes/archive/2026-12-28-add-local-stdio-mcp/verification.md)。远程传输与 Elicitation 另议 |
 | 15 | [F12 后台命令与进程控制](../usage.md#把已批准的命令转入后台) | 已实现 | 满足条件后由用户按 Ctrl+B 交接一次，`/ps` 查看状态、输出和单项停止。两家模型各只收到原调用的一份回执。保留超时、退出清理与恢复，不开放 PTY、stdin、自动交接或跨会话接管。 |
 | 16 | [F13 前台受限 Subagent](../usage.md#委派只读调查和审阅) | 已实现 | 只读探索和审阅，独立线程、历史、预算、取消、唯一完成信封、恢复与启动和停止 Hook |

@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"easycode/internal/executor/linuxfs"
 	"easycode/internal/executor/process"
 	"easycode/internal/tool"
 	"golang.org/x/sys/unix"
@@ -36,7 +38,7 @@ func TestLinuxPinnedProgram(t *testing.T) {
 		t.Fatal("unexpected system or workspace access")
 	}
 	// 目录检查只报告拒绝，调用方须区分检查期间的取消和真实的存储冲突。
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	if err := verifyLinuxSystemFile(ctx, "/easycode", f, nil, func(context.Context, *os.File) error {
 		cancel()
@@ -65,11 +67,11 @@ func TestLinuxPinnedProgram(t *testing.T) {
 }
 
 func TestLinuxPreparedMounts(t *testing.T) {
-	table, err := parseLinuxMounts(strings.NewReader("11 1 1:1 / /workspace rw master:3 propagate_from:4 - ext4 root rw\n12 1 1:1 / /bin ro master:3 shared:7 - ext4 root rw\n"))
-	if err != nil || len(table) != 2 || table[0].shared || !table[1].shared {
+	table, err := linuxfs.ParseMounts(strings.NewReader("11 1 1:1 / /workspace rw master:3 propagate_from:4 - ext4 root rw\n12 1 1:1 / /work\\040dir\\134040 ro master:3 shared:7 - ext4 root rw\n"))
+	if err != nil || len(table) != 2 || table[0].Shared || !table[1].Shared || table[1].Path != `/work dir\040` {
 		t.Fatal("unexpected mount propagation", err)
 	}
-	table[1].path, table[1].device = "/workspace", "2:2"
+	table[1].Path, table[1].Device = "/workspace", "2:2"
 	if checkSourceMount(table, linuxSource{path: "/workspace", mountID: 11}) == nil {
 		t.Fatal("accepted stacked mount")
 	}
@@ -144,7 +146,7 @@ func TestLinuxRejectsUnboundEntryAndInvalidReceipt(t *testing.T) {
 func TestLinuxApprovalBindsActualSandbox(t *testing.T) {
 	inv := processTestCandidate(t).Invocation()
 	candidate, err := NewExecPlanner().Prepare(inv)
-	if err != nil || candidate.Sandbox().Revision() != "linux-workspace-offline-cli-inbound" || candidate.Environment().Revision() != "linux-minimal-command-environment" {
+	if err != nil || candidate.Sandbox().Revision() != "linux-workspace-offline-user-cli-inbound" || candidate.Environment().Revision() != "linux-minimal-command-environment" {
 		t.Fatal("wrong Linux approval profile", err)
 	}
 	env, _ := tool.NewEnvironmentPolicy("minimal-command-environment", nil)
@@ -157,7 +159,7 @@ func TestLinuxApprovalBindsActualSandbox(t *testing.T) {
 	if _, err := planner.Plan(foreign, "/src"); err == nil {
 		t.Fatal("another platform's approval accepted")
 	}
-	previous, _ := tool.NewSandboxProfile("linux-workspace-offline", false, true)
+	previous, _ := tool.NewSandboxProfile("linux-workspace-offline-cli-inbound", false, true)
 	prior, err := tool.NewExecCandidate(inv, candidate.Shell(), candidate.Environment(), previous)
 	if err != nil || prior.Fingerprint() == candidate.Fingerprint() {
 		t.Fatal("old approval still matches")
@@ -169,5 +171,64 @@ func TestLinuxApprovalBindsActualSandbox(t *testing.T) {
 	other, e := planner.Plan(candidate, "/elsewhere")
 	if err != nil || e != nil || first.CandidateFingerprint() != other.CandidateFingerprint() {
 		t.Fatal("workspace affected candidate")
+	}
+}
+
+// 许可、已确认启动和完成回收是三个独立事实。
+func TestLinuxFixedCheckReceipts(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if e := CheckSandbox(ctx); !e.Uncertain || e.Stage != CheckNotRun {
+		t.Fatal(e)
+	}
+	c := fixedCheck{}
+	c.settle(process.Result{StartError: os.ErrInvalid}, false)
+	if !c.evidence.Uncertain {
+		t.Fatal(c.evidence)
+	}
+	c = fixedCheck{child: &linuxProcess{phase: releaseCommand}}
+	c.settle(process.Result{Started: true, WaitError: process.CleanupUnknown, Uncertain: true}, false)
+	if c.evidence.Shell != StartUnknown || !c.evidence.Uncertain {
+		t.Fatal(c.evidence)
+	}
+	c = fixedCheck{child: &linuxProcess{phase: launchFailed}}
+	c.settle(process.Result{Started: true, WaitError: process.StartFailed}, false)
+	if c.evidence.Shell != NotStarted || c.evidence.Uncertain || c.evidence.Stage != CheckLaunch {
+		t.Fatal(c.evidence)
+	}
+	c = fixedCheck{child: &linuxProcess{phase: commandExited}}
+	c.settle(process.Result{Started: true, ExitKnown: true, Uncertain: true}, true)
+	if c.evidence.Shell != Started || !c.evidence.ExitKnown || !c.evidence.CleanupUnknown {
+		t.Fatal(c.evidence)
+	}
+	c = fixedCheck{child: &linuxProcess{phase: sandboxReady}}
+	c.settle(process.Result{Started: true, Cancelled: true, WaitError: process.ConfirmedStop}, false)
+	if c.evidence.Shell != NotStarted || !c.evidence.Uncertain {
+		t.Fatal(c.evidence)
+	}
+}
+
+func TestLinuxPrivateCheckCleanup(t *testing.T) {
+	var first, second checkDirectory
+	if err := first.create(); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.create(); err != nil {
+		first.cleanup()
+		t.Fatal(err)
+	}
+	defer func() {
+		if !second.cleanup() {
+			t.Error("lost concurrent check")
+		}
+	}()
+	path := first.workspace.rootPath
+	if os.Rename(path, path+".moved") != nil || os.Mkdir(path, 0700) != nil {
+		first.cleanup()
+		t.Fatal("failed to exchange directories")
+	}
+	defer os.Remove(path + ".moved")
+	if first.cleanup() || os.Remove(path) != nil {
+		t.Fatal("removed the replacement directory")
 	}
 }

@@ -6,10 +6,11 @@ import (
 	"testing"
 
 	"easycode/internal/domain"
+	"easycode/internal/provider/testsupport"
 )
 
 func TestCompileResponsesRequestMatchesGolden(t *testing.T) {
-	request, err := compileResponsesRequest("gpt-test", append([]nativeHistoryEntry(nil), testInputEntry(t, NewUserItem("hello"))), nil, testOpenAIToolView(t))
+	request, err := testSamplingPlan(t, "gpt-test", []nativeHistoryEntry{testInputEntry(t, NewUserItem("hello"))}, nil, testsupport.ToolCatalog(t)).body()
 	if err != nil {
 		t.Fatalf("compile request: %v", err)
 	}
@@ -31,7 +32,7 @@ func TestCompileResponsesRequestMatchesGolden(t *testing.T) {
 
 func TestCompileResponsesRequestWithProjectInstructionsMatchesGolden(t *testing.T) {
 	snapshot := testOpenAIProjectInstructions(t, "AGENTS.md", "Use make verify.")
-	request, err := compileResponsesRequest("gpt-test", append([]nativeHistoryEntry(nil), testInputEntry(t, NewUserItem("hello"))), &snapshot, testOpenAIToolView(t))
+	request, err := testSamplingPlan(t, "gpt-test", []nativeHistoryEntry{testInputEntry(t, NewUserItem("hello"))}, &snapshot, testsupport.ToolCatalog(t)).body()
 	if err != nil {
 		t.Fatalf("compile request: %v", err)
 	}

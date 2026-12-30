@@ -47,7 +47,28 @@ func TestPlannerBudgetBoundaryAndOverLimit(t *testing.T) {
 	if err != nil || cost <= 4097 || child.AgentInitialCost(view, project, "inspect", tight) != 0 || child.AgentInitialCost(view, emptyProjectInstructions(t), "inspect", DisabledBudget()) >= cost {
 		t.Fatal("incorrect initial child cost", cost, err)
 	}
-	baseTokens, _ := base.TotalEstimate().Tokens()
+	tools, err := testToolCatalog(t).View(domain.ProviderOpenAI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolTokens, _ := estimate.Bytes(tools.BuiltinDefinitions().Bytes()).Tokens()
+	baseTokens := toolTokens + 256
+	if total, known := base.TotalEstimate().Tokens(); !known || total != baseTokens {
+		t.Fatalf("default estimate = %d, want %d", total, baseTokens)
+	}
+	// 反推使 80% 软阈值恰好等于当前估算的最小可用窗口。
+	autoBudget, err := NewBudget((baseTokens*5+3)/4+2, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := NewAutoCompactionPolicy(true, autoBudget, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	threshold, enabled := policy.Threshold()
+	if decision, err := policy.Decide(base.TotalEstimate(), false); err != nil || !enabled || threshold != baseTokens || decision != AutoCompactionEligible {
+		t.Fatalf("auto compaction at %d = %s, %v", threshold, decision, err)
+	}
 	budget, err := NewBudget(baseTokens+10, 1, 1)
 	if err != nil {
 		t.Fatal(err)

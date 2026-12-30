@@ -139,16 +139,21 @@ func TestRestoreConversationMatchesUninterruptedNextRequest(t *testing.T) {
 	restoredView.Turns[0].Messages[0].Text = "mutated projection"
 	next := newUserMessage("third")
 	projectInstructions := testAnthropicProjectInstructions(t, "AGENTS.md", "same-startup-snapshot")
-	uninterruptedToolView := testAnthropicToolView(t)
-	restoredToolView := testAnthropicToolView(t)
-	if uninterruptedToolView.Fingerprint() != restoredToolView.Fingerprint() {
-		t.Fatal("restored tool catalog fingerprint differs")
-	}
-	uninterruptedRequest, err := compileMessagesRequest(instance.config.Model, int(instance.config.Inference.MaxOutputTokens()), append(uninterrupted.historySnapshot(), testInputEntry(t, next)), &projectInstructions, uninterruptedToolView)
+	uninterruptedCatalog, restoredCatalog := testsupport.ToolCatalog(t), testsupport.ToolCatalog(t)
+	uninterruptedToolView, err := uninterruptedCatalog.View(domain.ProviderAnthropic)
 	if err != nil {
 		t.Fatal(err)
 	}
-	restoredRequest, err := compileMessagesRequest(instance.config.Model, int(instance.config.Inference.MaxOutputTokens()), append(restored.historySnapshot(), testInputEntry(t, next)), &projectInstructions, restoredToolView)
+	restoredToolView, err := restoredCatalog.View(domain.ProviderAnthropic)
+	if err != nil || uninterruptedToolView.Fingerprint() != restoredToolView.Fingerprint() {
+		t.Fatal("restored tool catalog fingerprint differs", err)
+	}
+	uninterruptedRequest, err := testSamplingPlan(t, instance.config.Model, append(uninterrupted.historySnapshot(), testInputEntry(t, next)), &projectInstructions, uninterruptedCatalog).body(domain.AnthropicCacheDisabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoredPlan := testSamplingPlan(t, instance.config.Model, append(restored.historySnapshot(), testInputEntry(t, next)), &projectInstructions, restoredCatalog)
+	restoredRequest, err := restoredPlan.body(domain.AnthropicCacheDisabled)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +179,7 @@ func TestRestoreConversationMatchesUninterruptedNextRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restoredShape := buildMessagesRequest(instance.config.Model, int(instance.config.Inference.MaxOutputTokens()), append(restored.historySnapshot(), testInputEntry(t, next)), &projectInstructions, restoredToolView)
+	restoredShape := restoredPlan.request
 	if first.Fingerprint() != second.Fingerprint() || len(restoredShape.Messages) != 15 ||
 		restoredShape.Messages[0].Content[0].Text != projectInstructions.RenderedText() ||
 		restoredShape.Messages[4].Content[0].Type != "future_block" ||
@@ -189,11 +194,12 @@ func TestRestoreConversationMatchesUninterruptedNextRequest(t *testing.T) {
 	}
 
 	changedProjectInstructions := testAnthropicProjectInstructions(t, "AGENTS.md", "changed-startup-snapshot")
-	changedRequest, err := compileMessagesRequest(instance.config.Model, int(instance.config.Inference.MaxOutputTokens()), append(restored.historySnapshot(), testInputEntry(t, next)), &changedProjectInstructions, testAnthropicToolView(t))
+	changedPlan := testSamplingPlan(t, instance.config.Model, append(restored.historySnapshot(), testInputEntry(t, next)), &changedProjectInstructions, testsupport.ToolCatalog(t))
+	changedRequest, err := changedPlan.body(domain.AnthropicCacheDisabled)
 	if err != nil {
 		t.Fatal(err)
 	}
-	changedShape := buildMessagesRequest(instance.config.Model, int(instance.config.Inference.MaxOutputTokens()), append(restored.historySnapshot(), testInputEntry(t, next)), &changedProjectInstructions, testAnthropicToolView(t))
+	changedShape := changedPlan.request
 	if bytes.Equal(changedRequest.Bytes(), restoredRequest.Bytes()) ||
 		!reflect.DeepEqual(changedShape.Messages[1:], restoredShape.Messages[1:]) ||
 		changedShape.Messages[0].Content[0].Text == restoredShape.Messages[0].Content[0].Text {

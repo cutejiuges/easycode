@@ -41,12 +41,10 @@ func (plan samplingRequestPlan) body(mode domain.AnthropicCacheMode) (codec.Cano
 type samplingRequestPlan struct {
 	purpose domain.RequestPurpose
 	request messagesRequest
-	project bool
-	skills  bool
 }
 
 func (conversation *Conversation) compileSamplingWindow(entries []nativeHistoryEntry, input provider.TurnInput) (codec.CanonicalJSON, error) {
-	plan, err := conversation.planWindowSamplingRequest(input, func() []nativeHistoryEntry { return entries })
+	plan, err := conversation.planWindowSamplingRequest(input, domain.RequestSample, func() []nativeHistoryEntry { return entries })
 	if err != nil {
 		return codec.CanonicalJSON{}, err
 	}
@@ -54,38 +52,19 @@ func (conversation *Conversation) compileSamplingWindow(entries []nativeHistoryE
 }
 
 func (conversation *Conversation) planSamplingRequest(window nativeWindowSnapshot, input provider.TurnInput) (samplingRequestPlan, error) {
-	return conversation.planWindowSamplingRequest(input, func() []nativeHistoryEntry { return window.RequestEntries() })
+	return conversation.planWindowSamplingRequest(input, domain.RequestSample, window.RequestEntries)
 }
 
-func (conversation *Conversation) planWindowSamplingRequest(input provider.TurnInput, activeWindow func() []nativeHistoryEntry) (samplingRequestPlan, error) {
-	return planWindowSamplingRequest(conversation.provider.config.Model, input, activeWindow)
+func (conversation *Conversation) planWindowSamplingRequest(input provider.TurnInput, purpose domain.RequestPurpose, activeWindow func() []nativeHistoryEntry) (samplingRequestPlan, error) {
+	return planWindowSamplingRequest(conversation.provider.config.Model, input, purpose, activeWindow)
 }
 
-func planWindowSamplingRequest(model string, input provider.TurnInput, activeWindow func() []nativeHistoryEntry) (samplingRequestPlan, error) {
-	sources, err := provider.ReadSamplingSources(input, domain.ProviderAnthropic, activeWindow)
+func planWindowSamplingRequest(model string, input provider.TurnInput, purpose domain.RequestPurpose, activeWindow func() []nativeHistoryEntry) (samplingRequestPlan, error) {
+	sources, err := provider.ReadSamplingSources(input, domain.ProviderAnthropic, purpose, activeWindow)
 	if err != nil {
 		return samplingRequestPlan{}, err
 	}
-	project := sources.Instructions != nil && sources.Instructions.HasDocuments()
-	request := buildMessagesRequest(model, int(sources.Inference.MaxOutputTokens()), sources.History, sources.Instructions, sources.Tools)
-	request.System = sources.ModeInstructions()
-	request.applyInference(sources.Inference)
-	if sources.Skills.HasEntries() {
-		index := 0
-		if project {
-			index = 1
-		}
-		items := append([]nativeMessage(nil), request.Messages[:index]...)
-		items = append(items, newUserMessage(sources.Skills.RenderedText()))
-		request.Messages = append(items, request.Messages[index:]...)
-		if request.lastSampleMessage >= 0 {
-			request.lastSampleMessage++
-		}
-	}
-	return samplingRequestPlan{
-		purpose: domain.RequestSample, request: request,
-		project: project, skills: sources.Skills.HasEntries(),
-	}, nil
+	return samplingRequestPlan{purpose: purpose, request: buildMessagesRequest(model, sources)}, nil
 }
 
 // EncodeUserInputs 不读取会话状态，仅验证用户消息的可表示性。
@@ -112,7 +91,7 @@ func userInputEntry(a domain.InputAssociation, inputs []domain.UserInput) (nativ
 }
 
 func checkImportedRequest(source provider.HistorySource, input provider.TurnInput, cache domain.CachePolicy, entries []nativeHistoryEntry) error {
-	plan, err := planWindowSamplingRequest(source.Model, input, func() []nativeHistoryEntry { return entries })
+	plan, err := planWindowSamplingRequest(source.Model, input, domain.RequestSample, func() []nativeHistoryEntry { return entries })
 	if err != nil {
 		return err
 	}

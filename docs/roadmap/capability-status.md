@@ -13,6 +13,7 @@
 | 能力 | 当前实现 | 边界与证据 |
 | --- | --- | --- |
 | 双 Provider | Anthropic Messages、OpenAI Responses；HTTP/SSE，OpenAI 可显式启用 WebSocket。Responses [完成元数据](../../openspec/specs/provider/openai-responses-text/spec.md)与成功事件矛盾时，拒绝提交该样本，也不触发其工具审批 | 不隐式支持 Chat Completions，不实现登录/OAuth/订阅鉴权；`cmd/easycode/main.go`、`internal/provider/{anthropic,openai,transport}` |
+| [普通模式编程指令](../usage.md#普通模式的编程指令) | 交互与无头入口共用固定正文。Messages 发送 `system`，Responses 完整和增量请求都发送 `instructions`。本地估算 256 token | 指令不授予权限。Plan 和子代理独立，摘要与探测省略。`--print` 聚合整轮文本，严格格式依赖模型。可用 WebSocket 时预检完整帧。见[请求与预算](../architecture/overall-architecture.md#63-稳定序列化) |
 | CLI | `--help` 列出公开入口，默认 TUI 拒绝多余参数，显式空配置路径或空恢复目标报用法错误。支持 `--version`、`--config PATH`、`--profile NAME`、`--plugin-dir PATH`、`--resume ID`、`--continue`、`--print`、`--json`、`--json --input-format stream-json` | `--resume` 与 `--continue` 互斥；非交互模式只在启动时选定目标，不能创建分支；`cmd/easycode/*_test.go` |
 | 模型选择 | `/model current` 和 `/status` 显示当前配置和来源。空闲时用 `/model` 浏览，或用 `/model 名称` 直达目标页，确认后新建独立根会话 | 只查看不结算后台工作。选择新建或进入携史审阅可能取消后台工作并保存结果。未接管前仍使用原配置，不写回文件。见 `internal/app/picker_models.go` 与 `internal/app/fresh_session_test.go` |
 | 离线诊断 | `doctor [--config PATH] [--profile NAME]` 检查配置来源、首个失败、推理及窗口预算、编译支持 | 不联网、不试运行工具、不写入会话。只展示安全字段，分开提示字段结构错误和预算约束，未完成检查单独标记。本地管道可取消。见 `cmd/easycode/doctor.go` 与 `internal/config/inspection.go` |
@@ -97,7 +98,7 @@ UserPromptSubmit 在输入进入自动压缩预算、SessionStart 或原生交�
 | --- | --- | --- |
 | 原生历史 | 两家共用会话准入、原生窗口、普通采样、独立摘要与有序回放，各自负责 request、reducer 和 native codec。保留 thinking/signature/redacted thinking、encrypted reasoning、message phase 与未知 opaque 扩展，单向投影供读取 | 跨 Provider/wire 转换、后台 Subagent |
 | Session | append-only JSONL、批次/seq/checksum、typed 当前 decoder、跨进程 lease、验证后 repair、原生恢复与本地中断补偿；私有原子快照为可重建根线程和分支索引，投影最后已验证会话标题及线程有效服务 | tag、项目/worktree 聚合、全文搜索、实时索引、迁移器/历史 reader；内部 Session/native/checkpoint 无格式版本标记 |
-| 上下文 | `provider_profile -> tool_catalog -> [project_instructions] -> [skill_catalog] -> committed_history -> current_input`，确定性 CachePlan、来源 fingerprint、本地 `byte_heuristic_v1`、显式窗口预算 | 远端精确 token count、自动文件 rehydrate、动态 git/env/world-state 注入 |
+| 上下文 | `provider_profile -> tool_catalog -> [mcp_catalog] -> [project_instructions] -> [skill_catalog] -> committed_history -> current_input`，确定性 CachePlan、来源 fingerprint、本地 `byte_heuristic_v1`、显式窗口预算 | 远端精确 token count、自动文件 rehydrate、动态 git/env/world-state 注入 |
 | 项目指令 | 从启动目录发现并冻结分层的 AGENTS.md/CLAUDE.md，临时注入双 Provider 请求。交互式 [`/context`](../usage.md#查看项目指令来源) 只读展示实际保留的项目根相对路径、顺序和整体字节截断状态 | 正文查看、逐文件计量、全局用户指令、includes、`.claude/rules`、热加载 |
 | 缓存 | Anthropic disabled/5m/1h 显式断点；OpenAI omit/thread key；可选 WebSocket durable 前缀增量与受限回退；`/cache`/`cache.query` | 费用/价格、长期累计遥测、动态插件目录策略；不能保证服务端命中 |
 | Usage | 双 Provider 保留原生 usage，恢复和离线预览时按原生证据核对普通采样。五项三态指标供回合聚合和进程近期观测。当前线程分列普通采样、成功压缩、有观测的失败压缩和源端分支摘要生成（`Fork summaries`）。失败压缩与分支摘要生成各自记录无观测次数。推理量已含在输出中，Anthropic `thinking_tokens` 可为已知或未知。恢复延续本线程累计值，分支排除所有祖先 | 实时独立 usage 流、cost 面板、配额与完整 metrics/tracing |
@@ -129,7 +130,7 @@ SessionStart 在新根线程首轮使用 `startup`，在成功创建并进入分
 | 平台/范围 | 实际边界 |
 | --- | --- |
 | Darwin | 当前真实命令/Hook 沙箱、文件发布、PTY/TUI 与完整 `make verify` 的主要验收平台 |
-| Linux | 支持 Unix 配置、Session 和文件工具。amd64、arm64 在[隔离条件](../usage.md#linux-执行条件)满足时支持前台启动与手动转后台，Ubuntu 26.04 已验证发行版受限 Bubblewrap，其他环境保留原生路径。其余架构无命令适配。Hook 进程和 `/diff` 未启用。验证范围见[专项验收](../testing.md#linux-前台命令验收) |
+| Linux | 支持 Unix 配置、Session 和文件工具。amd64、arm64 支持[用户安装、Debian 包与显式检查](../usage.md#linux-安装与更新)。默认 Ubuntu 24.04.5 验证了基础使用，本机 Shell 被拒绝。只有在[隔离条件](../usage.md#linux-执行条件)满足时支持前台启动与手动转后台，Ubuntu 26.04 已验证发行版受限 Bubblewrap，其他环境保留原生路径。其余架构无命令适配。Hook 进程和 `/diff` 未启用。验证范围见[专项验收](../testing.md#linux-前台命令验收) |
 | Windows 等 | 缺少等价安全 opener 的运行路径明确失败关闭；全库 Windows 静态检查仍有与 main 相同的既有诊断，交叉编译单一 adapter 不表示完整质量门或功能支持 |
 | 跨平台承诺 | 任意脱离子孙进程、通用沙箱、通用后台任务和全平台发布矩阵尚未完成；每项平台结果以对应 change 验收记录为准 |
 

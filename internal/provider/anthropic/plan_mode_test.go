@@ -15,7 +15,25 @@ import (
 	"easycode/internal/provider"
 	"easycode/internal/provider/testsupport"
 	"easycode/internal/secret"
+	"easycode/internal/tool"
 )
+
+func TestCompactionRejectsNonPrimarySources(t *testing.T) {
+	agent, err := tool.AgentCatalog(domain.Explore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dynamic := testsupport.RequestInput(t, domain.ProviderAnthropic, testsupport.MCPTools(t), nil)
+	child, err := testsupport.BareSamplingInput(t, dynamic.InferenceSettings()).WithAgentCatalog(domain.Explore, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []provider.TurnInput{child, dynamic} {
+		if _, err := provider.NewCompactionInput(input, "", 4096); err == nil {
+			t.Fatal("compaction accepted a child or a dynamic catalog")
+		}
+	}
+}
 
 func assertPlanExecRestore(t *testing.T, live, restored *Conversation) {
 	t.Helper()
@@ -40,8 +58,8 @@ func assertPlanExecRestore(t *testing.T, live, restored *Conversation) {
 		t.Fatal(err)
 	}
 	var defaultWire messagesRequest
-	if err := codec.Unmarshal(plain.Bytes(), &defaultWire); err != nil || defaultWire.System != "" || len(defaultWire.Tools) != 11 {
-		t.Fatal("default request changed planning instructions or ordinary tool catalog", err)
+	if err := codec.Unmarshal(plain.Bytes(), &defaultWire); err != nil || defaultWire.System != contextplan.WorkModeInstructions(domain.WorkModeDefault) || len(defaultWire.Tools) != 11 {
+		t.Fatal("invalid default instructions or ordinary tool catalog", err)
 	}
 	input, err := base.WithPlanMode(filtered)
 	if err != nil {

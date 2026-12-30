@@ -16,13 +16,24 @@ EASYCODE_TEST_MCP_IMAGE=1 go test -count=1 -timeout 220s \
 
 手动复验公开 PyPI 时，可单独使用[配置示例](usage.md#添加配置)中的 `math`。在空缓存中先取消，再确认下载，核对锁内版本、入口与 PyPI 发布的 wheel 摘要。退出后保留工作区和缓存，从测试进程的 PATH 移除 uv 与 uvx，重新连接并只共享 `calculate`。分别用两种协议让模型调用一次随机整数算式，检查拒绝时没有 started，允许后工具结果、独立计算和模型回答一致。移走测试声明再恢复，确认没有新增执行。真实模型需要单独配置端点和凭据，默认测试不访问外网。
 
+## Linux 发布与首用验收
+
+使用干净、可信的 Linux 构建环境，准备 Go 1.24+、Git、GNU coreutils、Make、awk 和 dpkg 的开发工具，按以下步骤手动验收。日常构建、质量门和 CI 不依赖打包、签名或客户机。
+
+1. `make linux-dist` 为 amd64、arm64 各构建一次无 cgo 的独立程序，封入同架构 Debian 包并解包逐字节复核。两个架构和清单均完成后才在 `dist` 下发布整个目录。用独立工作树模拟第二个架构构建失败，确认没有半成品占用目标，恢复构建后能够成功。再次构建同名目录应失败且已有内容不变。`app.Version` 为 `*-dev` 时只产生 `dist/candidate-版本/`，导出的开发工作树需提供已核对的 `EASYCODE_SOURCE_REVISION`。正式构建须用干净的发布提交和匹配的 `v版本` 标签。`dist/release-版本/` 内的文件仍未签名。
+2. 逐项核对 `manifest` 中的版本、完整提交、系统、架构、叶文件名、十进制长度和 SHA-256。四行按 C 区域排序，两个架构各一组单文件与包。由独立签名环境核准发布者和提交，再执行 `gpg --local-user "$SIGNER" --detach-sign --output manifest.sig manifest`。发布者负责指纹的独立分发、轮换与撤销。私钥不进入工作树、构建系统、EasyCode 或验收环境。只有测试信任根时仅能演练，禁止发布。
+3. 在独立快照按[使用指南](usage.md#linux-安装与更新)验签。验证错误版本、公钥、架构、缺行、重复目标、篡改和占用均停止。检查 `dpkg-deb --info`、`--contents`、`--ctrl-tarfile`、包归属、模拟与实际事务。包只包含程序和许可，不得引入依赖、脚本、服务、触发器或系统策略。对照升级、回退、卸载、重启后的其他软件、用户数据、文件权限、进程、挂载、已加载策略和保护开关。
+4. 全新 Ubuntu 24.04 两架构各用独立写层测试用户版和系统包。普通账号先无配置、无项目、错误 PATH 实测，再用合成工程确认逐次审批、拒绝零启动、允许后实际结果、可继续读写、恢复不重放及终端复原。独立桌面在基线、初装、升级、重启和移除后用 GTK、Qt Flatpak 分别另存和重开新文件，确认应用的新进程读回本轮最近文件或偏好。共享保护变化或应用回归阻断交付。
+5. 已具备受限条件的 26.04 与原生可用环境独立验证。两种安装使用真实 PTY 和获准的双协议模型，核实一次批准只执行一次。基础通过不能代替默认 24.04 在同机同用户初装、重启、升级后的完整 Shell 证据。分项结果见[本次验收记录](../openspec/changes/archive/2026-12-30-improve-linux-sandbox-onboarding/verification.md)。
+
 ## Linux 前台命令验收
 
 在非特权 Linux amd64、arm64 环境分别运行[命令专项](../internal/tool/builtin/sandbox_native_linux_test.go)和[两家协议批准循环](../internal/app/exec_interactive_unix_test.go)。工作区与私有目录分离，使用独立临时工程和本地模拟服务。系统工具链目录须由系统所有，不能被普通用户改写。只在测试进程里使用合成标记。下列专项要求实际创建受限环境和运行 Shell，环境受限会导致测试失败。
 
 ```sh
 make verify
-go test -count=1 -tags linux_sandbox -run '^Test(Linux|ProcessExecutionSettlesOnlyAcquiredStreams|BackgroundExecPairAndRecover|ReadPatchExecApprovedLoopForBothProviders|ArtifactResumeKeepsNativeRequestAndReadOnlyHistory)' ./internal/tool/builtin ./internal/app
+go test -count=1 -race -tags linux_sandbox ./internal/executor/linuxinstall
+go test -count=1 -tags linux_sandbox -run '^Test(Linux|SandboxCheckConclusions|ProcessExecutionSettlesOnlyAcquiredStreams|BackgroundExecPairAndRecover|ReadPatchExecApprovedLoopForBothProviders|ArtifactResumeKeepsNativeRequestAndReadOnlyHistory)' ./internal/tool/builtin ./internal/app
 ```
 
 `make verify` 保留普通测试和选定 race 用例，专属正向验收单独运行。还需在一次性 Linux 主机内建立回环、受控非回环和工作区 Unix 套接字对照，确认宿主可连接，命令和后代实际报告拒绝且服务端无新连接。用屏障替换来源和挂载，用持锁后代验证前台或宿主退出后的清理。禁用必要隔离能力的反例只能在专用客户机中进行，核对零执行。宿主 PTY 验收需核对拒绝反馈、调整尺寸、一次同意、中断、双流分页、恢复和退出后的终端属性。Linux 的交互验收独立于 macOS `make smoke`。
@@ -31,7 +42,7 @@ go test -count=1 -tags linux_sandbox -run '^Test(Linux|ProcessExecutionSettlesOn
 
 Ubuntu 26.04 需区分日常 CLI 和测试程序。保持默认保护，核对发行版工具、规则和[安装位置](usage.md#linux-执行条件)。`go test` 的临时程序通常在授权读根外。此时可用 `go test -c -tags linux_sandbox` 分别构建 `builtin.test` 和 `app.test`，核对摘要，在一次性客户机已核准的系统读根中放置固定副本。由普通账号执行相同的 `-test.run`，不得给测试进程增加授权或把整个临时目录加入读根。带同一标签的测试失败时检查实际运行对象，不能用直接执行系统工具的结果替代。
 
-发行版路径还应验证首次没有工具时的结果、PATH 同名程序不生效、私有安装与放行前子挂载被拒绝、工作区及公开程序可用。通过屏障在命令已经运行后挂入和卸载空只读文件系统，核对单向可见性及宿主恢复。交接前整体移动程序所在读根，确认不下发命令。核对外层工具的执行文件，确认 CLI、内层实际程序和只读别名的设备与 inode 一致，Shell 无控制附件。在公开程序目录检查和内层交接复核中分别触发取消，核对没有放行、未误报目录冲突或启动失败，且双流只结算一次。固定内层先退、外层转交退出码的顺序，区分主动强停、监督意外失联和真实 Shell 退出 137。单独结束外层时，必须核对进程和后代消失、双流收尾、原生输出仅配对一次、以 `outcome_uncertain` 封闭且无模型续调。终端保留命令检查提示和失败退出。检查前后 AppArmor 规则、限制开关及宿主挂载变化。
+发行版路径还应验证首次没有工具时的结果、PATH 同名程序不生效、未核准的私有副本与放行前子挂载被拒绝、用户版和包版及受信手装程序可用。通过屏障在命令已经运行后挂入和卸载空只读文件系统，核对单向可见性及宿主恢复。交接前整体移动程序所在读根，确认不下发命令。核对外层工具的执行文件，确认 CLI、内层实际程序和只读别名的设备与 inode 一致，Shell 无控制附件。在公开程序目录检查和内层交接复核中分别触发取消，核对没有放行、未误报目录冲突或启动失败，且双流只结算一次。固定内层先退、外层转交退出码的顺序，区分主动强停、监督意外失联和真实 Shell 退出 137。单独结束外层时，必须核对进程和后代消失、双流收尾、原生输出仅配对一次、以 `outcome_uncertain` 封闭且无模型续调。终端保留命令检查提示和失败退出。检查前后 AppArmor 规则、限制开关及宿主挂载变化。
 
 2026-12-30 在 Ubuntu 26.04.1 arm64 硬件虚拟化和 amd64 整机模拟客户机上分别运行同架构内核、系统工具、CLI、双 Provider 模拟服务及上述专项。另在 Debian 13 arm64 保持原生隔离对照。详见[本次验收](../openspec/changes/archive/2026-12-30-integrate-distro-bubblewrap/verification.md)。
 

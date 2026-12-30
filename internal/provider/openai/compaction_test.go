@@ -36,8 +36,60 @@ func TestSummaryPreflightChecksWebSocketEnvelope(t *testing.T) {
 	// HTTP 正好到达上限，发送同一完整窗口的 response.create 则超限。
 	window.Entries[0].UserInputs[0].Content[0].Text += strings.Repeat("x", maxResponsesRequestBytes-body.Len())
 	source.provider.config.CachePolicy = testCachePolicy(t, domain.OpenAICacheOmit, domain.OpenAIWebSocketAuto)
-	if logical, err := source.compileCompactionRequest(window, input); err == nil || logical.Len() != maxResponsesRequestBytes {
+	if logical, err := source.compileCompactionRequest(window, input); !codec.IsCanonicalSizeLimit(err) || logical.Len() != maxResponsesRequestBytes {
 		t.Fatal("WebSocket summary limit did not distinguish the logical request from the frame")
+	}
+}
+
+func TestPreparedInputChecksFullWebSocketEnvelope(t *testing.T) {
+	c, compact := compactionStreamFixture(t, "https://example.invalid")
+	live, input := c.(*Conversation), compact.Sampling()
+	window := live.history.Snapshot()
+	sample := nativeHistoryEntry{Kind: nativeHistorySample, TurnID: window.Entries[0].TurnID, Outputs: []NativeItem{
+		{Type: "reasoning", EncryptedContent: "opaque"},
+		{Type: "message", Role: "assistant", Content: []ContentPart{{Type: "output_text", Text: "done"}}},
+	}}
+	window.Entries = append(window.Entries, sample, testInputEntry(t, NewUserItem("next")))
+	plan, err := live.planSamplingRequest(window, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	http, err := plan.body()
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := plan.websocketBody("", 0)
+	if err != nil || frame.Len() <= http.Len() {
+		t.Fatal("expected a larger full frame", err)
+	}
+	// 同一个历史窗口，短输入恰好填满完整帧，长输入恰好填满 HTTP 请求。
+	sample.Outputs[0].EncryptedContent += strings.Repeat("x", maxResponsesRequestBytes-frame.Len())
+	live.history.Append(sample)
+	live.wsResponseID = "previous"
+	auto := testCachePolicy(t, domain.OpenAICacheOmit, domain.OpenAIWebSocketAuto)
+	live.provider.config.CachePolicy = auto
+	exact := testsupport.PrepareUserInput(t, live, testInputID("next"), "next")
+	if err := exact.CheckRequest(input); err != nil {
+		t.Fatal(err)
+	}
+	if err := exact.Discard(); err != nil {
+		t.Fatal(err)
+	}
+	full := testsupport.PrepareUserInput(t, live, testInputID("full"), "next"+strings.Repeat("x", frame.Len()-http.Len()))
+	if err := full.CheckRequest(input); !codec.IsCanonicalSizeLimit(err) || live.httpFallback.Load() || live.wsResponseID != "previous" || live.socket != nil {
+		t.Fatal("preflight accepted an oversized frame or changed connection state", err)
+	}
+	live.provider.config.CachePolicy = domain.DefaultCachePolicy()
+	if err := full.CheckRequest(input); err != nil {
+		t.Fatal("HTTP-only request rejected", err)
+	}
+	live.provider.config.CachePolicy = auto
+	live.httpFallback.Store(true)
+	if err := full.CheckRequest(input); err != nil {
+		t.Fatal("pinned HTTP request rejected", err)
+	}
+	if err := full.Discard(); err != nil || live.operations.Busy() || live.history.Snapshot().Revision != 2 {
+		t.Fatal("discarded candidate changed history or remained pending", err)
 	}
 }
 

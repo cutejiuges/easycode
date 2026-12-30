@@ -47,6 +47,10 @@ func run(
 			return runSessions(ctx, arguments[1:], output, errorOutput)
 		case "provider":
 			return runProvider(ctx, arguments[1:], output, errorOutput)
+		case "install":
+			return runInstall(ctx, arguments[1:], output, errorOutput)
+		case "sandbox":
+			return runSandbox(ctx, arguments[1:], output, errorOutput)
 		case "doctor":
 			return runDoctor(ctx, arguments[1:], output, errorOutput)
 		}

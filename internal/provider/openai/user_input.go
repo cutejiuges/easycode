@@ -42,8 +42,7 @@ func (plan samplingRequestPlan) body() (codec.CanonicalJSON, error) {
 	return codec.MarshalCanonical(plan.request, maxResponsesRequestBytes)
 }
 
-// 摘要和导入后的首次请求只能完整发送。握手回退使用逻辑请求，WebSocket 的
-// response.create 包装稍长，两者必须在启动实际操作前各自通过编码上限。
+// 候选不能依赖游标仍然有效。握手回退用逻辑请求，重连时完整 create 也须能编码。
 func (plan samplingRequestPlan) preflightFull(websocket bool) (codec.CanonicalJSON, error) {
 	body, err := plan.body()
 	if err == nil && websocket {
@@ -53,46 +52,34 @@ func (plan samplingRequestPlan) preflightFull(websocket bool) (codec.CanonicalJS
 }
 
 func (conversation *Conversation) compileSamplingWindow(entries []nativeHistoryEntry, input provider.TurnInput) (codec.CanonicalJSON, error) {
-	plan, err := conversation.planWindowSamplingRequest(input, func() []nativeHistoryEntry { return entries })
+	plan, err := conversation.planWindowSamplingRequest(input, domain.RequestSample, func() []nativeHistoryEntry { return entries })
 	if err != nil {
 		return codec.CanonicalJSON{}, err
 	}
-	return plan.body()
+	return plan.preflightFull(conversation.webSocketEnabled())
 }
 
 func (conversation *Conversation) planSamplingRequest(window nativeWindowSnapshot, input provider.TurnInput) (samplingRequestPlan, error) {
-	return conversation.planWindowSamplingRequest(input, func() []nativeHistoryEntry { return window.RequestEntries() })
+	return conversation.planWindowSamplingRequest(input, domain.RequestSample, window.RequestEntries)
 }
 
-func (conversation *Conversation) planWindowSamplingRequest(input provider.TurnInput, activeWindow func() []nativeHistoryEntry) (samplingRequestPlan, error) {
-	return planWindowSamplingRequest(conversation.provider.config.Model, conversation.threadID, conversation.provider.config.CachePolicy, input, activeWindow)
+func (conversation *Conversation) planWindowSamplingRequest(input provider.TurnInput, purpose domain.RequestPurpose, activeWindow func() []nativeHistoryEntry) (samplingRequestPlan, error) {
+	return planWindowSamplingRequest(conversation.provider.config.Model, conversation.threadID, conversation.provider.config.CachePolicy, input, purpose, activeWindow)
 }
 
-func planWindowSamplingRequest(model string, threadID domain.ThreadID, cache domain.CachePolicy, input provider.TurnInput, activeWindow func() []nativeHistoryEntry) (samplingRequestPlan, error) {
-	sources, err := provider.ReadSamplingSources(input, domain.ProviderOpenAI, activeWindow)
+func planWindowSamplingRequest(model string, threadID domain.ThreadID, cache domain.CachePolicy, input provider.TurnInput, purpose domain.RequestPurpose, activeWindow func() []nativeHistoryEntry) (samplingRequestPlan, error) {
+	sources, err := provider.ReadSamplingSources(input, domain.ProviderOpenAI, purpose, activeWindow)
 	if err != nil {
 		return samplingRequestPlan{}, err
 	}
-	project := sources.Instructions != nil && sources.Instructions.HasDocuments()
-	request := buildResponsesRequest(model, sources.History, sources.Instructions, sources.Tools)
-	request.Instructions = sources.ModeInstructions()
-	request.applyInference(sources.Inference)
-	if sources.Skills.HasEntries() {
-		index := 0
-		if project {
-			index = 1
-		}
-		items := append([]NativeItem(nil), request.Input[:index]...)
-		items = append(items, NewUserItem(sources.Skills.RenderedText()))
-		request.Input = append(items, request.Input[index:]...)
-	}
+	request := buildResponsesRequest(model, sources)
 	if cache.Key() == domain.OpenAICacheThread {
 		request.PromptCacheKey, err = domain.ThreadCacheKey(threadID)
 		if err != nil {
 			return samplingRequestPlan{}, err
 		}
 	}
-	return samplingRequestPlan{request: request, purpose: domain.RequestSample}, nil
+	return samplingRequestPlan{request: request, purpose: purpose}, nil
 }
 
 // EncodeUserInputs 不读取会话状态，仅验证用户消息的可表示性。
@@ -119,7 +106,7 @@ func userInputEntry(a domain.InputAssociation, inputs []domain.UserInput) (nativ
 }
 
 func checkImportedRequest(source provider.HistorySource, input provider.TurnInput, cache domain.CachePolicy, entries []nativeHistoryEntry) error {
-	plan, err := planWindowSamplingRequest(source.Model, source.ThreadID, cache, input, func() []nativeHistoryEntry { return entries })
+	plan, err := planWindowSamplingRequest(source.Model, source.ThreadID, cache, input, domain.RequestSample, func() []nativeHistoryEntry { return entries })
 	if err != nil {
 		return err
 	}

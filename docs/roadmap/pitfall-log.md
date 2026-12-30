@@ -8,6 +8,16 @@
 
 停止请求可能与已接收的终答、详情查询或关闭并发。[执行树](../../internal/subagent/control.go)把一次性取消权和名额分开管理。核实终态即撤销取消权，关闭仍由原执行者负责。批次封锁信号可能先于父执行失效标记到达，控制循环要保留已观察的封锁原因。恢复时只有子终态、没有完成凭据且父结果缺失，仍应按 `outcome_uncertain` 处理。见[写入边界与清理](../../internal/runtime/agent_test.go)和[中断恢复](../../internal/app/agent_test.go)。
 
+## Ubuntu 首用需要分开验证安装、隔离和项目
+
+2026-12-30，Ubuntu 24.04 默认镜像上，同一候选的用户安装和系统包都能启动，但固定命令未通过原生准备。早期共享规则实验还发现，Qt Flatpak 文档另存成功时仍可能丢失配置更新。已撤销该路线。验收须用新进程读取本轮设置，与安装前、升级、重启和卸载后的结果对照。只在已有条件下使用隔离，不按文件存在或路径推断成功。详见[分项记录](../../openspec/changes/archive/2026-12-30-improve-linux-sandbox-onboarding/verification.md)。
+
+Ubuntu 普通账号常见的 `umask 0002` 会使 Go 1.24 的 `t.TempDir()` 子目录允许组写，触发项目 Hook 来源拒绝。[命令回归](../../internal/app/exec_interactive_unix_test.go)统一复用 `privateAppTempDir` 创建受控项目，保留实际权限校验。
+
+## Responses 输入能装进 HTTP，完整 WebSocket 帧仍可能超限
+
+同一窗口的完整 `response.create` 需要额外的封装字节。原先普通候选只检查 HTTP，接近 16 MiB 时可能先提交输入，重连后才发现完整帧装不下。不能用当前游标或固定字节差推算是否可发送。按会话实际可用的传输复用完整编码器，在输入批次提交前检查，并保留实际发送时的最终检查。[临界回归](../../internal/provider/openai/compaction_test.go)覆盖完整帧恰满、仅 HTTP 可容纳、固定回退和失败后丢弃。
+
 ## 同批前台委派的故障与交付
 
 后项先失败时，如果一定等到它关闭完毕再按顺序报告，前项可能已开始新的采样，父侧也可能已经递交结果。首次确认持久化或清理错误时就撤销提交资格，父 writer 在接收处检查。已接收的只按真实回执安装，全部资源仍由原持有者回收。搜索输出归还失败时，等到子存储关闭再报告会错过这条边界。读批应先封锁交付，再继续关闭剩余捕获器。见[读批回收](../../internal/runtime/search_owner_test.go)、[提交边界](../../internal/runtime/agent_test.go)和[最终同步失败](../../internal/session/writer_test.go)。

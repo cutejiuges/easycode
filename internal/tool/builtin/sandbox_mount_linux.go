@@ -6,21 +6,22 @@ import (
 	"os"
 	"path/filepath"
 
+	"easycode/internal/executor/linuxfs"
 	"easycode/internal/executor/process"
 	"golang.org/x/sys/unix"
 )
 
 // 在辅助进程自己的挂载空间内重新取得来源。旧空间的 FD 只能用作身份依据。
-func cloneLinuxSource(table []linuxMount, target, path string, held int) (int, error) {
+func cloneLinuxSource(table linuxfs.Mounts, target, path string, held int) (int, error) {
 	file, err := openLinuxPath(path)
 	if err != nil {
 		return -1, err
 	}
 	defer func() { _ = file.Close() }()
 	fd := int(file.Fd())
-	mid, err := mountID(fd)
+	mid, err := linuxfs.MountID(fd)
 	src := linuxSource{target, path, file, mid}
-	if err != nil || !sameLinuxObject(held, fd) || checkSourceMount(table, src) != nil {
+	if err != nil || !linuxfs.SameObject(held, fd) || checkSourceMount(table, src) != nil {
 		return -1, process.SandboxUnavailable
 	}
 	m, err := unix.OpenTree(fd, "", unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_EMPTY_PATH)
@@ -76,7 +77,7 @@ func (m privateMount) attach() error {
 	defer func() { _ = f.Close() }()
 	fd := int(f.Fd())
 	var st unix.Statfs_t
-	if !sameLinuxObject(m.held, fd) || unix.Fstatfs(fd, &st) != nil || st.Flags&want != want {
+	if !linuxfs.SameObject(m.held, fd) || unix.Fstatfs(fd, &st) != nil || st.Flags&want != want {
 		return process.SandboxUnavailable
 	}
 	if m.target == "/workspace" && st.Flags&unix.ST_RDONLY != 0 {
@@ -90,7 +91,7 @@ func installLinuxView(root, workdir string, mask uint32) error {
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
 		return err
 	}
-	table, err := readMounts("self")
+	table, err := linuxfs.ReadMounts("self")
 	if err != nil {
 		return err
 	}
@@ -201,7 +202,7 @@ func checkLinuxCwd(workdir string) error {
 		return err
 	}
 	defer func() { _ = expected.Close() }()
-	if !sameLinuxObject(int(current.Fd()), int(expected.Fd())) {
+	if !linuxfs.SameObject(int(current.Fd()), int(expected.Fd())) {
 		return process.SandboxUnavailable
 	}
 	return nil

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"easycode/internal/codec"
+	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/provider"
@@ -38,8 +39,8 @@ func assertPlanExecRestore(t *testing.T, live, restored *Conversation) {
 		t.Fatal(err)
 	}
 	var defaultWire responsesRequest
-	if err := codec.Unmarshal(plain.Bytes(), &defaultWire); err != nil || defaultWire.Instructions != "" || len(defaultWire.Tools) != 11 {
-		t.Fatal("default request changed planning instructions or ordinary tool catalog", err)
+	if err := codec.Unmarshal(plain.Bytes(), &defaultWire); err != nil || defaultWire.Instructions != contextplan.WorkModeInstructions(domain.WorkModeDefault) || len(defaultWire.Tools) != 11 {
+		t.Fatal("invalid default instructions or ordinary tool catalog", err)
 	}
 	input := testPlanModeInput(t, base)
 	before, err := live.TestRequest(input)

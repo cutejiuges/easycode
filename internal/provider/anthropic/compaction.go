@@ -73,11 +73,10 @@ func (conversation *Conversation) planCompactionRequest(window nativeWindowSnaps
 	if t.Mode() == domain.ThinkingEnabled && t.BudgetTokens() >= input.OutputTokens() {
 		return samplingRequestPlan{}, provider.NewCompactionError(provider.CompactionBudgetExceeded)
 	}
-	plan, err := conversation.planSamplingRequest(window, input.Sampling())
+	plan, err := conversation.planWindowSamplingRequest(input.Sampling(), domain.RequestSummary, window.RequestEntries)
 	if err != nil {
 		return samplingRequestPlan{}, err
 	}
-	plan.purpose = domain.RequestSummary
 	plan.request.ToolChoice = &summaryToolChoice{Type: "none"}
 	plan.request.MaxTokens = int(input.OutputTokens())
 	plan.request.Messages = append(plan.request.Messages, newUserMessage(provider.CompactionPrompt(input.Instructions())))

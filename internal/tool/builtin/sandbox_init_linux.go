@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 
+	"easycode/internal/executor/linuxfs"
+	"easycode/internal/executor/linuxinstall"
 	"easycode/internal/executor/process"
 	"easycode/internal/tool"
 	"golang.org/x/sys/unix"
@@ -40,7 +42,7 @@ func linuxHandshake(prepared bool) (tool.ExecInput, string, uint32, error) {
 	if prepared {
 		// 切换 AppArmor 域可能清除死亡信号。先恢复，再由宿主确认外层仍是父进程。
 		nnp, e := unix.PrctlRetInt(unix.PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0)
-		if e != nil || nnp != 1 || !unprivilegedCaller() || unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(unix.SIGKILL), 0, 0, 0) != nil || sendLinuxFrame(controlFD, innerIdentity, 0) != nil {
+		if e != nil || nnp != 1 || !linuxinstall.OrdinaryCaller() || unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(unix.SIGKILL), 0, 0, 0) != nil || sendLinuxFrame(controlFD, innerIdentity, 0) != nil {
 			return tool.ExecInput{}, "", 0, invalid
 		}
 	}
@@ -67,7 +69,7 @@ func linuxHandshake(prepared bool) (tool.ExecInput, string, uint32, error) {
 			return tool.ExecInput{}, "", 0, invalid
 		}
 	}
-	if sameLinuxObject(outputFD, errorFD) {
+	if linuxfs.SameObject(outputFD, errorFD) {
 		return tool.ExecInput{}, "", 0, invalid
 	}
 	mask, e := strconv.ParseUint(params[2], 10, len(linuxMountTargets()))

@@ -10,9 +10,9 @@
 
 上下文规划 SHALL 只接收强类型的 Provider profile、当前操作冻结的已声明 Tool Catalog snapshot、可选项目指令快照、可选 Skill metadata 快照、已提交有效窗口语义快照、Provider 原生历史 footprint、不携带额外正文的当前采样状态、可选任务内容 stamp 和可选预算。来源 MUST 按 `provider_profile`、`tool_catalog`、可选 `mcp_catalog`、可选 `project_instructions`、可选 `skill_catalog`、`committed_history`、`current_input` 的固定顺序出现；本次采样无已共享动态入口时 MUST 省略 `mcp_catalog`，无项目指令文档时 MUST 省略 `project_instructions`，无可向模型披露的 Skill 时 MUST 省略 `skill_catalog`。规划不得隐式读取时间戳、随机 ID、cwd、环境变量、Session 路径、git 状态、文件系统或网络。
 
-`provider_profile` SHALL 只包含 Provider family、model、既有显式 schema revision 以及实际非默认普通请求策略的确定性身份，不得包含 API key、base URL 凭据、配置路径或其他 secret。新设置省略时 profile canonical bytes 和 source revision MUST 与既有默认基线一致。不得递增固定 revision、增加格式版本路由或从 profile 反向重建原生历史。`tool_catalog` SHALL 只包含内置分区的 catalog revision、稳定排序的 facade schema canonical bytes 与内容派生 fingerprint，不得包含 executor、invocation/call identity、权限临时状态或 workspace 绝对路径。`mcp_catalog` SHALL 只包含从已确认选择中实际发送给对应协议的有序动态声明及内容派生身份，不能带入连接代次、授权状态、执行绑定、未选条目、选择草稿、运行进度、来源文件、argv 或绝对路径。`project_instructions` SHALL 只包含经过发现契约验证的不可变快照、内容派生 revision、截断状态和项目根相对来源，不得包含绝对项目根或启动 cwd。规划 MUST 是纯内存操作，且不得修改输入快照或 Provider 原生历史。
+`provider_profile` SHALL 只包含 Provider family、model、既有显式 schema revision、实际发送的执行指令摘要以及实际非默认普通请求策略的确定性身份，不得包含 API key、base URL 凭据、配置路径或其他 secret。`planning_instructions_digest` MUST 为实际普通采样指令原文的 UTF-8 字节的 SHA-256 小写十六进制值。source revision MUST 为 profile canonical bytes 的 SHA-256 小写十六进制值。相同指令和相同实际请求策略在配置来源不同时仍使用同一身份。不得递增固定 revision、增加格式版本路由或从 profile 反向重建原生历史。`tool_catalog` SHALL 只包含内置分区的 catalog revision、稳定排序的 facade schema canonical bytes 与内容派生 fingerprint，不得包含 executor、invocation/call identity、权限临时状态或 workspace 绝对路径。`mcp_catalog` SHALL 只包含从已确认选择中实际发送给对应协议的有序动态声明及内容派生身份，不能带入连接代次、授权状态、执行绑定、未选条目、选择草稿、运行进度、来源文件、argv 或绝对路径。`project_instructions` SHALL 只包含经过发现契约验证的不可变快照、内容派生 revision、截断状态和项目根相对来源，不得包含绝对项目根或启动 cwd。规划 MUST 是纯内存操作，且不得修改输入快照或 Provider 原生历史。
 
-Plan Mode 的普通采样 SHALL 在 `provider_profile` 的 canonical 内容使用由实际发送的本机固定规划指令正文派生的身份。该来源的估算 SHALL 覆盖这份正文一次。当前操作冻结的已声明目录 SHALL 同时供规划与 Provider 编译使用。普通输入预检、工具或问卷后的同回合续写以及压缩前后用于普通采样的窗口比较，均 SHALL 使用相应操作冻结的规划指令与目录。摘要请求本身沿用独立的实际 wire 估算与既有摘要契约。规划指令的正文和身份不得作为项目指令、当前输入或已提交历史另计。
+普通采样 SHALL 按角色与工作模式在默认编程、Plan 规划、Explore 和 Review 四者中使用唯一适用的指令。`provider_profile` 的估算 SHALL 以 `byte_heuristic_v1` 覆盖这份正文一次，按 UTF-8 字节数除以四向上取整，不另计摘要字段。每次普通采样的规划与 Provider 编译 SHALL 共用该次有效的目录快照。普通输入预检、工具或问卷后的同回合续写以及压缩前后用于普通采样的窗口比较，均 SHALL 使用相应操作冻结的执行指令与实际适用的目录。复核导致动态声明收缩时，按收缩后的快照重做对应规划。独立生成摘要 SHALL 只估算该摘要的实际请求，不因普通窗口含有编程指令、Plan 指令或动态声明而加计。执行指令的正文和身份不得作为项目指令、当前输入或已提交历史另计。
 
 #### Scenario: Plan the same inputs twice
 - **WHEN** 两次规划使用相同 profile、Tool Catalog、项目指令快照、Skill metadata、有效窗口语义快照、原生 footprint、当前输入和预算
@@ -51,8 +51,8 @@ Skill metadata SHALL 只包含实际发送的稳定名称、描述、调用策�
 - **THEN** provider_profile 的内容派生身份、分段及稳定前缀 fingerprint 发生可解释变化，tools/project/skills/history 各自指纹不变
 
 #### Scenario: Preserve default profile identity
-- **WHEN** 所有新增字段省略，或显式 Anthropic 输出值与既有 4096 完全相同且没有其他变化
-- **THEN** 相同普通请求属性得到既有 profile bytes；显示的 explicit/default 来源不参与指纹
+- **WHEN** 默认编程指令相同，所有可选推理和输出字段省略，或显式 Anthropic 输出值与默认 4096 完全相同且没有其他变化
+- **THEN** 相同普通请求属性得到包含编程指令摘要的同一份 profile bytes，显示的 explicit/default 来源不参与指纹
 
 #### Scenario: Change only the requested thinking display
 - **WHEN** 仅将实际发送的 Anthropic display 从省略改为 summarized 或 omitted
@@ -90,7 +90,7 @@ Skill metadata SHALL 只包含实际发送的稳定名称、描述、调用策�
 
 #### Scenario: Return to the same default profile identity
 - **WHEN** 两次规划都处于普通模式且实际模型内容与设置相同，中间曾选中 Plan Mode
-- **THEN** 普通模式不产生规划指令字段、额外正文估算或模式序号，其 canonical bytes、source revision 及稳定前缀指纹与既有普通基线相同
+- **THEN** 两次均只计算一份默认编程指令并携带其摘要，均不携带 Plan 指令或模式序号。两次的 canonical bytes、source revision、估算和稳定前缀指纹相同
 
 #### Scenario: Place the shared set before project and Skill content
 - **WHEN** 本轮同时有 MCP 工具、项目指令和 Skill 目录
@@ -99,6 +99,20 @@ Skill metadata SHALL 只包含实际发送的稳定名称、描述、调用策�
 #### Scenario: Plan only the reviewed subset
 - **WHEN** 完整发现超过 64 项但选择了两项，另一次以相反的勾选顺序确认同两项，其他输入相同
 - **THEN** 估算、顺序、canonical bytes 和组合指纹一致。未选工具的名称、说明和约束不参与请求、估算或预检，也不会被错误判断为超额
+
+#### Scenario: Account for default instructions at the input limit
+- **WHEN** 默认主操作的候选输入和冻结来源包含默认编程指令，计入该正文后窗口恰达或超过预算边界
+- **THEN** 固定窗口和来源时预检与普通采样计量一致。普通有效输入限额启用、估算已知且自动压缩关闭时，等于限额可通过预算检查，超过一 token 则在该输入提交前拒绝。预算通过仍须检查请求编码上限
+- **THEN** 压缩前后比较的普通候选窗口均包含同一份指令，独立摘要只按自身实际请求估算。摘要分支目标的首次普通窗口按目标指令估算
+
+#### Scenario: Isolate a change to the default instruction text
+- **WHEN** 只改变主代理编程指令原文，保持其他普通请求来源和配置不变
+- **THEN** 在来源指纹中仅 `provider_profile` 的内容身份和受它影响的组合指纹改变，工具、动态声明、项目指令、Skill 及原生历史各自的来源指纹不变。指纹不代表实际缓存命中
+
+#### Scenario: Separate the trigger estimate from the summary and replacement
+- **WHEN** 普通候选计入一次指令后恰达自动压缩阈值，策略开启、未受抑制且已有可压缩窗口
+- **THEN** 候选满足压缩触发条件。摘要生成基于已提交窗口，待提交输入不进入摘要。独立预检应用自身输出上限和安全余量
+- **THEN** 替换候选按后续普通模式计量，必须可计量、严格缩小且不超限才可安装。实际待提交输入仍须通过最终预检，不能借摘要的较低成本获得准入
 
 ### Requirement: Context plans are immutable validated snapshots
 

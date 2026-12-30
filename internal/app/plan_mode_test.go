@@ -25,6 +25,28 @@ import (
 	"easycode/internal/secret"
 )
 
+// 空期望用于独立摘要，连空串或 null 也不能出现在顶层。
+func assertExecutionInstructions(t *testing.T, family domain.ProviderFamily, body []byte, want string) {
+	t.Helper()
+	members, err := codec.ObjectMembers(body)
+	requireNoError(t, err)
+	key, other := "instructions", "system"
+	if family == domain.ProviderAnthropic {
+		key, other = other, key
+	}
+	raw, present := members[key]
+	if present != (want != "") || members[other] != nil {
+		t.Fatalf("unexpected execution instruction fields for %s", family)
+	}
+	if present {
+		var got string
+		requireNoError(t, codec.Unmarshal(raw, &got))
+		if got != want {
+			t.Fatalf("wrong execution instructions for %s", family)
+		}
+	}
+}
+
 func TestPlanModeHeadlessKeepsExplicitSkills(t *testing.T) {
 	for _, command := range []protocol.CommandKind{protocol.CommandApprovePlan, protocol.CommandQueryStatus, "status.query"} {
 		internalCommand, _ := json.Marshal(command)
@@ -97,7 +119,8 @@ func TestPlanModeHeadlessKeepsExplicitSkills(t *testing.T) {
 		select {
 		case body := <-bodies:
 			prepared := bytes.Contains(body, []byte(strings.TrimSpace(skillBody+" "+scenario.skillArgs)))
-			if prepared != (scenario.workspace == workspace) || bytes.Contains(body, []byte(`"instructions":`)) ||
+			assertExecutionInstructions(t, domain.ProviderOpenAI, body, contextplan.WorkModeInstructions(domain.WorkModeDefault))
+			if prepared != (scenario.workspace == workspace) ||
 				!bytes.Contains(body, []byte(scenario.input)) || !bytes.Contains(body, []byte(`"name":"apply_patch"`)) {
 				t.Fatalf("headless input changed mode or Skill dispatch: %q", scenario.input)
 			}
@@ -153,6 +176,9 @@ func TestPlanModeHostDiagnostics(t *testing.T) {
 	waitCompactionIdle(t, resources)
 	baseline := queryFixtureCacheSnapshot(t, ctx, resources, "cache-default")
 	ordinary := contextSources("context-default")
+	if got, err := ordinary[0].Estimate.Domain(); err != nil || got != estimate.String(contextplan.WorkModeInstructions(domain.WorkModeDefault)) {
+		t.Fatal("incorrect default instruction estimate", err)
+	}
 	setAppWorkMode(t, ctx, resources, domain.WorkModePlan, "select-plan")
 	plan := contextSources("context-plan")
 	got, err := plan[0].Estimate.Domain()
@@ -299,13 +325,13 @@ func TestPlanModeCompactionAndRestore(t *testing.T) {
 				t.Fatal("mode selection made a request")
 			}
 			appEffortTurn(t, live, "Discuss "+keyDecision+" "+strings.Repeat("historical work ", 3500), false)
-			promptField, toolDisabled := []byte(`"instructions":`), []byte(`"tool_choice":"none"`)
+			toolDisabled := []byte(`"tool_choice":"none"`)
 			if family == domain.ProviderAnthropic {
-				promptField = []byte(`"system":`)
 				toolDisabled = []byte(`"tool_choice":{"type":"none"}`)
 			}
 			first := <-bodies
-			if !bytes.Contains(first, promptField) || bytes.Contains(first, []byte(`"name":"Write"`)) {
+			assertExecutionInstructions(t, family, first, contextplan.WorkModeInstructions(domain.WorkModePlan))
+			if bytes.Contains(first, []byte(`"name":"Write"`)) {
 				t.Fatal("first Plan sample did not use its captured policy")
 			}
 			if automatic {
@@ -325,7 +351,8 @@ func TestPlanModeCompactionAndRestore(t *testing.T) {
 				}
 			}
 			summary := <-bodies
-			if bytes.Contains(summary, promptField) || !bytes.Contains(summary, []byte(`"name":"Write"`)) ||
+			assertExecutionInstructions(t, family, summary, "")
+			if !bytes.Contains(summary, []byte(`"name":"Write"`)) ||
 				!bytes.Contains(summary, toolDisabled) || !bytes.Contains(summary, []byte(keyDecision)) ||
 				bytes.Contains(summary, []byte("Implement the following approved plan")) {
 				t.Fatal("summary mixed execution mode or pending input into its independent request")
@@ -336,11 +363,12 @@ func TestPlanModeCompactionAndRestore(t *testing.T) {
 				}
 				next := <-bodies
 				quoted, _ := json.Marshal(implementation)
-				if bytes.Contains(next, promptField) || !bytes.Contains(next, []byte(`"name":"Write"`)) || bytes.Count(next, quoted) != 1 ||
+				assertExecutionInstructions(t, family, next, contextplan.WorkModeInstructions(domain.WorkModeDefault))
+				if !bytes.Contains(next, []byte(`"name":"Write"`)) || bytes.Count(next, quoted) != 1 ||
 					bytes.Count(next, []byte(keyDecision)) != 1 || !bytes.Contains(next, []byte(planFixtureSummary)) {
 					t.Fatal("first implementation sample lost the approved literal input or used the old mode")
 				}
-				<-bodies
+				assertExecutionInstructions(t, family, <-bodies, contextplan.WorkModeInstructions(domain.WorkModeDefault))
 				if count.Load() != 4 {
 					t.Fatal("wrong number of requests during transition", count.Load())
 				}
@@ -505,6 +533,7 @@ func assertApprovedPlanResume(t *testing.T, ctx context.Context, cfg config.Conf
 	if !bytes.Equal(left, right) || count.Load() != 6 {
 		t.Fatal("full HTTP request changed across restore or restoration caused extra work")
 	}
+	assertExecutionInstructions(t, cfg.Provider.Family, left, contextplan.WorkModeInstructions(domain.WorkModeDefault))
 	assertContinuationInstructions(t, cfg.Provider.Family, left)
 	for _, marker := range []string{planFixtureSummary, "Implement the following approved plan", "write-3-0", "write-3-0", "opaque-reasoning-sentinel", "Verify the approved change"} {
 		_, remainder, found := bytes.Cut(left, []byte(marker))
@@ -555,7 +584,8 @@ func assertPlanCheckpointResume(t *testing.T, ctx context.Context, cfg config.Co
 	appEffortTurn(t, live, "Revise the compacted plan", false)
 	appEffortTurn(t, restored, "Revise the compacted plan", false)
 	first, second := <-bodies, <-bodies
-	if !bytes.Equal(first, second) || !bytes.Contains(first, []byte(`"instructions":`)) || bytes.Contains(first, []byte(`"name":"Write"`)) {
+	assertExecutionInstructions(t, cfg.Provider.Family, first, contextplan.WorkModeInstructions(domain.WorkModePlan))
+	if !bytes.Equal(first, second) || bytes.Contains(first, []byte(`"name":"Write"`)) {
 		t.Fatal("post-compaction Plan request bytes changed across restore")
 	}
 	left := queryFixtureCacheSnapshot(t, ctx, live, "cache-live")

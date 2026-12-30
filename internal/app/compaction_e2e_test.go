@@ -534,6 +534,8 @@ func TestManualCompactionProvidersResumeEquivalent(t *testing.T) {
 				t.Fatal("nonmatching declaration changed the summary request")
 			}
 			for _, index := range []int{1, 4, 7, 10} {
+				assertExecutionInstructions(t, family, captured[index], "")
+				assertExecutionInstructions(t, family, captured[index+1], contextplan.WorkModeInstructions(domain.WorkModeDefault))
 				if !bytes.Contains(captured[index], []byte("preserve unfinished tests")) || !bytes.Contains(captured[index], []byte("archived task details")) {
 					t.Fatal("summary request lost source or instructions")
 				}

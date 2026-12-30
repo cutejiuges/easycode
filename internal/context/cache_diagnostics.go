@@ -62,7 +62,7 @@ func NewCacheSources(plan ContextPlan) (CacheSources, error) {
 	if err != nil {
 		return CacheSources{}, err
 	}
-	result.ContentFingerprint = domain.ContentFingerprint(raw.Bytes())
+	result.ContentFingerprint = canonicalFingerprint(raw)
 	return result, result.Validate()
 }
 
@@ -96,7 +96,7 @@ func (s CacheSources) Validate() error {
 	if err != nil {
 		return err
 	}
-	if !domain.ValidFingerprint(s.StableFingerprint) || s.ContentFingerprint != domain.ContentFingerprint(raw.Bytes()) {
+	if !domain.ValidFingerprint(s.StableFingerprint) || s.ContentFingerprint != canonicalFingerprint(raw) {
 		return fmt.Errorf("cache source fingerprint is invalid")
 	}
 	return nil

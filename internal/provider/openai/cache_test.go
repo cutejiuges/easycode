@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"easycode/internal/codec"
+	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
 	"easycode/internal/provider/testsupport"
 	"easycode/internal/secret"
@@ -35,11 +36,7 @@ func TestOpenAICacheRequestGolden(t *testing.T) {
 }
 
 func TestMCPResponsesDefinitions(t *testing.T) {
-	view, err := testsupport.MCPTools(t).View(domain.ProviderOpenAI)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan := samplingRequestPlan{request: buildResponsesRequest("fixture", nil, nil, view)}
+	plan := testSamplingPlan(t, "fixture", nil, nil, testsupport.MCPTools(t))
 	http, err := plan.body()
 	if err != nil {
 		t.Fatal(err)
@@ -50,9 +47,10 @@ func TestMCPResponsesDefinitions(t *testing.T) {
 	}
 	for _, request := range []codec.CanonicalJSON{http, ws} {
 		var body struct {
-			Tools []responseTool `json:"tools"`
+			Instructions string         `json:"instructions"`
+			Tools        []responseTool `json:"tools"`
 		}
-		if codec.Unmarshal(request.Bytes(), &body) != nil || len(body.Tools) != 14 {
+		if codec.Unmarshal(request.Bytes(), &body) != nil || body.Instructions != contextplan.WorkModeInstructions(domain.WorkModeDefault) || len(body.Tools) != 14 {
 			t.Fatal("dynamic request")
 		}
 		for i, d := range body.Tools {

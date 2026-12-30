@@ -159,11 +159,11 @@ func TestTaskNativeResultsRestoreExactly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	left, err := compileMessagesRequest("claude-test", 4096, c.historySnapshot(), nil, testAnthropicToolView(t))
+	left, err := testSamplingPlan(t, "claude-test", c.historySnapshot(), nil, testsupport.ToolCatalog(t)).body(domain.AnthropicCacheDisabled)
 	if err != nil {
 		t.Fatal(err)
 	}
-	right, err := compileMessagesRequest("claude-test", 4096, restored.(*Conversation).historySnapshot(), nil, testAnthropicToolView(t))
+	right, err := testSamplingPlan(t, "claude-test", restored.(*Conversation).historySnapshot(), nil, testsupport.ToolCatalog(t)).body(domain.AnthropicCacheDisabled)
 	if err != nil || !bytes.Equal(left.Bytes(), right.Bytes()) {
 		t.Fatal("task restore changed canonical request", err)
 	}

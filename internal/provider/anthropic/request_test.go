@@ -6,10 +6,11 @@ import (
 	"testing"
 
 	"easycode/internal/domain"
+	"easycode/internal/provider/testsupport"
 )
 
 func TestCompileMessagesRequestMatchesGolden(t *testing.T) {
-	request, err := compileMessagesRequest("claude-test", DefaultMaxOutputTokens, append([]nativeHistoryEntry(nil), testInputEntry(t, newUserMessage("hello"))), nil, testAnthropicToolView(t))
+	request, err := testSamplingPlan(t, "claude-test", []nativeHistoryEntry{testInputEntry(t, newUserMessage("hello"))}, nil, testsupport.ToolCatalog(t)).body(domain.AnthropicCacheDisabled)
 	if err != nil {
 		t.Fatalf("compile request: %v", err)
 	}
@@ -21,7 +22,7 @@ func TestCompileMessagesRequestMatchesGolden(t *testing.T) {
 	if string(encoded) != strings.TrimSpace(string(want)) {
 		t.Fatalf("request golden mismatch:\n got: %s\nwant: %s", encoded, want)
 	}
-	for _, deferred := range []string{`"system"`, `"thinking"`, `"temperature"`, `"beta"`, `"cache_control"`} {
+	for _, deferred := range []string{`"thinking"`, `"temperature"`, `"beta"`, `"cache_control"`} {
 		if strings.Contains(string(encoded), deferred) {
 			t.Fatalf("request contains deferred field %s: %s", deferred, encoded)
 		}
@@ -30,7 +31,7 @@ func TestCompileMessagesRequestMatchesGolden(t *testing.T) {
 
 func TestCompileMessagesRequestWithProjectInstructionsMatchesGolden(t *testing.T) {
 	snapshot := testAnthropicProjectInstructions(t, "AGENTS.md", "Use make verify.")
-	request, err := compileMessagesRequest("claude-test", DefaultMaxOutputTokens, append([]nativeHistoryEntry(nil), testInputEntry(t, newUserMessage("hello"))), &snapshot, testAnthropicToolView(t))
+	request, err := testSamplingPlan(t, "claude-test", []nativeHistoryEntry{testInputEntry(t, newUserMessage("hello"))}, &snapshot, testsupport.ToolCatalog(t)).body(domain.AnthropicCacheDisabled)
 	if err != nil {
 		t.Fatalf("compile request: %v", err)
 	}
@@ -42,7 +43,7 @@ func TestCompileMessagesRequestWithProjectInstructionsMatchesGolden(t *testing.T
 	if string(encoded) != strings.TrimSpace(string(want)) {
 		t.Fatalf("request golden mismatch:\n got: %s\nwant: %s", encoded, want)
 	}
-	for _, forbidden := range []string{`"system"`, `"thinking"`, `"cache_control"`, "/Users/"} {
+	for _, forbidden := range []string{`"thinking"`, `"cache_control"`, "/Users/"} {
 		if strings.Contains(string(encoded), forbidden) {
 			t.Fatalf("request contains forbidden field %s: %s", forbidden, encoded)
 		}
