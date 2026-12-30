@@ -31,7 +31,7 @@ type toolGroup struct {
 
 // toolExecutionCall 的地址在建组后保持不变，检查、交互和提交共用同一份证据。
 type toolExecutionCall struct {
-	agent            *domain.AgentLink
+	agent            *session.AgentOrigin
 	readySequence    uint64
 	approvalSequence uint64
 	ticket           *tool.ResultBudgetTicket
@@ -137,7 +137,7 @@ func (tg *toolGroup) admitToolExecution(ctx context.Context, turnID domain.TurnI
 	if err := r.requireExecution(); err != nil {
 		return false, err
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || r.agent != nil && r.agent.slot.Blocked() {
 		return false, nil
 	}
 	state := tg.toolCalls[inv.InvocationID()]
@@ -160,7 +160,7 @@ func (tg *toolGroup) admitToolExecution(ctx context.Context, turnID domain.TurnI
 	}
 	var started session.RecordDraft
 	if state.agent != nil {
-		started, err = session.NewAgentStartedDraft(turnID, inv.InvocationID(), *state.agent)
+		started, err = session.NewAgentStartedDraft(turnID, inv.InvocationID(), state.agent.Link)
 	} else {
 		started, err = session.NewToolExecutionStartedDraft(turnID, inv.InvocationID())
 	}
@@ -186,6 +186,10 @@ func (tg *toolGroup) admitToolExecution(ctx context.Context, turnID domain.TurnI
 		return false, err
 	}
 	state.admission = admission
+	if state.agent != nil {
+		state.agent.Started = admission.Sequence()
+		state.agent.StartedDigest = domain.ContentFingerprint(records[0].Payload)
+	}
 	if inv.Capability() == tool.CapabilityExec {
 		tg.clearReadObservations()
 	}

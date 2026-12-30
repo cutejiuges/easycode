@@ -95,7 +95,7 @@ func acceptToolOutputs(plan *replayAccumulator, active *activeReplayTurn, record
 	if plan.command.call != nil {
 		plan.command.paired = true
 	}
-	active.position = replayPosition{phase: pairedToolOutputs, outputs: state}
+	active.position = replayPosition{phase: pairedToolOutputs, outputs: state, closeOnly: active.position.closeOnly}
 	active.lastSequence = record.Sequence
 	return nil
 }
@@ -124,10 +124,15 @@ func (c *replayCursor) acceptStarted(record Record) error {
 			if call.Invocation.Capability().RequiresApproval() && (call.ApprovalSequence == 0 || (call.ApprovalOutcome != tool.ApprovalOutcomeAllowOnce && call.ApprovalOutcome != tool.ApprovalOutcomeAllowSession && call.ApprovalOutcome != tool.ApprovalOutcomeAllowFromSession)) {
 				return replayCorrupt("exclusive execution started without approval")
 			}
-			for previous := 0; previous < index; previous++ {
-				if !callComplete(active.position.calls[previous]) {
-					return replayCorrupt("exclusive execution crossed an unfinished call")
-				}
+			if payload.Agent != nil {
+				call.Agent = *payload.Agent
+			}
+			paired, e := exclusiveStart(active.position.calls, index, record.Sequence)
+			if e != nil {
+				return e
+			}
+			if paired && !active.budget.CanPairAgents() {
+				return replayCorrupt("insufficient subagent preview budget")
 			}
 		} else if err := validateReadStartOrder(active.position.calls, index, record.Sequence); err != nil {
 			return replayCorrupt(err.Error())
@@ -136,7 +141,6 @@ func (c *replayCursor) acceptStarted(record Record) error {
 			return replayCorrupt("agent start mismatch")
 		}
 		if payload.Agent != nil {
-			call.Agent = *payload.Agent
 			allowance, e := active.budget.Allowance(tool.CapabilityAgent)
 			if e != nil || active.budget.BodyExhausted() || !call.matchesAgent() || call.Agent.Allowance != allowance || active.agentStarts >= domain.MaxAgentStarts {
 				return replayCorrupt("invalid agent admission")
@@ -305,6 +309,8 @@ func (active *activeReplayTurn) acceptResult(record Record) error {
 			return replayCorrupt("tool result differs from hook decision")
 		}
 		if call.State == ReplayedToolCallReady {
+			// 恢复计划只持有最后一组调用，保留结果提交前的预算状态。
+			call.preStartBudgetExhausted = active.budget.BodyExhausted()
 			if call.Invocation.Capability().Exclusive() {
 				if call.ApprovalSequence == 0 && !validExclusiveUnapprovedResult(*call, result) {
 					return replayCorrupt("exclusive result before approval is invalid")
@@ -320,12 +326,8 @@ func (active *activeReplayTurn) acceptResult(record Record) error {
 				if call.ApprovalSequence != 0 && call.ApprovalOutcome == tool.ApprovalOutcomeAbort && result.Status() != tool.ResultCancelled {
 					return replayCorrupt("aborted exclusive result is invalid")
 				}
-			} else if result.Status() != tool.ResultCancelled {
-				if !active.budget.BodyExhausted() || !isBoundedBudgetRejection(result) {
-					return replayCorrupt("tool result before execution start is invalid")
-				}
-				// 恢复计划只持有最后一组调用，保留此前预算已耗尽的回放证据。
-				call.preStartBudgetDenied = true
+			} else if result.Status() != tool.ResultCancelled && (!call.preStartBudgetExhausted || !isBoundedBudgetRejection(result)) {
+				return replayCorrupt("tool result before execution start is invalid")
 			}
 		}
 		if call.State != ReplayedToolCallReady && call.State != ReplayedToolCallStarted {
@@ -360,7 +362,8 @@ func (active *activeReplayTurn) acceptResult(record Record) error {
 			if result.Status() == tool.ResultBackgrounded && result.Budget().Allowance() != allowance {
 				return replayCorrupt("handoff budget mismatch")
 			}
-			if result.Capability() == tool.CapabilityAgent && !call.validAgentSettlement(result, allowance, active.budget.BodyExhausted()) {
+			if result.Capability() == tool.CapabilityAgent && (!call.validAgentSettlement(result) ||
+				result.Budget().Reason() != tool.BudgetRecovery && result.Budget().Allowance() != allowance) {
 				return replayCorrupt("invalid agent settlement")
 			}
 			if result.Capability() == tool.CapabilityMCP && !validMCPSettlement(*call, result, allowance, active.budget.BodyExhausted()) {

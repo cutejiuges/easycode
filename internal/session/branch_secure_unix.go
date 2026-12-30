@@ -3,6 +3,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -38,7 +39,7 @@ func (root *secureRoot) checkJournalRoute(relative string, directory *os.File, n
 	if err := errors.Join(rootErr, canonicalRoot.Close()); err != nil {
 		return err
 	}
-	canonicalDirectory, err := root.openDirectory(path.Dir(relative), false)
+	canonicalDirectory, err := root.openDirectory(context.Background(), path.Dir(relative), directoryExisting)
 	if err != nil {
 		return err
 	}

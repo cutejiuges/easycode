@@ -135,8 +135,8 @@ func openChatResourcesWithHooks(
 	cleanup.addContext(func(ctx context.Context) error {
 		return hooks.recovery.finishStartupWriter(ctx, assembled.writer)
 	})
-	if assembled.agentLease != nil {
-		cleanup.add(assembled.releaseAgent)
+	if assembled.agentLeases != nil {
+		cleanup.add(assembled.releaseAgents)
 	}
 	if err := roots.repository.CheckThreadSpace(assembled.identity.ThreadID, false); err != nil {
 		return nil, fault.New(fault.CodeSessionCorruption, "session thread namespace conflict")
@@ -172,7 +172,7 @@ func openChatResourcesWithHooks(
 	if err := recoverChatRuntime(ctx, runtimeInstance, &assembled, journal, hooks.recovery); err != nil {
 		return nil, err
 	}
-	if err := assembled.releaseAgent(); err != nil {
+	if err := assembled.finishAgents(hooks.recovery, nil); err != nil {
 		return nil, err
 	}
 	if extensions == nil {

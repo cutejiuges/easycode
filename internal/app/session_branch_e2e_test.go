@@ -840,7 +840,7 @@ func branchContextFixture(t *testing.T, ctx context.Context, resources *chatReso
 
 func openSocketFixture(t *testing.T, ctx context.Context, sample func(io.Writer, int)) (*httptest.Server, <-chan []byte, *atomic.Int32, *atomic.Int32) {
 	t.Helper()
-	requests := make(chan []byte, 4)
+	requests := make(chan []byte, 5)
 	var connections, attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		socket, err := websocket.Accept(w, r, nil)
@@ -882,7 +882,8 @@ func TestForegroundAgentWebSocketCursors(t *testing.T) {
 	server, requests, connections, attempts := openSocketFixture(t, ctx, func(w io.Writer, n int) {
 		switch n {
 		case 1:
-			serveWriteScenarioSample(w, domain.ProviderOpenAI, n, []writeScenarioCall{{"run_agent", `{"description":"Find config","subagent_type":"Explore","prompt":"Locate configuration"}`}})
+			a := writeScenarioCall{"run_agent", `{"description":"Find config","subagent_type":"Explore","prompt":"Locate configuration"}`}
+			serveWriteScenarioSample(w, domain.ProviderOpenAI, n, []writeScenarioCall{a, a})
 		case 2:
 			serveWriteScenarioSample(w, domain.ProviderOpenAI, n, []writeScenarioCall{{"Glob", `{"pattern":"*.go"}`}})
 		default:
@@ -897,21 +898,44 @@ func TestForegroundAgentWebSocketCursors(t *testing.T) {
 	host := mustOpenChatResources(t, ctx, cfg, root, "", privateAppTempDir(t))
 	submitAppTurnContext(t, ctx, host, "Parent request")
 	closeAppTestResources(t, host)
-	if connections.Load() != 2 || attempts.Load() != 4 {
+	if connections.Load() != 3 || attempts.Load() != 5 {
 		t.Fatalf("connections=%d attempts=%d", connections.Load(), attempts.Load())
 	}
 	_, plan := loadToolLoopPlan(t, root, host.identity.ThreadID)
 	parent, _ := domain.ThreadCacheKey(host.identity.ThreadID)
-	proof := plan.Tools[0].Result.AgentResult().Receipt
-	if proof == nil {
-		t.Fatal("missing agent receipt")
-	}
-	child, _ := domain.ThreadCacheKey(proof.Child)
-	for i, key := range []string{parent, child, child, parent} {
-		body := <-requests
-		if !bytes.Contains(body, []byte(key)) || bytes.Contains(body, []byte("previous_response_id")) != (i > 1) || i == 2 && !bytes.Contains(body, []byte(`"previous_response_id":"write-2"`)) || i == 3 && !bytes.Contains(body, []byte(`"previous_response_id":"write-1"`)) {
-			t.Fatalf("cursor mismatch at %d", i)
+	want := map[string]string{parent: "write-1"}
+	for _, c := range plan.Tools {
+		proof := c.Result.AgentResult().Receipt
+		if proof == nil {
+			t.Fatal("missing agent receipt")
 		}
+		key, _ := domain.ThreadCacheKey(proof.Child)
+		want[key] = ""
+		if proof.Stats.Samples == 2 {
+			want[key] = "write-2"
+		}
+	}
+	if len(want) != 3 {
+		t.Fatal("shared prompt cache key")
+	}
+	seen := make(map[string]bool)
+	for range 5 {
+		var req struct {
+			Key      string `json:"prompt_cache_key"`
+			Previous string `json:"previous_response_id"`
+		}
+		requireNoError(t, codec.Unmarshal(<-requests, &req))
+		prev, ok := want[req.Key]
+		if !ok || !seen[req.Key] && req.Previous != "" || seen[req.Key] && req.Previous != prev {
+			t.Fatalf("cursor mismatch: %+v", req)
+		}
+		if seen[req.Key] || prev == "" {
+			delete(want, req.Key)
+		}
+		seen[req.Key] = true
+	}
+	if len(want) != 0 {
+		t.Fatal("missing continuation")
 	}
 }
 

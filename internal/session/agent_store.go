@@ -34,7 +34,7 @@ func (r *Repository) CheckThreadSpace(id domain.ThreadID, agent bool) error {
 }
 
 func (root *secureRoot) requireAbsent(rel string) error {
-	dir, err := root.openDirectory(path.Dir(rel), false)
+	dir, err := root.openDirectory(context.Background(), path.Dir(rel), directoryExisting)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -56,7 +56,7 @@ func (r *Repository) OpenAgent(ctx context.Context, link domain.AgentLink) (*Jou
 }
 
 // PublishAgent 完整接管已发布起点，发布不明时保留目标和父缺口。
-func (r *Repository) PublishAgent(ctx context.Context, o AgentOrigin) (writer *JournalWriter, state Publication, err error) {
+func (r *Repository) PublishAgent(ctx context.Context, o AgentOrigin, abort func()) (writer *JournalWriter, state Publication, err error) {
 	draft, err := NewAgentOriginDraft(o)
 	if err != nil {
 		return nil, NotPublished, err
@@ -69,7 +69,7 @@ func (r *Repository) PublishAgent(ctx context.Context, o AgentOrigin) (writer *J
 	if err = r.root.requireAbsent(path.Join("artifacts", string(child))); err != nil {
 		return nil, PublicationUncertain, err
 	}
-	stage, loaded, err := r.stageAt(ctx, child, true, func(s *JournalStage) error {
+	stage, loaded, err := r.stageAt(ctx, child, directoryCreateAgent, abort, func(s *JournalStage) error {
 		_, data, err := encodeJournalBatch(id, 1, []RecordDraft{draft}, time.Now)
 		if err != nil {
 			return err
@@ -84,7 +84,10 @@ func (r *Repository) PublishAgent(ctx context.Context, o AgentOrigin) (writer *J
 		return nil, state, err
 	}
 	defer func() {
-		if closeErr := stage.Close(); closeErr != nil {
+		if state == PublicationUncertain {
+			abort()
+		}
+		if closeErr := stage.closeWithFailure(abort); closeErr != nil {
 			state = PublicationUncertain
 			err = errors.Join(err, closeErr)
 		}
@@ -112,8 +115,9 @@ func (r *Repository) PublishAgent(ctx context.Context, o AgentOrigin) (writer *J
 	if err != nil {
 		return nil, PublicationUncertain, err
 	}
-	writer, err = StartJournalWriter(lease, id, loaded.NextSequence)
+	writer, err = startLeasedWriter(lease, id, loaded.NextSequence, abort)
 	if err != nil {
+		abort()
 		return nil, PublicationUncertain, errors.Join(err, lease.Close())
 	}
 	return writer, Published, nil

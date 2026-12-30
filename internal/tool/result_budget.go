@@ -122,6 +122,20 @@ func (b *ResultBudget) Allowance(capability CapabilityID) (int, error) {
 	return allowance, nil
 }
 
+// CanPairAgents 在账本副本上按前项用满试算，不提前占用票据或后续安全空间。
+func (b *ResultBudget) CanPairAgents() bool {
+	if b.sampleRemaining < 2 || b.exhausted || b.active != nil {
+		return false
+	}
+	after := *b
+	after.processed++
+	after.sampleRemaining--
+	after.turnUsed += domain.MaxAgentPreviewBytes
+	after.sampleUsed += domain.MaxAgentPreviewBytes
+	allowance, err := after.Allowance(CapabilityAgent)
+	return err == nil && allowance == domain.MaxAgentPreviewBytes
+}
+
 // Commit 为没有后置阶段的单段 durable 结果执行 reserve/base/close。
 func (b *ResultBudget) Commit(capability CapabilityID, metadata ResultBudgetMetadata) error {
 	allowance, err := b.Allowance(capability)

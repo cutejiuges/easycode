@@ -192,12 +192,31 @@ func (c *replayCursor) acceptFact(batch []Record) error {
 		if c.active == nil || len(batch) != 1 || first.TurnID != c.active.turnID || c.active.position.phase == awaitingToolOutputs {
 			return replayCorrupt("turn_failed placement is invalid")
 		}
-		if _, err := DecodeTurnFailedPayload(first); err != nil {
+		failed, err := DecodeTurnFailedPayload(first)
+		if err != nil {
 			return replayCorrupt("turn_failed payload is invalid")
+		}
+		if c.active.position.closeOnly {
+			code := "session_interrupted"
+			if c.active.position.outputs == ToolOutputsPairedUncertain {
+				code = "outcome_uncertain"
+			}
+			if failed.Code != code {
+				return replayCorrupt("tool settlement failure reason mismatch")
+			}
 		}
 		c.closeTurn(ReplayedTurnFailed)
 	default:
-		return c.acceptToolFact(batch)
+		if err := c.acceptToolFact(batch); err != nil {
+			return err
+		}
+		if c.active.position.hasAgent {
+			closing, err := agentClosure(c.active.position.calls)
+			if err != nil {
+				return err
+			}
+			c.active.position.closeOnly = closing
+		}
 	}
 	return nil
 }

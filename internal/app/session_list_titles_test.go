@@ -180,6 +180,20 @@ func (c failedDiscovery) Snapshot(context.Context) (catalog.DiscoverySnapshot, e
 }
 
 func TestPickerRejectsJournalCleanupFailure(t *testing.T) {
+	for _, primary := range []error{fault.New(fault.CodeSessionBusy, "subagent is still active"), nil} {
+		a := assembledSession{agentLeases: &resourceCleanup{}}
+		attempt := &recoveryAttempt{}
+		order := ""
+		failed := errors.New("agent lease close")
+		a.agentLeases.add(func() error { order += "A"; return failed })
+		if primary == nil {
+			a.agentLeases.add(func() error { order += "B"; return failed })
+		}
+		err := a.finishAgents(attempt, primary)
+		if !errors.Is(attempt.cleanupErr, failed) || !errors.Is(err, failed) || primary != nil && !errors.Is(err, primary) || a.releaseAgents() != nil || primary == nil && order != "BA" || primary != nil && order != "A" {
+			t.Fatal("lost child lease cleanup", order, err)
+		}
+	}
 	failure := fault.New(fault.CodeSessionWrite, "session cannot continue")
 	if got := pickerCleanupFailure(errors.Join(failure, context.Canceled)); got.Failure.Code != fault.CodeSessionWrite || got.ExitCode() != 1 {
 		t.Fatalf("lost failed session on shutdown: %#v", got)

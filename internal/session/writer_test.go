@@ -215,6 +215,26 @@ func TestJournalWriterPoisonsAfterSyncFailure(t *testing.T) {
 	}
 }
 
+// 私有 writer 必须先报告最后一次 Sync 失败，不能被随后的 Close 挡住。
+func TestAgentWriterFailureBeforeClose(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	file := &memoryJournalFile{syncErr: errors.New("sync failed"), beforeClose: func() { close(started); <-release }}
+	interrupted := make(chan struct{})
+	writer := startOwnedJournalWriter(file, Identity{SessionID: testSessionID, ThreadID: testThreadID}, 1, 0, time.Now, 1, func() { close(interrupted) })
+	done := make(chan error, 1)
+	go func() { done <- writer.Close(t.Context()) }()
+	<-started
+	select {
+	case <-interrupted:
+	default:
+		t.Error("cleanup delayed interrupt")
+	}
+	close(release)
+	if !errors.Is(<-done, file.syncErr) || !errors.Is(writer.Close(t.Context()), file.syncErr) || file.closeCount != 1 {
+		t.Fatal("lost final sync or repeated cleanup")
+	}
+}
+
 func TestStartJournalWriterTransfersLeaseOnlyAfterValidation(t *testing.T) {
 	dataRoot := filepath.Join(t.TempDir(), "sessions")
 	owner := openFixtureRepository(t, dataRoot)
@@ -415,14 +435,15 @@ func mustTestWriter(t *testing.T, file journalFile) *JournalWriter {
 }
 
 type memoryJournalFile struct {
-	mu         sync.Mutex
-	buffer     bytes.Buffer
-	shortWrite bool
-	syncErr    error
-	closeErr   error
-	writeCount int
-	syncCount  int
-	closeCount int
+	beforeClose func()
+	mu          sync.Mutex
+	buffer      bytes.Buffer
+	shortWrite  bool
+	syncErr     error
+	closeErr    error
+	writeCount  int
+	syncCount   int
+	closeCount  int
 }
 
 type blockingJournalFile struct {
@@ -482,6 +503,9 @@ func (file *memoryJournalFile) Sync() error {
 }
 
 func (file *memoryJournalFile) Close() error {
+	if file.beforeClose != nil {
+		file.beforeClose()
+	}
 	file.mu.Lock()
 	defer file.mu.Unlock()
 	file.closeCount++
@@ -510,5 +534,5 @@ func startJournalWriterWithCapacity(
 	if err := validateJournalWriter(identity, nextSequence, clock, requestCapacity); err != nil {
 		return nil, err
 	}
-	return startOwnedJournalWriter(file, identity, nextSequence, 0, clock, requestCapacity), nil
+	return startOwnedJournalWriter(file, identity, nextSequence, 0, clock, requestCapacity, nil), nil
 }

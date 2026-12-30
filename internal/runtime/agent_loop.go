@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync/atomic"
+	"time"
 
 	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
@@ -515,7 +516,11 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 			request.result <- state.handleResume(request)
 
 		case <-progressDue:
-			state.active.progress.publish(loop.outputs)
+			if state.active.worker.cancelRequested || loop.runtime.executionUnavailable() {
+				state.active.progress.clear()
+			} else {
+				state.active.progress.publish(loop.outputs, time.Now())
+			}
 		case event, open := <-eventChannel:
 			state.handleTurnEvent(event, open)
 

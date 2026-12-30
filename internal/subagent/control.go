@@ -2,6 +2,7 @@
 package subagent
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -19,7 +20,7 @@ const (
 type Tree struct {
 	parent domain.ThreadID
 	mu     sync.Mutex
-	active *Reservation
+	active [2]*Reservation
 }
 
 // NewTree 将准入范围绑定到当前宿主接管的普通父线程，子线程没有派生权。
@@ -29,52 +30,106 @@ func NewTree(parent domain.ThreadID) *Tree { return &Tree{parent: parent} }
 type Turn struct {
 	starts int
 	used   uint64
-	seen   [MaxStarts]position
+	seen   [MaxStarts]Position
 }
 
-// 父日志的 ready 序号唯一标识本回合已提交的调用，重入时换子 ID 也不能再次执行。
-type position struct {
-	ready uint64
-	child domain.ThreadID
+// Position 用父日志的 ready 序号唯一标识本回合已提交的调用，重入时换子 ID 也不能再次执行。
+type Position struct {
+	Ready uint64
+	Child domain.ThreadID
 }
 
 // Reservation 以指针身份阻止过期确认和释放。采样与补差由单个子回合串行执行。
 type Reservation struct {
 	tree                *Tree
 	turn                *Turn
-	position            position
+	position            Position
+	index               int
+	start               time.Time
+	limit               uint64
 	confirmed, finished bool
 	used                uint64
 	pending             uint64
+	sealed              <-chan struct{}
 }
 
-func (t *Tree) Reserve(turn *Turn, parent domain.ThreadID, ready uint64, child domain.ThreadID) (*Reservation, bool) {
-	if parent != t.parent || ready == 0 || !parent.Valid() || !child.Valid() || parent == child {
-		return nil, false
+// CanPair 只试算已知首轮成本，零表示无法取得下界。派发前由回合唯一提交者决定分组。
+func (t *Tree) CanPair(turn *Turn, first, second uint64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a, b := shares(TurnTokens - turn.used)
+	return t.active == [2]*Reservation{} && turn.starts+2 <= MaxStarts && first > 0 && second > 0 && first <= a && second <= b
+}
+
+func shares(left uint64) (uint64, uint64) {
+	return min(ChildTokens, left-left/2), min(ChildTokens, left/2)
+}
+
+// Reserve 整批保留名额。任何旧批成员仍在关闭时，都不能开始下一批。
+func (t *Tree) Reserve(turn *Turn, parent domain.ThreadID, start time.Time, calls ...Position) []*Reservation {
+	if parent != t.parent || !parent.Valid() || len(calls) == 0 || len(calls) > len(t.active) {
+		return nil
+	}
+	for i, id := range calls {
+		if id.Ready == 0 || !id.Child.Valid() || id.Child == parent || i > 0 && (id.Child == calls[0].Child || id.Ready <= calls[0].Ready) {
+			return nil
+		}
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.active != nil || turn.starts >= MaxStarts || turn.used >= TurnTokens {
-		return nil, false
+	if t.active != [2]*Reservation{} || turn.starts+len(calls) > MaxStarts || turn.used >= TurnTokens {
+		return nil
 	}
-	for _, id := range turn.seen {
-		if id.child == child || id.ready == ready {
-			return nil, false
+	for _, call := range calls {
+		for _, id := range turn.seen[:turn.starts] {
+			if id.Child == call.Child || id.Ready == call.Ready {
+				return nil
+			}
 		}
 	}
-	r := &Reservation{tree: t, turn: turn, position: position{ready: ready, child: child}}
-	t.active = r
-	return r, true
+	for i, call := range calls {
+		t.active[i] = &Reservation{tree: t, turn: turn, position: call, index: i, start: start, limit: min(ChildTokens, TurnTokens-turn.used)}
+	}
+	batch := t.active
+	return batch[:len(calls)]
 }
 
-// Confirm 只在父 started 耐久后记一次。
-func (r *Reservation) Confirm() bool {
-	r.tree.mu.Lock()
-	defer r.tree.mu.Unlock()
-	if r.tree.active != r || r.confirmed {
+// Start 返回保留起点，准入等待也计入本项期限。
+func (r *Reservation) Start() time.Time { return r.start }
+
+// Deadline 在保留时固定，派发不能刷新时限。
+func (r *Reservation) Deadline() time.Time { return r.start.Add(Timeout) }
+
+func (r *Reservation) current() bool { return r.tree.active[r.index] == r }
+
+// Child 是保留时核验过的子身份。
+func (r *Reservation) Child() domain.ThreadID { return r.position.Child }
+
+// Blocked 与父 writer 观察同一撤销信号，不等执行上下文的取消传播完成。
+func (r *Reservation) Blocked() bool {
+	select {
+	case <-r.sealed:
+		return true
+	default:
 		return false
 	}
-	r.confirmed = true
+}
+
+// Confirm 只在父 started 耐久后记一次，交给执行者前固定本批停止信号。
+func (r *Reservation) Confirm(sealed <-chan struct{}) bool {
+	r.tree.mu.Lock()
+	defer r.tree.mu.Unlock()
+	if !r.current() || r.confirmed {
+		return false
+	}
+	if r.index == 1 {
+		first := r.tree.active[0]
+		if first == nil || !first.confirmed || first.finished || first.used != 0 {
+			return false
+		}
+		first.limit, r.limit = shares(TurnTokens - r.turn.used)
+	}
+	r.confirmed, r.sealed = true, sealed
 	r.turn.seen[r.turn.starts] = r.position
 	r.turn.starts++
 	return true
@@ -84,7 +139,7 @@ func (r *Reservation) Confirm() bool {
 func (r *Reservation) Finish() bool {
 	r.tree.mu.Lock()
 	defer r.tree.mu.Unlock()
-	if r.tree.active != r || !r.confirmed || r.finished {
+	if !r.current() || !r.confirmed || r.finished {
 		return false
 	}
 	r.finished = true
@@ -95,20 +150,20 @@ func (r *Reservation) Finish() bool {
 func (r *Reservation) Release() {
 	r.tree.mu.Lock()
 	defer r.tree.mu.Unlock()
-	if r.tree.active == r {
-		r.tree.active = nil
+	if r.current() {
+		r.tree.active[r.index] = nil
 	}
 }
 
 // Charge 在进入采样时一起扣除两层预留。未发起操作从不调用本方法。
-func (r *Reservation) Charge(input, output uint64) bool {
+func (r *Reservation) Charge(ctx context.Context, input, output uint64) bool {
 	r.tree.mu.Lock()
 	defer r.tree.mu.Unlock()
-	if r.tree.active != r || !r.confirmed || r.finished || r.pending != 0 {
+	if !r.current() || !r.confirmed || r.finished || r.pending != 0 {
 		return false
 	}
-	left := min(ChildTokens-r.used, TurnTokens-r.turn.used)
-	if input == 0 || output == 0 || input > left || output > left-input {
+	left := min(r.limit-r.used, TurnTokens-r.turn.used)
+	if input == 0 || output == 0 || input > left || output > left-input || ctx.Err() != nil || r.Blocked() {
 		return false
 	}
 	r.pending = input + output
@@ -122,12 +177,12 @@ func (r *Reservation) Settle(usage domain.SampleUsage) {
 	n, _ := usage.CountTokens()
 	r.tree.mu.Lock()
 	defer r.tree.mu.Unlock()
-	if r.tree.active != r || r.pending == 0 {
+	if !r.current() || r.finished || r.pending == 0 {
 		return
 	}
 	if n > r.pending {
 		diff := n - r.pending
-		r.used += min(diff, ChildTokens-r.used)
+		r.used += min(diff, r.limit-r.used)
 		r.turn.used += min(diff, TurnTokens-r.turn.used)
 	}
 	r.pending = 0

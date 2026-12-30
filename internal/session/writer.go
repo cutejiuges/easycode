@@ -76,6 +76,8 @@ type JournalWriter struct {
 	closing  bool
 	result   JournalCloseResult
 	poisoned atomic.Bool
+	// 仅私有日志使用，不能在锁内通知或等待回收。
+	onFailure func()
 }
 
 // JournalCloseResult 分别记录先前的 writer poison 和最终同步、关闭结果。
@@ -103,6 +105,10 @@ func (result JournalCloseResult) Err() error {
 
 // StartJournalWriter 接管 lease，并从 nextSequence 继续追加。
 func StartJournalWriter(lease *JournalLease, identity Identity, nextSequence uint64) (*JournalWriter, error) {
+	return startLeasedWriter(lease, identity, nextSequence, nil)
+}
+
+func startLeasedWriter(lease *JournalLease, identity Identity, nextSequence uint64, onFailure func()) (*JournalWriter, error) {
 	if err := validateJournalWriter(identity, nextSequence, time.Now, journalRequestCapacity); err != nil {
 		return nil, err
 	}
@@ -110,7 +116,7 @@ func StartJournalWriter(lease *JournalLease, identity Identity, nextSequence uin
 	if err != nil {
 		return nil, err
 	}
-	return startOwnedJournalWriter(file, identity, nextSequence, lease.committedBytes, time.Now, journalRequestCapacity), nil
+	return startOwnedJournalWriter(file, identity, nextSequence, lease.committedBytes, time.Now, journalRequestCapacity, onFailure), nil
 }
 
 func validateJournalWriter(
@@ -141,9 +147,11 @@ func startOwnedJournalWriter(
 	committedBytes int64,
 	clock func() time.Time,
 	requestCapacity int,
+	onFailure func(),
 ) *JournalWriter {
 	writer := &JournalWriter{
-		file: file, identity: identity, clock: clock,
+		onFailure: onFailure,
+		file:      file, identity: identity, clock: clock,
 		committedBytes: committedBytes,
 		requests:       make(chan writerRequest, requestCapacity), closeReq: make(chan struct{}),
 		done: make(chan struct{}),
@@ -286,6 +294,9 @@ func (writer *JournalWriter) handleRequest(nextSequence uint64, request writerRe
 	if err != nil {
 		if IsJournalMutationUncertain(err) {
 			writer.poisoned.Store(true)
+			if writer.onFailure != nil {
+				writer.onFailure()
+			}
 		}
 		request.response <- appendResponse{err: err}
 		return nextSequence
@@ -452,9 +463,13 @@ func (writer *JournalWriter) MarkBranchSourceUnsafe(err error) error {
 }
 
 func (writer *JournalWriter) finish() JournalCloseResult {
+	syncErr := writer.file.Sync()
+	if syncErr != nil && writer.onFailure != nil {
+		writer.onFailure()
+	}
 	return JournalCloseResult{
 		Poisoned: writer.poisoned.Load(),
-		SyncErr:  writer.file.Sync(),
+		SyncErr:  syncErr,
 		CloseErr: writer.file.Close(),
 	}
 }

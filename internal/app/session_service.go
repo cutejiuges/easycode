@@ -60,7 +60,7 @@ type assembledSession struct {
 	history         domain.SemanticHistoryView
 	repair          session.RepairReport
 	pendingTurn     session.TurnRecovery
-	agentLease      *session.JournalLease
+	agentLeases     *resourceCleanup
 	stops           []session.ReplayedStop
 	tasks           domain.TaskProgressState
 }
@@ -161,6 +161,15 @@ func (service *sessionService) resume(
 	if err != nil {
 		return assembledSession{}, err
 	}
+	// 装配尚未接管时，先逆序释放子租约，再归还父 writer 或原租约。
+	defer func() {
+		if resultErr != nil {
+			resultErr = validated.finishAgents(service.recovery, resultErr)
+			if validated.writer != nil {
+				resultErr = withCleanup(resultErr, service.recovery.closeJournal(validated.writer))
+			}
+		}
+	}()
 	// 只读还原不移交执行权。确认分支后才能修复或接管日志。
 	var interrupted *session.InterruptedTail
 	switch recovery := plan.TurnRecovery().(type) {
@@ -168,18 +177,12 @@ func (service *sessionService) resume(
 	case session.InterruptedTail:
 		interrupted = &recovery
 	case session.ToolRecoveryPlan:
-		checked, child, err := service.checkAgent(ctx, binding, plan, recovery)
+		validated.agentLeases = &resourceCleanup{}
+		checked, err := service.checkAgents(ctx, binding, plan, recovery, validated.agentLeases)
 		if err != nil {
 			return assembledSession{}, err
 		}
-		validated.pendingTurn, validated.agentLease = checked, child
-		if child != nil {
-			defer func() {
-				if resultErr != nil {
-					resultErr = withCleanup(resultErr, child.Close())
-				}
-			}()
-		}
+		validated.pendingTurn = checked
 	case session.StopRecoveryPlan:
 		validated.pendingTurn = recovery
 	default:
@@ -212,21 +215,16 @@ func (service *sessionService) resume(
 	if err != nil {
 		return assembledSession{}, fault.Wrap(fault.CodeSessionWrite, "start session journal writer failed", err)
 	}
-	writer := started.writer
-	if writer == nil {
+	validated.writer = started.writer
+	if validated.writer == nil {
 		return assembledSession{}, fault.New(fault.CodeSessionWrite, "start session journal writer failed")
 	}
-	defer func() {
-		if resultErr != nil {
-			resultErr = withCleanup(resultErr, service.recovery.closeJournal(writer))
-		}
-	}()
 	if started.transferred {
 		lease = nil
 	}
 	if plan.HasIndependentRecovery() || interrupted != nil {
 		service.recovery.mutating()
-		journal := &recoveryJournal{writer: writer, attempt: service.recovery}
+		journal := &recoveryJournal{writer: validated.writer, attempt: service.recovery}
 		if err := validated.reconcileWriter(ctx, journal, &plan, interrupted); err != nil {
 			return assembledSession{}, err
 		}
@@ -237,7 +235,6 @@ func (service *sessionService) resume(
 	if err := ctx.Err(); err != nil {
 		return assembledSession{}, err
 	}
-	validated.writer = writer
 	validated.repair = loaded.Repair
 	return validated, nil
 }

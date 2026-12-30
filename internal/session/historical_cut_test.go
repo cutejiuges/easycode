@@ -68,7 +68,7 @@ func TestHistoricalBranchKeepsExactCutAndFullSourceWitness(t *testing.T) {
 	requireNoError(t, err)
 	// 列表上限不需要为每个合成回合执行真实磁盘同步。
 	childWriter := startOwnedJournalWriter(historicalListFixtureFile{childFile}, child.Identity, child.NextSequence,
-		child.committedBytes, time.Now, journalRequestCapacity)
+		child.committedBytes, time.Now, journalRequestCapacity, nil)
 	t.Cleanup(func() { _ = childWriter.Close(ctx) })
 	turn, input := appendHistoricalFailedTurn(t, childWriter, 1, 2)
 	advanced, err := childWriter.ReadTransferSnapshot(ctx)
@@ -191,7 +191,7 @@ func TestHistoricalSourceReadWaitsForOwnerAndRejectsPhysicalTail(t *testing.T) {
 	file, err := lease.transfer()
 	requireNoError(t, err)
 	gated := &historicalReadGate{File: file, entered: make(chan struct{}), release: make(chan struct{})}
-	writer := startOwnedJournalWriter(gated, loaded.Identity, loaded.NextSequence, loaded.committedBytes, time.Now, journalRequestCapacity)
+	writer := startOwnedJournalWriter(gated, loaded.Identity, loaded.NextSequence, loaded.committedBytes, time.Now, journalRequestCapacity, nil)
 	release := sync.OnceFunc(func() { close(gated.release) })
 	t.Cleanup(func() {
 		release()

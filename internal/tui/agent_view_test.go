@@ -38,12 +38,13 @@ func TestForegroundAgentRow(t *testing.T) {
 	old := bind(protocol.NewAgentProgress(p))
 	old.TurnID, _ = domain.GenerateTurnID()
 	m.applyAgentProgress(old)
+	expectedRows := 1
 	row := func() string {
 		rows := m.history.transcript
-		if len(rows) != 1 {
+		if len(rows) != expectedRows {
 			t.Fatal("progress added rows")
 		}
-		lines := toolHeader(rows, 36, false, false)
+		lines := toolHeader(rows[:1], 36, false, false)
 		for _, line := range lines {
 			if ansi.StringWidth(line) > 36 {
 				t.Fatal("row overflow")
@@ -54,6 +55,22 @@ func TestForegroundAgentRow(t *testing.T) {
 	if s := row(); !strings.Contains(s, "Review(") || !strings.Contains(s, "1.4s") {
 		t.Fatal(s)
 	}
+	peer := activity
+	other, _ := domain.GenerateTurnID()
+	peer.InvocationID = string(other)
+	peer.AgentChild, _ = domain.GenerateThreadID()
+	if _, msg := m.applyTool(bind(protocol.NewToolStarted(peer))); msg != "" {
+		t.Fatal(msg)
+	}
+	wait := protocol.AgentProgress{InvocationID: peer.InvocationID, Child: peer.AgentChild, Role: domain.Review, Sequence: 7, Phase: "awaiting_delivery", Stats: domain.AgentStats{Millis: 2300}}
+	m.applyAgentProgress(bind(protocol.NewAgentProgress(wait)))
+	wait.Stats.Millis = 8000
+	m.applyAgentProgress(bind(protocol.NewAgentProgress(wait)))
+	peerItem := transcriptDetailItem{}
+	peerItem.Activity = peer
+	if title := m.history.transcriptToolTitle(peerItem); !strings.Contains(title, "Waiting to deliver · 2 agents") || m.history.transcript[1].activity.AgentStats.Millis != 2300 {
+		t.Fatal(title)
+	}
 	unknown := domain.UnknownUsageMetric()
 	u, _ := domain.NewSampleUsage(unknown, unknown, unknown, unknown, unknown)
 	fields := u.Fields()
@@ -63,6 +80,12 @@ func TestForegroundAgentRow(t *testing.T) {
 		t.Fatal(msg)
 	}
 	m.applyAgentProgress(bind(protocol.NewAgentProgress(p)))
+	expectedRows = 2
+	wait.Sequence++
+	m.applyAgentProgress(bind(protocol.NewAgentProgress(wait)))
+	if m.history.transcript[1].agentPhase != "" || strings.Contains(m.history.transcriptToolTitle(peerItem), "2 agents") {
+		t.Fatal("expired wait")
+	}
 	if s := row(); !strings.Contains(s, "truncated") || !strings.Contains(s, "2 Grep") || !strings.Contains(s, "tokens unknown") {
 		t.Fatal(s)
 	}

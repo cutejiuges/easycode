@@ -12,7 +12,9 @@ OpenAI 的 `call_id` 和 Anthropic 的 `tool_use.id` 用于原生请求和结果
 
 ## 前台只读委派
 
-`agent.run` 在 Messages 使用 `Agent`，在 Responses 使用 `run_agent`。简述 `description` 只用于父行，`subagent_type` 只允许 Explore 和 Review，`prompt` 是唯一字面任务。完整参数经相同的严格解码才进入 ready。它是等待后台命令结算的独占位置，无普通审批。只有父执行准入记录确认后才能打开子资源。
+`agent.run` 在 Messages 使用 `Agent`，在 Responses 使用 `run_agent`。简述 `description` 只用于父行，`subagent_type` 只允许 Explore 和 Review，`prompt` 是唯一字面任务。完整参数经整组严格解码才进入 ready。委派等待后台命令结算，无普通审批。只有相邻两项委派可以共享这一独占区间。全部准入尝试结束后只派发已确认的位置。
+
+[父结果账本](../../internal/tool/result_budget.go)在保留后缀安全空间的同时，试算前项用满后两项是否各有 32 KiB。采样或回合余额不足、首轮输入及输出下界不满足份额或窗口时，先处理单项。每项仍在交付时独占一张票据，按实际字节结清。早到的后项先关闭资源，等待前项交付。每个子线程复用至多 8 路的读批，两项合计至多 16 路。
 
 [读取注册](../../internal/tool/binding.go)同时供普通目录和子目录使用。子绑定只接收 Read、Glob、Grep、ReadArtifact 执行器，每次委派各自持有引用集合与读取证据。按原调用位置预留额度，结果先在私有完成凭据中冻结，再由父侧核对并提交一次。失败不会交付过程文字，恢复不重跑任务。见[生命周期与持久化](overall-architecture.md#11-subagent)。
 
@@ -611,7 +613,7 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 - Skill：已通过 `add-local-skills` 接入 `skill.read`，两家 structured facade 均为 `Skill`，复用只读调度和 durable ledger；不执行脚本，不提升权限。
 - TUI 命令/Skill 首词补全只读取冻结展示元数据并编辑草稿，不调用 `skill.read` 或加载正文；正式提交继续使用原有显式附件准备与来源校验。没有新增模型工具、执行权限或持久化字段，见[输入补全规格](../../openspec/specs/tui/input-completion/spec.md)。
 - 本地 MCP 已支持逐次授权和动态工具目录。远程传输、外部认证与 Elicitation 留待独立设计。
-- P7 已交付前台只读 Agent。后台通知、并行任务和接管尚未开放。
+- P7 已交付同批最多两项的前台只读 Agent。后台驻留、通知和接管尚未开放。
 - 已接入四种工具命令 Hook、其余生命周期事件、独立信任与文件委托、受限原生插件声明和手动重载。P6 后续包括远程 MCP、自动热加载与其他[事件缺口](../roadmap/capability-status.md#hook-后续缺口)。
 - 完整跨平台 sandbox 矩阵：P8；P3 只实现已验证平台能力并对其他平台失败关闭。
 

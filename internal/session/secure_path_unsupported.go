@@ -19,11 +19,11 @@ func openOrCreateSecureRoot(string, securePathHooks) (*secureRoot, error) {
 	return nil, fmt.Errorf("secure session paths are unsupported on this platform")
 }
 
-func (*secureRoot) openDirectory(string, bool) (*os.File, error) {
+func (*secureRoot) openDirectory(context.Context, string, directoryAccess) (*os.File, error) {
 	return nil, fmt.Errorf("secure session paths are unsupported on this platform")
 }
 
-func (*secureRoot) openJournal(*os.File, string, int, fs.FileMode) (*os.File, error) {
+func (*secureRoot) openJournal(context.Context, *os.File, string, int, fs.FileMode) (*os.File, error) {
 	return nil, fmt.Errorf("secure session paths are unsupported on this platform")
 }
 

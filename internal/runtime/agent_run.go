@@ -26,6 +26,7 @@ type agentRun struct {
 	elapsed       int64
 	cause         error
 	invalid       bool
+	abort         func()
 }
 
 func (a *agentRun) Poisoned() bool { return a.invalid || a.writer.Poisoned() }
@@ -36,6 +37,7 @@ func (a *agentRun) AppendBatch(ctx context.Context, drafts []session.RecordDraft
 	}
 	if err = a.trace.Accept(records); err != nil {
 		a.invalid = true
+		a.abort()
 		return nil, err
 	}
 	a.elapsed = time.Since(a.start).Milliseconds()
@@ -47,12 +49,12 @@ func (a *agentRun) AppendBatch(ctx context.Context, drafts []session.RecordDraft
 
 // 仅在读取准入或原生输入、工具配对提交后更新。采样的 ready 本身不增加读取次数。
 func (a *agentRun) progress(record session.Record) {
-	var phase string
+	var phase protocol.AgentProgressPhase
 	switch record.EventKind {
 	case session.EventToolExecutionStarted:
-		phase = "reading"
+		phase = protocol.AgentReading
 	case session.EventProviderNativeCommit:
-		phase = "sampling"
+		phase = protocol.AgentSampling
 	default:
 		return
 	}
@@ -88,39 +90,56 @@ func (parent *Runtime) executeChild(ctx context.Context, a *agentRun, p contextp
 		if a.trace.Terminal == 0 {
 			a.cause = context.Cause(ctx)
 		}
-		code := a.failure(nil)
-		return tool.NewInvocationErrorResult(inv, tool.AgentStatus(code), code, tool.AgentFailure(code))
+		return agentFailure(inv, a.failure(nil))
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || a.slot.Blocked() {
 		return failed(), nil
 	}
 	host := parent.agentHost
 	o := a.trace.Origin
-	writer, state, err := host.PublishAgent(ctx, o)
+	writer, state, err := host.PublishAgent(ctx, o, a.abort)
 	if writer != nil {
 		a.writer = writer
-		defer func() { err = errors.Join(err, writer.Close(context.WithoutCancel(ctx))) }()
+		defer func() {
+			if err != nil {
+				a.abort()
+			}
+			err = errors.Join(err, writer.Close(context.WithoutCancel(ctx)))
+		}()
 	}
 	if err != nil {
 		if state == session.NotPublished {
 			return failed(), nil
 		}
+		a.abort()
 		return result, err
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || a.slot.Blocked() {
 		return failed(), nil
 	}
-	resources, err := host.OpenAgent(ctx, o, p.InferenceSettings())
+	resources, err := host.OpenAgent(ctx, o, p.InferenceSettings(), a.abort)
 	if err != nil {
 		if errors.Is(err, AgentCleanupError{}) {
+			a.abort()
 			return result, err
 		}
 		return failed(), nil
 	}
 	defer func() { err = errors.Join(err, resources.CloseStorage()) }()
-	closeProvider := interruptOnCancel(ctx, resources.CloseProvider)
-	defer func() { err = errors.Join(err, closeProvider()) }()
-	if ctx.Err() != nil {
+	closeProvider := interruptOnCancel(ctx, func() error {
+		closeErr := resources.CloseProvider()
+		if closeErr != nil {
+			a.abort()
+		}
+		return closeErr
+	})
+	defer func() {
+		if err != nil {
+			a.abort()
+		}
+		err = errors.Join(err, closeProvider())
+	}()
+	if ctx.Err() != nil || a.slot.Blocked() {
 		return failed(), nil
 	}
 	r, err := parent.childRuntime(a, resources, p)
@@ -144,7 +163,7 @@ func (parent *Runtime) executeChild(ctx context.Context, a *agentRun, p contextp
 	}
 	records, err := writer.AppendBatch(context.WithoutCancel(ctx), []session.RecordDraft{draft})
 	if err != nil || len(records) != 1 {
-		return result, errors.New("subagent receipt write failed")
+		return result, errors.Join(errors.New("subagent receipt write failed"), err)
 	}
 	result, err = completion.Result(inv, records[0])
 	if err != nil {
@@ -164,6 +183,9 @@ func (parent *Runtime) executeChild(ctx context.Context, a *agentRun, p contextp
 }
 
 func (a *agentRun) observe(ctx context.Context, event domain.HookEvent, status string) {
+	if a.slot.Blocked() {
+		return
+	}
 	o := a.trace.Origin
 	a.observeParent(ctx, domain.HookObservation{Event: event, TurnID: o.Parent.TurnID, Child: o.Link.Child, Role: o.Link.Role, Status: status})
 }

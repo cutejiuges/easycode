@@ -8,6 +8,24 @@ import (
 )
 
 func TestResultBudgetOrderedReservationAndActualCharge(t *testing.T) {
+	for _, left := range []int{65535, 65536} {
+		for _, sample := range []bool{false, true} {
+			ledger := ResultBudget{sampleRemaining: 3, processed: 10}
+			if sample {
+				ledger.sampleUsed = SamplePreviewBytes - left - SafetyResultBytes
+			} else {
+				ledger.turnUsed = TurnPreviewBytes - left - (MaxBudgetCalls-12)*SafetyResultBytes
+			}
+			before := ledger
+			if ledger.CanPairAgents() != (left == 65536) || ledger != before {
+				t.Fatal("invalid pair preview", left, sample)
+			}
+			ticket, err := ledger.Reserve(CapabilityAgent, false)
+			if err != nil || ledger.CanPairAgents() || ticket.Allowance() != domain.MaxAgentPreviewBytes {
+				t.Fatal("overlapping preview reservation")
+			}
+		}
+	}
 	b := NewResultBudget()
 	requireNoError(t, b.BeginSample(4))
 	if _, err := b.Allowance("unknown"); err == nil {

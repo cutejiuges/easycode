@@ -12,43 +12,47 @@ import (
 	"easycode/internal/tool"
 )
 
-func (s *assembledSession) releaseAgent() error {
-	lease := s.agentLease
-	if lease == nil {
+// releaseAgents 供正常交接和装配回滚共用。先取走所有权，防止重复报告同一关闭错误。
+func (s *assembledSession) releaseAgents() error {
+	leases := s.agentLeases
+	s.agentLeases = nil
+	if leases == nil {
 		return nil
 	}
-	s.agentLease = nil
-	return lease.Close()
+	return leases.close()
 }
 
-// checkAgent 在父日志修复和产物清理前完成。父结果一旦存在，就不再依赖私有文件。
-func (s *sessionService) checkAgent(ctx context.Context, b sessionProvider, plan session.ReplayPlan, p session.ToolRecoveryPlan) (session.ToolRecoveryPlan, *session.JournalLease, error) {
+func (s *assembledSession) finishAgents(attempt *recoveryAttempt, primary error) error {
+	closeErr := s.releaseAgents()
+	attempt.cleanup(closeErr)
+	return withCleanup(primary, closeErr)
+}
+
+// checkAgents 依父调用顺序核验所有缺口，首次修复之前保持已打开的全部子租约。
+func (s *sessionService) checkAgents(ctx context.Context, b sessionProvider, plan session.ReplayPlan, p session.ToolRecoveryPlan, leases *resourceCleanup) (session.ToolRecoveryPlan, error) {
 	for _, c := range p.Calls() {
 		if c.State != session.ReplayedToolCallStarted || c.Invocation.Capability() != tool.CapabilityAgent {
 			continue
 		}
 		lease, err := s.repository.OpenAgent(ctx, c.Agent)
-		if session.IsJournalBusy(err) {
-			return p, nil, fault.New(fault.CodeSessionBusy, "subagent is still active")
-		}
 		var result tool.InvocationResult
-		if err == nil {
+		switch {
+		case err == nil:
+			leases.add(lease.Close)
 			result, err = s.verifyAgent(ctx, lease, b, plan.SessionMetadata, c)
-		} else if errors.Is(err, fs.ErrNotExist) {
+		case session.IsJournalBusy(err):
+			return p, fault.New(fault.CodeSessionBusy, "subagent is still active")
+		case errors.Is(err, fs.ErrNotExist):
 			err = nil
 		}
 		if err == nil {
 			p, err = p.WithAgentEvidence(c.Invocation.InvocationID(), result)
 		}
 		if err != nil {
-			if lease != nil {
-				err = errors.Join(err, lease.Close())
-			}
-			return p, nil, resumeValidationError("verify subagent evidence failed", err)
+			return p, resumeValidationError("verify subagent evidence failed", err)
 		}
-		return p, lease, nil
 	}
-	return p, nil, nil
+	return p, p.CheckAgentEvidence()
 }
 
 func (s *sessionService) verifyAgent(ctx context.Context, lease *session.JournalLease, b sessionProvider, meta session.SessionMetaPayload, c session.ReplayedToolCall) (tool.InvocationResult, error) {
@@ -79,12 +83,16 @@ func (s *sessionService) verifyAgent(ctx context.Context, lease *session.Journal
 	}
 	input, _ := c.Invocation.Agent()
 	projector, err := b.history.AgentHistory(ctx, cfg.Model, records, input.Prompt)
-	if err != nil || e.Finished == nil {
-		return empty, err
-	}
-	result, err := e.VerifiedResult(c.Invocation, projector)
 	if err != nil {
 		return empty, err
 	}
+	var result tool.InvocationResult
+	if e.Finished != nil {
+		result, err = e.VerifiedResult(c.Invocation, projector)
+		if err != nil {
+			return empty, err
+		}
+	}
+	// 只有当前租约仍对应唯一的正式文件，未完成前缀才足以证明缺证。
 	return result, s.repository.ConfirmJournalDurability(ctx, lease)
 }

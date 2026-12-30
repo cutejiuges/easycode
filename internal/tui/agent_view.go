@@ -10,7 +10,21 @@ import (
 	"easycode/internal/protocol"
 )
 
-// 只更新父调用已有的一行。进度不参与历史查询、滚动定位或终态判定。
+// 只有相邻两项都已确认 started 且尚未交付时才显示并行提示。
+func liveAgentPair(messages []transcriptMessage, index int) bool {
+	if index < 0 || index+1 >= len(messages) {
+		return false
+	}
+	for i := index; i <= index+1; i++ {
+		a := messages[i].activity
+		if a == nil || a.Tool != protocol.ToolAgent || a.Status != "running" || a.AgentChild == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// applyAgentProgress 按真实身份和序号过滤跨会话、迟到及重复的等待提示。
 func (m *Model) applyAgentProgress(event protocol.Event) {
 	p, err := protocol.DecodeAgentProgress(event)
 	if err != nil || !m.matchesChatScope(event) || event.TurnID != m.activeTurnID {
@@ -24,6 +38,9 @@ func (m *Model) applyAgentProgress(event protocol.Event) {
 		a.AgentChild != p.Child || a.Target != string(p.Role) || p.Sequence <= live.agentSeq {
 		return
 	}
+	if p.Phase == protocol.AgentAwaitingDelivery && !liveAgentPair(h.transcript, i-1) {
+		return
+	}
 	a.AgentStats = &p.Stats
 	live.activity, live.agentSeq = a, p.Sequence
 	h.toolActivities[p.InvocationID] = live
@@ -34,7 +51,7 @@ func (m *Model) applyAgentProgress(event protocol.Event) {
 	}
 }
 
-func agentOutcome(a protocol.ToolActivityPayload, phase string) string {
+func agentOutcome(a protocol.ToolActivityPayload, phase protocol.AgentProgressPhase) string {
 	switch a.Status {
 	case "waiting":
 		return "Waiting"
@@ -42,7 +59,10 @@ func agentOutcome(a protocol.ToolActivityPayload, phase string) string {
 		if a.AgentStats == nil {
 			return "Preparing"
 		}
-		if phase == "reading" {
+		if phase == protocol.AgentAwaitingDelivery {
+			return "Waiting to deliver"
+		}
+		if phase == protocol.AgentReading {
 			return "Reading"
 		}
 		return "Working"

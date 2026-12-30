@@ -66,6 +66,9 @@ func (tg *toolGroup) executeReadBatch(ctx context.Context, turnID domain.TurnID,
 		dispatchReads(cancelledDispatch(ctx), runtime.tools, tg.skills, jobs)
 		return admissionErr
 	}
+	if runtime.agent != nil && runtime.agent.slot.Blocked() {
+		ctx = cancelledDispatch(ctx)
+	}
 	dispatchReads(ctx, runtime.tools, tg.skills, jobs)
 	// 等待 worker 或发布捕获文件期间可能丧失执行资格。归还仍由本批次负责。
 	for index, call := range calls {

@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -26,10 +27,21 @@ type JournalLocation struct {
 	RelativePath string
 }
 
+// directoryAccess 明确区分只读定位、普通创建与可由两个发布者同时初始化的子日志目录。
+type directoryAccess uint8
+
+const (
+	directoryExisting directoryAccess = iota
+	directoryCreate
+	directoryCreateAgent
+)
+
 type securePathHooks struct {
 	beforeOpenRoot       func(string)
 	afterOpenRoot        func(string)
 	beforeOpenComponent  func(string)
+	beforeAgentMkdir     func(string)
+	syncAgentParent      func(*os.File) error
 	afterOpenComponent   func(string)
 	beforeOpenJournal    func(string)
 	afterOpenJournal     func(string)
@@ -121,20 +133,16 @@ func (repository *Repository) Create(ctx context.Context, threadID domain.Thread
 		return nil, err
 	}
 	directoryName := path.Dir(relative)
-	directory, err := root.openDirectory(directoryName, true)
+	directory, err := root.openDirectory(ctx, directoryName, directoryCreate)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = directory.Close() }()
-	file, err := root.openJournal(directory, path.Base(relative), os.O_CREATE|os.O_EXCL|os.O_RDWR|os.O_APPEND, 0o600)
+	file, err := root.openJournal(ctx, directory, path.Base(relative), os.O_CREATE|os.O_EXCL|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err := validatePrivateFile(file); err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	lease, err := acquireJournalLease(file, threadID)
+	lease, err := acquirePrivateJournalLease(file, threadID)
 	if err != nil {
 		return nil, err
 	}
@@ -164,20 +172,16 @@ func (repository *Repository) openAt(ctx context.Context, threadID domain.Thread
 	if agent {
 		relative = path.Join("subagents", relative)
 	}
-	directory, err := root.openDirectory(path.Dir(relative), false)
+	directory, err := root.openDirectory(ctx, path.Dir(relative), directoryExisting)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = directory.Close() }()
-	file, err := root.openJournal(directory, path.Base(relative), os.O_RDWR|os.O_APPEND, 0)
+	file, err := root.openJournal(ctx, directory, path.Base(relative), os.O_RDWR|os.O_APPEND, 0)
 	if err != nil {
 		return nil, err
 	}
-	if err := validatePrivateFile(file); err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	lease, err := acquireJournalLease(file, threadID)
+	lease, err := acquirePrivateJournalLease(file, threadID)
 	if err == nil {
 		lease.agent = agent
 	}
@@ -210,9 +214,20 @@ func (repository *Repository) openedRoot() (*secureRoot, error) {
 	return repository.root, nil
 }
 
+func acquirePrivateJournalLease(file *os.File, threadID domain.ThreadID) (*JournalLease, error) {
+	if err := validatePrivateFile(file); err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	lease, err := acquireJournalLease(file, threadID)
+	if err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return lease, nil
+}
+
+// acquireJournalLease 仅在取得锁后接管句柄，失败时仍由打开者按各自的清理规则关闭。
 func acquireJournalLease(file *os.File, threadID domain.ThreadID) (*JournalLease, error) {
 	if err := tryLockJournal(file); err != nil {
-		_ = file.Close()
 		if IsJournalBusy(err) {
 			return nil, errJournalBusy
 		}
