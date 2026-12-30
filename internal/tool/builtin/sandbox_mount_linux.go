@@ -90,7 +90,7 @@ func installLinuxView(root, workdir string, mask uint32) error {
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
 		return err
 	}
-	table, err := readMounts()
+	table, err := readMounts("self")
 	if err != nil {
 		return err
 	}
@@ -162,6 +162,10 @@ func installLinuxView(root, workdir string, mask uint32) error {
 	if err = unix.MountSetattr(unix.AT_FDCWD, "/", 0, &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY}); err != nil {
 		return err
 	}
+	return enterLinuxWorkspace(workdir)
+}
+
+func enterLinuxWorkspace(workdir string) error {
 	w, err := openLinuxPath("/workspace")
 	if err != nil {
 		return err

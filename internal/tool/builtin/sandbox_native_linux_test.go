@@ -23,19 +23,65 @@ func TestLinuxStopBeforePreparation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, force := range []bool{false, true} {
+	// 发行版路径还要分别覆盖工具转交退出码和身份已排队但未接收时强停。
+	const (
+		graceful = iota
+		cancelCheck
+		verified
+		forwarded
+		pending
+	)
+	for stage := graceful; stage <= pending; stage++ {
 		h, err := launcher.start(t.Context(), candidate)
 		if err != nil {
 			t.Fatal(err)
 		}
+		p := h.(*linuxProcess)
+		ctx := t.Context()
+		want := error(process.ConfirmedStop)
+		if stage == cancelCheck {
+			// 交接时复核被取消，观察者应直接停止，不能把取消转成隔离失败或继续请求放行。
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			p.grant.check = func(context.Context, *os.File) error {
+				cancel()
+				return os.ErrPermission
+			}
+			want = context.Canceled
+		}
 		stop := h.Terminate(false)
-		observed := h.ObserveExit(t.Context(), func() bool {
-			// 模拟复核期间宽限期耗尽。用 pidfd 确认退出后再交还放行决定。
-			if force {
-				fd := h.(*linuxProcess).pidfd
-				if h.Terminate(true) != nil {
-					t.Error("kill failed")
-				} else if n, err := linuxPoll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 5000); err != nil || n != 1 {
+		if stage == pending {
+			poll := []unix.PollFd{{Fd: int32(p.control), Events: unix.POLLIN}}
+			if n, err := linuxPoll(poll, 5000); n != 1 || err != nil || poll[0].Revents != unix.POLLIN {
+				t.Error("missing identity", err)
+			}
+			if h.Terminate(true) != nil {
+				t.Error("stop failed")
+			}
+		}
+		observed := h.ObserveExit(ctx, func() bool {
+			if stage == pending || stage == cancelCheck {
+				t.Error("requested release after stop")
+			}
+			if p.distro != nil {
+				for _, opt := range []int{unix.SO_PASSCRED, unix.SO_PASSPIDFD} {
+					if v, e := unix.GetsockoptInt(p.control, unix.SOL_SOCKET, opt); e != nil || v != 0 {
+						t.Error("identity reception still enabled", e)
+					}
+				}
+			}
+			if stage == verified || stage == forwarded {
+				var killErr error
+				if stage == forwarded {
+					// 固定两次强停之间的调度窗口，让外层自行转交内层的退出码。
+					killErr = p.distro.stopInner(p.control)
+				} else {
+					killErr = h.Terminate(true)
+				}
+				if killErr != nil {
+					t.Error("kill failed", killErr)
+				} else if n, err := linuxPoll([]unix.PollFd{{Fd: int32(p.pidfd), Events: unix.POLLIN}}, 5000); err != nil || n != 1 {
 					t.Error("missing exit", err)
 				}
 			}
@@ -44,8 +90,11 @@ func TestLinuxStopBeforePreparation(t *testing.T) {
 		_, wait := h.Wait()
 		_ = h.Stdout().Close()
 		_ = h.Stderr().Close()
-		if stop != nil || observed != nil || wait != process.ConfirmedStop {
-			t.Fatal("early cancellation lost", force, stop, observed, wait)
+		if stop != nil || observed != nil || wait != want {
+			t.Fatal("early cancellation lost", stage, stop, observed, wait)
+		}
+		if stage == verified && p.distro == nil {
+			break
 		}
 	}
 }
@@ -58,12 +107,11 @@ func TestLinuxNativeForeground(t *testing.T) {
 	}
 	workspace := openFixtureWorkspace(t, root)
 	defer workspace.Close()
-	checks := 0
-	deny := false
+	checks, denyAt := 0, 0
 	executor, err := NewExecExecutor(workspace, OpenCommandEnvironment(), tool.RenderExecOutput, testCommandOutputStore{}, func(_ context.Context, f *os.File) error {
 		if f.Name() == root {
 			checks++
-			if deny && checks == 2 {
+			if checks == denyAt {
 				return os.ErrPermission
 			}
 		}
@@ -97,6 +145,9 @@ func TestLinuxNativeForeground(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := run(`test "$PWD" = /workspace/src && test "$HOME" = /tmp/home && test -z "$BASH_ENV" && test ! -e /proc && ! read x || exit 3
+ for dev in null zero random urandom; do test -c /dev/$dev || exit 4; done
+ test ! -e /usr/local/bin || exit 5
+ if test -e /.easycode-init; then test -r /.easycode-init && test -x /.easycode-init && test ! -w /.easycode-init || exit 6; fi
  echo checked | cat > marker
  echo token > /tmp/private
  echo stdout; echo stderr >&2; exit 125`, 10000, false)
@@ -105,15 +156,20 @@ func TestLinuxNativeForeground(t *testing.T) {
 	if started != 1 || res.Status() != tool.ResultSuccess || !known || code != 125 || e != nil || string(b) != "checked\n" || res.ExecMetadata().Stdout().ObservedBytes() != 7 || res.ExecMetadata().Stderr().ObservedBytes() != 7 {
 		t.Fatalf("command outcome %v %q %v %v", res.Code(), b, e, res.Preview().Text())
 	}
+	checks = 0
 	res = run("test ! -e /tmp/private && test ! -e profile-loaded && test -e marker", 10000, false)
 	if code, known = res.ExecMetadata().ExitCode(); !known || code != 0 {
 		t.Fatal("temporary view was reused", res.Code())
 	}
-	checks, deny = 0, true
-	if result := run("touch refused", 10000, false); result.Code() != "unsafe_storage_layout" || checks != 2 {
+	// 发行版另有发送正文前的交接复核。始终在刚才成功路径的最后一次复核拒绝。
+	if checks < 2 {
+		t.Fatal("missing source recheck")
+	}
+	checks, denyAt = 0, checks
+	if result := run("touch refused", 10000, false); result.Code() != "unsafe_storage_layout" || checks != denyAt {
 		t.Fatal("lost final authorization", result.Code())
 	}
-	deny = false
+	denyAt = 0
 	if _, err := os.Stat(root + "/src/refused"); !os.IsNotExist(err) {
 		t.Fatal("ran after denial")
 	}

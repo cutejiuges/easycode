@@ -24,18 +24,25 @@ const (
 	sourceFD
 )
 
-func linuxHandshake() (tool.ExecInput, string, uint32, error) {
+func linuxHandshake(prepared bool) (tool.ExecInput, string, uint32, error) {
 	invalid := process.SandboxUnavailable
-	if os.Getpid() != 1 || os.Getppid() != 0 || os.Getuid() != 0 || os.Getgid() != 0 {
+	if !prepared && os.Getgid() != 0 {
 		return tool.ExecInput{}, "", 0, invalid
 	}
 	peer, err := unix.GetsockoptUcred(controlFD, unix.SOL_SOCKET, unix.SO_PEERCRED)
-	if err != nil || peer.Pid != 0 || peer.Uid != 0 || peer.Gid != 0 {
+	if err != nil || peer.Pid != 0 || peer.Uid != uint32(os.Getuid()) || peer.Gid != uint32(os.Getgid()) {
 		return tool.ExecInput{}, "", 0, invalid
 	}
 	kind, err := unix.GetsockoptInt(controlFD, unix.SOL_SOCKET, unix.SO_TYPE)
 	if err != nil || kind != unix.SOCK_SEQPACKET {
 		return tool.ExecInput{}, "", 0, invalid
+	}
+	if prepared {
+		// 切换 AppArmor 域可能清除死亡信号。先恢复，再由宿主确认外层仍是父进程。
+		nnp, e := unix.PrctlRetInt(unix.PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0)
+		if e != nil || nnp != 1 || !unprivilegedCaller() || unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(unix.SIGKILL), 0, 0, 0) != nil || sendLinuxFrame(controlFD, innerIdentity, 0) != nil {
+			return tool.ExecInput{}, "", 0, invalid
+		}
 	}
 	if _, err := linuxPoll([]unix.PollFd{{Fd: controlFD, Events: unix.POLLIN}}, -1); err != nil {
 		return tool.ExecInput{}, "", 0, invalid
@@ -50,24 +57,7 @@ func linuxHandshake() (tool.ExecInput, string, uint32, error) {
 	if len(params) != 6+len(parent) || !filepath.IsAbs(params[3]) || filepath.Clean(params[3]) != params[3] || params[3] == "/" {
 		return tool.ExecInput{}, "", 0, invalid
 	}
-	for i, encoded := range params[6:] {
-		parent[i], err = strconv.ParseUint(encoded, 10, 64)
-		if err != nil || parent[i] == 0 {
-			return tool.ExecInput{}, "", 0, invalid
-		}
-	}
-	if !separateNamespaces(parent, "self") {
-		return tool.ExecInput{}, "", 0, invalid
-	}
-	for i, attr := range []string{"uid_map", "gid_map"} {
-		data, e := os.ReadFile("/proc/self/" + attr)
-		fields := strings.Fields(string(data))
-		if e != nil || len(fields) != 3 || fields[0] != "0" || fields[1] == "0" || fields[1] != params[i] || fields[2] != "1" {
-			return tool.ExecInput{}, "", 0, invalid
-		}
-	}
-	groups, e := os.ReadFile("/proc/self/setgroups")
-	if e != nil || strings.TrimSpace(string(groups)) != "deny" {
+	if !prepared && !nativeLinuxIdentity(params) {
 		return tool.ExecInput{}, "", 0, invalid
 	}
 	for _, fd := range []int{outputFD, errorFD} {
@@ -96,16 +86,51 @@ func linuxHandshake() (tool.ExecInput, string, uint32, error) {
 	return input, params[3], uint32(mask), e
 }
 
+func nativeLinuxIdentity(params []string) bool {
+	var parent [6]uint64
+	var err error
+	for i, encoded := range params[6:] {
+		parent[i], err = strconv.ParseUint(encoded, 10, 64)
+		if err != nil || parent[i] == 0 {
+			return false
+		}
+	}
+	if !separateNamespaces(parent, "self") {
+		return false
+	}
+	for i, attr := range []string{"uid_map", "gid_map"} {
+		data, e := os.ReadFile("/proc/self/" + attr)
+		fields := strings.Fields(string(data))
+		if e != nil || len(fields) != 3 || fields[0] != "0" || fields[1] == "0" || fields[1] != params[i] || fields[2] != "1" {
+			return false
+		}
+	}
+	groups, e := os.ReadFile("/proc/self/setgroups")
+	if e != nil || strings.TrimSpace(string(groups)) != "deny" {
+		return false
+	}
+	return true
+}
+
 // runLinuxInit 只能在专属 PID 空间的早期入口调用，整个准备与派生过程锁定到同一线程。
 func runLinuxInit() error {
-	input, root, mask, err := linuxHandshake()
-	if err != nil {
+	if os.Getpid() != 1 || os.Getppid() != 0 {
 		return process.SandboxUnavailable
 	}
 	runtime.LockOSThread()
-	if installLinuxView(root, input.Workdir(), mask) != nil ||
-		unix.CloseRange(3, 1<<32-1, unix.CLOSE_RANGE_CLOEXEC) != nil ||
-		dropLinuxPrivileges() != nil || installLinuxFilter() != nil {
+	prepared := os.Getuid() != 0
+	input, root, mask, err := linuxHandshake(prepared)
+	if err != nil {
+		runtime.UnlockOSThread()
+		return process.SandboxUnavailable
+	}
+	if prepared {
+		err = checkPreparedView(input.Workdir(), mask)
+	} else {
+		err = installLinuxView(root, input.Workdir(), mask)
+	}
+	if err != nil || unix.CloseRange(3, 1<<32-1, unix.CLOSE_RANGE_CLOEXEC) != nil ||
+		!prepared && dropLinuxPrivileges() != nil || installLinuxFilter() != nil {
 		return sendLinuxFrame(controlFD, sandboxDenied, 0)
 	}
 	if err = sendLinuxFrame(controlFD, sandboxReady, 0); err != nil {

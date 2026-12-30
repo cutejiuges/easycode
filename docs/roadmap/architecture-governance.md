@@ -42,7 +42,7 @@
 
 | 优先级 | 触发依据与下一步 |
 |---|---|
-| **P2 高 G29** | [对账](../../internal/session/artifact/quota_unix.go)在根锁下枚举全根，单个大线程内缺取消检查。macOS arm64 用[预留子进程](../../internal/session/artifact/quota_process_test.go)测得其他线程有 0、256、1,024 个已释放空预留时中位数 30.84、46.60、112.19 ms。每档预热后取三次，含进程、初始化和清理。优先验证分批遍历、线程内取消和错误传递，分测锁等待、持锁时间与峰值内存后再决定索引。保持实占、身份、lease 和损坏判据 |
+| **P2 G29 已实现** | [对账](../../internal/session/artifact/quota_unix.go)通过公开目录 API 分批遍历并响应线程内取消。另一线程有 1,024 个已释放空预留时，macOS arm64 扫描中位数 96.72 → 80.30 ms，Go 堆累计分配 2.382 → 2.775 MiB，GC 后存活堆增量采样峰值 72.6 → 8.8 KiB。Linux amd64 扫描 21.15 → 17.47 ms，累计分配 1.270 → 0.528 MiB。两端首笔中断后额外打开的预留从 1,023 降至零。保留根锁与完整核算，暂无持久索引。详见[验收](../../openspec/changes/archive/2026-12-30-bound-artifact-quota-scan/verification.md) |
 | **P2 中 G30** | [Stop](../../internal/provider/anthropic/stop.go)、[恢复](../../internal/app/session_service.go)、[转录](../../internal/app/transcript_projection.go)与[召回](../../internal/tui/composer_history.go)分别测量全历史复制。现有[原生恢复基准](../../internal/provider/anthropic/history_replay_bench_test.go)在 64/128 组约用 3.61/6.66 MB，不能据此估算投影收益。先区分 TUI 与 headless 消费者，保留请求字节、锚定和配对 |
 | **P2 中 G31、G32** | `toolGroup` 的 51 个方法跨 21 个文件，仍可访问整个 Runtime。下一次 Hook、Stop 或压缩规则变化时按实际读写收窄。TUI Model 跨 50 个文件，面板改动时复核事件路由、互斥和焦点，避免引入全能接口 |
 | **P3 G33、G34 其余维护、G28 静态检查** | 随调用点变化复核六个无引用入口、单值参数与同值校验。测试先合并重复准备，保留独立故障断言。P=99,488、T=66,320，业务行数不变仅余 5 行测试，脚本 4,933/4,933。具名 HTTP 客户端 Get、Post 与 Dialer.DialContext 的[构造器检查](../../internal/architecture/current_contract_test.go)仍有盲区，本轮未见实际违规 |

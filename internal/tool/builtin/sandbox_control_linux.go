@@ -19,6 +19,7 @@ const (
 	launchFailed
 	stopCommand
 	commandStopped
+	innerIdentity
 )
 
 const (
@@ -81,9 +82,23 @@ func readLinuxFrame(fd int) (byte, byte, error) {
 func (p *linuxProcess) ObserveExit(ctx context.Context, tryRelease func() bool, started, draining func()) error {
 	fds := []unix.PollFd{{Fd: int32(p.pidfd), Events: unix.POLLIN}, {Fd: int32(p.control), Events: unix.POLLIN}}
 	if _, err := linuxPoll(fds, 0); err != nil || fds[0].Revents != 0 {
+		_ = unix.Shutdown(p.control, unix.SHUT_WR)
 		// 还没有授予准备许可，用户命令确定未启动。最终等待仍核实辅助进程回收。
 		p.failure = process.SandboxUnavailable
 		return nil
+	}
+	if b := p.distro; b != nil {
+		if err := b.handoff(ctx, p, fds); err != nil {
+			_ = unix.Shutdown(p.control, unix.SHUT_WR)
+			p.failure = process.SandboxUnavailable
+			if err == process.CleanupUnknown {
+				return err
+			}
+			if err == process.UnsafeLayout || err == ctx.Err() {
+				p.failure = err
+			}
+			return nil
+		}
 	}
 	if n, err := unix.Write(p.control, p.prepare); err != nil || n != len(p.prepare) {
 		p.failure = process.SandboxUnavailable
@@ -136,8 +151,13 @@ func (p *linuxProcess) advance(ctx context.Context, kind, value byte, tryRelease
 	switch {
 	case p.phase == 0 && kind == sandboxReady:
 		p.phase = sandboxReady
-		if err := p.grant.verify(ctx, p.workdir); err != nil && ctx.Err() == nil {
-			p.failure = err
+		if p.failure == nil {
+			p.failure = p.verifySources(ctx)
+		}
+		if b := p.distro; b != nil && p.failure == nil {
+			if b.verifyView(p.grant) != nil || !linuxAlive(int(b.inner.Load())) || !linuxAlive(p.pidfd) {
+				p.failure = process.SandboxUnavailable
+			}
 		}
 		if p.failure != nil || !tryRelease() {
 			// 宽限期可能在来源复核时已耗尽。迟到的转发不能覆盖 pidfd 与 Wait 的停止证据。

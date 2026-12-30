@@ -202,15 +202,6 @@ func checkedObject(parent *os.File, name string, flags int, stage bool) (*os.Fil
 	return f, nil
 }
 
-func (s *Store) names(dir *os.File) ([]string, error) {
-	f, err := openChildDirectory(dir, ".", false)
-	if err != nil {
-		return nil, err
-	}
-	defer s.release(f)
-	return f.Readdirnames(-1)
-}
-
 func (s *Store) release(f *os.File) { s.recordClose(f.Close()) }
 
 // 已打开的目录即使被移走仍能写入。准入和维护必须始终对应同一存储根和线程。
@@ -292,9 +283,16 @@ func (s *Store) start(ctx context.Context, id tool.InvocationID, reservationKind
 		s.recordClose(guard.Close())
 	}()
 	total, thread, err := s.usage(ctx)
+	// 只透传扫描检查点的取消，归还期间到达的取消不能覆盖已确认的存储失败。
+	if err == context.Canceled || err == context.DeadlineExceeded {
+		return nil, err
+	}
 	if err != nil || !s.accountingMatches(guard) {
 		s.recordClose(CloseFailure(err))
 		return nil, tool.ArtifactReadUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if total > s.rootBudget-reservationKind.bytes || thread > s.threadBudget-reservationKind.bytes {
 		return nil, tool.ArtifactQuotaExceeded

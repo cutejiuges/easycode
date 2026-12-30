@@ -102,8 +102,8 @@ UserPromptSubmit 在输入进入自动压缩预算、SessionStart 或原生交�
 | 缓存 | Anthropic disabled/5m/1h 显式断点；OpenAI omit/thread key；可选 WebSocket durable 前缀增量与受限回退；`/cache`/`cache.query` | 费用/价格、长期累计遥测、动态插件目录策略；不能保证服务端命中 |
 | Usage | 双 Provider 保留原生 usage，恢复和离线预览时按原生证据核对普通采样。五项三态指标供回合聚合和进程近期观测。当前线程分列普通采样、成功压缩、有观测的失败压缩和源端分支摘要生成（`Fork summaries`）。失败压缩与分支摘要生成各自记录无观测次数。推理量已含在输出中，Anthropic `thinking_tokens` 可为已知或未知。恢复延续本线程累计值，分支排除所有祖先 | 实时独立 usage 流、cost 面板、配额与完整 metrics/tracing |
 | 压缩 | 手动 `/compact`、显式窗口下阈值自动摘要、独立 CompactionID/checkpoint、失败保留旧窗口、完整历史可读、取消和恢复、同步 PreCompact 与 PostCompact | 删除旧 JSONL、通用分块摘要 |
-| TUI | [底部编辑区、跨页回看、置顶提问、未读与返回、可用终端的滚轮和选字切换](../usage.md#回看对话)、只读帮助与快捷键速查、流式 Markdown、代码/表格/原文阅读、resize/窄屏/NO_COLOR、输入区文件与命令批准、问卷与 Hook 审查、思考及工具结果原位开合、Ctrl+O 分页详情、上下文与缓存、常驻输入压力与 effort、状态与用量面板、会话恢复及最新和历史回合分支、命令/Skill 与正文文件补全、thinking/summary 活动提示及 Ctrl+O 阅读、冻结设置查询与有界滚动 | effort 之外的运行中推理切换、跨祖先段或回合内切点、后台任务 UI、通用命令管理面板 |
-| 输出保存 | Exec stdout/stderr 与搜索连续前缀、授权 descriptor、ReadArtifact、独立宿主详情查询；恢复不重读 artifact | Read/Patch/Write/Skill/Question 的通用自动 artifact、自动过期、远程 artifact 服务 |
+| TUI | [底部编辑区、跨页回看、置顶提问、未读与返回、可用终端的滚轮和选字切换](../usage.md#回看对话)、只读帮助与快捷键速查、流式 Markdown、代码/表格/原文阅读、resize/窄屏/NO_COLOR、输入区文件与命令批准、问卷与 Hook 审查、思考及工具结果原位开合、Ctrl+O 分页详情、上下文与缓存、常驻输入压力与 effort、状态与用量面板、会话恢复及最新和历史回合分支、命令/Skill 与正文文件补全、thinking/summary 活动提示及 Ctrl+O 阅读、冻结设置查询与有界滚动、[Ctrl+B 转后台和 `/ps` 查看或停止命令](../usage.md#把已批准的命令转入后台) | effort 之外的运行中推理切换、跨祖先段或回合内切点、通用后台任务面板 |
+| 输出保存 | Exec stdout/stderr 与搜索连续前缀、完整 MCP 结果、授权 descriptor、ReadArtifact、独立宿主详情查询。保存前[分批对账](../architecture/tool-system.md#命令输出存储与查询)，同一线程内可取消。恢复不重读 artifact | Read/Patch/Write/Skill/Question 的通用自动 artifact、自动过期、远程 artifact 服务 |
 
 补全验证入口为 `internal/tui/completion*_test.go`、`internal/app/completion_e2e_test.go` 与 `scripts/completion-smoke.py`。候选状态只在 TUI 内存；正式提交仍执行 Skill 来源校验及既有输入生命周期，手输/补全/恢复保持双 Provider 请求和缓存等价。
 
@@ -129,9 +129,9 @@ SessionStart 在新根线程首轮使用 `startup`，在成功创建并进入分
 | 平台/范围 | 实际边界 |
 | --- | --- |
 | Darwin | 当前真实命令/Hook 沙箱、文件发布、PTY/TUI 与完整 `make verify` 的主要验收平台 |
-| Linux | 支持 Unix 配置、Session 和文件工具。amd64、arm64 在[隔离条件](../usage.md#linux-执行条件)满足时支持前台启动与手动转后台，其余架构无命令适配。Hook 进程和 `/diff` 未启用。验证范围见[专项验收](../testing.md#linux-前台命令验收) |
+| Linux | 支持 Unix 配置、Session 和文件工具。amd64、arm64 在[隔离条件](../usage.md#linux-执行条件)满足时支持前台启动与手动转后台，Ubuntu 26.04 已验证发行版受限 Bubblewrap，其他环境保留原生路径。其余架构无命令适配。Hook 进程和 `/diff` 未启用。验证范围见[专项验收](../testing.md#linux-前台命令验收) |
 | Windows 等 | 缺少等价安全 opener 的运行路径明确失败关闭；全库 Windows 静态检查仍有与 main 相同的既有诊断，交叉编译单一 adapter 不表示完整质量门或功能支持 |
-| 跨平台承诺 | 任意脱离子孙进程、通用沙箱、后台任务和全平台发布矩阵尚未完成；每项平台结果以对应 change 验收记录为准 |
+| 跨平台承诺 | 任意脱离子孙进程、通用沙箱、通用后台任务和全平台发布矩阵尚未完成；每项平台结果以对应 change 验收记录为准 |
 
 ## 后续能力与审阅入口
 

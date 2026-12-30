@@ -35,7 +35,7 @@ func (s *Store) CleanWithReport(ctx context.Context, referenced []tool.ArtifactD
 		return report, err
 	}
 	defer s.release(guard)
-	entries, err := s.names(s.thread)
+	entries, err := s.listMaintenanceInvocations()
 	if err != nil {
 		s.recordClose(CloseFailure(err))
 		return report, tool.ArtifactReadUnavailable
@@ -62,6 +62,16 @@ func (s *Store) CleanWithReport(ctx context.Context, referenced []tool.ArtifactD
 	}
 	report.Durable = report.Changed
 	return report, nil
+}
+
+// 仅维护会在遍历期间移除调用目录，先取齐本线程的名称，避免删除影响后续游标。
+func (s *Store) listMaintenanceInvocations() ([]string, error) {
+	f, err := openChildDirectory(s.thread, ".", false)
+	if err != nil {
+		return nil, err
+	}
+	defer s.release(f)
+	return f.Readdirnames(-1)
 }
 
 func (s *Store) cleanInvocation(guard *os.File, entry string, keep map[string]bool) (bool, error) {
