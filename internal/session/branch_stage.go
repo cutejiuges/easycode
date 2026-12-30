@@ -100,9 +100,10 @@ func (repository *Repository) stageJournal(ctx context.Context, target domain.Th
 	if err := repository.CheckThreadSpace(target, false); err != nil {
 		return nil, LoadResult{}, err
 	}
-	return repository.stageAt(ctx, target, false, write)
+	return repository.stageAt(ctx, target, directoryCreate, nil, write)
 }
-func (repository *Repository) stageAt(ctx context.Context, target domain.ThreadID, agent bool, write func(*JournalStage) error) (_ *JournalStage, _ LoadResult, resultErr error) {
+
+func (repository *Repository) stageAt(ctx context.Context, target domain.ThreadID, access directoryAccess, abort func(), write func(*JournalStage) error) (_ *JournalStage, _ LoadResult, resultErr error) {
 	root, err := repository.openedRoot()
 	if err != nil {
 		return nil, LoadResult{}, err
@@ -111,20 +112,24 @@ func (repository *Repository) stageAt(ctx context.Context, target domain.ThreadI
 	if err != nil {
 		return nil, LoadResult{}, err
 	}
-	if agent {
+	if access == directoryCreateAgent {
 		relative = path.Join("subagents", relative)
 	}
-	stage, err := openJournalStage(root, relative, target)
+	directory, err := root.openDirectory(ctx, path.Dir(relative), access)
 	if err != nil {
 		return nil, LoadResult{}, err
 	}
+	stage := &JournalStage{root: root, directory: directory, relative: relative, name: path.Base(relative)}
 	defer func() {
 		if resultErr != nil {
-			resultErr = errors.Join(resultErr, stage.Close())
+			resultErr = errors.Join(resultErr, stage.closeWithFailure(abort))
 		}
 	}()
 
-	stage.lease.agent = agent
+	if err := stage.createFile(ctx, target, abort); err != nil {
+		return nil, LoadResult{}, err
+	}
+	stage.lease.agent = access == directoryCreateAgent
 	if err := write(stage); err != nil {
 		return nil, LoadResult{}, err
 	}
@@ -141,28 +146,27 @@ func (repository *Repository) stageAt(ctx context.Context, target domain.ThreadI
 	return stage, loaded, nil
 }
 
-func openJournalStage(root *secureRoot, relative string, thread domain.ThreadID) (*JournalStage, error) {
-	directory, err := root.openDirectory(path.Dir(relative), true)
-	if err != nil {
-		return nil, err
-	}
+func (stage *JournalStage) createFile(ctx context.Context, thread domain.ThreadID, abort func()) error {
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
-		return nil, errors.Join(fmt.Errorf("generate journal staging name: %w", err), directory.Close())
+		return fmt.Errorf("generate journal staging name: %w", err)
 	}
-	name := ".journal-stage-" + hex.EncodeToString(random[:]) + ".tmp"
-	file, err := root.openJournal(directory, name, os.O_CREATE|os.O_EXCL|os.O_RDWR|os.O_APPEND, 0o600)
+	stage.stagingName = ".journal-stage-" + hex.EncodeToString(random[:]) + ".tmp"
+	file, err := stage.root.openJournal(ctx, stage.directory, stage.stagingName, os.O_CREATE|os.O_EXCL|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
-		return nil, errors.Join(err, directory.Close())
+		return err
 	}
-	if err := checkJournalEntry(directory, name, file); err != nil {
-		return nil, errors.Join(err, file.Close(), directory.Close())
+	if err = checkJournalEntry(stage.directory, stage.stagingName, file); err == nil {
+		stage.lease, err = acquireJournalLease(file, thread)
 	}
-	lease, err := acquireJournalLease(file, thread)
 	if err != nil {
-		return nil, errors.Join(err, directory.Close())
+		// 暂存名已创建，但未能确认独占所有权，不能按该名字删除，也不能报告清理成功。
+		if abort != nil {
+			abort()
+		}
+		return errors.Join(errStageCleanup, err, file.Close())
 	}
-	return &JournalStage{root: root, directory: directory, lease: lease, relative: relative, name: path.Base(relative), stagingName: name}, nil
+	return nil
 }
 
 func (stage *JournalStage) writeBranch(ctx context.Context, source *JournalWriter, title domain.SessionTitle, selection branchSelection, destination domain.ServiceID) error {
@@ -392,22 +396,35 @@ func (stage *JournalStage) TakeLease() (*JournalLease, error) {
 
 // Close 只清理本尝试拥有且仍在暂存名下的文件，不删除正式条目。
 func (stage *JournalStage) Close() error {
+	return stage.closeWithFailure(nil)
+}
+
+// closeWithFailure 在第一次清理失败时立即封锁同批交付，剩余句柄仍由原所有者逐一释放。
+func (stage *JournalStage) closeWithFailure(abort func()) error {
 	if stage == nil {
 		return nil
 	}
 	if stage.directory == nil {
 		return stage.closeErr
 	}
-	var cleanupErr error
+	record := func(err error) {
+		if err == nil {
+			return
+		}
+		if stage.closeErr == nil {
+			if abort != nil {
+				abort()
+			}
+			stage.closeErr = errStageCleanup
+		}
+		stage.closeErr = errors.Join(stage.closeErr, err)
+	}
 	if stage.lease != nil {
-		cleanupErr = stage.discardStage()
-		cleanupErr = errors.Join(cleanupErr, stage.lease.Close())
+		record(stage.discardStage())
+		record(stage.lease.Close())
 		stage.lease = nil
 	}
-	stage.closeErr = errors.Join(cleanupErr, stage.directory.Close())
-	if stage.closeErr != nil {
-		stage.closeErr = errors.Join(errStageCleanup, stage.closeErr)
-	}
+	record(stage.directory.Close())
 	stage.directory = nil
 	return stage.closeErr
 }
@@ -451,7 +468,7 @@ func (repository *Repository) ConfirmJournalDurability(ctx context.Context, leas
 	if lease.agent {
 		relative = path.Join("subagents", relative)
 	}
-	directory, err := root.openDirectory(path.Dir(relative), false)
+	directory, err := root.openDirectory(ctx, path.Dir(relative), directoryExisting)
 	if err != nil {
 		return err
 	}

@@ -7,19 +7,28 @@ import (
 	"easycode/internal/domain"
 )
 
+// AgentProgressPhase 只描述前台工作阶段，不携带成败结论。
+type AgentProgressPhase string
+
+const (
+	AgentSampling         AgentProgressPhase = "sampling"
+	AgentReading          AgentProgressPhase = "reading"
+	AgentAwaitingDelivery AgentProgressPhase = "awaiting_delivery"
+)
+
 // AgentProgress 是当前父调用可丢弃的读取快照，不能表达完成。
 type AgentProgress struct {
-	InvocationID string            `json:"invocation_id"`
-	Child        domain.ThreadID   `json:"subagent_thread_id"`
-	Role         domain.AgentRole  `json:"subagent_type"`
-	Sequence     uint64            `json:"sequence"`
-	Phase        string            `json:"phase"`
-	Stats        domain.AgentStats `json:"stats"`
+	InvocationID string             `json:"invocation_id"`
+	Child        domain.ThreadID    `json:"subagent_thread_id"`
+	Role         domain.AgentRole   `json:"subagent_type"`
+	Sequence     uint64             `json:"sequence"`
+	Phase        AgentProgressPhase `json:"phase"`
+	Stats        domain.AgentStats  `json:"stats"`
 }
 
 func (p AgentProgress) Validate() error {
 	if !validUUIDv7Text(p.InvocationID) || !p.Child.Valid() || !p.Role.Valid() || p.Sequence == 0 ||
-		p.Phase != "sampling" && p.Phase != "reading" || p.Phase == "reading" && p.Stats.Reads.Total() == 0 {
+		p.Phase != AgentSampling && p.Phase != AgentReading && p.Phase != AgentAwaitingDelivery || p.Phase == AgentReading && p.Stats.Reads.Total() == 0 {
 		return errors.New("invalid subagent progress")
 	}
 	return p.Stats.Validate()

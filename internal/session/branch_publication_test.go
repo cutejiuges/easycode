@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,8 +37,57 @@ func TestAgentPublicationAndCrashRelease(t *testing.T) {
 	draft, err := NewAgentStartedDraft(testTurnID, inv, link)
 	requireNoError(t, err)
 	o := AgentOrigin{Root: testThreadID, Parent: tool.ToolCallOrigin{SessionID: testSessionID, ThreadID: testThreadID, TurnID: testTurnID}, Call: "fixture", Invocation: inv, Started: 6, StartedDigest: domain.ContentFingerprint(draft.PayloadBytes()), Link: link, Config: cfg}
-	writer, state, err := repo.PublishAgent(ctx, o)
-	if !errors.Is(err, io.ErrShortWrite) || state != PublicationUncertain || writer != nil || ctx.Err() == nil {
+	// 目录探测期间取消，未接纳的创建不得遗留目录。
+	stopped, stop := context.WithCancel(t.Context())
+	defer stop()
+	unopened := openBranchTestRepository(t, securePathHooks{beforeAgentMkdir: func(string) { stop() }})
+	_, st, publishErr := unopened.PublishAgent(stopped, o, func() { t.Error("ordinary cancellation sealed the batch") })
+	if _, statErr := os.Stat(filepath.Join(unopened.rootPath, "subagents")); !errors.Is(statErr, fs.ErrNotExist) || st != NotPublished || !errors.Is(publishErr, context.Canceled) {
+		t.Errorf("created after cancellation: %v %v %v", statErr, st, publishErr)
+	}
+
+	// 暂存清理发现替换时，通知必须先于原租约释放。
+	broken := openBranchTestRepository(t, securePathHooks{})
+	var staged string
+	broken.root.hooks.afterOpenJournal = func(name string) { staged = filepath.Join(broken.rootPath, name) }
+	broken.root.hooks.syncJournalFile = func(*os.File) error {
+		requireNoError(t, os.Rename(staged, staged+".moved"))
+		requireNoError(t, os.WriteFile(staged, nil, 0o600))
+		return io.ErrShortWrite
+	}
+	held := false
+	_, st, publishErr = broken.PublishAgent(ctx, o, func() {
+		f, err := os.Open(staged + ".moved")
+		requireNoError(t, err)
+		defer f.Close()
+		held = held || IsJournalBusy(tryLockJournal(f))
+	})
+	if !held || st != PublicationUncertain || !IsStageCleanupFailure(publishErr) || !errors.Is(publishErr, io.ErrShortWrite) {
+		t.Errorf("late cleanup failure: held=%v state=%v err=%v", held, st, publishErr)
+	}
+
+	// 创建和取租约之间若失去文件身份，也不能当作已清理的普通启动失败。
+	broken.root.hooks.afterOpenJournal = func(name string) {
+		staged = filepath.Join(broken.rootPath, name)
+		requireNoError(t, os.Link(staged, staged+".alias"))
+	}
+	broken.root.hooks.syncJournalFile = nil
+	notified := false
+	_, st, publishErr = broken.PublishAgent(ctx, o, func() { notified = true })
+	if !notified || st != PublicationUncertain || !IsStageCleanupFailure(publishErr) {
+		t.Errorf("unconfirmed staging cleanup: notified=%v state=%v err=%v", notified, st, publishErr)
+	}
+
+	notified = false
+	writer, state, err := repo.PublishAgent(ctx, o, func() {
+		// 通知到达时尚未释放暂存租约。同一目标必须仍忙。
+		other, openErr := repo.OpenAgent(t.Context(), link)
+		if other != nil {
+			_ = other.Close()
+		}
+		notified = IsJournalBusy(openErr)
+	})
+	if !errors.Is(err, io.ErrShortWrite) || state != PublicationUncertain || writer != nil || ctx.Err() == nil || !notified {
 		t.Fatalf("wrong publication: %v %v", state, err)
 	}
 	fail = false
@@ -50,7 +100,7 @@ func TestAgentPublicationAndCrashRelease(t *testing.T) {
 	if _, err := repo.Create(ctx, link.Child); !errors.Is(err, fs.ErrExist) {
 		t.Fatal("regular namespace claimed child")
 	}
-	if _, state, err = repo.PublishAgent(ctx, o); !errors.Is(err, fs.ErrExist) || state != PublicationUncertain {
+	if _, state, err = repo.PublishAgent(ctx, o, func() {}); !errors.Is(err, fs.ErrExist) || state != PublicationUncertain {
 		t.Fatal("reused private id", err)
 	}
 	lease, err := repo.OpenAgent(ctx, link)
@@ -64,6 +114,52 @@ func TestAgentPublicationAndCrashRelease(t *testing.T) {
 		t.Fatal("existing origin changed")
 	}
 	requireNoError(t, repo.ConfirmJournalDurability(ctx, lease))
+
+	// 先让两方都看到缺失，再将创建者挡在父目录同步之前。另一方必须自行同步才能发布。
+	var creators, syncs atomic.Int32
+	both, release := make(chan struct{}), make(chan struct{})
+	concurrent := openBranchTestRepository(t, securePathHooks{
+		beforeAgentMkdir: func(name string) {
+			if name == "subagents" {
+				if creators.Add(1) == 2 {
+					close(both)
+				}
+				<-both
+			}
+		},
+		syncAgentParent: func(parent *os.File) error {
+			if syncs.Add(1) == 1 {
+				<-release
+			}
+			return parent.Sync()
+		},
+	})
+	results := make(chan error, 2)
+	for range 2 {
+		origin := o
+		origin.Link.Child, err = domain.GenerateThreadID()
+		requireNoError(t, err)
+		started, e := NewAgentStartedDraft(testTurnID, inv, origin.Link)
+		requireNoError(t, e)
+		origin.StartedDigest = domain.ContentFingerprint(started.PayloadBytes())
+		go func() {
+			w, _, e := concurrent.PublishAgent(ctx, origin, func() {})
+			if w != nil {
+				e = errors.Join(e, w.Close(ctx))
+			}
+			results <- e
+		}()
+	}
+	first := <-results
+	close(release)
+	requireNoError(t, errors.Join(first, <-results))
+	if syncs.Load() != 8 {
+		t.Fatal("missing private directory sync", syncs.Load())
+	}
+	concurrent.root.hooks.syncAgentParent = func(*os.File) error { return io.ErrShortWrite }
+	if _, st, e := concurrent.PublishAgent(ctx, o, func() {}); st != NotPublished || !errors.Is(e, io.ErrShortWrite) {
+		t.Fatal(st, e)
+	}
 }
 
 func TestPublicationRejectsReplacementAndDoesNotOverwrite(t *testing.T) {
@@ -288,7 +384,7 @@ func TestBranchPrepareReportsUnsafeSourceAndUnconfirmedStageCleanup(t *testing.T
 		}
 		stageErr = fs.ErrNotExist
 	}}
-	writer := startOwnedJournalWriter(underlying, loaded.Identity, loaded.NextSequence, loaded.committedBytes, time.Now, journalRequestCapacity)
+	writer := startOwnedJournalWriter(underlying, loaded.Identity, loaded.NextSequence, loaded.committedBytes, time.Now, journalRequestCapacity, nil)
 	defer writer.Close(ctx)
 	stage, _, err := repo.PrepareBranch(ctx, writer, testBranchID, "", branchFixtureBinding())
 	if stageErr != nil || stage != nil || !IsBranchSourceUnsafe(err) || !IsStageCleanupFailure(err) || !writer.Poisoned() {

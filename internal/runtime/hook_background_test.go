@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"easycode/internal/protocol"
 	"easycode/internal/provider"
 	"easycode/internal/session"
+	"easycode/internal/subagent"
 	"easycode/internal/tool"
 )
 
@@ -193,18 +195,19 @@ func TestHookObserversUseCommittedAttemptsAndLeaveJournalUntouched(t *testing.T)
 	ctx := context.Background()
 	j := &fakeJournal{}
 	r, _, requests := newStopRuntimeFixture(t, j)
+	var mu sync.Mutex
 	var observed []domain.HookObservation
 	runner := hookProbe(func(_ context.Context, id domain.HookRunIdentity, input domain.HookInput, budget time.Duration) domain.HookExecution {
 		var o domain.HookObservation
 		encoded, err := input.Bytes()
-		requireNoError(t, err)
-		requireNoError(t, json.Unmarshal(encoded, &o))
-		decoded, err := domain.DecodeHookInput(encoded)
-		requireNoError(t, err)
-		if !decoded.MatchesTarget(id.Target) || budget > 1500*time.Millisecond || bytes.Contains(encoded, []byte("private prompt")) {
-			t.Fatal("unsafe observation")
+		decoded, decodeErr := domain.DecodeHookInput(encoded)
+		if err != nil || decodeErr != nil || json.Unmarshal(encoded, &o) != nil || !decoded.MatchesTarget(id.Target) ||
+			budget > 1500*time.Millisecond || bytes.Contains(encoded, []byte("private prompt")) {
+			t.Error("unsafe observation")
 		}
+		mu.Lock()
 		observed = append(observed, o)
+		mu.Unlock()
 		return probeSuccess(id)
 	})
 	var checks []domain.HookDeclaration
@@ -218,20 +221,44 @@ func TestHookObserversUseCommittedAttemptsAndLeaveJournalUntouched(t *testing.T)
 		t.Fatalf("wrong sampling pair: %+v", observed)
 	}
 	before := len(j.snapshot())
-	child, err := domain.GenerateThreadID()
-	requireNoError(t, err)
-	run := agentRun{observeParent: r.observe, trace: session.AgentTrace{Origin: session.AgentOrigin{Parent: tool.ToolCallOrigin{TurnID: observed[0].TurnID}, Link: domain.AgentLink{Child: child, Role: domain.Explore}}}}
-	run.observe(ctx, domain.HookSubagentStart, "")
-	run.observe(ctx, domain.HookSubagentStop, "cancelled")
-	if len(observed) != 4 || observed[2].Child != child || observed[2].Status != "" || observed[3].Status != "cancelled" || observed[3].Filter() != "Explore" {
-		t.Fatal("subagent observations are not isolated")
+	a, _ := domain.GenerateThreadID()
+	b, _ := domain.GenerateThreadID()
+	pair := subagent.NewTree(r.threadID).Reserve(&subagent.Turn{}, r.threadID, time.Now(), subagent.Position{Ready: 1, Child: a}, subagent.Position{Ready: 2, Child: b})
+	turn := observed[0].TurnID
+	if !pair[0].Confirm(nil) || !pair[1].Confirm(nil) {
+		t.Fatal("invalid admission")
+	}
+	var wg sync.WaitGroup
+	for _, slot := range pair {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer slot.Release()
+			run := agentRun{slot: slot, observeParent: r.observe, trace: session.AgentTrace{Origin: session.AgentOrigin{Parent: tool.ToolCallOrigin{TurnID: turn}, Link: domain.AgentLink{Child: slot.Child(), Role: domain.Explore}}}}
+			run.observe(ctx, domain.HookSubagentStart, "")
+			run.observe(ctx, domain.HookSubagentStop, "cancelled")
+		}()
+	}
+	wg.Wait()
+	perChild := map[domain.ThreadID][]domain.HookObservation{}
+	for _, o := range observed[2:] {
+		if o.TurnID != turn || o.Filter() != "Explore" {
+			t.Fatal("invalid observer scope")
+		}
+		perChild[o.Child] = append(perChild[o.Child], o)
+	}
+	for _, child := range []domain.ThreadID{a, b} {
+		events := perChild[child]
+		if len(events) != 2 || events[0].Event != domain.HookSubagentStart || events[0].Status != "" || events[1].Event != domain.HookSubagentStop || events[1].Status != "cancelled" {
+			t.Fatal("subagent observations are not isolated")
+		}
 	}
 	if !r.retireHooks("branch") || r.retireHooks("shutdown") {
 		t.Fatal("shutdown replaced an accepted handoff reason")
 	}
 	requireNoError(t, r.closeHookOwner())
 	requireNoError(t, r.closeHookOwner())
-	if len(observed) != 5 || observed[4].Reason != "branch" || observed[4].TurnID != "" || len(j.snapshot()) != before || countRewriteFact(t, j, session.EventHookRunStarted) != 0 {
+	if len(observed) != 7 || observed[6].Reason != "branch" || observed[6].TurnID != "" || len(j.snapshot()) != before || countRewriteFact(t, j, session.EventHookRunStarted) != 0 {
 		t.Fatal("observer changed durable facts or retired twice")
 	}
 }

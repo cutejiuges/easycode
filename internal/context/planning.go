@@ -445,12 +445,11 @@ func (*Planner) Plan(input PlanningInput) (ContextPlan, error) {
 	if err != nil {
 		return ContextPlan{}, err
 	}
-	profileEstimate := estimate.String(ExecutionInstructions(input.profile.workMode, input.profile.role))
 	toolView, err := input.toolCatalog.View(input.profile.family)
 	if err != nil {
 		return ContextPlan{}, err
 	}
-	toolEstimate := estimate.String(string(toolView.BuiltinDefinitions().Bytes()))
+	profileEstimate, toolEstimate, projectEstimate := stableSourceEstimates(input.profile, toolView, input.projectInstructions)
 	visibleEstimate, err := estimateActiveContext(input.history)
 	if err != nil {
 		return ContextPlan{}, err
@@ -461,10 +460,6 @@ func (*Planner) Plan(input PlanningInput) (ContextPlan, error) {
 	}
 	currentEstimate := mustEstimated(0)
 
-	projectEstimate := mustEstimated(0)
-	if input.projectInstructions.HasDocuments() {
-		projectEstimate = estimate.String(input.projectInstructions.RenderedText())
-	}
 	skillEstimate := mustEstimated(0)
 	if input.skillCatalog.HasEntries() {
 		skillEstimate = estimate.String(input.skillCatalog.RenderedText())
@@ -671,6 +666,27 @@ func semanticContent(history domain.SemanticHistoryView) ([]semanticContentMessa
 		}
 	}
 	return messages, nil
+}
+
+func stableSourceEstimates(p ProviderProfile, v tool.FacadeView, project domain.ProjectInstructionsSnapshot) (domain.TokenEstimate, domain.TokenEstimate, domain.TokenEstimate) {
+	instructions := estimate.String(ExecutionInstructions(p.workMode, p.role))
+	tools := estimate.Bytes(v.BuiltinDefinitions().Bytes())
+	documents := mustEstimated(0)
+	if project.HasDocuments() {
+		documents = estimate.String(project.RenderedText())
+	}
+	return instructions, tools, documents
+}
+
+// AgentInitialCost 只用冻结来源与首条可见输入筛除无法并行的任务。原生占用仍由完整计划核算。
+func (p ProviderProfile) AgentInitialCost(v tool.FacadeView, project domain.ProjectInstructionsSnapshot, prompt string, b Budget) uint64 {
+	instructions, tools, documents := stableSourceEstimates(p, v, project)
+	lower := sumEstimates(instructions, tools, documents, estimate.String(prompt))
+	n, known := lower.Tokens()
+	if !known || decideBudget(b, lower).State() == BudgetOverLimit {
+		return 0
+	}
+	return estimate.SaturatingAdd(n, p.InferenceSettings().MaxOutputTokens())
 }
 
 func coverEstimates(first, second domain.TokenEstimate) (domain.TokenEstimate, error) {

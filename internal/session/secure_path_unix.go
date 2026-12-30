@@ -86,7 +86,7 @@ func openOrCreateSecureRoot(rootPath string, hooks securePathHooks) (*secureRoot
 	return &secureRoot{file: rootFile, hooks: hooks}, nil
 }
 
-func (root *secureRoot) openDirectory(relative string, create bool) (*os.File, error) {
+func (root *secureRoot) openDirectory(ctx context.Context, relative string, access directoryAccess) (*os.File, error) {
 	if root == nil || root.file == nil {
 		return nil, fmt.Errorf("session data root is closed")
 	}
@@ -96,6 +96,7 @@ func (root *secureRoot) openDirectory(relative string, create bool) (*os.File, e
 	}
 	unix.CloseOnExec(currentFD)
 	current := os.NewFile(uintptr(currentFD), root.file.Name())
+	shared := access == directoryCreateAgent
 	currentRelative := ""
 	for _, component := range splitPath(relative) {
 		if currentRelative == "" {
@@ -106,8 +107,14 @@ func (root *secureRoot) openDirectory(relative string, create bool) (*os.File, e
 		callSecurePathHook(root.hooks.beforeOpenComponent, currentRelative)
 		nextFD, openErr := unix.Openat(currentFD, component, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
 		created := false
-		if create && errors.Is(openErr, fs.ErrNotExist) {
-			if mkdirErr := unix.Mkdirat(currentFD, component, 0o700); mkdirErr != nil {
+		if access != directoryExisting && errors.Is(openErr, fs.ErrNotExist) {
+			if shared {
+				callSecurePathHook(root.hooks.beforeAgentMkdir, currentRelative)
+			}
+			if err := contextError(ctx); err != nil {
+				return nil, errors.Join(err, current.Close())
+			}
+			if mkdirErr := unix.Mkdirat(currentFD, component, 0o700); mkdirErr != nil && !(shared && errors.Is(mkdirErr, fs.ErrExist)) {
 				_ = current.Close()
 				return nil, fmt.Errorf("create session directory: %w", mkdirErr)
 			}
@@ -119,28 +126,19 @@ func (root *secureRoot) openDirectory(relative string, create bool) (*os.File, e
 			return nil, fmt.Errorf("session directory must be a real directory: %w", openErr)
 		}
 		next := os.NewFile(uintptr(nextFD), currentRelative)
-		info, statErr := next.Stat()
-		if statErr != nil || !info.IsDir() {
-			_ = next.Close()
-			_ = current.Close()
-			if statErr != nil {
-				return nil, fmt.Errorf("inspect session directory: %w", statErr)
-			}
-			return nil, fmt.Errorf("session directory must be a real directory")
-		}
-		if permissionErr := validatePrivatePermissions(info, 0o700, "session directory"); permissionErr != nil {
-			_ = next.Close()
-			_ = current.Close()
-			return nil, permissionErr
-		}
-		if created {
-			if syncErr := current.Sync(); syncErr != nil {
-				_ = next.Close()
-				_ = current.Close()
-				return nil, fmt.Errorf("sync session directory parent: %w", syncErr)
+		if shared {
+			err = root.confirmAgentDirectory(current, component, next)
+		} else {
+			err = checkSessionDirectory(next)
+			if err == nil && created {
+				if syncErr := current.Sync(); syncErr != nil {
+					err = fmt.Errorf("sync session directory parent: %w", syncErr)
+				}
 			}
 		}
-		_ = current.Close()
+		if err = errors.Join(err, current.Close()); err != nil {
+			return nil, errors.Join(err, next.Close())
+		}
 		current = next
 		currentFD = nextFD
 		callSecurePathHook(root.hooks.afterOpenComponent, currentRelative)
@@ -148,7 +146,37 @@ func (root *secureRoot) openDirectory(relative string, create bool) (*os.File, e
 	return current, nil
 }
 
+func checkSessionDirectory(dir *os.File) error {
+	info, err := dir.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect session directory: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("session directory must be a real directory")
+	}
+	return validatePrivatePermissions(info, 0o700, "session directory")
+}
+
+// confirmAgentDirectory 对每个已打开的目录核验所有者和原目录项。即使同伴先建好，也要自行确认父项耐久。
+func (root *secureRoot) confirmAgentDirectory(parent *os.File, name string, dir *os.File) error {
+	var entry, held unix.Stat_t
+	if err := unix.Fstat(int(dir.Fd()), &held); err != nil {
+		return err
+	}
+	if err := unix.Fstatat(int(parent.Fd()), name, &entry, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return err
+	}
+	if entry.Dev != held.Dev || entry.Ino != held.Ino || held.Mode&unix.S_IFMT != unix.S_IFDIR || held.Uid != uint32(os.Geteuid()) || held.Mode&0o7777 != 0o700 {
+		return fmt.Errorf("subagent directory identity or ownership changed")
+	}
+	if sync := root.hooks.syncAgentParent; sync != nil {
+		return sync(parent)
+	}
+	return parent.Sync()
+}
+
 func (root *secureRoot) openJournal(
+	ctx context.Context,
 	directory *os.File,
 	name string,
 	flags int,
@@ -159,6 +187,9 @@ func (root *secureRoot) openJournal(
 	}
 	relative := path.Join(directory.Name(), name)
 	callSecurePathHook(root.hooks.beforeOpenJournal, relative)
+	if err := contextError(ctx); err != nil {
+		return nil, err
+	}
 	fd, err := unix.Openat(
 		int(directory.Fd()), name,
 		flags|unix.O_CLOEXEC|unix.O_NOFOLLOW,
@@ -189,7 +220,7 @@ func (root *secureRoot) enumerateJournals(ctx context.Context) ([]JournalLocatio
 		if !yearValid {
 			return nil, fmt.Errorf("session year directory is invalid")
 		}
-		yearDirectory, openErr := root.openDirectory(year, false)
+		yearDirectory, openErr := root.openDirectory(ctx, year, directoryExisting)
 		if openErr != nil {
 			return nil, openErr
 		}
@@ -207,7 +238,7 @@ func (root *secureRoot) enumerateJournals(ctx context.Context) ([]JournalLocatio
 				return nil, fmt.Errorf("session month directory is invalid")
 			}
 			yearMonth := path.Join(year, month)
-			monthDirectory, monthErr := root.openDirectory(yearMonth, false)
+			monthDirectory, monthErr := root.openDirectory(ctx, yearMonth, directoryExisting)
 			if monthErr != nil {
 				return nil, monthErr
 			}
@@ -225,7 +256,7 @@ func (root *secureRoot) enumerateJournals(ctx context.Context) ([]JournalLocatio
 					return nil, fmt.Errorf("session day directory is invalid")
 				}
 				yearMonthDay := path.Join(yearMonth, day)
-				dayDirectory, dayErr := root.openDirectory(yearMonthDay, false)
+				dayDirectory, dayErr := root.openDirectory(ctx, yearMonthDay, directoryExisting)
 				if dayErr != nil {
 					return nil, dayErr
 				}
@@ -247,7 +278,7 @@ func (root *secureRoot) enumerateJournals(ctx context.Context) ([]JournalLocatio
 					if !candidate {
 						continue
 					}
-					file, fileErr := root.openJournal(dayDirectory, journal, os.O_RDWR, 0)
+					file, fileErr := root.openJournal(ctx, dayDirectory, journal, os.O_RDWR, 0)
 					if fileErr != nil {
 						_ = dayDirectory.Close()
 						return nil, fileErr

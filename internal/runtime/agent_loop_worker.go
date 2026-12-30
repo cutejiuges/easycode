@@ -21,11 +21,12 @@ type loopWorker struct {
 
 // operation 固定 worker 的模型设置和出口。自动压缩沿用所属回合的设置。
 type operation struct {
-	catalog tool.CatalogSnapshot
-	session *Runtime
-	profile contextplan.ProviderProfile
-	emit    Emitter
-	publish func(runtimePublication)
+	catalog  tool.CatalogSnapshot
+	session  *Runtime
+	profile  contextplan.ProviderProfile
+	emit     Emitter
+	publish  func(runtimePublication)
+	progress chan<- runtimePublication
 }
 
 // tryProgress 只用于可丢弃的快照。各段均为单一发送者，已有待交付项时
@@ -46,7 +47,7 @@ func startLoopWorker(ctx context.Context, runtime *Runtime, profile contextplan.
 	finished := make(chan error, 1)
 	catalog, captureErr := runtime.captureCatalog(profile)
 	go func() {
-		op := operation{session: runtime, profile: profile, catalog: catalog,
+		op := operation{session: runtime, profile: profile, catalog: catalog, progress: events,
 			publish: func(publication runtimePublication) { events <- publication },
 			emit: func(event protocol.Event) {
 				publication := runtime.publishContext(profile, event)
@@ -83,22 +84,6 @@ func (worker *loopWorker) finish(open bool) bool {
 		worker.cancel()
 	}
 	return open
-}
-
-// 前台委派独占调用位置。同一限频窗口只留最新值，控制循环负责到期发布和终态丢弃。
-type agentProgressWindow struct {
-	due    <-chan time.Time
-	latest protocol.ControlItem
-}
-
-func (w *agentProgressWindow) publish(out chan<- protocol.ControlItem) {
-	if w.latest.Kind() == "" {
-		w.due = nil
-		return
-	}
-	tryProgress(out, w.latest)
-	w.latest = protocol.ControlItem{}
-	w.due = time.After(100 * time.Millisecond)
 }
 
 type activeLoopTurn struct {
@@ -177,7 +162,7 @@ func (state *agentLoopRunState) cancelActive() {
 
 func (state *agentLoopRunState) cancelActiveTurn() {
 	if state.active != nil && state.active.worker.requestCancel() {
-		state.active.progress = agentProgressWindow{}
+		state.active.progress.clear()
 		if state.active.turnID.Valid() {
 			state.loop.runtime.commands.cancelTurn(state.active.turnID)
 		}
@@ -190,6 +175,7 @@ func (state *agentLoopRunState) cancelActiveTurn() {
 func (state *agentLoopRunState) handleTurnEvent(publication runtimePublication, open bool) {
 	event := publication.event
 	if !open {
+		state.active.progress.clear()
 		state.active.worker.events = nil
 		return
 	}
@@ -234,16 +220,20 @@ func (state *agentLoopRunState) handleTurnEvent(publication runtimePublication, 
 	}
 	switch event.Kind {
 	case protocol.EventAgentProgress:
-		if !state.active.worker.cancelRequested {
-			window := &state.active.progress
-			window.latest = item
-			if window.due == nil {
-				window.publish(state.loop.outputs)
-			}
+		if state.active.worker.cancelRequested || state.loop.runtime.executionUnavailable() {
+			state.active.progress.clear()
+		} else if p, err := protocol.DecodeAgentProgress(event); err == nil {
+			state.active.progress.update(p, item, state.loop.outputs, time.Now())
 		}
 		return
-	case protocol.EventToolTerminal, protocol.EventTurnFailed, protocol.EventTurnCompleted:
-		state.active.progress = agentProgressWindow{}
+	case protocol.EventToolTerminal:
+		if state.active.progress.hasEntries() {
+			if a, err := protocol.DecodeToolActivity(event); err == nil && a.Tool == protocol.ToolAgent {
+				state.active.progress.finish(a.InvocationID)
+			}
+		}
+	case protocol.EventTurnFailed, protocol.EventTurnCompleted:
+		state.active.progress.clear()
 	}
 	state.loop.outputs <- item
 	if event.Kind == protocol.EventTurnStarted {

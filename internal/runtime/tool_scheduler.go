@@ -152,13 +152,20 @@ func (tg *toolGroup) scheduleToolCalls(ctx context.Context, turnID domain.TurnID
 			index = end
 			continue
 		}
-		_, aborted, err := tg.executeExclusiveCall(ctx, tg.emit, turnID, call.original)
-		settled, stop := tg.settleExclusive(ctx, turnID, call, err)
+		end := index + 1
+		var aborted bool
+		var err error
+		if call.original.Capability() == tool.CapabilityAgent {
+			end, err = tg.executeAgents(ctx, turnID, index)
+		} else {
+			_, aborted, err = tg.executeExclusiveCall(ctx, tg.emit, turnID, call.original)
+		}
+		settled, stop := tg.settleExclusive(ctx, turnID, tg.ordered[end-1], err)
 		if stop != nil {
 			return toolSettlement{}, stop
 		}
 		if settled.cause == nil && !aborted {
-			index++
+			index = end
 			continue
 		}
 		code, message := "cancelled", "Tool cancelled"
@@ -166,7 +173,7 @@ func (tg *toolGroup) scheduleToolCalls(ctx context.Context, turnID domain.TurnID
 			code, message = "user_aborted", "Tool cancelled: user aborted tool approval"
 			settled.cause = fault.Wrap(fault.CodeUserCancelled, "turn was aborted", context.Canceled)
 		}
-		for _, next := range tg.ordered[index+1:] {
+		for _, next := range tg.ordered[end:] {
 			if !settled.canRecord(tg.session) {
 				return toolSettlement{}, settled.failure()
 			}

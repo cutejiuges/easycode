@@ -15,6 +15,9 @@ const (
 // 已接纳任务仍由原持有者等待，补记和封存资格由提交者依据实际证据判断。
 func (r *Runtime) blockExecution() {
 	r.executionBlocked.Store(true)
+	if r.agent != nil && r.agent.abort != nil {
+		r.agent.abort()
+	}
 }
 
 func (r *Runtime) executionUnavailable() bool {

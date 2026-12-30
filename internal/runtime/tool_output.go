@@ -41,7 +41,8 @@ func (tg *toolGroup) appendFrozenResult(ctx context.Context, turnID domain.TurnI
 		}
 		writeCtx := context.WithoutCancel(ctx)
 		cancellable := result.Capability() == tool.CapabilityTaskProgress && result.Status() == tool.ResultSuccess
-		if cancellable {
+		// 在线委派已屏蔽普通取消，仍须保留同批致命中断直至 writer 接收。
+		if cancellable || result.Capability() == tool.CapabilityAgent {
 			writeCtx = ctx
 		}
 		records, err := runtime.journal.AppendBatch(writeCtx, []session.RecordDraft{draft})

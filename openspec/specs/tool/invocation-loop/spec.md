@@ -229,9 +229,9 @@ Write 的目标/目录检查与候选读取 SHALL 遵循上述 Patch 的 ready d
 
 ### Requirement: Tool turns use a bounded ordered multi-sample loop
 
-一个用户turn SHALL支持最多16个Provider samples和累计最多64个tool calls。completed sample 不含 tool calls 时 SHALL 在 Stop 或最终提交前按 extension/async-hooks 判断本轮唯一一次异步上下文续轮机会。仅在已有合格上下文且预算和预检均允许时同批提交 sample、usage 与异步上下文并继续，不领取 steering、不占用 Stop 续轮额度。其余情况按原完成边界处理，无同步 Stop 时沿原路径结束，有同步 Stop 时先保存 sample/usage/plan，检查通过才完成，正常授权阻断则按 Stop 契约继续同 turn。含可执行 calls 时，Scheduler SHALL按call index把连续`parallel_read`调用组成最大8并发的批次，并把每个`exclusive` Patch、Write、Exec、Question、Task、Agent 或 MCP 调用作为前后屏障。Runtime SHALL在到达每个调用或批次时完成其policy；Patch候选准备和所需approval只能在其前序批次结果durable后发生，matching decision收口后才可越过该屏障。结果收集到固定call slot并按call index durable提交全部results和匹配Provider-native outputs，outputs durable后才可开始下一sample。
+一个用户turn SHALL支持最多16个Provider samples和累计最多64个tool calls。completed sample 不含 tool calls 时 SHALL 在 Stop 或最终提交前按 extension/async-hooks 判断本轮唯一一次异步上下文续轮机会。仅在已有合格上下文且预算和预检均允许时同批提交 sample、usage 与异步上下文并继续，不领取 steering、不占用 Stop 续轮额度。其余情况按原完成边界处理，无同步 Stop 时沿原路径结束，有同步 Stop 时先保存 sample/usage/plan，检查通过才完成，正常授权阻断则按 Stop 契约继续同 turn。含可执行 calls 时，Scheduler SHALL按call index把连续`parallel_read`调用组成最大8并发的批次，每个 `exclusive` Patch、Write、Exec、Question、Task 或 MCP 调用单独作为前后屏障。对于 Agent，仅允许本规格定义的相邻委派共享同一个前后屏障。Runtime SHALL在到达每个调用或批次时完成其policy；Patch候选准备和所需approval只能在其前序批次结果durable后发生，matching decision收口后才可越过该屏障。结果收集到固定call slot并按call index durable提交全部results和匹配Provider-native outputs，outputs durable后才可开始下一sample。
 
-当前Read、Glob、Grep、ReadArtifact、Skill属于`parallel_read`，Patch、Write、Exec、Question、Task、Agent 与 MCP 属于 `exclusive`。单个调用的普通执行错误、拒绝、冲突或无匹配结果不得取消independent sibling；`abort`、turn取消或poisoned状态按取消契约收口。同组工具完成顺序、approval 响应时间和实际执行时间不得改变工具事实的相对顺序、Provider output 顺序、preview bytes 或同一已提交历史对应的后续请求。超过sample/call上限 SHALL以稳定英文`tool_loop_limit_exceeded`失败，并且已经durable的sample、approval、ledger和outputs不得被删除或改写。
+当前Read、Glob、Grep、ReadArtifact、Skill属于`parallel_read`，Patch、Write、Exec、Question、Task、Agent 与 MCP 属于 `exclusive`。同一屏障内的一对 Agent 仍各占一个调用位置，不占用普通 `parallel_read` 的执行位置。单个调用的普通执行错误、拒绝、冲突或无匹配结果不得取消independent sibling；`abort`、turn取消或poisoned状态按取消契约收口。同组工具完成顺序、approval 响应时间和实际执行时间不得改变工具事实的相对顺序和 Provider output 顺序。对相同准入及冻结结果，通知到达先后不得改变 preview bytes。同一已提交历史与相同请求配置对应的后续请求保持一致。并行委派的真实用量补差可改变尚未准入的采样，不要求不同执行结论产生相同预览。超过sample/call上限 SHALL以稳定英文`tool_loop_limit_exceeded`失败，并且已经durable的sample、approval、ledger和outputs不得被删除或改写。
 
 本条的 exclusive 屏障和串行审批语义 SHALL 同样适用于 Write；不能将非 Patch 调用默认视作 parallel_read。
 
@@ -733,7 +733,7 @@ Task success SHALL 使用最多 1 KiB 的固定格式英文计数确认 preview�
 
 ### Requirement: Foreground delegation occupies an exclusive tool position
 
-`agent.run` SHALL 按 tool/foreground-subagent 暴露为可执行能力。普通父采样允许，无需普通副作用批准，不触发 mutation 工具检查。仅接受当前实际声明的调用。前序读批、需要等待的命令和本位置的结果提交依序形成屏障，禁止并行委派。等待命令与申请普通审批分别判断，离线核验须拒绝仍存在未结算后台命令时的 Agent started。后续独立工具不因普通委派失败而取消。
+`agent.run` SHALL 按 tool/foreground-subagent 暴露为可执行能力。普通父采样允许，无需普通副作用批准，不触发 mutation 工具检查。仅接受当前实际声明的调用。一项或连续两项委派对其他工具形成独占屏障。前序调用、结果预算、同步检查和需要等待的后台命令必须先结清。由当前尚未处理的位置起，只允许同一父采样的两个紧邻 Agent 在名额、推理和两种额度均允许时并行。符合条件时两项必须独立推进，其他情形先处理当前单项再判断下一位置。每一批按调用顺序确认 started，完成准入阶段后才能派发。若父取消且无致命故障，当前批次按序结算所选区间内的真实结论及未接收取消，外层只补该区间之后的未执行位置。致命封锁时不补写后缀。批内结果按调用顺序逐项提交已就绪的连续前缀，两项结果及清理和预算全部结清后才可准入后续调用。等待命令与申请普通审批分别判断，离线核验须拒绝仍存在未结算后台命令时的 Agent started。后续独立工具不因普通委派失败而取消。
 
 #### Scenario: Enforce declaration at the batch boundary
 - **WHEN** Plan 或子采样发出 Agent、run_agent 或其他未声明能力，且与合法 Read 混合
@@ -754,3 +754,23 @@ Task success SHALL 使用最多 1 KiB 的固定格式英文计数确认 preview�
 #### Scenario: Protect a confirmed admission when notification fails
 - **WHEN** 父 Agent started 已确认，随后宿主启动投影失败
 - **THEN** 已接收的位置仅进行一次取消派发与清理，禁止实际打开子资源、执行后项或补写未确认后缀。重开只从持久前缀处理
+
+#### Scenario: Execute a pair behind the same barrier
+- **WHEN** 前一条后台命令尚未结算，本次采样产生 Read、Explore、Review、Write，满足双项预算
+- **THEN** Read 可照常执行。两项委派均等待命令和 Read 结清。第一项的模型请求被阻塞时第二项仍能到达服务。第二项先结束也不得提前提交其父结果或开始 Write 的检查与审批
+
+#### Scenario: Finish a pair before taking more work
+- **WHEN** 连续四项委派均符合并行条件，第一项已完成而第二项仍在运行
+- **THEN** 可见已确认的第一项，第三项和第四项仍等待。第二项结清后才处理下一对。不在采样间、相隔其他工具的委派间或不同批次间重排调用
+
+#### Scenario: Preserve native output pairing
+- **WHEN** Messages 或 Responses 中后一项先完成，前一项最终为普通失败
+- **THEN** 两个结果都按父调用索引提交一次，各自匹配原 tool_use_id 或 call_id。整组只提交一批原生 outputs。先前的推理、签名、加密内容和消息阶段保持原序，正常执行时待配对完成才允许同轮追加或父续写
+
+#### Scenario: Settle only the unowned suffix after interruption
+- **WHEN** 同组为 A、B、C、Write，前两项已同时准入，B 成功并完成清理，A 未结束时父中断
+- **THEN** 本批等待 A 并按 A、B 原序交付，保留 B 的成功，外层只为 C 和 Write 补取消。不得重算 B、开启第三项、准备写入、申请审批或再次请求模型
+
+#### Scenario: Reconsider the next position after an unaccepted start
+- **WHEN** 两项已保留，首项在 started 接收前到期但父仍可执行，或仅第二项在接收前到期
+- **THEN** 前者归还两份未接收保留，当前批次只结算首项，再从下一位置重新判断。后者仅派发首项，按原序结算第二项的未准入取消。不接收的名额都不计入累计次数

@@ -34,6 +34,19 @@ func TestPlannerBudgetBoundaryAndOverLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	profile, _ := NewProviderProfile(domain.ProviderOpenAI, "fixture-model")
+	child, err := profile.ForAgent(domain.Explore, DisabledBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, _ := tool.AgentCatalog(domain.Explore)
+	view, _ := catalog.View(domain.ProviderOpenAI)
+	project := projectInstructions(t, "AGENTS.md", "test instructions")
+	cost := child.AgentInitialCost(view, project, "inspect", DisabledBudget())
+	tight, err := NewBudget(cost, 4096, 1)
+	if err != nil || cost <= 4097 || child.AgentInitialCost(view, project, "inspect", tight) != 0 || child.AgentInitialCost(view, emptyProjectInstructions(t), "inspect", DisabledBudget()) >= cost {
+		t.Fatal("incorrect initial child cost", cost, err)
+	}
 	baseTokens, _ := base.TotalEstimate().Tokens()
 	budget, err := NewBudget(baseTokens+10, 1, 1)
 	if err != nil {

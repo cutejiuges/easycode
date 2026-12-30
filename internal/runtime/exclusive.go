@@ -152,17 +152,24 @@ func (tg *toolGroup) executeExclusive(ctx context.Context, turnID domain.TurnID,
 	return finish(result)
 }
 
-func (tg *toolGroup) executeExclusiveCall(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
-	runtime := tg.session
-	if err := runtime.requireExecution(); err != nil {
-		return tool.InvocationResult{}, false, err
+func (tg *toolGroup) exclusivePosition(turn domain.TurnID, inv tool.Invocation) (*toolExecutionCall, error) {
+	if err := tg.session.requireExecution(); err != nil {
+		return nil, err
 	}
-	call, sourceErr := tg.executionCall(turnID, invocation)
-	if sourceErr != nil {
-		return tool.InvocationResult{}, false, sourceErr
+	call, err := tg.executionCall(turn, inv)
+	if err != nil {
+		return nil, err
 	}
 	if call.running {
-		return tool.InvocationResult{}, false, fault.New(fault.CodeStreamProtocol, "tool invocation is already in flight")
+		return nil, fault.New(fault.CodeStreamProtocol, "tool invocation is already in flight")
+	}
+	return call, nil
+}
+
+func (tg *toolGroup) executeExclusiveCall(ctx context.Context, emit Emitter, turnID domain.TurnID, invocation tool.Invocation) (tool.InvocationResult, bool, error) {
+	call, err := tg.exclusivePosition(turnID, invocation)
+	if err != nil {
+		return tool.InvocationResult{}, false, err
 	}
 	if call.resultSequence != 0 {
 		cached, _, err := call.cachedResult()
@@ -177,7 +184,7 @@ func (tg *toolGroup) executeExclusiveCall(ctx context.Context, emit Emitter, tur
 	defer func() { call.running = false }()
 	switch invocation.Capability() {
 	case tool.CapabilityAgent:
-		return tg.executeAgent(ctx, call, allowance)
+		return tool.InvocationResult{}, false, fault.New(fault.CodeStreamProtocol, "agent requires ordered dispatch")
 	case tool.CapabilityMCP:
 		return tg.executeMCP(ctx, emit, turnID, invocation, allowance)
 	case tool.CapabilityQuestion:

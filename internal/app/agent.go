@@ -24,29 +24,35 @@ type agentHost struct {
 	grep     tool.GrepExecutor
 }
 
-func (h *agentHost) PublishAgent(ctx context.Context, o session.AgentOrigin) (*session.JournalWriter, session.Publication, error) {
+func (h *agentHost) PublishAgent(ctx context.Context, o session.AgentOrigin, abort func()) (*session.JournalWriter, session.Publication, error) {
 	if err := h.roots.layout.Check(ctx); err != nil {
 		return nil, session.NotPublished, err
 	}
-	return h.roots.repository.PublishAgent(ctx, o)
+	return h.roots.repository.PublishAgent(ctx, o, abort)
 }
 
-func (h *agentHost) OpenAgent(ctx context.Context, o session.AgentOrigin, inference domain.InferenceSettings) (out chatRuntime.AgentResources, err error) {
+func (h *agentHost) OpenAgent(ctx context.Context, o session.AgentOrigin, inference domain.InferenceSettings, abort func()) (out chatRuntime.AgentResources, err error) {
 	if o.Config.Service != h.target.ServiceID() || o.Config.Model != h.target.Model || o.Config.Family != h.target.Family {
 		return out, errors.New("agent provider mismatch")
 	}
 	store, err := artifact.Open(ctx, h.roots.layout, o.Link.Child)
 	if err != nil {
 		if artifact.CloseFailure(err) != nil {
-			return out, chatRuntime.AgentCleanupError{}
+			abort()
+			return out, errors.Join(chatRuntime.AgentCleanupError{}, err)
 		}
 		return out, err
 	}
-	defer func() {
-		if err != nil && store.Close() != nil {
-			err = chatRuntime.AgentCleanupError{}
+	rollback := func(closeResource func() error) {
+		if err == nil {
+			return
 		}
-	}()
+		if closeErr := closeResource(); closeErr != nil {
+			abort()
+			err = errors.Join(chatRuntime.AgentCleanupError{}, err, closeErr)
+		}
+	}
+	defer rollback(store.Close)
 	refs, err := tool.NewArtifactReferences(o.Link.Child, nil)
 	if err != nil {
 		return out, err
@@ -68,11 +74,7 @@ func (h *agentHost) OpenAgent(ctx context.Context, o session.AgentOrigin, infere
 	if err != nil {
 		return out, err
 	}
-	defer func() {
-		if err != nil && instance.Close() != nil {
-			err = chatRuntime.AgentCleanupError{}
-		}
-	}()
+	defer rollback(instance.Close)
 	conversation, err := instance.NewConversation(o.Link.Child)
 	if err != nil {
 		return out, err

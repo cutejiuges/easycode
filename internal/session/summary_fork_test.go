@@ -34,7 +34,7 @@ func TestGeneratedSummaryForkUsesOnlyApprovedOrigin(t *testing.T) {
 	loaded := loadFixtureJournal(t, ctx, lease)
 	file, err := lease.transfer()
 	requireNoError(t, err)
-	writer := startOwnedJournalWriter(file, loaded.Identity, loaded.NextSequence, loaded.committedBytes, func() time.Time { return config.CreatedAt }, journalRequestCapacity)
+	writer := startOwnedJournalWriter(file, loaded.Identity, loaded.NextSequence, loaded.committedBytes, func() time.Time { return config.CreatedAt }, journalRequestCapacity, nil)
 	t.Cleanup(func() { _ = writer.Close(context.Background()) })
 	snapshot := func() ReplayPlan {
 		loaded, err := writer.ReadTransferSnapshot(ctx)

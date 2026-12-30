@@ -18,7 +18,7 @@ func (tg *toolGroup) emitToolStarted(turn domain.TurnID, invocation tool.Invocat
 	p := activityForInvocation(invocation)
 	p.Status = "running"
 	if p.Tool == protocol.ToolAgent {
-		p.AgentChild = tg.toolCalls[invocation.InvocationID()].agent.Child
+		p.AgentChild = tg.toolCalls[invocation.InvocationID()].agent.Link.Child
 	}
 	if event, err := protocol.NewToolStarted(p); err == nil {
 		tg.emit(runtime.decorate(event, turn))

@@ -20,6 +20,9 @@ func (runtime *Runtime) ReconcileToolTurn(ctx context.Context, plan session.Tool
 	if err := plan.Validate(); err != nil {
 		return fault.Wrap(fault.CodeSessionCorruption, "tool recovery plan is invalid", err)
 	}
+	if err := plan.CheckAgentEvidence(); err != nil {
+		return err
+	}
 	if err := runtime.beginRecovery(); err != nil {
 		return err
 	}

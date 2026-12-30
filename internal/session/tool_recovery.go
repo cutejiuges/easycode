@@ -18,25 +18,25 @@ const (
 
 // ReplayedToolCall 保存恢复所需的typed调用、结果和事实顺序。
 type ReplayedToolCall struct {
-	Agent                domain.AgentLink
-	finished             *CommandOutcome
-	Origin               tool.ToolCallOrigin
-	PostHooks            *ReplayedPostHooks
-	Hooks                *ReplayedHookGate
-	ReadySequence        uint64
-	StartedSequence      uint64
-	ResultSequence       uint64
-	SampleIndex          uint32
-	CallIndex            uint32
-	Invocation           tool.Invocation
-	State                ReplayedToolCallState
-	Result               tool.InvocationResult
-	ApprovalSequence     uint64
-	ApprovalOutcome      tool.ApprovalOutcome
-	CandidateFingerprint tool.CandidateFingerprint
-	preDetailSequence    uint64
-	postDetailSequence   uint64
-	preStartBudgetDenied bool
+	Agent                   domain.AgentLink
+	finished                *CommandOutcome
+	Origin                  tool.ToolCallOrigin
+	PostHooks               *ReplayedPostHooks
+	Hooks                   *ReplayedHookGate
+	ReadySequence           uint64
+	StartedSequence         uint64
+	ResultSequence          uint64
+	SampleIndex             uint32
+	CallIndex               uint32
+	Invocation              tool.Invocation
+	State                   ReplayedToolCallState
+	Result                  tool.InvocationResult
+	ApprovalSequence        uint64
+	ApprovalOutcome         tool.ApprovalOutcome
+	CandidateFingerprint    tool.CandidateFingerprint
+	preDetailSequence       uint64
+	postDetailSequence      uint64
+	preStartBudgetExhausted bool
 }
 
 // ToolOutputState 只描述当前工具组的配对事实，不写入日志。
@@ -62,34 +62,59 @@ func (call *ReplayedToolCall) OutcomeUncertain() bool {
 
 // ToolRecoveryPlan 描述活动Tool Loop尾部唯一允许的恢复动作输入。
 type ToolRecoveryPlan struct {
-	checkedAgent    tool.InvocationID
-	agentResult     tool.InvocationResult
+	agents [2]struct {
+		id     tool.InvocationID
+		result tool.InvocationResult
+	}
 	turnID          domain.TurnID
 	nextSampleIndex uint32
 	calls           []ReplayedToolCall
 	outputs         ToolOutputState
 }
 
-// WithAgentEvidence 只有一个独占的已启动缺口。无凭据时也必须显式确认核验结束。
+// WithAgentEvidence 按父缺口顺序安装已核验的凭据，零结果仅表示这项已确认缺证。
 func (p ToolRecoveryPlan) WithAgentEvidence(id tool.InvocationID, r tool.InvocationResult) (ToolRecoveryPlan, error) {
-	for _, call := range p.calls {
-		if call.Invocation.InvocationID() == id && call.State == ReplayedToolCallStarted && call.matchesAgent() && p.checkedAgent == "" {
-			if r.InvocationID() != "" && (tool.ValidateResultInput(call.Invocation, r) != nil || r.AgentResult().Receipt == nil || !call.validAgentSettlement(r, call.Agent.Allowance, false)) {
-				break
-			}
-			p.checkedAgent, p.agentResult = id, r
-			return p, nil
+	n := 0
+	for i := range p.calls {
+		c := &p.calls[i]
+		if c.State != ReplayedToolCallStarted || c.Invocation.Capability() != tool.CapabilityAgent {
+			continue
 		}
+		slot := &p.agents[n]
+		if slot.id != "" {
+			n++
+			continue
+		}
+		if c.Invocation.InvocationID() != id || r.InvocationID() != "" && (tool.ValidateResultInput(c.Invocation, r) != nil || r.AgentResult().Receipt == nil || !c.validAgentSettlement(r)) {
+			break
+		}
+		slot.id, slot.result = id, r
+		return p, nil
 	}
 	return ToolRecoveryPlan{}, replayCorrupt("unexpected subagent recovery")
 }
 
 // AgentEvidenceFor 区分未核验、确认缺失与已有冻结结果。
 func (p ToolRecoveryPlan) AgentEvidenceFor(id tool.InvocationID) (tool.InvocationResult, error) {
-	if p.checkedAgent != id || id == "" {
-		return tool.InvocationResult{}, replayCorrupt("unchecked subagent recovery")
+	for i := range p.agents {
+		if id != "" && p.agents[i].id == id {
+			return p.agents[i].result, nil
+		}
 	}
-	return p.agentResult, nil
+	return tool.InvocationResult{}, replayCorrupt("unchecked subagent recovery")
+}
+
+// CheckAgentEvidence 在修复或写入前一次检查全部缺口。
+func (p ToolRecoveryPlan) CheckAgentEvidence() error {
+	for i := range p.calls {
+		c := &p.calls[i]
+		if c.State == ReplayedToolCallStarted && c.Invocation.Capability() == tool.CapabilityAgent {
+			if _, err := p.AgentEvidenceFor(c.Invocation.InvocationID()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // NewToolRecoveryPlan 创建经过完整校验的活动工具turn恢复计划。
@@ -243,8 +268,12 @@ func (plan ToolRecoveryPlan) Validate() error {
 	lastResultSequence := lastReadySequence
 	resultGapSeen := false
 	for index, call := range plan.calls {
-		if call.StartedSequence != 0 && !call.Invocation.Capability().Exclusive() {
-			if err := validateReadStartOrder(plan.calls, index, call.StartedSequence); err != nil {
+		if call.StartedSequence != 0 {
+			if call.Invocation.Capability().Exclusive() {
+				if _, err := exclusiveStart(plan.calls, index, call.StartedSequence); err != nil {
+					return err
+				}
+			} else if err := validateReadStartOrder(plan.calls, index, call.StartedSequence); err != nil {
 				return err
 			}
 		}
@@ -258,8 +287,11 @@ func (plan ToolRecoveryPlan) Validate() error {
 			if call.ApprovalSequence != 0 && (completedSequence == 0 || completedSequence >= call.ApprovalSequence) {
 				return fmt.Errorf("tool recovery approval crossed an unfinished call")
 			}
-			if call.StartedSequence != 0 && call.Invocation.Capability().Exclusive() && (completedSequence == 0 || completedSequence >= call.StartedSequence) {
-				return fmt.Errorf("tool recovery start crossed an unfinished exclusive barrier")
+			if call.Invocation.InvocationID() == prior.Invocation.InvocationID() || call.Invocation.ProviderCallID() == prior.Invocation.ProviderCallID() {
+				return fmt.Errorf("repeated tool recovery identity")
+			}
+			if call.Agent.Child != "" && prior.Agent.Child == call.Agent.Child {
+				return fmt.Errorf("repeated subagent identity")
 			}
 		}
 		switch call.State {
@@ -277,18 +309,18 @@ func (plan ToolRecoveryPlan) Validate() error {
 			if _, err := call.InputResultEvidence(); err != nil {
 				return fmt.Errorf("invalid tool recovery input evidence")
 			}
-			if resultGapSeen || call.ResultSequence <= lastResultSequence || call.Result.Validate() != nil ||
-				call.Result.InvocationID() != call.Invocation.InvocationID() ||
-				call.Result.ProviderCallID() != call.Invocation.ProviderCallID() ||
-				call.Result.Capability() != call.Invocation.Capability() || call.Result.WireKind() != call.Invocation.WireKind() {
+			if resultGapSeen || call.ResultSequence <= lastResultSequence {
 				return fmt.Errorf("result tool recovery call is invalid")
+			}
+			if call.Invocation.Capability() == tool.CapabilityAgent && !call.validAgentSettlement(call.Result) {
+				return fmt.Errorf("invalid subagent recovery result")
 			}
 			if call.StartedSequence == 0 {
 				closedExclusive := call.Invocation.Capability().RequiresApproval() &&
 					((call.ApprovalOutcome == tool.ApprovalOutcomeDeny && call.Result.Status() == tool.ResultDenied) ||
 						(call.ApprovalOutcome == tool.ApprovalOutcomeAbort && call.Result.Status() == tool.ResultCancelled))
 				preparedFailure := call.Invocation.Capability().Exclusive() && call.ApprovalSequence == 0 && validExclusiveUnapprovedResult(call, call.Result)
-				budgetDenied := !call.Invocation.Capability().Exclusive() && call.preStartBudgetDenied && isBoundedBudgetRejection(call.Result)
+				budgetDenied := !call.Invocation.Capability().Exclusive() && call.preStartBudgetExhausted && isBoundedBudgetRejection(call.Result)
 				if call.Result.Status() != tool.ResultCancelled && !closedExclusive && !preparedFailure && !budgetDenied {
 					return fmt.Errorf("tool result before execution start is invalid")
 				}
@@ -299,6 +331,10 @@ func (plan ToolRecoveryPlan) Validate() error {
 		default:
 			return fmt.Errorf("tool recovery call state is invalid")
 		}
+	}
+	if containsAgent(plan.calls) {
+		_, err := agentClosure(plan.calls)
+		return err
 	}
 	return nil
 }

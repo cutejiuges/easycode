@@ -192,6 +192,9 @@ func (m *Model) applyTool(event protocol.Event) (*detailRead, string) {
 		h.transcript[index].admitted = true
 	}
 	if event.Kind == protocol.EventToolTerminal {
+		if payload.Tool == protocol.ToolAgent && index+1 < len(h.transcript) && h.transcript[index+1].agentPhase == protocol.AgentAwaitingDelivery {
+			h.transcript[index+1].agentPhase = ""
+		}
 		h.transcript[index].preview = terminalPayload.ResultPreview
 		h.transcript[index].saving = savingNotice(terminalPayload.Stdout.Summary, terminalPayload.Stderr.Summary, terminalPayload.Search.Summary, terminalPayload.MCP.Summary)
 	}

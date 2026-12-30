@@ -109,13 +109,14 @@ func (c ReplayedToolCall) matchesAgent() bool {
 	return ok && c.Agent.Validate() == nil && c.Agent.Child != c.Origin.ThreadID && c.Agent.Role == a.Role && c.Agent.Input == a.Digest()
 }
 
-func (c ReplayedToolCall) validAgentSettlement(r tool.InvocationResult, allowance int, exhausted bool) bool {
+// validAgentSettlement 仅依据当前调用的准入与结算事实检查绑定，组内剩余额度由回放账本核对。
+func (c ReplayedToolCall) validAgentSettlement(r tool.InvocationResult) bool {
 	proof := r.AgentResult().Receipt
 	started := c.StartedSequence != 0
 	if r.Budget().Reason() == tool.BudgetRecovery {
 		return proof == nil && r.Budget().Allowance() == tool.SafetyResultBytes && ((started && r.Code() == "outcome_uncertain") || (!started && r.Code() == "session_interrupted_before_execution"))
 	}
-	if r.Budget().Allowance() != allowance {
+	if started && r.Budget().Allowance() != c.Agent.Allowance {
 		return false
 	}
 	if proof != nil {
@@ -125,7 +126,7 @@ func (c ReplayedToolCall) validAgentSettlement(r tool.InvocationResult, allowanc
 	case "subagent_cancelled", "subagent_start_failed":
 		return started
 	case "result_budget_exceeded":
-		return !started && exhausted && isBoundedBudgetRejection(r)
+		return !started && c.preStartBudgetExhausted && isBoundedBudgetRejection(r)
 	case "cancelled", "user_aborted", "permission_denied", "subagent_limit_exceeded", "subagent_inference_unsupported":
 		return !started
 	}

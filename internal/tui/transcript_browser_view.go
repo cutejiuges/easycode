@@ -34,14 +34,20 @@ func (model *transcriptState) displayedActivity(item transcriptDetailItem) proto
 func (model *transcriptState) transcriptToolTitle(item transcriptDetailItem) string {
 	a := model.displayedActivity(item)
 	if a.Tool == protocol.ToolAgent {
-		var phase string
-		if i, ok := model.toolItems[a.InvocationID]; ok && i < len(model.transcript) && !model.review.open {
+		var phase protocol.AgentProgressPhase
+		i, live := model.toolItems[a.InvocationID]
+		live = live && i < len(model.transcript) && !model.review.open
+		if live {
 			phase = model.transcript[i].agentPhase
 		}
 		if a.Status == "waiting" && item.ExecutionAdmitted {
 			a.Status = "running"
 		}
-		return a.Target + " · " + agentOutcome(a, phase)
+		title := a.Target + " · " + agentOutcome(a, phase)
+		if live && (liveAgentPair(model.transcript, i) || liveAgentPair(model.transcript, i-1)) {
+			title += " · 2 agents"
+		}
+		return title
 	}
 	status := a.Status
 	if a.Tool == protocol.ToolShell && hasToolResult(a) {

@@ -43,8 +43,8 @@ func taskRuntimeInvocation(t *testing.T, label string, status domain.TaskStatus,
 	return inv
 }
 
-// taskAdmissionJournal 用明确接收边界注入取消，避免依赖调度概率。
-type taskAdmissionJournal struct {
+// resultAdmissionJournal 用明确接收边界注入取消，避免依赖调度概率。
+type resultAdmissionJournal struct {
 	fakeJournal
 	before  bool
 	entered chan struct{}
@@ -54,7 +54,7 @@ type taskAdmissionJournal struct {
 	tickets []*tool.ResultBudgetTicket
 }
 
-func (j *taskAdmissionJournal) AppendBatch(ctx context.Context, drafts []session.RecordDraft) ([]session.Record, error) {
+func (j *resultAdmissionJournal) AppendBatch(ctx context.Context, drafts []session.RecordDraft) ([]session.Record, error) {
 	if j.group != nil && len(drafts) == 1 && drafts[0].EventKind() == session.EventToolCallResult {
 		j.tickets = append(j.tickets, j.group.ordered[0].ticket)
 	}
@@ -102,7 +102,7 @@ func TestTaskResultAdmissionCancellationAndSyncProjection(t *testing.T) {
 			name = "before_acceptance"
 		}
 		t.Run(name, func(t *testing.T) {
-			j := &taskAdmissionJournal{before: before, entered: make(chan struct{}), release: make(chan struct{})}
+			j := &resultAdmissionJournal{before: before, entered: make(chan struct{}), release: make(chan struct{})}
 			r := taskRuntimeFixture(t, j)
 			tg := &toolGroup{session: r, resultBudget: tool.NewResultBudget()}
 			j.group = tg
@@ -253,7 +253,7 @@ func TestTaskReplacementRegressionClearAndOrderedReadBarrier(t *testing.T) {
 }
 
 func TestTaskQueryIsCoherentWhileResultSyncIsPendingAndDoesNoIO(t *testing.T) {
-	j := &taskAdmissionJournal{entered: make(chan struct{}), release: make(chan struct{})}
+	j := &resultAdmissionJournal{entered: make(chan struct{}), release: make(chan struct{})}
 	r := taskRuntimeFixture(t, j)
 	tg := &toolGroup{session: r, resultBudget: tool.NewResultBudget()}
 	requireNoError(t, tg.resultBudget.BeginSample(1))

@@ -17,11 +17,13 @@ const (
 
 // replayPosition 只保留当前采样点的后继和证据。工具结果齐备后仍须等待原生配对。
 type replayPosition struct {
-	rejected bool
-	phase    replayPhase
-	calls    []ReplayedToolCall
-	outputs  ToolOutputState
-	stop     *ReplayedStop
+	rejected  bool
+	hasAgent  bool
+	closeOnly bool
+	phase     replayPhase
+	calls     []ReplayedToolCall
+	outputs   ToolOutputState
+	stop      *ReplayedStop
 }
 
 func (p replayPosition) canSample() bool {
@@ -66,7 +68,7 @@ func (active *activeReplayTurn) nextSample() domain.AssistantSampleReference {
 
 // 工具后的输入准备需要两种额度。单纯采样和 Stop 的反馈不占用新的工具调用名额。
 func (active *activeReplayTurn) allowsAfterTools() bool {
-	return active.rejections < 2 && active.position.phase == pairedToolOutputs &&
+	return !active.position.closeOnly && active.rejections < 2 && active.position.phase == pairedToolOutputs &&
 		active.providerCallIDs.Count() < tool.MaxBudgetCalls && active.nextSample().Validate() == nil
 }
 
@@ -95,7 +97,7 @@ func (active *activeReplayTurn) advanceSample(next replayPosition, sequence uint
 }
 
 func acceptSampleBatch(plan *replayAccumulator, active *activeReplayTurn, batch []Record, seenInvocations map[tool.InvocationID]struct{}) (bool, error) {
-	if !active.position.canSample() || active.nextSample().Validate() != nil || active.rejections >= 2 || active.providerCallIDs.Count() >= tool.MaxBudgetCalls || len(batch) < 3 || batch[1].EventKind != EventSampleUsage {
+	if active.position.closeOnly || !active.position.canSample() || active.nextSample().Validate() != nil || active.rejections >= 2 || active.providerCallIDs.Count() >= tool.MaxBudgetCalls || len(batch) < 3 || batch[1].EventKind != EventSampleUsage {
 		return false, replayCorrupt("sample batch placement is invalid")
 	}
 	commit, err := DecodeNativeCommitPayload(batch[0])
@@ -231,7 +233,7 @@ func (active *activeReplayTurn) acceptToolSample(plan *replayAccumulator, batch 
 	if err := active.budget.BeginSample(len(calls)); err != nil {
 		return replayCorrupt("invalid tool result budget sample")
 	}
-	active.advanceSample(replayPosition{phase: awaitingToolOutputs, calls: calls}, batch[len(batch)-1].Sequence)
+	active.advanceSample(replayPosition{phase: awaitingToolOutputs, calls: calls, hasAgent: containsAgent(calls)}, batch[len(batch)-1].Sequence)
 	plan.recordToolSample(batch[0].Sequence, calls)
 	return nil
 }

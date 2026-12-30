@@ -102,6 +102,111 @@ func TestReplayDuplicateAgentAcrossTurns(t *testing.T) {
 	requireReplayRejection(t, f.loaded(), "repeated subagent identity")
 }
 
+func TestReplayAgentPairs(t *testing.T) {
+	f := newReplayFixture(t)
+	f.appendMetadata()
+	f.appendBatch(mustDraft(t, EventTurnStarted, testTurnID, TurnStartedPayload{}))
+	f.appendInitialInputs(testTurnID)
+	sample := []RecordDraft{mustDraft(t, EventProviderNativeCommit, testTurnID, validNativeCommit()), mustDraft(t, EventSampleUsage, testTurnID, testSampleUsage(t))}
+	var inv [4]tool.Invocation
+	var starts, results [4]RecordDraft
+	input := tool.AgentInput{Role: domain.Explore, Description: "Trace", Prompt: "Trace usage"}
+	for i := range inv {
+		ready, err := tool.NewAgentReadyCall(tool.ProviderCallID(fmt.Sprintf("child-%d", i)), input)
+		requireNoError(t, err)
+		id, _ := tool.GenerateInvocationID()
+		inv[i], err = tool.NewInvocation(id, ready)
+		requireNoError(t, err)
+		sample = append(sample, mustReadyDraftForReplay(t, inv[i], 0, uint32(i)))
+		child, _ := domain.GenerateThreadID()
+		starts[i], err = NewAgentStartedDraft(testTurnID, id, domain.AgentLink{Child: child, Role: input.Role, Input: input.Digest(), Config: domain.ContentFingerprint(nil), Allowance: domain.MaxAgentPreviewBytes})
+		requireNoError(t, err)
+		results[i], err = NewToolCallResultDraft(testTurnID, tool.NewInvocationErrorResult(inv[i], tool.ResultError, "subagent_start_failed", ""))
+		requireNoError(t, err)
+	}
+	f.appendBatch(sample...)
+	appendFacts := func(prefix replayFixture, facts ...RecordDraft) replayFixture {
+		prefix.records = prefix.records[:len(prefix.records):len(prefix.records)]
+		for _, d := range facts {
+			prefix.appendBatch(d)
+		}
+		return prefix
+	}
+	pair := appendFacts(*f, starts[0], starts[1])
+	p := replayBoth(t, pair.loaded()).TurnRecovery().(ToolRecoveryPlan)
+	if _, err := p.WithAgentEvidence(inv[1].InvocationID(), tool.InvocationResult{}); err == nil {
+		t.Fatal("out-of-order evidence")
+	}
+	partial, err := p.WithAgentEvidence(inv[0].InvocationID(), tool.InvocationResult{})
+	requireNoError(t, err)
+	if _, err := partial.WithAgentEvidence(inv[0].InvocationID(), tool.InvocationResult{}); err == nil || partial.CheckAgentEvidence() == nil {
+		t.Fatal("incomplete evidence")
+	}
+	for _, test := range []struct {
+		prefix replayFixture
+		cause  string
+	}{
+		{appendFacts(pair, starts[2]), "unfinished"},
+		{appendFacts(pair, results[0], starts[2]), "overlapping"},
+		{appendFacts(pair, results[1]), "order"},
+	} {
+		requireReplayRejection(t, test.prefix.loaded(), test.cause)
+	}
+	for _, prefix := range []replayFixture{appendFacts(pair, results[0]), appendFacts(pair, results[0], results[1], starts[2], starts[3]), appendFacts(*f, starts[0], results[0], starts[1], starts[2])} {
+		replayBoth(t, prefix.loaded())
+	}
+	duplicate := p.Calls()
+	duplicate[1].Invocation = duplicate[0].Invocation
+	if _, err := NewToolRecoveryPlan(testTurnID, 1, duplicate, ToolOutputsPending); err == nil {
+		t.Error("one invocation can cover both gaps")
+	}
+	calls := p.Calls()
+	calls[0].Agent.Allowance--
+	if _, err := NewToolRecoveryPlan(testTurnID, 1, calls, ToolOutputsPending); err == nil {
+		t.Fatal("short overlap allowance")
+	}
+	recovery := func(i int, code string) RecordDraft {
+		r, err := tool.FinalizeResult(tool.NewInvocationErrorResult(inv[i], tool.AgentStatus(code), code, ""), tool.SafetyResultBytes, tool.BudgetRecovery)
+		requireNoError(t, err)
+		d, err := NewToolCallResultDraft(testTurnID, r)
+		requireNoError(t, err)
+		return d
+	}
+	gap := appendFacts(pair, recovery(0, "outcome_uncertain"))
+	illegal := appendFacts(gap, results[1])
+	requireReplayRejection(t, illegal.loaded(), "unexpected execution")
+	code := "subagent_run_failed"
+	text := tool.AgentFailure(code)
+	b, _ := tool.NewResultBudgetMetadata(domain.MaxAgentPreviewBytes, len(text), tool.BudgetPreserved)
+	r, err := tool.NewAgentResult(inv[1], code, text, &tool.AgentReceipt{Child: calls[1].Agent.Child, Sequence: 3, Digest: domain.ContentFingerprint(nil)}, b)
+	requireNoError(t, err)
+	proof, err := NewToolCallResultDraft(testTurnID, r)
+	requireNoError(t, err)
+	mixed := appendFacts(gap, proof)
+	completed := replayBoth(t, mixed.loaded()).TurnRecovery().(ToolRecoveryPlan).Calls()
+	completed[1].Agent.Child, _ = domain.GenerateThreadID()
+	if _, err := NewToolRecoveryPlan(testTurnID, 1, completed, ToolOutputsPending); err == nil {
+		t.Error("accepted another child's result")
+	}
+	// 启动失败即使没有凭据，也必须有父侧准入。
+	unstarted := appendFacts(*f, starts[0], results[0])
+	completed = replayBoth(t, unstarted.loaded()).TurnRecovery().(ToolRecoveryPlan).Calls()
+	completed[0].Agent, completed[0].StartedSequence = domain.AgentLink{}, 0
+	if _, err := NewToolRecoveryPlan(testTurnID, 1, completed, ToolOutputsPending); err == nil {
+		t.Error("accepted a startup failure without admission")
+	}
+	illegal = appendFacts(mixed, starts[2])
+	requireReplayRejection(t, illegal.loaded(), "after settlement")
+	paired := appendFacts(mixed, recovery(2, "session_interrupted_before_execution"), recovery(3, "session_interrupted_before_execution"), mustDraft(t, EventProviderNativeCommit, testTurnID, validToolOutputsCommit()))
+	if replayBoth(t, paired.loaded()).TurnRecovery().(ToolRecoveryPlan).Outputs() != ToolOutputsPairedUncertain {
+		t.Fatal("lost uncertainty")
+	}
+	illegal = appendFacts(paired, mustDraft(t, EventTurnFailed, testTurnID, TurnFailedPayload{Code: "session_interrupted"}))
+	requireReplayRejection(t, illegal.loaded(), "reason mismatch")
+	paired.appendBatch(sample[:2]...)
+	requireReplayRejection(t, paired.loaded(), "sample batch placement")
+}
+
 func TestReplayPlannerReportsToolRecoveryStates(t *testing.T) {
 	fixture := newReplayFixture(t)
 	fixture.appendMetadata()
