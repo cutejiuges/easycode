@@ -9,6 +9,10 @@ import (
 	"os"
 )
 
+func requireAbsentAt(*os.File, string) error {
+	return fmt.Errorf("secure session paths are unsupported on this platform")
+}
+
 type secureRoot struct{}
 
 func openOrCreateSecureRoot(string, securePathHooks) (*secureRoot, error) {

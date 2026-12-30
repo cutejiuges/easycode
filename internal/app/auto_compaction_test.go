@@ -139,7 +139,7 @@ func TestAutomaticCompactionRealProvidersAndResume(t *testing.T) {
 							Tools  []struct{} `json:"tools"`
 						}
 						requireNoError(t, codec.Unmarshal(body, &wire))
-						if i == 1 && (len(wire.Tools) != 10 || !bytes.Contains(body, noTools)) ||
+						if i == 1 && (len(wire.Tools) != 11 || !bytes.Contains(body, noTools)) ||
 							i != 1 && (len(wire.Tools) != 7 || domain.ContentFingerprint([]byte(wire.System)) != "1f12ca556656133166a2f1fc8e7352eb166d286c6e704f0a61491a411f3995e1") {
 							t.Fatal("automatic compaction changed the captured sampling policy", i)
 						}

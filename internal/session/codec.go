@@ -140,7 +140,7 @@ func DecodeRecord(line []byte) (Record, error) {
 		if members["parent_thread_id"] != nil {
 			return Record{}, fmt.Errorf("prompt submit record has an unexpected parent thread identity")
 		}
-	case EventThreadForked, EventThreadSummaryForked:
+	case EventAgentCreated, EventThreadForked, EventThreadSummaryForked:
 		if members["turn_id"] != nil {
 			return Record{}, fmt.Errorf("thread fork record turn identity must be absent")
 		}
@@ -229,7 +229,10 @@ func validateRecord(record Record, requireChecksum bool) error {
 			return err
 		}
 	}
-	if record.EventKind == EventThreadSummaryForked {
+	if record.EventKind == EventAgentFinished && (record.BatchSize != 1 || record.BatchID != record.Sequence || record.ParentThreadID != "" || !record.TurnID.Valid()) {
+		return fmt.Errorf("invalid agent completion envelope")
+	}
+	if record.EventKind == EventThreadSummaryForked || record.EventKind == EventAgentCreated {
 		if err := validateSummaryOriginEnvelope(record); err != nil {
 			return err
 		}

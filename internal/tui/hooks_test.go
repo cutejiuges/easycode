@@ -63,6 +63,22 @@ func hookUIRequestForEvent(t *testing.T, model Model, event domain.HookEvent) pr
 	e.TurnID = model.activeTurnID
 	return e
 }
+func TestAgentObserverReview(t *testing.T) {
+	for _, e := range []domain.HookEvent{domain.HookSubagentStart, domain.HookSubagentStop} {
+		scope, err := domain.NewObservationHookScope(e, "Review")
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := domain.NewHookCommand(domain.HookReference{Event: e, Source: domain.HookSourceUser, Feedback: domain.HookFeedbackNone, ID: "agent", Revision: domain.HookDigest(nil), TimeoutSeconds: 1}, scope, "true")
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Join(hookDisclosure(d), " ")
+		if !strings.Contains(text, "child thread") || strings.Contains(text, "final status") != (e == domain.HookSubagentStop) || domain.HookFeedbackModel.ValidFor(e) || domain.HookFeedbackModel.ValidMode(e, true) {
+			t.Fatalf("invalid disclosure: %s", text)
+		}
+	}
+}
 func TestHookTrustDefaultDenyInputIsolationAndCancellation(t *testing.T) {
 	for _, event := range []domain.HookEvent{domain.HookPreToolUse, domain.HookPostToolUse} {
 		t.Run(string(event), func(t *testing.T) { testHookTrustDefaultDenyInputIsolationAndCancellation(t, event) })

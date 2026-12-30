@@ -8,11 +8,13 @@ import (
 	"easycode/internal/fault"
 	"easycode/internal/protocol"
 	"easycode/internal/provider"
+	"easycode/internal/subagent"
 	"easycode/internal/tool"
 )
 
 // turnRun 的生存期从接纳到所有续轮退出。只有本次 worker 能推进它。
 type turnRun struct {
+	agentBudget    subagent.Turn
 	op             *operation
 	id             domain.TurnID
 	control        turnInputControl
@@ -58,12 +60,26 @@ func (op *operation) runTurn(ctx context.Context, inputs []domain.UserInput, con
 }
 
 func (tr *turnRun) fail(ctx context.Context, cause error, presentation *samplePresentationState) error {
+	if a := tr.op.session.agent; a != nil {
+		a.cause = context.Cause(ctx)
+	}
 	return tr.op.session.failTurn(context.WithoutCancel(ctx), tr.op.emit, tr.id, cause, presentation)
 }
 
 // acceptInputs 只在首轮和已配对的工具组之后进入。Stop 纠正仍与冻结反馈共同提交。
 func (tr *turnRun) acceptInputs(ctx context.Context, inputs []domain.UserInput) error {
 	r, emit := tr.op.session, tr.op.emit
+	if r.agent != nil {
+		if tr.index != 0 {
+			return ctx.Err()
+		}
+		res := tr.commitInputs(ctx, inputs)
+		if res.err != nil {
+			return res.err
+		}
+		r.agent.observe(ctx, domain.HookSubagentStart, "")
+		return ctx.Err()
+	}
 	if _, err := tr.op.narrowCatalog(ctx, true); err != nil {
 		return err
 	}
@@ -116,6 +132,9 @@ func (tr *turnRun) acceptInputs(ctx context.Context, inputs []domain.UserInput) 
 }
 
 func (tr *turnRun) canContinue() bool {
+	if tr.op.session.agent != nil {
+		return tr.index+1 < domain.MaxAgentSamples && tr.identities.Count() < domain.MaxAgentCalls
+	}
 	return tr.index+1 < maxSamplesPerTurn && tr.identities.Count() < maxToolCallsPerTurn
 }
 
@@ -150,6 +169,9 @@ func (tr *turnRun) runSamples(ctx context.Context) error {
 		wasActive := tr.stopBudget.continuations > 0
 		switch step.action {
 		case sampleComplete:
+			if r.agent != nil {
+				return nil
+			}
 			return r.dispatchStop(ctx, tr.id, tr.index, wasActive)
 		case sampleAsync:
 			tr.asyncContinued = true
@@ -191,6 +213,9 @@ func (tr *turnRun) runSamples(ctx context.Context) error {
 				return err
 			}
 			if !tr.canContinue() {
+				if r.agent != nil {
+					return tr.fail(ctx, errAgentBudget, nil)
+				}
 				return tr.fail(ctx, fault.New(fault.CodeTurnFailed, "tool_loop_limit_exceeded"), nil)
 			}
 			tr.index++
@@ -256,6 +281,19 @@ func (tr *turnRun) sampleOnce(ctx context.Context, batch *sampleBatch) (next sam
 	if err != nil {
 		return next, fault.New(fault.CodeTurnFailed, "tool call is denied")
 	}
+	if tr.op.session.agent != nil {
+		if len(rejected) != 0 {
+			return next, fault.New(fault.CodeTurnFailed, "subagent tool batch rejected")
+		}
+		if tr.identities.Count()+len(ready) > domain.MaxAgentCalls {
+			return next, errAgentBudget
+		}
+		for _, c := range ready {
+			if !c.Capability().AgentRead() {
+				return next, fault.New(fault.CodeTurnFailed, "unsupported subagent tool")
+			}
+		}
+	}
 	if tr.identities.Count()+len(ready)+len(rejected) > maxToolCallsPerTurn {
 		return next, fault.New(fault.CodeTurnFailed, "tool_loop_limit_exceeded")
 	}
@@ -280,6 +318,9 @@ func (tr *turnRun) sampleOnce(ctx context.Context, batch *sampleBatch) (next sam
 }
 
 func (tr *turnRun) commitAnswer(ctx context.Context, batch *sampleBatch) (sampleResult, error) {
+	if tr.op.session.agent != nil {
+		return sampleResult{action: sampleComplete}, batch.commitFinalSample(ctx, tr.id, append(tr.usages, batch.usage))
+	}
 	if !tr.asyncContinued && tr.canContinue() {
 		continued, err := tr.op.commitAsyncContinuation(ctx, tr.id, tr.index+1, batch)
 		if err != nil || continued {

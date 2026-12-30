@@ -30,6 +30,8 @@ func resultPreviewLimit(capability CapabilityID) (int, error) {
 		return domain.MaxSkillContentBytes, nil
 	case CapabilityQuestion:
 		return MaxQuestionPreviewBytes, nil
+	case CapabilityAgent:
+		return domain.MaxAgentPreviewBytes, nil
 	case CapabilityTaskProgress:
 		return MaxTaskPreviewBytes, nil
 	default:

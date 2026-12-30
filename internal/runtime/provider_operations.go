@@ -19,6 +19,14 @@ type BoundConversation struct {
 
 // BindConversation 在接管日志之前核对在线操作，保留按需启用的能力。
 func BindConversation(c provider.Conversation, cache domain.CachePolicy, auto contextplan.AutoCompactionPolicy) (BoundConversation, error) {
+	return bindExecution(c, cache, auto, false)
+}
+
+// BindAgentConversation 仅要求读取调用实际需要的结构化协议和终答投影。
+func BindAgentConversation(c provider.Conversation, cache domain.CachePolicy) (BoundConversation, error) {
+	return bindExecution(c, cache, contextplan.AutoCompactionPolicy{}, true)
+}
+func bindExecution(c provider.Conversation, cache domain.CachePolicy, auto contextplan.AutoCompactionPolicy, agent bool) (BoundConversation, error) {
 	if c == nil {
 		return BoundConversation{}, fault.New(fault.CodeProviderUnavailable, "provider conversation is not configured")
 	}
@@ -26,11 +34,16 @@ func BindConversation(c provider.Conversation, cache domain.CachePolicy, auto co
 	if err := cache.ValidateFamily(c.Family()); err != nil {
 		return BoundConversation{}, fault.Wrap(fault.CodeInvalidConfiguration, "cache policy does not match provider conversation", err)
 	}
-	ops := bindProviderOperations(c)
+	ops := bindProviderOperations(c, agent)
 	caps := c.Capabilities()
 	required := tool.CatalogWireRequirements(c.Family())
+	if agent {
+		required = tool.WireRequirements{Structured: true}
+	}
 	_, automatic := auto.Threshold()
 	switch {
+	case agent && ops.agentAnswer == nil:
+		return BoundConversation{}, fault.New(fault.CodeInvalidConfiguration, "missing subagent projector")
 	case !caps.Streaming:
 		return BoundConversation{}, fault.New(fault.CodeInvalidConfiguration, "streaming is required")
 	case ops.inputEncoding == nil || ops.userInputs == nil:
@@ -79,21 +92,26 @@ type providerOperations struct {
 	compaction    provider.CompactionKernel
 	forkSummary   provider.ForkSummaryGenerator
 	continuation  provider.ContinuationResetter
+	agentAnswer   provider.AgentProjector
 	planProposal  provider.PlanProposalProjector
 }
 
-func bindProviderOperations(conversation provider.Conversation) providerOperations {
+func bindProviderOperations(conversation provider.Conversation, agent bool) providerOperations {
 	var operations providerOperations
 	operations.inputEncoding, _ = conversation.(provider.UserInputEncoder)
 	operations.userInputs, _ = conversation.(provider.UserInputPreparer)
-	operations.async, _ = conversation.(provider.AsyncContextPreparer)
 	operations.toolOutputs, _ = conversation.(provider.ToolResultPreparer)
+	operations.continuation, _ = conversation.(provider.ContinuationResetter)
+	if agent {
+		operations.agentAnswer, _ = conversation.(provider.AgentProjector)
+		return operations
+	}
+	operations.async, _ = conversation.(provider.AsyncContextPreparer)
 	operations.stopEncoding, _ = conversation.(provider.StopFeedbackEncoder)
 	operations.stop, _ = conversation.(provider.StopContinuationPreparer)
 	operations.sessionStart, _ = conversation.(provider.SessionStartPreparer)
 	operations.compaction, _ = conversation.(provider.CompactionKernel)
 	operations.forkSummary, _ = conversation.(provider.ForkSummaryGenerator)
-	operations.continuation, _ = conversation.(provider.ContinuationResetter)
 	operations.planProposal, _ = conversation.(provider.PlanProposalProjector)
 	return operations
 }

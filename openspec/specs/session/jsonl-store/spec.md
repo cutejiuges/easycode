@@ -12,7 +12,7 @@
 
 每个 `turn_started` 的强类型 payload MUST 包含非空 `activation_id`，由实际取得该会话提交权的实例提供。同一实例的各 turn 沿用该身份，恢复、重入同一线程或切换到分支均建立新身份。缺失、空值及旧空对象在 repair 前拒绝。直接替换当前固定 fixture，不添加独立激活记录。激活身份仅供归属校验，不传入模型或稳定缓存前缀。
 
-当前记录词汇中的 `tool_call_ready`、`tool_approval_decided`、`tool_execution_started` 和 `tool_call_result` SHALL 具有专属 typed constructor、strict decoder 与 validator。`tool_call_ready` SHALL 保存 invocation ID、Provider call ID、Provider wire kind、sample/call index、capability，以及与 `Read`、`Glob`、`Grep`、`Patch`、`Write`、`Exec` 、`ReadArtifact`、`Skill`、`Question`、`Task` 或 `MCP` 匹配的完整 typed input；`tool_approval_decided` SHALL 保存 request/invocation identity、candidate fingerprint、typed outcome、decision_source 及仅适用于 hook 来源的封闭关联凭据、仅适用于 deny 的有界反馈与不含绝对路径、正文、环境值或命令输出的安全 metadata；`tool_execution_started` SHALL 引用同一 invocation 并表示 executor 接收线性化点；`tool_call_result` SHALL 保存终态 status、稳定 code、完整有界模型 preview 与 capability 对应的非敏感 typed metadata。Exec metadata SHALL包含相对workdir、exit/timeout/cancelled/truncated状态、duration、stdout/stderr计数及各流 typed 保存状态与 descriptor 和必需预算元数据，不得包含PID、绝对路径或环境。工具 records MUST NOT 保存 input revision、result codec revision、执行器额外采集的完整 base/final 文件快照、完整 diff、临时文件路径或可执行 Provider wire item。
+当前记录词汇中的 `tool_call_ready`、`tool_approval_decided`、`tool_execution_started` 和 `tool_call_result` SHALL 具有专属 typed constructor、strict decoder 与 validator。`tool_call_ready` SHALL 保存 invocation ID、Provider call ID、Provider wire kind、sample/call index、capability，以及与 `Read`、`Glob`、`Grep`、`Patch`、`Write`、`Exec` 、`ReadArtifact`、`Skill`、`Question`、`Task`、`Agent` 或 `MCP` 匹配的完整 typed input；`tool_approval_decided` SHALL 保存 request/invocation identity、candidate fingerprint、typed outcome、decision_source 及仅适用于 hook 来源的封闭关联凭据、仅适用于 deny 的有界反馈与不含绝对路径、正文、环境值或命令输出的安全 metadata；`tool_execution_started` SHALL 引用同一 invocation 并表示 executor 接收线性化点；`tool_call_result` SHALL 保存终态 status、稳定 code、完整有界模型 preview 与 capability 对应的非敏感 typed metadata。Exec metadata SHALL包含相对workdir、exit/timeout/cancelled/truncated状态、duration、stdout/stderr计数及各流 typed 保存状态与 descriptor 和必需预算元数据，不得包含PID、绝对路径或环境。工具 records MUST NOT 保存 input revision、result codec revision、执行器额外采集的完整 base/final 文件快照、完整 diff、临时文件路径或可执行 Provider wire item。
 
 Session envelope MUST NOT 包含 schema_version、payload_version、canary、format revision 或同义版本标记，不得按版本选择 decoder。completed sample 的 Provider entry 仍作为 native commit 并紧邻配对 `sample_usage`；tool results 编码为 tool-output native commit 时不生成 sample usage。高频参数 delta、approval request/焦点/按键、命令输出progress、elapsed tick、UI 状态和文件系统瞬时信息 MUST NOT 进入 JSONL。
 
@@ -253,7 +253,7 @@ Load SHALL 只读扫描并返回完整 committed 前缀和私有待修复凭据�
 
 ### Requirement: Replay validation enforces record state transitions
 
-Loader 完成字节、envelope 和 batch 校验后，ReplayPlanner SHALL 在创建 Provider Conversation 前对全部当前 typed records 执行语义回放。首个 batch MUST 恰好是 `session_meta` 与 root `thread_meta` 组成的初始批次，或一个独立的 `thread_summary_forked` 初始批次。二者互斥且不可再现。前者由根起步，后者直接建立非根线程；同一已验证线程段最多有一个活动 turn。其后仅原生继承标记 `thread_forked` 可以换段，且仅可置于已有提交用户输入、所有 turn、工具调用与原生 outputs、Stop、Compaction、分支摘要生成、PostCompact、SessionStart 与独立 Hook 运行生命周期均已闭合的边界，且标记 MUST NOT 关闭、补偿或重新开始此前操作。只有最终线程段的合法活动尾部可生成恢复计划。
+Loader 完成字节、envelope 和 batch 校验后，ReplayPlanner SHALL 在创建 Provider Conversation 前对全部当前 typed records 执行语义回放。首个 batch MUST 恰好属于以下三种起点之一。根日志以 `session_meta` 和 root `thread_meta` 同批起步，摘要分支用独立 `thread_summary_forked` 起步，私有子日志用独立 `subagent_created` 起步。三者互斥且不可再现。第一种由根起步，后两种直接建立各自受限的非根线程。私有子日志禁止换段，必须符合本规格的子线程状态约束。同一已验证线程段最多有一个活动 turn。其后仅原生继承标记 `thread_forked` 可以换段，且仅可置于已有提交用户输入、所有 turn、工具调用与原生 outputs、Stop、Compaction、分支摘要生成、PostCompact、SessionStart 与独立 Hook 运行生命周期均已闭合的边界，且标记 MUST NOT 关闭、补偿或重新开始此前操作。只有最终线程段的合法活动尾部可生成恢复计划。
 
 文本 turn SHALL 在 turn_started 后完成适用的压缩和 SessionStart 检查及 initial 输入 batch，之后才允许普通 sample；仅拟完成且未接纳异步续轮的无 calls sample 进入原完成路径，无同步 Stop 且来源合法时才可通过 [provider_native_commit(sample), sample_usage, turn_completed] 完成，有同步 Stop 或来源不可判定时必须先按独立完成检查 grammar 保存 sample/usage/plan 再收口。已接纳的异步额外采样独立使用本规格的续轮批次。单个 turn_failed 可在输入提交前或后收口，保留此前全部已提交事实。Tool Loop 中，一个含 calls 的 sample batch MUST 严格为 `[provider_native_commit, sample_usage, tool_call_ready...]`，ready records 的 sample/call index 连续且 identity 唯一。ReplayPlanner SHALL 按 capability 验证每个 call slot：自动允许的读取正常为 `ready -> execution_started -> result`；Patch 可为 `ready -> approval_decided(allow*) -> execution_started -> result`、`ready -> [approval_decided(deny), result(denied)]`，或在候选准备失败/取消时从 ready 直接进入匹配的 error/cancelled result。`abort` SHALL 使当前及尚未完成 slots 按取消契约收口。approval identity、candidate fingerprint、outcome 和 decision source MUST 与同一 invocation 一致，且每个 Patch 至多一个 approval fact。
 
@@ -545,7 +545,7 @@ JSONL 事实源 SHALL 只持久化恢复、幂等和审计所需的业务边界�
 当前固定 fixture SHALL 覆盖 Write 创建/覆盖成功、准备失败、拒绝、ready/allow/started/result 中断与混合 exclusive 顺序。新增 Write 使用唯一当前 input/result 联合并严格验证当前字段结构；不得给旧 shape 增加 optional 分支。
 
 #### Scenario: Construct every tool record through a typed API
-- **WHEN** 调用方创建 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question、Task 的 ready、approval、execution-started 或 result draft
+- **WHEN** 调用方创建 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question、Task、Agent 的 ready、approval、execution-started 或 result draft
 - **THEN** constructor只接收与kind和capability匹配的当前强类型值并立即验证
 - **THEN** draft不能被改造成capability、wire kind与payload不匹配的record
 
@@ -634,7 +634,7 @@ Session Repository 的纯内存配置与外部资源获取 SHALL 分离。任何
 
 ### Requirement: Sample usage is committed atomically with its sample
 
-每个成功 Provider sample SHALL 在一个 durable batch 中依次写入 `provider_native_commit`、`sample_usage` 以及该 sample 的后续边界。无 tool call 的 sample 接纳异步额外采样时，第三条必须为同一目标的 provider_native_commit(async_hook_context)。其余最终候选在无同步 Stop 且来源合法时后续边界为 turn_completed，有同步 Stop 或来源不可判定时为 turn_stop_hook_planned；含可执行 tool calls 的 sample 后续边界为一个或多个按 call index 排列的 `tool_call_ready`，输入联合覆盖 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question、Task 与 MCP。整批未执行时后续边界只允许 `tool_batch_rejected` 紧跟同组的 `provider_native_commit(tool_outputs)`。同一 batch MUST 使用相同 session/thread/turn 和 batch identity并获得连续seq；只有整个batch成功Sync后才能确认任一事实或读取Patch目标。
+每个成功 Provider sample SHALL 在一个 durable batch 中依次写入 `provider_native_commit`、`sample_usage` 以及该 sample 的后续边界。无 tool call 的 sample 接纳异步额外采样时，第三条必须为同一目标的 provider_native_commit(async_hook_context)。其余最终候选在无同步 Stop 且来源合法时后续边界为 turn_completed，有同步 Stop 或来源不可判定时为 turn_stop_hook_planned；含可执行 tool calls 的 sample 后续边界为一个或多个按 call index 排列的 `tool_call_ready`，输入联合覆盖 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question、Task、Agent 与 MCP。整批未执行时后续边界只允许 `tool_batch_rejected` 紧跟同组的 `provider_native_commit(tool_outputs)`。同一 batch MUST 使用相同 session/thread/turn 和 batch identity并获得连续seq；只有整个batch成功Sync后才能确认任一事实或读取Patch目标。
 
 普通工具执行组的 tool-output native commit MUST 在全部对应 result facts 已按 call index durable 后单独提交且不得带 `sample_usage`。`sample_usage` payload继续完整包含五个normalized metrics，不得包含Provider raw usage、价格、请求正文、tool result、approval或diff。
 
@@ -1154,7 +1154,7 @@ startup/resume 计划只可在首次真实输入提交之前、该边界的自�
 
 完整的独立记录 SHALL 更新物理尾部的序号和 checksum。在线、恢复、目录及离线回放须分别跟踪实际已提交尾部与最后业务状态，不能因异步尾行误判当前活动回合损坏或已结束。独立记录不推进原生修订、sample、usage、工具状态或权利，也不改变既有业务前驱。
 
-Notification、SessionEnd、Interrupt、StopFailure、PreModelRequest 和 PostModelRequest 在所有支持的模式下 MUST 只使用当前激活实例的内存准入和安全诊断。不得为这些观察写入运行记录、原生增量、占位或补偿记录，也不得改变目录活动时间或排序。恢复不重建这些观察。
+Notification、SessionEnd、Interrupt、StopFailure、PreModelRequest、PostModelRequest、SubagentStart 和 SubagentStop 在所有支持的模式下 MUST 只使用当前激活实例的内存准入和安全诊断。不得为这些观察写入运行记录、原生增量、占位或补偿记录，也不得改变目录活动时间或排序。恢复不重建这些观察。
 
 #### Scenario: Preserve an active turn across a late result
 - **WHEN** 回合 A 的异步检查在同实例回合 B 已开始后结算，结束记录为崩溃前最后一行
@@ -1447,3 +1447,59 @@ payload MUST 恰含下列字段，全为必需。
 #### Scenario: Reject mismatched peer evidence
 - **WHEN** MCP 同伴的参数摘要、位置或输出与原生批次不一致，或组内没有可纠正文件问题
 - **THEN** 整批无效，不创建待执行项
+
+### Requirement: A private child origin binds to an admitted parent invocation
+
+父 Agent 的 `tool_execution_started` SHALL 同条绑定被准入的 Session、真实根、直接父线程及回合、采样与组内位置、调用和 Provider 身份、原始输入来源摘要、角色、有效配置摘要、子线程 ID 与原结果额度。只允许此能力携带这些附加事实。父准入确认后才可独占发布私有子日志。`subagent_created` 是唯一单条首批，seq、batch_id、batch_size 均为 1，batch_index 为 0，沿用逻辑 Session 与根，使用新子身份，引用父准入的真实序号和规范摘要。起点须与准入绑定的角色、服务 ID、family、wire、模型、有效推理和输出限制、项目 revision 或明确缺省、角色及工具定义摘要相符。禁止把密钥、连接参数、父对话或项目文件正文作为关联字段。父子各自独占写入并持有对应 lease 至最终 Sync 和关闭。全部新增事实须使用严格当前结构与关联校验。
+
+#### Scenario: Retain the immediate invoking branch
+- **WHEN** 从已经存在的普通用户分支发起委派
+- **THEN** 父关联指向实际调用线程和当时的调用位置，保留真实根。不复制祖先历史、不让渡该父线程的写入权，不覆盖已有子目标
+
+#### Scenario: Reject conflicting identities
+- **WHEN** 出现重复子身份、角色错配、缺调用关联、伪造额度、私有起点放入普通路径或普通线程混入私有路径
+- **THEN** 在安装、修复及补写前拒绝。无版本字段、空占位或第二条解析路径
+
+#### Scenario: Keep the same lease while publishing
+- **WHEN** 发布后取消或另一个进程竞争同一线程
+- **THEN** 按真实发布状态确认或阻断。竞争者不能在原写者关闭前加载、修复或追加，未确认耐久时不得启动下一步
+
+### Requirement: A child journal freezes at most one verifiable completion
+
+私有起点后 SHALL 至多运行一个回合。只接受独立的 `turn_started`，其后最多一次 `turn_inputs_committed` 与 `provider_native_commit(user_inputs)` 同批的初始输入对。输入必须是新身份、采样位置 0 且逐字匹配父 prompt 的单条文本，不带附件、异步交付或 Hook 内容。启动后只允许匹配角色的原生历史和已提交采样、用量、受限读取调用及配对、唯一回合终态和其后至多一次独立单条 `subagent_finished`。完成凭据绑定起点、原准入、子回合与终态序号、适用的末次采样引用、状态和错误码、分项计数、归一化用量、耗时、最终预览与预算。只有成功交付正文才有原始字节数。分项计数按四项读取的真实执行准入重算，归一化用量按已提交采样核验，耗时为名额保留到子终态确认的非负毫秒数。该凭据只作子完成证明，唯一父交付为原位置的 `tool_call_result`。已启动且完整结算的父结果必须携带对应子凭据序号和摘要及必要冻结证据。父已有结果后可独立校验并恢复。
+
+#### Scenario: Verify a successful answer
+- **WHEN** 子回合已正常完成并准备冻结成功凭据
+- **THEN** 核对子原生内容、末次采样身份、终答投影、完整字节数及按原额度裁剪后的预览。已完成但无可交付正文时只能记录投影失败
+
+#### Scenario: Restrict the child grammar
+- **WHEN** 私有路径出现分支标记、第二次输入、压缩、普通 Hook、写入、命令、未终结先交付、重复凭据或凭据后追加
+- **THEN** 拒绝该日志，不将未确认事实当作可交付结果
+
+#### Scenario: Distinguish startup from a run
+- **WHEN** 创建后未提交子首输入即结束，或首输入后发生子取消
+- **THEN** 前者不能产生真实执行的完成凭据，父仅能记录已确认的启动失败或取消。后者须先确认原回合终态再冻结唯一结论
+
+### Requirement: Publication and child ownership are unambiguous
+
+父准入确认后才可创建子存储。私有目标 SHALL 独占发布，必须同时防止现有普通、私有线程及同 ID 产物被误接管。取消须等在途发布确定，已发布目标不得按路径回删。状态不明、身份冲突或未能确认移交时必须阻断后续普通执行，保留已持久前缀。
+
+#### Scenario: Cancel a pending publication
+- **WHEN** 发布已接收，父中断与目录同步或句柄交接并发
+- **THEN** 只清理能证明属于本次的未发布暂存。已确认发布时沿同一 lease 收尾。无法确认时不伪造失败结果、不重试创建
+
+#### Scenario: Protect a reused thread ID
+- **WHEN** 新目标与既有线程或产物冲突，或两个命名空间并发创建同一个 ID
+- **THEN** 不覆盖、打开执行或清理他人的数据，同一产物目录不得被两个创建者接管
+
+### Requirement: Only valid child outcomes can be frozen
+
+首输入确认前的确定终止 SHALL 仅允许启动失败或取消，禁止 `subagent_finished`。首输入确认后的子失败仅允许 `subagent_run_failed`、`subagent_budget_exceeded`、`subagent_timeout` 或 `subagent_cancelled`，仅最后一项设置 cancelled。子成功回合只可生成可验证的成功正文或 `subagent_no_final_answer`。未准入或无有效子完成的父结果不得伪造完成证明。
+
+#### Scenario: Handle a turn without a committed task
+- **WHEN** 私有日志只有起点、另有 turn_started，或首输入确认前出现启动失败终态
+- **THEN** 接受合法前缀，不触发子观察，不从缺失输入猜测任务已执行。首输入确认前的本地期限失败按启动失败处理
+
+#### Scenario: Validate receipt contents
+- **WHEN** 子失败被描述为成功、超时被改成用户取消、工具计数重复、用量与原生事实不符或父额度与当时顺序不符
+- **THEN** 在修复、补写或安装前拒绝，不能以凭据摘要形式合法为由放行

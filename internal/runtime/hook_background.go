@@ -180,7 +180,7 @@ func (r *Runtime) dispatchAsync(ctx context.Context, config hookExecutionConfig,
 	return nil
 }
 func (j *hookJob) cleanupOnly() bool {
-	return j.id.Event == domain.HookInterrupt || j.id.Event == domain.HookPostModelRequest && j.input.CancelledObservation()
+	return j.id.Event == domain.HookSubagentStop || j.id.Event == domain.HookInterrupt || j.id.Event == domain.HookPostModelRequest && j.input.CancelledObservation()
 }
 
 func (r *Runtime) queueHook(ctx context.Context, j *hookJob) error {

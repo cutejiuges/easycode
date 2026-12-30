@@ -448,7 +448,7 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 			state.cancelActive()
 			continue
 		}
-		eventChannel, finishedChannel := state.activeChannels()
+		eventChannel, finishedChannel, progressDue := state.activeChannels()
 		compactionEvents, compactionFinished := state.compactionChannels()
 		var hookDone <-chan hookCompletion
 		if state.active == nil && state.compaction == nil {
@@ -514,6 +514,8 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 		case request := <-loop.resume:
 			request.result <- state.handleResume(request)
 
+		case <-progressDue:
+			state.active.progress.publish(loop.outputs)
 		case event, open := <-eventChannel:
 			state.handleTurnEvent(event, open)
 

@@ -82,7 +82,18 @@ func (runtime *Runtime) ReconcileToolTurn(ctx context.Context, plan session.Tool
 		result := call.Result
 		if call.State != session.ReplayedToolCallResult {
 			var err error
-			result, err = tg.compensateToolResult(reconcileContext, call)
+			if call.State == session.ReplayedToolCallStarted && call.Invocation.Capability() == tool.CapabilityAgent {
+				result, err = plan.AgentEvidenceFor(call.Invocation.InvocationID())
+				if err != nil {
+					return err
+				}
+			}
+			if result.InvocationID() != "" {
+				tg.toolCalls[result.InvocationID()].resultOrigin = tool.InputResultExecution
+				err = tg.appendFrozenResult(reconcileContext, plan.TurnID(), &result)
+			} else {
+				result, err = tg.compensateToolResult(reconcileContext, call)
+			}
 			if err != nil {
 				return err
 			}

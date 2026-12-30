@@ -15,6 +15,7 @@ import (
 
 // toolGroup 只推进一次已提交的样本。顺序表持有调用，索引只用于按身份定位。
 type toolGroup struct {
+	turn         *turnRun
 	catalog      tool.CatalogSnapshot
 	session      *Runtime
 	emit         Emitter
@@ -30,6 +31,7 @@ type toolGroup struct {
 
 // toolExecutionCall 的地址在建组后保持不变，检查、交互和提交共用同一份证据。
 type toolExecutionCall struct {
+	agent            *domain.AgentLink
 	readySequence    uint64
 	approvalSequence uint64
 	ticket           *tool.ResultBudgetTicket
@@ -156,7 +158,12 @@ func (tg *toolGroup) admitToolExecution(ctx context.Context, turnID domain.TurnI
 			return false, nil
 		}
 	}
-	started, err := session.NewToolExecutionStartedDraft(turnID, inv.InvocationID())
+	var started session.RecordDraft
+	if state.agent != nil {
+		started, err = session.NewAgentStartedDraft(turnID, inv.InvocationID(), *state.agent)
+	} else {
+		started, err = session.NewToolExecutionStartedDraft(turnID, inv.InvocationID())
+	}
 	if err != nil {
 		return false, fault.Wrap(fault.CodeStreamProtocol, "tool execution start is invalid", err)
 	}

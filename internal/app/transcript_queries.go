@@ -145,6 +145,11 @@ func transcriptToolItem(thread domain.ThreadID, cursor protocol.TranscriptCursor
 		item.Activity.Status, item.Activity.Code = string(r.Status()), r.Code()
 		item.TranscriptResultNotes = transcriptResultNotes(&entry)
 		switch r.Capability() {
+		case tool.CapabilityAgent:
+			if receipt := r.AgentResult().Receipt; receipt != nil {
+				item.Activity.AgentStats = &receipt.Stats
+			}
+			item.Activity.Truncated = r.Budget().Reason() == tool.BudgetShortened
 		case tool.CapabilityQuestion:
 			item.Preview = tool.QuestionResultSummary(r)
 		case tool.CapabilitySkill:
@@ -361,6 +366,8 @@ func (q *transcriptQueries) ReadTranscriptBody(ctx context.Context, query protoc
 				text = string(v.Input().Arguments())
 			} else if question, ok := entry.Invocation.Question(); ok {
 				text = tool.QuestionInputText(question.Input())
+			} else if agent, ok := entry.Invocation.Agent(); ok {
+				text = agent.Prompt
 			} else if task, ok := entry.Invocation.Task(); ok {
 				var err error
 				text, err = tool.TaskInputText(task.Input())

@@ -96,7 +96,13 @@ func (repository *Repository) prepareBranch(ctx context.Context, source *Journal
 	})
 }
 
-func (repository *Repository) stageJournal(ctx context.Context, target domain.ThreadID, write func(*JournalStage) error) (_ *JournalStage, _ LoadResult, resultErr error) {
+func (repository *Repository) stageJournal(ctx context.Context, target domain.ThreadID, write func(*JournalStage) error) (*JournalStage, LoadResult, error) {
+	if err := repository.CheckThreadSpace(target, false); err != nil {
+		return nil, LoadResult{}, err
+	}
+	return repository.stageAt(ctx, target, false, write)
+}
+func (repository *Repository) stageAt(ctx context.Context, target domain.ThreadID, agent bool, write func(*JournalStage) error) (_ *JournalStage, _ LoadResult, resultErr error) {
 	root, err := repository.openedRoot()
 	if err != nil {
 		return nil, LoadResult{}, err
@@ -104,6 +110,9 @@ func (repository *Repository) stageJournal(ctx context.Context, target domain.Th
 	relative, err := journalRelativePath(target)
 	if err != nil {
 		return nil, LoadResult{}, err
+	}
+	if agent {
+		relative = path.Join("subagents", relative)
 	}
 	stage, err := openJournalStage(root, relative, target)
 	if err != nil {
@@ -115,6 +124,7 @@ func (repository *Repository) stageJournal(ctx context.Context, target domain.Th
 		}
 	}()
 
+	stage.lease.agent = agent
 	if err := write(stage); err != nil {
 		return nil, LoadResult{}, err
 	}
@@ -437,6 +447,9 @@ func (repository *Repository) ConfirmJournalDurability(ctx context.Context, leas
 	relative, err := journalRelativePath(thread)
 	if err != nil {
 		return err
+	}
+	if lease.agent {
+		relative = path.Join("subagents", relative)
 	}
 	directory, err := root.openDirectory(path.Dir(relative), false)
 	if err != nil {

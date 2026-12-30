@@ -107,15 +107,15 @@ func TestMCPMessagesPrefix(t *testing.T) {
 		var body struct {
 			Tools []cachedTool `json:"tools"`
 		}
-		if err != nil || codec.Unmarshal(got.body.Bytes(), &body) != nil || len(body.Tools) != 13 {
+		if err != nil || codec.Unmarshal(got.body.Bytes(), &body) != nil || len(body.Tools) != 14 {
 			t.Fatal("dynamic catalog", err)
 		}
 		for i, tool := range body.Tools {
-			if (tool.CacheControl != nil) != (i == 9 && mode != domain.AnthropicCacheDisabled) {
+			if (tool.CacheControl != nil) != (i == 10 && mode != domain.AnthropicCacheDisabled) {
 				t.Fatal("moved builtin marker")
 			}
 		}
-		if tool := body.Tools[10]; tool.Name != "mcp__notes__empty" || string(tool.InputSchema) != `{"type":"object","properties":{},"required":[],"additionalProperties":false}` {
+		if tool := body.Tools[11]; tool.Name != "mcp__notes__empty" || string(tool.InputSchema) != `{"type":"object","properties":{},"required":[],"additionalProperties":false}` {
 			t.Fatal("dynamic input", string(tool.InputSchema))
 		}
 	}

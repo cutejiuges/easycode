@@ -20,7 +20,7 @@ WebSocket 由实例在连接退役前接收固定的关闭错误，公布单连�
 
 目录只用元数据核对，离线预览另验证原生历史且不改日志。在线恢复在连续租约下先验证再修复。完成前置检查及同步审批结算后，App 为普通中断补一次 `session_interrupted`，Runtime 负责工具或 Stop 补偿。独立异步运行最后结算，已有回合终态不得因后续记录再次打开。
 
-当前十项内置工具包括 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question 和 TaskProgress。结构化问题和回答的不可变值位于 `protocol/question_values.go`，tool 使用类型别名组合 Invocation/Result，避免 protocol 反向依赖 tool。Provider 只处理各自原生 wire；Runtime 拥有等待与回答接收；TUI 仅编辑草稿和提交 typed 控制命令。恢复时 app 按原生提交 seq 把已验证的 ready/result 绑定为纯内存 RestoreRecord 事实，两家在安装历史前核对完整题目及冻结输出一致，防止两套事实各自合法却彼此不同。
+当前十一项内置工具包括 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question、TaskProgress 和 Agent。结构化问题和回答的不可变值位于 `protocol/question_values.go`，tool 使用类型别名组合 Invocation/Result，避免 protocol 反向依赖 tool。Provider 只处理各自原生 wire；Runtime 拥有等待与回答接收；TUI 仅编辑草稿和提交 typed 控制命令。恢复时 app 按原生提交 seq 把已验证的 ready/result 绑定为纯内存 RestoreRecord 事实，两家在安装历史前核对完整题目及冻结输出一致，防止两套事实各自合法却彼此不同。
 
 `Exclusive()` 是有序调度屏障，`RequiresApproval()` 只对 Patch/Write/Exec 为真。Question 在 started Sync 后发布 `user_question_requested`；回答通过 `resolve_user_question` 接收前验证完整 Session/Provider 编码和预算，result Sync 后才发布 `user_question_resolved`。不可变 `ToolOutputPreflight` 只持有单项原生调用快照，不在控制 owner 上访问活动 Conversation。取消接收后的回答义务由既有 turn worker 完成，关闭仍等待同一个 owner。
 
@@ -151,7 +151,7 @@ Runtime 构造时深拷贝该快照，并在每轮把同一值分别交给 Conte
 
 ### 4.1 建议的 Go Module 结构
 
-下列结构同时包含当前实现与目标边界。`tool` 已实现 ReadArtifact、Read、Glob、Grep、Patch、Write、Exec、Skill、Question、Task 十项能力；`extension/skill` 已接入；其他扩展、`subagent`、`telemetry` 仍保留经批准的结构化 TODO 占位，分别等待 P6/P7/P8 的 OpenSpec 提供真实消费者、验证与测试；不得从目录存在推断能力已经可用。
+下列结构同时包含当前实现与目标边界。默认工具目录包括十一项能力。子代理已接入前台只读执行。telemetry 仍保留 P8 的结构化 TODO。
 
 ```text
 cmd/
@@ -168,13 +168,13 @@ internal/
     anthropic/              Anthropic Messages 实现
     openai/                 OpenAI Responses 实现
   tool/                     当前强类型输入、Facade、Executor、Policy 与 ResultCodec
-    builtin/                十项工具的已实现执行/准备边界
+    builtin/                文件、搜索和命令执行边界
   context/                  上下文分层、token budget、compact、cache plan
   session/                  JSONL、artifact、根线程和分支的创建与恢复
     catalog/                可重建 Catalog 快照 与前台 reconciliation
   executor/process/         Exec/Hook 共用进程生命周期
-  extension/                本地 Skills、显式 Plugin 贡献、15 种命令 Hook、macOS 本地 stdio MCP
-  subagent/                 P7 目标：thread tree、mailbox、后台任务和限流
+  extension/                本地 Skills、显式 Plugin 贡献、17 种命令 Hook、macOS 本地 stdio MCP
+  subagent/                 前台委派名额和两层 token 预算
   tui/                      Bubble Tea、输入、消息 view、overlay 和 diff
   telemetry/                P8 目标：slog、redaction、metrics 和 diagnostics
 pkg/                        仅放需要对外稳定复用的 API，默认保持为空
@@ -201,7 +201,7 @@ app      -> runtime + tui + headless
 cmd      -> app
 ```
 
-当前依赖方向为 `domain/protocol <- provider|tool|context|session|extension <- runtime <- app/tui/headless/cmd`。Skill/Hook 已有真实消费者，宿主显式 Load 后注入 Runtime；共享 `executor/process` 与 `extension/localfile` 不依赖业务层。app 将插件的技能与命令声明分别装配给 Skill 和 Hook，Runtime/Provider/Session 不依赖插件 loader；只有 Subagent 和 telemetry 等批准占位尚未接入。TUI/headless 通过宿主接口通信，不直接导入 Runtime 实现。
+当前依赖方向为 `domain/protocol <- provider|tool|context|session|extension|subagent <- runtime <- app/tui/headless/cmd`。Skill/Hook 已有真实消费者，宿主显式 Load 后注入 Runtime；共享 `executor/process` 与 `extension/localfile` 不依赖业务层。app 将插件的技能与命令声明分别装配给 Skill 和 Hook，Runtime/Provider/Session 不依赖插件 loader；telemetry 尚未接入。TUI/headless 通过宿主接口通信，不直接导入 Runtime 实现。
 
 禁止：
 
@@ -666,7 +666,7 @@ fs.patch
 
 P3 当前已实现 Read、Glob、Grep、Anthropic structured Edit/OpenAI custom freeform apply_patch、Anthropic Bash/OpenAI exec_command、双 Provider structured Write、durable approval/ledger、最多 8 路只读并发、Patch/Write/Exec 独占屏障、有序结果提交和本地恢复补偿。Patch 限于一个已有 UTF-8 工作区常规文件，在 Unix 使用 descriptor-relative 重验与同目录原子替换；其他平台失败关闭。Write 的 structured facade 支持原子创建/整文件覆盖：覆盖要求先前已回传的完整 Read，新目录链通过私有树和 no-replace 发布；审批展示区分 create/overwrite，独立 Write grant 不在 resume 恢复。详见 [Tool 已实现边界](tool-system.md#101-write-已实现边界)。Darwin 和 Linux amd64/arm64 的前台 Exec 使用 non-login `/bin/sh`，逐次批准，最小环境，工作区可写，禁止网络。Darwin 监督原进程组，脱离组的后代仍继承隔离。Linux 由独立 PID 空间首进程管理后代，宿主以 pidfd 持有身份。无适配构建返回 `unsupported_platform`，隔离条件不足返回 `sandbox_unavailable`。输出或回收无法确认时封闭 Runtime。详细预算与测试边界见 [Tool 系统架构](tool-system.md#93-进程工具)。write_stdin、PTY 和跨会话进程接管、全工具 artifact、跨能力通用 sandbox 和跨平台等价执行仍按独立 change 增加。
 
-已接入本地 Skill、本地 Plugin 技能与原生 Hook 声明、15 种命令 Hook。macOS 已接入本地 stdio MCP，远程传输属于 P6 后续范围，真实子代理及配对 Hook 属于 P7，完整跨平台 sandbox 矩阵属于 P8。尚未交付的能力不暴露 schema、event kind、facade 或 capability flag。
+已接入本地 Skill、本地 Plugin 技能与原生 Hook 声明、17 种命令 Hook。macOS 已接入本地 stdio MCP，远程传输属于 P6 后续范围，前台只读子代理和配对 Hook 已接入，完整跨平台 sandbox 矩阵属于 P8。尚未交付的能力不暴露 schema、event kind、facade 或 capability flag。
 
 ## 9. Context 与 Compaction
 
@@ -677,7 +677,7 @@ ContextPlanner 结合工具目录、项目指令、Skill 目录、有效历史�
 当前已接入 Runtime 的来源只有：
 
 - `provider_profile`：family、model、schema revision、非默认 request_policy，`replace + stable`。
-- `tool_catalog`：默认十项、Plan 七项的确定性 schema，`replace + stable`。
+- `tool_catalog`：默认十一项、Plan 七项、子任务四项的确定性 schema，`replace + stable`。
 - `project_instructions`：启动时发现的有界结构化快照，存在文档时为 `replace + project-stable`，空快照省略。
 - `skill_catalog`：冻结的本地与插件 Skill metadata，非空时为 `replace + project-stable`；正文不进入此来源。
 - `committed_history`：`ActiveContextView` 中的独立摘要与增量历史，结合不含 opaque 正文的 Provider footprint，`append + turn-stable`。
@@ -725,7 +725,7 @@ TUI 提供 `/context`、`/compact [instructions]`、定向取消及 Ctrl+O 完�
 
 - `session`：一个逻辑会话和持久化命名空间，拥有一棵线程树，不等同于单条消息历史。
 - `root thread`：Session 创建时的根线程，承载默认用户交互历史。
-- `thread`：Session 内一条线性的 turn/native history；原生分支和摘要分支都在同一 Session 创建子线程。Subagent 属于后续目标。手动与自动压缩始终留在原 thread。
+- `thread`：Session 内一条线性的 turn/native history；原生分支和摘要分支都在同一 Session 创建子线程。前台子代理使用独立私有日志。手动与自动压缩始终留在原 thread。
 - `turn`：Thread 内一次用户输入到模型停止/工具循环结束的完整生命周期。
 
 `session_id` 用于定位逻辑会话，`thread_id` 用于定位具体执行链；EventEnvelope 同时携带二者，不能只用其中一个替代另一个。线程树决策见 [ADR-0003](adr/0003-session-thread-tree.md)。
@@ -776,7 +776,7 @@ EventEnvelope
 - 压缩前 Hook 使用 `pre_compact_hook_started`、`pre_compact_hook_finished` 和 `pre_compact_hook_decided`。
 - 压缩后计划保存在 `compaction_completed.post_compact`。后置执行使用 `post_compact_hook_started`、`post_compact_hook_finished` 和 `post_compact_hook_closed`。
 - 激活与提示词使用 `session_start_hook_planned`、`session_start_hook_started`、`session_start_hook_finished`、`session_start_hook_closed` 和 `user_prompt_submit_hook_planned`、`user_prompt_submit_hook_decided`、`user_prompt_submit_hook_closed`。提示词运行复用 `hook_execution_started` 和 `hook_execution_finished`。
-- 同步 PermissionRequest 与九种有持久化路径的后台执行使用 `hook_run_started`、`hook_run_finished`。审批仍写 `tool_approval_decided`。后台上下文在 `provider_native_commit` 中以 `async_hook_context` 原生角色交付，`async_delivery` 记录对应的交付位置和消费凭据。六种纯观察事件只维护实例内状态。
+- 同步 PermissionRequest 与九种有持久化路径的后台执行使用 `hook_run_started`、`hook_run_finished`。审批仍写 `tool_approval_decided`。后台上下文在 `provider_native_commit` 中以 `async_hook_context` 原生角色交付，`async_delivery` 记录对应的交付位置和消费凭据。八种纯观察事件只维护实例内状态。
 
 Session envelope 只使用唯一当前字段结构，不包含 schema_version、payload_version、canary 或同义版本标记。decoder 只按 event_kind 选择唯一 strict decoder，字段/类型、checksum 和 replay 状态机共同校验恢复事实；未知 kind、未知字段与损坏在 repair、Provider 恢复和 append 前失败关闭。
 
@@ -908,32 +908,25 @@ Session 的 compaction_started/completed/failed 具有强类型 scope（manual�
 
 ## 11. Subagent
 
-本章描述 P7 目标架构。Subagent 当前仅保留经批准的 TODO 控制边界。已经实现的对话分支属于会话线程树，Subagent 调度和 completion envelope 仍是后续目标。
+### 11.1 已交付的前台委派
 
-### 11.1 模型
+普通父回合通过 `agent.run` 串行委派 Explore 或 Review。用户工作模式独立于内部执行角色。App 为每次调用装配同服务的独立连接、原生会话、产物存储与四项读取工具。Runtime 复用输入提交、采样、原生安装和有序工具配对，在父 started 确认后才发布私有起点。子回合不接管输入、通用 Hook、自动压缩、用户工作模式或父可变状态。角色指令、项目指令与四工具目录参与实际请求及稳定指纹，动态任务只进入首输入。
 
-- 一个 root session 包含 thread tree。
-- 每个 subagent 拥有独立 thread、native history、取消 token 和 session JSONL。
-- parent/child 共享 AgentControl、并发额度和总预算。
-- 支持 `none`、`full`、`last_n_turns` 三种上下文 fork。
+`internal/subagent` 只管理当前执行树的名额、父回合累计额度和单次收尾。每次采样在实际进入前预留，提交后按归一化用量补差。父取消传播至子域，独立期限不会取消父回合。取消和正常收尾共享一个子连接关闭者。等待执行、产物和 writer 收束后才释放名额。子终答和带工具调用的候选都以写入方接收为取消边界。已接收的工具调用仍需按序配对。工作协程、控制循环和会话分发均可丢弃进度，终态沿用可靠投递。详见[使用限制](../usage.md#委派只读调查和审阅)。
 
-### 11.2 V1 范围
+### 11.2 私有持久化与交付
 
-- 前台同步 Agent。
-- 后台 Agent 和完成通知。
-- model/provider/effort 继承或显式覆盖。
-- tool allowlist、permission mode、max turns。
-- list、wait、interrupt、follow-up。
+父 `tool_execution_started` 绑定子 ID、角色、输入和配置摘要与结果额度。回放时，根、分支和私有线程在同一份历史内共用身份空间，跨回合仍检查重复。`subagents/YYYY/MM/DD/` 下的日志复用同一安全根、暂存发布、独占 lease 和当前批次格式，以 `subagent_created` 起始。真实启动的单回合结束后，`subagent_finished` 绑定终态、最后采样、读取统计和一次冻结的结论。终答从原生采样选择，Responses 排除过程消息，Messages 排除显式非正常停止。父结果不嵌入私有历史，子用量不并入父采样。
 
-团队 mailbox、worktree isolation 和 swarm coordination 放到后续阶段，但 thread/session 模型需要预留扩展空间。
+当已启动调用缺父结果时，先持父租约，再只读核验私有日志和原生历史，最后才可修复父尾及本地结算。完整凭据按原额度补交。缺失或只有合法前缀时返回不确定，冲突、占用或损坏时保留原状。父结果已存在则不再读取私有内容。普通分支、Catalog、搜索和继续入口只处理用户线程。后台通知、并行、跟进及上下文继承留给后续独立设计。
 
 ## 12. Hooks、Skills、Plugins 与 MCP
 
-本地 Skills、原生插件的技能和 Hook 声明、15 种本地命令 Hook 已接入 Runtime/app。已有八种同步路径、独立审批和六种纯观察。`SessionEnd` 只同步执行，其余事件支持显式后台观察。macOS 交互聊天另提供本地 MCP。配置和操作示例见 [Hooks 指南](../hooks.md)。
+本地 Skills、原生插件的技能和 Hook 声明、17 种本地命令 Hook 已接入 Runtime/app。已有八种同步路径、独立审批和八种纯观察。`SessionEnd` 只同步执行，其余事件支持显式后台观察。macOS 交互聊天另提供本地 MCP。配置和操作示例见 [Hooks 指南](../hooks.md)。
 
 ### 12.1 当前 PreToolUse 命令 Hook
 
-`extension/hook.Loader.Capture` 按用户、项目、显式插件依次捕获有界严格 JSON。`extension/localfile` 与 Skills 共享逐段 no-follow 和打开后的 FD 校验，保留各自的来源权限规则。每份来源最多 64 KiB、32 项，合计最多 64 项。每个事件在同一目标上同步与异步合计最多 8 项。`domain.HookEvents` 固定十五项事件的顺序。[声明入口](../../internal/extension/hook/matcher.go)将配置别名合并到 Patch、Write、Exec 的能力位。领域层校验事件、范围和目标。同步与异步混合超额时拒绝整组。纯异步超额在派发时跳过并诊断，非交互宿主仍按命中状态执行信任门禁。来源 revision 包含规范配置，声明身份还绑定来源、插件 ID、执行模式、模型披露、命令与沙箱策略。授权状态和宿主路径不参与来源身份。
+`extension/hook.Loader.Capture` 按用户、项目、显式插件依次捕获有界严格 JSON。`extension/localfile` 与 Skills 共享逐段 no-follow 和打开后的 FD 校验，保留各自的来源权限规则。每份来源最多 64 KiB、32 项，合计最多 64 项。每个事件在同一目标上同步与异步合计最多 8 项。`domain.HookEvents` 固定十七项事件的顺序。[声明入口](../../internal/extension/hook/matcher.go)将配置别名合并到 Patch、Write、Exec 的能力位。领域层校验事件、范围和目标。同步与异步混合超额时拒绝整组。纯异步超额在派发时跳过并诊断，非交互宿主仍按命中状态执行信任门禁。来源 revision 包含规范配置，声明身份还绑定来源、插件 ID、执行模式、模型披露、命令与沙箱策略。授权状态和宿主路径不参与来源身份。
 
 进程内信任请求携带规范声明与目标，不传递本地委托资格。观察事件与异步声明不进入交互信任请求。TUI 按事件、`HookScope` 值和声明引用定位，标签只供展示。刷新时按原引用保留仍存在的详情。若声明消失，先撤销其待确认操作，再退回列表。工具检查计划只冻结调用身份、事件、能力、引用和计划摘要。Runtime 依冻结的阻断项和结果码生成模型预览，补偿未决计划时按已完成前缀或未完成检查的序号定位。已提交的结果沿用原字节。压缩检查与会话启动仍各自核对触发范围和启动来源。
 
@@ -1037,7 +1030,7 @@ Session 使用 `session_start_hook_planned`、`session_start_hook_started`、`se
 
 #### 12.1.10 观察事件
 
-Notification、SessionEnd、Interrupt、StopFailure、PreModelRequest、PostModelRequest 属于纯观察。无论同步或异步都只接受提前审查的授权，结果只留在实例内，不写运行记录、不送模、不恢复。Notification 对仍在等待的审批、问题和回合后空闲状态计时，真实交互重置或抑制提醒，重绘不算用户活动。SessionEnd 只对真正活动的交互实例退役一次，区分 exit、shutdown、resume、branch、clear，使用有界同步清理。Interrupt 依据实际接受的中断或停止，StopFailure 区分提供方和流错误。模型请求事件按采样或压缩的逻辑请求成对观察，不按 SSE 片段或握手回退重复发送。
+Notification、SessionEnd、Interrupt、StopFailure、PreModelRequest、PostModelRequest、SubagentStart、SubagentStop 属于纯观察。无论同步或异步都只接受提前审查的授权，结果只留在实例内，不写运行记录、不送模、不恢复。Notification 对仍在等待的审批、问题和回合后空闲状态计时，真实交互重置或抑制提醒，重绘不算用户活动。SessionEnd 只对真正活动的交互实例退役一次，区分 exit、shutdown、resume、branch、clear，使用有界同步清理。Interrupt 依据实际接受的中断或停止，StopFailure 区分提供方和流错误。模型请求事件按采样或压缩的逻辑请求成对观察，不按 SSE 片段或握手回退重复发送。
 
 #### 12.1.11 宿主管理与配置发布
 
@@ -1045,13 +1038,12 @@ Notification、SessionEnd、Interrupt、StopFailure、PreModelRequest、PostMode
 
 重载重新读取用户和项目文件，插件仅复核启动时的源根、清单摘要和已绑定路径。全部成功才对宿主和后续实例发布一个新快照，任何失败保留旧快照。变更来源撤销原授权、拒绝、停用和委托。仅用户文件委托资格失效时撤销委托。停用清除决定，恢复必须重新审查。重置、撤销及来源变化使受影响项尚未交付的反馈失效，已经提交的原生历史保持原样。
 
-#### 12.1.12 尚未开放的十五项事件
+#### 12.1.12 尚未开放的十三项事件
 
-下列事件需要另行补齐真实生产者、消费者、失败处理与验收，当前均不接受配置。前两项是 P7 子代理退出条件。
+下列事件需要另行补齐真实生产者、消费者、失败处理与验收，当前均不接受配置。
 
 | 尚未开放的事件 | 必须先建立的真实触发源和验收条件 |
 | --- | --- |
-| SubagentStart、SubagentStop | P7 的真实子线程、父子身份和权限隔离。验证创建失败、取消与完成竞争，成功启动和终态各通知一次，完成信封唯一 |
 | Elicitation、ElicitationResult | MCP 会话、请求 ID 与用户响应、拒绝或取消配对。问卷无法提供 MCP 生命周期 |
 | PermissionDenied | 独立策略拒绝及可安全披露的原因，区分人工拒绝、Hook 拒绝与执行错误 |
 | TaskCreated、TaskCompleted、TeammateIdle | 任务稳定身份、增量转移和协作成员生命周期。现有 TodoWrite 和 update_plan 只替换整表 |

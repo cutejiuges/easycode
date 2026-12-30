@@ -38,7 +38,7 @@ func assertPlanExecRestore(t *testing.T, live, restored *Conversation) {
 		t.Fatal(err)
 	}
 	var defaultWire responsesRequest
-	if err := codec.Unmarshal(plain.Bytes(), &defaultWire); err != nil || defaultWire.Instructions != "" || len(defaultWire.Tools) != 10 {
+	if err := codec.Unmarshal(plain.Bytes(), &defaultWire); err != nil || defaultWire.Instructions != "" || len(defaultWire.Tools) != 11 {
 		t.Fatal("default request changed planning instructions or ordinary tool catalog", err)
 	}
 	input := testPlanModeInput(t, base)
@@ -109,6 +109,9 @@ func TestPlanProposalSelectsOneCommittedResponsesMessage(t *testing.T) {
 			}
 			terminal := readOpenAITerminal(t, c, stream)
 			ref := domain.AssistantSampleReference{TurnID: c.historySnapshot()[0].TurnID}
+			if _, err := c.ProjectAgentAnswer(ref); err == nil {
+				t.Fatal("uncommitted subagent answer")
+			}
 			if _, ok := c.ProjectPlanProposal(ref); ok {
 				t.Fatal("uncommitted sample was reviewable")
 			}
@@ -129,6 +132,13 @@ func TestPlanProposalSelectsOneCommittedResponsesMessage(t *testing.T) {
 			}
 			if got, ok := c.ProjectPlanProposal(ref); ok != (tc.want != "") || got != tc.want {
 				t.Fatalf("unexpected proposal: %q, %v", got, ok)
+			}
+			expected := ""
+			if tc.want != "" {
+				expected = block
+			}
+			if got, err := c.ProjectAgentAnswer(ref); err != nil || got != expected {
+				t.Fatalf("subagent projection %q: %v", got, err)
 			}
 			stopText, err := c.ProjectAssistantSample(ref)
 			if err != nil || stopText.Text() != tc.stopText {

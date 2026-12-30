@@ -12,9 +12,9 @@
 
 文件编辑入口的声明仍按 `fs.patch` 固定排序；仅在同一快照声明 `fs.write` 时可同时公开只创建语义。两种操作的能力选择须在解释完整输入后唯一确定，缺失任一必要绑定不能声明该组合。
 
-当前注册目录的内置分区 SHALL 恰好包含 `fs.read`、`fs.glob`、`fs.grep`、`fs.patch`、`fs.write`、`process.exec`、`artifact.read`、`skill.read`、`user.question` 与 `task.progress`；Anthropic SHALL 将 patch/command 分别暴露为 structured `Edit`/`Bash`，OpenAI SHALL 将同一 patch/command 能力分别暴露为 custom freeform `apply_patch` 与 structured `exec_command`。内置 facade 按稳定 capability ID、wire kind 与 facade name 确定性排序。snapshot SHALL 具有非空内容派生 source revision、canonical definition bytes 和 fingerprint；调用方修改 getter 返回值不得改变 snapshot。时间戳、cwd、Session/thread/turn identity、随机 invocation/approval ID、权限临时状态、base evidence、diff、命令环境实际值和文件系统枚举顺序 MUST NOT 进入 definition bytes 或 fingerprint。
+当前注册目录的内置分区 SHALL 恰好包含 `fs.read`、`fs.glob`、`fs.grep`、`fs.patch`、`fs.write`、`process.exec`、`artifact.read`、`skill.read`、`user.question`、`task.progress` 与 `agent.run`。Anthropic SHALL 将 patch/command 分别暴露为 structured `Edit`/`Bash`，OpenAI SHALL 将同一 patch/command 能力分别暴露为 custom freeform `apply_patch` 与 structured `exec_command`。内置 facade 按稳定 capability ID、wire kind 与 facade name 确定性排序。snapshot SHALL 具有非空内容派生 source revision、canonical definition bytes 和 fingerprint；调用方修改 getter 返回值不得改变 snapshot。时间戳、cwd、Session/thread/turn identity、随机 invocation/approval ID、权限临时状态、base evidence、diff、命令环境实际值和文件系统枚举顺序 MUST NOT 进入 definition bytes 或 fingerprint。
 
-普通模式（含两个 headless 入口）SHALL 声明完整十项内置能力。仅获准的 macOS 交互普通采样可以在末尾追加本次已共享的 `mcp.call` 入口，按原始服务名、工具名字节序排列，按原始身份、facade 和执行绑定分别查找。每个调用只能对应一个已声明定义，允许多个工具具有同一 MCP capability。动态调用 SHALL 按原采样已选 facade 的身份和 wire 找到不可变校验证据，不能只把 capability 传给通用解码器。未选条目不是声明，发现表不能作为兜底。TUI Plan Mode SHALL 恰好声明 `fs.read`、`fs.glob`、`fs.grep`、`artifact.read`、`skill.read`、`user.question` 与 `task.progress`。两种模式下同一能力的 facade 名称、wire kind、schema、description、服务端 schema 模式及本地参数与结果约束 SHALL 相同。声明快照的 canonical bytes、source revision 与 fingerprint MUST 对应实际声明的定义及顺序，同一目录在相同输入下可重现，声明变化须反映到普通及适用的规划模式指纹。模式筛选只适用于当次采样，Session 恢复及原生历史核验 SHALL 使用完整当前内置分区及各次 MCP 调用的冻结证据并保留先前全部已提交的调用与结果。
+父线程普通模式（含两个 headless 入口）SHALL 声明完整十一项内置能力。仅获准的 macOS 交互普通采样可以在末尾追加本次已共享的 `mcp.call` 入口，按原始服务名、工具名字节序排列，按原始身份、facade 和执行绑定分别查找。每个调用只能对应一个已声明定义，允许多个工具具有同一 MCP capability。动态调用 SHALL 按原采样已选 facade 的身份和 wire 找到不可变校验证据，不能只把 capability 传给通用解码器。未选条目不是声明，发现表不能作为兜底。TUI Plan Mode SHALL 恰好声明 `fs.read`、`fs.glob`、`fs.grep`、`artifact.read`、`skill.read`、`user.question` 与 `task.progress`。前台子线程仅声明 `fs.read`、`fs.glob`、`fs.grep` 和 `artifact.read`。各角色和模式下同一能力的 facade 名称、wire kind、schema、description、服务端 schema 模式及本地参数与结果约束 SHALL 相同。声明快照的 canonical bytes、source revision 与 fingerprint MUST 对应实际声明的定义及顺序，同一目录在相同输入下可重现，声明变化须反映到普通及适用的规划模式指纹。模式筛选只适用于当次采样，子线程的恢复与原生历史核验 SHALL 始终限制在四项读取能力内。父 Session 恢复及原生历史核验 SHALL 使用完整当前内置分区及各次 MCP 调用的冻结证据并保留先前全部已提交的调用与结果。
 
 两个 Provider SHALL 都以 structured Write 暴露 fs.write。Write 的 request、strict decoder、native restore、result codec、候选、policy、executor 和审批展示缺一不可；创建/覆盖证据和 Read observation MUST NOT 进入稳定 definition bytes。
 
@@ -28,15 +28,15 @@
 
 #### Scenario: Expose the complete current catalog
 - **WHEN** Runtime 在没有共享 MCP 工具时编译普通模式的 Provider 请求
-- **THEN** catalog只声明Read、ReadArtifact、Glob、Grep、Write、对应Provider的Edit或apply_patch以及Bash或exec_command，额外声明 structured Skill、对应 Provider 的 structured 提问 facade 与任务进度 facade，不声明MCP、Agent、后台进程或write_stdin
+- **THEN** catalog只声明Read、ReadArtifact、Glob、Grep、Write、对应Provider的Edit或apply_patch以及Bash或exec_command，额外声明 structured Skill、对应 Provider 的 structured 提问、任务进度和委派 facade，不声明MCP、后台进程或write_stdin
 
 #### Scenario: Expose the complete read-only catalog
 - **WHEN** 将当前catalog中的只读子集投影给审计或测试
-- **THEN** 该子集仍恰好包含Read、ReadArtifact、Glob、Grep、Skill，Patch、Write、Exec、Question 与 Task 作为独立 exclusive 能力存在且不冒充只读工具
+- **THEN** 该子集仍恰好包含Read、ReadArtifact、Glob、Grep、Skill，Patch、Write、Exec、Question、Task 与 Agent 作为独立 exclusive 能力存在且不冒充只读工具
 
 #### Scenario: Expose only current contracts
 - **WHEN** 将当前catalog与早期开发期catalog比较
-- **THEN** 当前唯一内置分区包含十项能力，Plan Mode 从中派生声明快照，系统不保留旧 catalog、旧 schema 或兼容分支
+- **THEN** 当前唯一内置分区包含十一项能力，Plan Mode 从中派生声明快照，系统不保留旧 catalog、旧 schema 或兼容分支
 
 #### Scenario: Expose Provider-specific mutation wire
 - **WHEN** 分别读取 Anthropic 与 OpenAI 的普通模式声明快照
@@ -59,29 +59,29 @@
 
 #### Scenario: Expose executable artifact reading
 - **WHEN** 构造两家 Provider 的普通模式声明快照
-- **THEN** 内置分区恰好十项能力，ReadArtifact 具有完整 request、reducer、native restore、policy、executor 和 result codec
+- **THEN** 内置分区恰好十一项能力，ReadArtifact 具有完整 request、reducer、native restore、policy、executor 和 result codec
 
 两家 Provider SHALL 以 structured Skill 暴露 skill.read，具备完整读取、validator、policy、来源范围约束、renderer 与恢复实现。目录为空仍保留真实 executor，未知名称返回安全错误，不暴露未来来源能力。
 
 #### Scenario: Expose executable Skill loading
 - **WHEN** 两家 Provider 构造普通模式声明快照
-- **THEN** 内置分区均恰好十项能力，Skill 的主文档与资源分支都有 typed input/result，定义不包含实际目录正文或绝对路径
+- **THEN** 内置分区均恰好十一项能力，Skill 的主文档与资源分支都有 typed input/result，定义不包含实际目录正文或绝对路径
 
 user.question SHALL 具有完整 typed input/result、strict decoder、policy、实际交互执行消费者、renderer 和 native restore。Anthropic facade 为 AskUserQuestion，OpenAI facade 为 request_user_input，均为 structured wire。该能力不操作文件、进程或网络，不生成虚构 sandbox 候选或副作用批准；无交互宿主由真实执行路径返回配对不可用结果。目录定义中不得出现动态题目、回答、请求身份、结果余额或 UI 状态。
 
 #### Scenario: Expose executable user questions
 - **WHEN** 两家 Provider 构造完整当前 catalog
-- **THEN** 内置分区均恰好十项真实能力，提问 facade 按既有规则排序，不能只提供 schema 而没有交互、拒绝及恢复消费者
+- **THEN** 内置分区均恰好十一项真实能力，提问 facade 按既有规则排序，不能只提供 schema 而没有交互、拒绝及恢复消费者
 
 #### Scenario: Keep the read-only subset precise
 - **WHEN** 检查可并行读取子集
 - **THEN** 仍为 Read、Glob、Grep、ReadArtifact、Skill，提问不因没有文件写入而被放入并行读批次
 
-`task.progress` SHALL 是当前第十项真实内置能力，Anthropic facade 为 structured `TodoWrite`，OpenAI facade 为 structured `update_plan`。两家 SHALL 使用各自严格参数契约并归一化为同一有界完整清单替换；schema、decoder、validator、结果消费者、展示、持久化及恢复缺一不可。任务能力为无需普通副作用批准的 exclusive 调度屏障，不冒充并行读取或文件写入，不触发 PreToolUse/PostToolUse/PostToolUseFailure。任务标签、activeForm、状态、说明、来源身份与当前清单 MUST NOT 进入静态定义或 catalog fingerprint。
+`task.progress` SHALL 是当前真实内置能力之一，Anthropic facade 为 structured `TodoWrite`，OpenAI facade 为 structured `update_plan`。两家 SHALL 使用各自严格参数契约并归一化为同一有界完整清单替换；schema、decoder、validator、结果消费者、展示、持久化及恢复缺一不可。任务能力为无需普通副作用批准的 exclusive 调度屏障，不冒充并行读取或文件写入，不触发 PreToolUse/PostToolUse/PostToolUseFailure。任务标签、activeForm、状态、说明、来源身份与当前清单 MUST NOT 进入静态定义或 catalog fingerprint。
 
 #### Scenario: Expose Provider-specific task progress facades
 - **WHEN** 读取两家完整当前 catalog
-- **THEN** 内置分区恰好十项真实能力，Anthropic 声明 TodoWrite，OpenAI 声明 update_plan，二者映射 task.progress
+- **THEN** 内置分区恰好十一项真实能力，Anthropic 声明 TodoWrite，OpenAI 声明 update_plan，二者映射 task.progress
 - **THEN** 改变当前任务清单不改变定义 bytes、source revision 或 fingerprint，五项并行只读子集保持不变
 
 
@@ -94,8 +94,8 @@ user.question SHALL 具有完整 typed input/result、strict decoder、policy、
 - **THEN** 仅前者显式传 `strict:false`，后者不带此字段。前者允许省略 explanation 且不接受 null，其他能力的模式由各自定义决定
 
 #### Scenario: Preserve explicit modes for all function tools including update_plan
-- **WHEN** 两家实际请求编译完整十项内置能力目录
-- **THEN** Responses 的 Read、Glob、Grep、ReadArtifact、Skill、exec_command 与 update_plan 显式 `strict:false`，Write 与 request_user_input 显式 `strict:true`。custom 与 Anthropic 不带该字段。同一模式进入目录和实际请求属性证据
+- **WHEN** 两家实际请求编译完整十一项内置能力目录
+- **THEN** Responses 的 Read、Glob、Grep、ReadArtifact、Skill、exec_command 与 update_plan 显式 `strict:false`，Write、request_user_input 与 run_agent 显式 `strict:true`。custom 与 Anthropic 不带该字段。同一模式进入目录和实际请求属性证据
 
 #### Scenario: Reject a facade mode omitted from catalog identity
 - **WHEN** facade schema 模式变化但 catalog canonical definition、source revision 或 fingerprint 没有对应变化
@@ -124,7 +124,7 @@ user.question SHALL 具有完整 typed input/result、strict decoder、policy、
 
 ### Requirement: Completed samples produce typed ready calls
 
-Provider completed sample SHALL 将原生 native commit、normalized usage 与按模型 item 顺序排列的 ready calls 作为一个不可分割的 prepared value 交给 Runtime。每个 ready call MUST 包含合法 Provider call ID、非空 facade identity、已解析 capability 以及 `ReadInput`、`GlobInput`、`GrepInput`、`PatchInput`、`WriteInput`、`ExecInput`、`ReadArtifactInput`、`SkillInput`、`QuestionInput` 或任务进度更新封闭联合中的恰好一种；核心导出边界 MUST NOT 接受或返回 `any`、无约束动态 map 或 input revision router。
+Provider completed sample SHALL 将原生 native commit、normalized usage 与按模型 item 顺序排列的 ready calls 作为一个不可分割的 prepared value 交给 Runtime。每个 ready call MUST 包含合法 Provider call ID、非空 facade identity、已解析 capability 以及 `ReadInput`、`GlobInput`、`GrepInput`、`PatchInput`、`WriteInput`、`ExecInput`、`ReadArtifactInput`、`SkillInput`、`QuestionInput`、任务进度更新、前台委派或选定的 MCP 调用封闭联合中的恰好一种输入；核心导出边界 MUST NOT 接受或返回 `any`、无约束动态 map 或 input revision router。
 
 Anthropic patch与command参数必须由完整structured JSON strict decode；OpenAI patch输入必须由完整custom freeform parser消费，command参数必须由完整structured JSON strict decode。参数delta、未闭合原生item、未在当前回合的采样快照声明的工具、重复Provider call ID、capability与typed input不匹配、未知字段、尾随JSON/patch文本、未支持操作或超限输入 MUST 使sample失败，不得产生ready call、native commit、sample usage、approval或工具I/O。
 
@@ -229,13 +229,13 @@ Write 的目标/目录检查与候选读取 SHALL 遵循上述 Patch 的 ready d
 
 ### Requirement: Tool turns use a bounded ordered multi-sample loop
 
-一个用户turn SHALL支持最多16个Provider samples和累计最多64个tool calls。completed sample 不含 tool calls 时 SHALL 在 Stop 或最终提交前按 extension/async-hooks 判断本轮唯一一次异步上下文续轮机会。仅在已有合格上下文且预算和预检均允许时同批提交 sample、usage 与异步上下文并继续，不领取 steering、不占用 Stop 续轮额度。其余情况按原完成边界处理，无同步 Stop 时沿原路径结束，有同步 Stop 时先保存 sample/usage/plan，检查通过才完成，正常授权阻断则按 Stop 契约继续同 turn。含可执行 calls 时，Scheduler SHALL按call index把连续`parallel_read`调用组成最大8并发的批次，并把每个`exclusive` Patch、Write、Exec、Question、Task 或 MCP 调用作为前后屏障。Runtime SHALL在到达每个调用或批次时完成其policy；Patch候选准备和所需approval只能在其前序批次结果durable后发生，matching decision收口后才可越过该屏障。结果收集到固定call slot并按call index durable提交全部results和匹配Provider-native outputs，outputs durable后才可开始下一sample。
+一个用户turn SHALL支持最多16个Provider samples和累计最多64个tool calls。completed sample 不含 tool calls 时 SHALL 在 Stop 或最终提交前按 extension/async-hooks 判断本轮唯一一次异步上下文续轮机会。仅在已有合格上下文且预算和预检均允许时同批提交 sample、usage 与异步上下文并继续，不领取 steering、不占用 Stop 续轮额度。其余情况按原完成边界处理，无同步 Stop 时沿原路径结束，有同步 Stop 时先保存 sample/usage/plan，检查通过才完成，正常授权阻断则按 Stop 契约继续同 turn。含可执行 calls 时，Scheduler SHALL按call index把连续`parallel_read`调用组成最大8并发的批次，并把每个`exclusive` Patch、Write、Exec、Question、Task、Agent 或 MCP 调用作为前后屏障。Runtime SHALL在到达每个调用或批次时完成其policy；Patch候选准备和所需approval只能在其前序批次结果durable后发生，matching decision收口后才可越过该屏障。结果收集到固定call slot并按call index durable提交全部results和匹配Provider-native outputs，outputs durable后才可开始下一sample。
 
-当前Read、Glob、Grep、ReadArtifact、Skill属于`parallel_read`，Patch、Write、Exec、Question、Task 与 MCP 属于 `exclusive`。单个调用的普通执行错误、拒绝、冲突或无匹配结果不得取消independent sibling；`abort`、turn取消或poisoned状态按取消契约收口。同组工具完成顺序、approval 响应时间和实际执行时间不得改变工具事实的相对顺序、Provider output 顺序、preview bytes 或同一已提交历史对应的后续请求。超过sample/call上限 SHALL以稳定英文`tool_loop_limit_exceeded`失败，并且已经durable的sample、approval、ledger和outputs不得被删除或改写。
+当前Read、Glob、Grep、ReadArtifact、Skill属于`parallel_read`，Patch、Write、Exec、Question、Task、Agent 与 MCP 属于 `exclusive`。单个调用的普通执行错误、拒绝、冲突或无匹配结果不得取消independent sibling；`abort`、turn取消或poisoned状态按取消契约收口。同组工具完成顺序、approval 响应时间和实际执行时间不得改变工具事实的相对顺序、Provider output 顺序、preview bytes 或同一已提交历史对应的后续请求。超过sample/call上限 SHALL以稳定英文`tool_loop_limit_exceeded`失败，并且已经durable的sample、approval、ledger和outputs不得被删除或改写。
 
 本条的 exclusive 屏障和串行审批语义 SHALL 同样适用于 Write；不能将非 Patch 调用默认视作 parallel_read。
 
-Patch、Write、Exec SHALL 在前序批次结果已提交且预算已结清后，按同一操作快照匹配工具 Hook。单个事件的同步与异步匹配合计最多 8 项，超出时不得截取前八项执行。包含同步控制项的超限组以 hook_match_limit 阻断本次调用。全部异步的超限组跳过并报告安全诊断，交互式调用仍按原权限流程处理。headless 继续按 tool/approval 在候选前拒绝匹配的 mutation，不因跳过后台派发而放行。单次同步门禁拒绝、普通检查错误或超限只影响原 call slot，后序独立调用仍按原序处理。取消、abort、无法确认清理或持久化、已 poisoned 等致命状态按现有规则停止后续准入。只读调用、Question、Task 和 MCP 不触发工具 Hook。无匹配时保留该回合模式的目录、调度与 facade 契约。
+Patch、Write、Exec SHALL 在前序批次结果已提交且预算已结清后，按同一操作快照匹配工具 Hook。单个事件的同步与异步匹配合计最多 8 项，超出时不得截取前八项执行。包含同步控制项的超限组以 hook_match_limit 阻断本次调用。全部异步的超限组跳过并报告安全诊断，交互式调用仍按原权限流程处理。headless 继续按 tool/approval 在候选前拒绝匹配的 mutation，不因跳过后台派发而放行。单次同步门禁拒绝、普通检查错误或超限只影响原 call slot，后序独立调用仍按原序处理。取消、abort、无法确认清理或持久化、已 poisoned 等致命状态按现有规则停止后续准入。只读调用、Question、Task、Agent 和 MCP 不触发工具 Hook。无匹配时保留该回合模式的目录、调度与 facade 契约。
 
 适用工具 Hook 的 exclusive 屏障内 SHALL 先冻结匹配的同步 PreToolUse 计划并依序完成门禁，随后冻结同步后置计划及审查信任，再按最终有效输入准备候选和判定权限。只有真实 ask 才运行 PermissionRequest，同步裁决完成后仅在仍需人审时发布普通审批。所有同步检查的计划、信任、执行和结果都不得越过前序结果或与后序工具重叠。同步 Pre、PermissionRequest 与实际选中的同步后置分支共用原调用 30 秒检查执行额度。
 
@@ -398,7 +398,7 @@ Plan Mode 已准入的五项读取 SHALL 继续遵循既有只读批次、结果
 
 每个exclusive Patch的started只能在其前序结果durable且matching allow fact写入后出现。Runtime SHALL按调度批次执行已started调用并在固定slot收集结果；到达denied/cancelled调用时，该终态也占据原call slot，最终result facts按call index写入。若某次approval、result或started append确定失败，该调用及后续调用不得执行；更早已accepted的调用仍 MUST恰好执行一次。无法确认approval、result或started是否durable的失败 MUST poison Session；恢复阶段不得猜测、重新询问或自动执行。
 
-同一invocation ID MUST NOT自动执行两次。恢复阶段 MUST NOT执行任何invocation：patch ready且没有approval的调用关闭为`cancelled/session_interrupted_before_approval`；已有allow但没有started的调用关闭为`cancelled/session_interrupted_before_execution`；started但没有result的调用关闭为`outcome_uncertain`。Read、Glob、Grep与Patch均不声明可恢复重试例外。
+同一invocation ID MUST NOT自动执行两次。恢复阶段 MUST NOT执行任何invocation：patch ready且没有approval的调用关闭为`cancelled/session_interrupted_before_approval`；已有allow但没有started的调用关闭为`cancelled/session_interrupted_before_execution`；已持久准入且有可验证完整子完成凭据的 Agent 按 session/resume 补原冻结结果。核验受阻、证据冲突或损坏时拒绝恢复。只有经确认缺少完整凭据的 Agent 和其他 started 但没有 result 的调用才关闭为`outcome_uncertain`。Read、Glob、Grep与Patch均不声明可恢复重试例外。
 
 Write SHALL 与 Patch 使用相同的审批 ledger、accepted started、至多一次执行与三种崩溃补偿边界。恢复不得扫描目录、查询文件存在性、清理暂存项或自动重试 Write。
 
@@ -439,7 +439,7 @@ Write SHALL 与 Patch 使用相同的审批 ledger、accepted started、至多�
 - **THEN** Session以失败或poisoned状态阻止新的Provider副作用
 
 #### Scenario: Recover an uncertain invocation
-- **WHEN** journal包含execution started但没有对应result
+- **WHEN** journal 包含 execution started 但没有对应 result，且该调用为普通非委派工具，或已确认对应 Agent 的子目标确实不存在或仅有合法未完成前缀
 - **THEN** resume不调用任一executor，并把invocation收口为`outcome_uncertain`
 
 #### Scenario: Do not replay a published Write after a crash
@@ -563,7 +563,7 @@ Task success SHALL 使用最多 1 KiB 的固定格式英文计数确认 preview�
 
 恢复 SHALL NOT重新批准或执行命令：ready且没有approval的Exec关闭为`cancelled/session_interrupted_before_approval`；allow fact后没有started的Exec关闭为`cancelled/session_interrupted_before_execution`；started而没有result的Exec关闭为`outcome_uncertain`。每种补偿 MUST占据原call slot并产生匹配Provider output。
 
-仅用户明确接管的本组最后一个 Exec 允许用持久化交接回执关闭工具位置。整组原生输出提交并完成安装后 SHALL 允许后续对话、Read、Glob、Grep、ReadArtifact、Skill、Question 和 Task 按原顺序继续。每个会话只允许一条未结算的后台命令。后续 Patch、Write 或 Exec 必须在检查、准备、取得额度、审批和执行前等待前一命令结算。模型调用的 ready 及组位置可以已确认，等待期间不可越序，允许用户取消等待中的回合，完成后重新检查当前准入条件。
+仅用户明确接管的本组最后一个 Exec 允许用持久化交接回执关闭工具位置。整组原生输出提交并完成安装后 SHALL 允许后续对话、Read、Glob、Grep、ReadArtifact、Skill、Question 和 Task 按原顺序继续。每个会话只允许一条未结算的后台命令。后续 Patch、Write、Exec 或 Agent 必须在检查、准备、取得额度、审批和执行前等待前一命令结算。模型调用的 ready 及组位置可以已确认，等待期间不可越序，允许用户取消等待中的回合，完成后重新检查当前准入条件。
 
 #### Scenario: Enforce an Exec barrier
 - **WHEN** 一个Exec位于两个只读批次之间
@@ -730,3 +730,27 @@ Task success SHALL 使用最多 1 KiB 的固定格式英文计数确认 preview�
 #### Scenario: Reject a forged entry alongside a correctable file
 - **WHEN** 同批包含未声明的 MCP 名字与可纠正路径错误
 - **THEN** 拒绝该采样，不能把伪造入口作为合法未执行同伴持久化
+
+### Requirement: Foreground delegation occupies an exclusive tool position
+
+`agent.run` SHALL 按 tool/foreground-subagent 暴露为可执行能力。普通父采样允许，无需普通副作用批准，不触发 mutation 工具检查。仅接受当前实际声明的调用。前序读批、需要等待的命令和本位置的结果提交依序形成屏障，禁止并行委派。等待命令与申请普通审批分别判断，离线核验须拒绝仍存在未结算后台命令时的 Agent started。后续独立工具不因普通委派失败而取消。
+
+#### Scenario: Enforce declaration at the batch boundary
+- **WHEN** Plan 或子采样发出 Agent、run_agent 或其他未声明能力，且与合法 Read 混合
+- **THEN** 整批按未声明工具处理，无准备、批准、执行、子创建或观察副作用。禁止回退到完整父目录
+
+#### Scenario: Respect foreground order
+- **WHEN** 同组依次为 Read、Agent、Grep，且先前的后台命令尚未结算
+- **THEN** 允许前序 Read 按既有规则执行。Agent 在前序结果提交且命令收口后才保留资源，Grep 等到本位置确定提交和预算结清后才执行
+
+#### Scenario: Keep distinct child reads
+- **WHEN** 子模型请求四项允许的读取工具
+- **THEN** 使用各自原始定义与相对顺序及同一严格解码规则。内部读批可并发，输出仍按原调用顺序配对。没有动态后缀、Skill、提问、任务或写执行入口
+
+#### Scenario: Interrupt a pending command barrier
+- **WHEN** Agent 仍在等待原后台命令结算时用户取消父回合
+- **THEN** 不占用子名额，不写 Agent started，不创建子任务。保留已确认的命令回执及其独立收尾，按原序配对取消结果
+
+#### Scenario: Protect a confirmed admission when notification fails
+- **WHEN** 父 Agent started 已确认，随后宿主启动投影失败
+- **THEN** 已接收的位置仅进行一次取消派发与清理，禁止实际打开子资源、执行后项或补写未确认后缀。重开只从持久前缀处理

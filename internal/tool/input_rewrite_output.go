@@ -212,6 +212,10 @@ func ValidateResultInput(inv Invocation, result InvocationResult) error {
 		if result.questionInput != inv.question.Input() {
 			return errors.New("question result input mismatch")
 		}
+	case CapabilityAgent:
+		if result.agent.InputDigest != inv.agent.input.Digest() || result.agent.Role != inv.agent.input.Role {
+			return errors.New("agent input mismatch")
+		}
 	case CapabilityTaskProgress:
 		if !inv.task.input.Equal(result.taskInput) {
 			return errors.New("task result input mismatch")
@@ -260,6 +264,8 @@ func validateRecoveryInputResult(result InvocationResult, admission ExecutionAdm
 // hasExecutionOutput 只核对由执行产生的字段。请求路径、模式和拒绝原因可在准入前确定。
 func (r InvocationResult) hasExecutionOutput() bool {
 	switch r.capability {
+	case CapabilityAgent:
+		return r.agent.Receipt != nil
 	case CapabilityMCP:
 		return r.mcpMetadata.Representation != ""
 	case CapabilityExec:

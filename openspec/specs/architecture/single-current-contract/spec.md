@@ -126,7 +126,7 @@ codec SHALL 按条提供 JSON 数组分帧，验证定界及尾部 EOF，区分�
 
 ### Requirement: Hook execution uses one typed contract and shared owned lifecycle
 
-Hook 能力 SHALL 限于 PreToolUse、PostToolUse、PostToolUseFailure、Stop、PreCompact、PostCompact、SessionStart、UserPromptSubmit、PermissionRequest、SessionEnd、Notification、StopFailure、Interrupt、PreModelRequest、PostModelRequest 的 command 声明。每种事件必须具备真实触发、严格解码、校验、实际消费和测试。未实现事件或行为不得保留可执行 kind、空 facade 或占位策略。Hook 输入/结果、信任命令/事件、执行计划、Session facts 和 recovery 子状态 MUST 使用封闭强类型，核心导出边界不得接受或返回 any 或动态 map，未知字段或 kind 必须失败关闭。
+Hook 能力 SHALL 限于 PreToolUse、PostToolUse、PostToolUseFailure、Stop、PreCompact、PostCompact、SessionStart、UserPromptSubmit、PermissionRequest、SessionEnd、Notification、StopFailure、Interrupt、PreModelRequest、PostModelRequest、SubagentStart、SubagentStop 的 command 声明。每种事件必须具备真实触发、严格解码、校验、实际消费和测试。未实现事件或行为不得保留可执行 kind、空 facade 或占位策略。Hook 输入/结果、信任命令/事件、执行计划、Session facts 和 recovery 子状态 MUST 使用封闭强类型，核心导出边界不得接受或返回 any 或动态 map，未知字段或 kind 必须失败关闭。
 
 Exec 与 Hook SHALL 共用语义一致的进程接受、并行 I/O、取消、退出观察和最终清理保证，同时分别保留审批、输出、sandbox 和结果策略；不得通过伪造模型调用或借用普通工具 grant 启动 Hook。共享进程边界不得依赖 Runtime、宿主、Provider wire、Tool result 或 Session。Skills 与 Hooks 共用文件打开骨架时 MUST 保留各自来源 authority 与既有安全语义，不得引入跨来源 fallback。
 
@@ -377,3 +377,19 @@ Anthropic Messages 与 OpenAI Responses SHALL 共用采样、独立摘要、历�
 #### Scenario: Separate creation from explicit resource operations
 - **WHEN** 构造路径通过真实导入别名发起文件读取或网络连接，另一个纯内存构造使用同名局部对象，资源操作仅在显式打开或运行阶段执行
 - **THEN** 拒绝构造时的真实副作用，接受可辨认的局部同名操作和生命周期明确的合法路径，同一函数内的局部遮蔽不能导致外层真实调用漏检。不宣称已证明全部动态分派
+
+### Requirement: Only the implemented foreground boundary exits the P7 placeholder
+
+子代理能力 SHALL 以实际使用的准入、预算、取消、清理及完成事实接入。控制边界只消费稳定领域值，不依赖运行时、具体服务、存储、工具实现或终端。应用负责装配，运行时驱动既有回合与原始调用提交，工具只定义可执行契约和结果，服务解释原生语义。仅已落地的子代理占位可退出例外。禁止无消费者的 fork 模式、后台协议、通用空控制接口、假执行器及兼容读取分支。
+
+#### Scenario: Keep guards for the remaining exceptions
+- **WHEN** 启用受限前台执行并更新真实消费者及边界检查
+- **THEN** 子代理脱离原占位清单，其他例外和禁止反向依赖的检查保留。新增协议事实均有严格构造、解码、验证与实际消费者
+
+#### Scenario: Enforce real bindings
+- **WHEN** 尝试只给普通父线程配置四项工具，或为子线程装配写入、MCP 或普通用户入口
+- **THEN** 配置不合法，不能用空执行器、默认全目录或仅在展示时隐藏工具规避检查
+
+#### Scenario: Isolate role-specific dependencies at startup
+- **WHEN** 尝试用可发出审批的配置、缺失终答投影或缺失读取执行器的资源打开子操作
+- **THEN** 必须在子请求前拒绝并释放本次持有资源。只读子操作不得间接取得普通宿主、扩展、委派或命令执行入口

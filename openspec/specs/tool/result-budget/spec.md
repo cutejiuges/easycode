@@ -7,7 +7,7 @@
 
 ### Requirement: Tool preview budgets have explicit units and deterministic allocation
 
-系统 SHALL 计量最终模型 preview 的 UTF-8 bytes，包含行号、结果说明、省略提示和 artifact 引用。Read/Exec/ReadArtifact 单次上限为 256 KiB、Glob/Grep/MCP 为 64 KiB、Skill 为 128 KiB，每 sample 总上限 512 KiB、每 turn 总上限 2 MiB。Patch/Write 返回紧凑摘要且服从累计额度。task.progress 的成功 preview SHALL 仅为固定英文计数确认，最多 1 KiB，不回显任务正文、activeForm 或 explanation，沿同一每 call 1 KiB 安全预留及累计额度分配，不建立额外正文预算。计数不是 token window 或完整网络请求大小；实际序列化膨胀 MUST 仍经过 Provider 编译及既有请求检查。
+系统 SHALL 计量最终模型 preview 的 UTF-8 bytes，包含行号、结果说明、省略提示和 artifact 引用。Read/Exec/ReadArtifact 单次上限为 256 KiB、Glob/Grep/MCP 为 64 KiB、Skill 为 128 KiB、Agent 为 32 KiB，每 sample 总上限 512 KiB、每 turn 总上限 2 MiB。Patch/Write 返回紧凑摘要且服从累计额度。task.progress 的成功 preview SHALL 仅为固定英文计数确认，最多 1 KiB，不回显任务正文、activeForm 或 explanation，沿同一每 call 1 KiB 安全预留及累计额度分配，不建立额外正文预算。计数不是 token window 或完整网络请求大小；实际序列化膨胀 MUST 仍经过 Provider 编译及既有请求检查。
 
 分配 SHALL 按 call index 与已冻结结果计费，为当前 sample 后续 calls 和本 turn 剩余 64-call 上限位置各保留每项 1 KiB 安全结果空间；两者分别约束 sample/turn 剩余额度，不重复扣费。当前 allowance 为单次上限、sample 扣除后续预留的余额、turn 扣除后续预留的余额中的最小值。加减 MUST 检测溢出/下溢；并行完成时间不能改变分配。预算只处理新结果，同轮追加不重置，已 durable 结果不能重新裁剪。
 
@@ -203,7 +203,7 @@ Pre 段 SHALL 仅在同步门禁通过、最终选择已确认、真实工具执
 
 ### Requirement: A capability has one preview ceiling across result boundaries
 
-每项当前工具的模型预览静态上限 SHALL 对初始化、在线分配、最终冻结和已保存结果校验一致。按 UTF-8 bytes 计，Read、ReadArtifact、Patch、Write、Exec 上限为 256 KiB，Glob、Grep、MCP 为 64 KiB，Skill、Question 为 128 KiB，Task 为 1 KiB。更小的动态额度和工具语义约束仍然有效。未知能力、超静态上限的冻结额度或超出额度的实际字节 MUST 被拒绝，不得使用通用额度掩盖冲突。
+每项当前工具的模型预览静态上限 SHALL 对初始化、在线分配、最终冻结和已保存结果校验一致。按 UTF-8 bytes 计，Read、ReadArtifact、Patch、Write、Exec 上限为 256 KiB，Glob、Grep、MCP 为 64 KiB，Skill、Question 为 128 KiB，Agent 为 32 KiB，Task 为 1 KiB。更小的动态额度和工具语义约束仍然有效。未知能力、超静态上限的冻结额度或超出额度的实际字节 MUST 被拒绝，不得使用通用额度掩盖冲突。
 
 #### Scenario: Identical byte counts serve different purposes
 - **WHEN** ReadArtifact 受单页读取限制，或工具还有执行捕获、保存和显示限制
@@ -260,3 +260,19 @@ MCP SHALL 在批准前使用当前分配检查是否可执行。全局正文额�
 #### Scenario: Distinguish framing, disclosure and preview limits
 - **WHEN** 超过 1 MiB 的帧无法完整读取，另一次已确认的规范正文超过上限，第三次合格结构化内容仅超过当前预览额度
 - **THEN** 依次为执行不确定、已响应但扣留、已确认成功并按预算摘要和尝试完整保存。各自只计一次实际预览，无重复派发
+
+### Requirement: An agent result consumes its original parent allowance once
+
+委派 SHALL 在父原位置冻结动态额度与原始字节数。超额的成功正文必须为 LF 和 `[truncated]` 留位后取最大完整 UTF-8 前缀。标记计入预览，状态为 shortened。未超额正文逐字保留。子工具使用独立账本，不借用父额度。完整子凭据的结果沿用原额度和预算原因，缺证据的安全补偿遵循 recovery 约束。
+
+#### Scenario: Clip a multibyte answer fairly
+- **WHEN** 动态额度小于 32 KiB 且截点落在汉字中间
+- **THEN** 返回合法 UTF-8 及单个截断提示，不超过 allowance，不侵占后续安全空间，不回传可读子 artifact
+
+#### Scenario: Reinstall a receipt
+- **WHEN** 子成功预览已冻结，父结果尚未落盘
+- **THEN** 原字节、原因、额度和分项统计全部保持，只对父最终预览记一次实际字节，禁止用恢复额度再次裁剪
+
+#### Scenario: Refuse exhausted parent preview before launch
+- **WHEN** 轮到委派位置时父预览正文额度已耗尽，只有安全终态空间
+- **THEN** 原位置为 `result_budget_exceeded`，不创建子身份或产生额外采样。禁止把局部预览上限误判为全局耗尽

@@ -55,7 +55,6 @@ explore -> propose -> review/confirm -> apply -> verify -> archive
 
 - `internal/protocol/event.go` 中未来的 `ItemID`/`CallID` 字段
 - `internal/domain/types.go` 中未来的 `ItemID`/`CallID`
-- `internal/subagent/control.go`
 - `internal/telemetry/logger.go`
 
 ## 4. Provider 与缓存

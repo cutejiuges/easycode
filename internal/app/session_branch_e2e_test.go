@@ -838,9 +838,8 @@ func branchContextFixture(t *testing.T, ctx context.Context, resources *chatReso
 	return result
 }
 
-func TestSessionBranchStartsOpenAIWebSocketWithoutSourceCursor(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+func openSocketFixture(t *testing.T, ctx context.Context, sample func(io.Writer, int)) (*httptest.Server, <-chan []byte, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
 	requests := make(chan []byte, 4)
 	var connections, attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -863,7 +862,7 @@ func TestSessionBranchStartsOpenAIWebSocketWithoutSourceCursor(t *testing.T) {
 				return
 			}
 			var events bytes.Buffer
-			writeOpenAIAppTurn(&events, n)
+			sample(&events, n)
 			for _, line := range bytes.Split(events.Bytes(), []byte("\n")) {
 				if event, ok := bytes.CutPrefix(line, []byte("data: ")); ok {
 					if err := socket.Write(ctx, websocket.MessageText, event); err != nil {
@@ -873,6 +872,53 @@ func TestSessionBranchStartsOpenAIWebSocketWithoutSourceCursor(t *testing.T) {
 			}
 		}
 	}))
+
+	return server, requests, &connections, &attempts
+}
+
+func TestForegroundAgentWebSocketCursors(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	server, requests, connections, attempts := openSocketFixture(t, ctx, func(w io.Writer, n int) {
+		switch n {
+		case 1:
+			serveWriteScenarioSample(w, domain.ProviderOpenAI, n, []writeScenarioCall{{"run_agent", `{"description":"Find config","subagent_type":"Explore","prompt":"Locate configuration"}`}})
+		case 2:
+			serveWriteScenarioSample(w, domain.ProviderOpenAI, n, []writeScenarioCall{{"Glob", `{"pattern":"*.go"}`}})
+		default:
+			var buf bytes.Buffer
+			writeOpenAIAppTurn(&buf, n)
+			_, _ = w.Write(bytes.ReplaceAll(buf.Bytes(), []byte(`"phase":"final"`), []byte(`"phase":"final_answer"`)))
+		}
+	})
+	defer server.Close()
+	cfg := cacheFixtureConfigMode(t, config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, Model: "fixture-model", BaseURL: server.URL, APIKey: secret.New("agent-fixture")}}, true, "websocket_auto")
+	root := filepath.Join(privateAppTempDir(t), "sessions")
+	host := mustOpenChatResources(t, ctx, cfg, root, "", privateAppTempDir(t))
+	submitAppTurnContext(t, ctx, host, "Parent request")
+	closeAppTestResources(t, host)
+	if connections.Load() != 2 || attempts.Load() != 4 {
+		t.Fatalf("connections=%d attempts=%d", connections.Load(), attempts.Load())
+	}
+	_, plan := loadToolLoopPlan(t, root, host.identity.ThreadID)
+	parent, _ := domain.ThreadCacheKey(host.identity.ThreadID)
+	proof := plan.Tools[0].Result.AgentResult().Receipt
+	if proof == nil {
+		t.Fatal("missing agent receipt")
+	}
+	child, _ := domain.ThreadCacheKey(proof.Child)
+	for i, key := range []string{parent, child, child, parent} {
+		body := <-requests
+		if !bytes.Contains(body, []byte(key)) || bytes.Contains(body, []byte("previous_response_id")) != (i > 1) || i == 2 && !bytes.Contains(body, []byte(`"previous_response_id":"write-2"`)) || i == 3 && !bytes.Contains(body, []byte(`"previous_response_id":"write-1"`)) {
+			t.Fatalf("cursor mismatch at %d", i)
+		}
+	}
+}
+
+func TestSessionBranchStartsOpenAIWebSocketWithoutSourceCursor(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	server, requests, connections, attempts := openSocketFixture(t, ctx, writeOpenAIAppTurn)
 	defer server.Close()
 	var destinationConnections atomic.Int32
 	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

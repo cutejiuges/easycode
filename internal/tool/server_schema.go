@@ -27,7 +27,7 @@ func serverSchemaMode(family domain.ProviderFamily, wire ProviderWireKind, capab
 		return ServerSchemaNotApplicable
 	}
 	switch capability {
-	case CapabilityWrite, CapabilityQuestion:
+	case CapabilityWrite, CapabilityQuestion, CapabilityAgent:
 		return ServerSchemaStrict
 	case CapabilityRead, CapabilityGlob, CapabilityGrep, CapabilitySkill, CapabilityReadArtifact, CapabilityTaskProgress, CapabilityExec:
 		return ServerSchemaBestEffort

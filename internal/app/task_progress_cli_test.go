@@ -94,7 +94,7 @@ func validateTaskServiceSchema(family domain.ProviderFamily, body []byte) error 
 	found := false
 	for _, facade := range request.Tools {
 		if family == domain.ProviderOpenAI && facade.Type == "function" {
-			want := facade.Name == "Write" || facade.Name == "request_user_input"
+			want := facade.Name == "run_agent" || facade.Name == "Write" || facade.Name == "request_user_input"
 			if facade.Strict == nil || *facade.Strict != want || facade.Parameters.AdditionalProperties == nil || *facade.Parameters.AdditionalProperties {
 				return fmt.Errorf("invalid function schema mode for %s", facade.Name)
 			}
@@ -153,7 +153,7 @@ func validateTaskServiceSchema(family domain.ProviderFamily, body []byte) error 
 			return fmt.Errorf("TodoWrite activeForm is required")
 		}
 	}
-	if !found || len(request.Tools) != 10 {
+	if !found || len(request.Tools) != 11 {
 		return fmt.Errorf("task catalog is incomplete")
 	}
 	return nil

@@ -176,6 +176,8 @@ func (tg *toolGroup) executeExclusiveCall(ctx context.Context, emit Emitter, tur
 	call.running = true
 	defer func() { call.running = false }()
 	switch invocation.Capability() {
+	case tool.CapabilityAgent:
+		return tg.executeAgent(ctx, call, allowance)
 	case tool.CapabilityMCP:
 		return tg.executeMCP(ctx, emit, turnID, invocation, allowance)
 	case tool.CapabilityQuestion:

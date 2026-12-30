@@ -159,7 +159,9 @@ func forbiddenDependency(source, target string) bool {
 		return to == "tui" || to == "headless" || executor || inPackage(dst, "session/artifact") || inPackage(dst, "session/catalog")
 	case "headless", "tui":
 		return to == "provider" || to == "session" || to == "runtime" || executor || (to != layer && (to == "tui" || to == "headless"))
-	case "provider", "session", "tool", "context", "extension", "subagent":
+	case "subagent":
+		return dst != "domain"
+	case "provider", "session", "tool", "context", "extension":
 		return to == "runtime" || to == "tui" || to == "headless"
 	}
 	return false

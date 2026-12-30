@@ -39,6 +39,8 @@ const (
 	EventToolHookGateDecided      EventKind = "tool_hook_gate_decided"
 	EventForkSummaryStarted       EventKind = "fork_summary_started"
 	EventForkSummaryFinished      EventKind = "fork_summary_finished"
+	EventAgentCreated             EventKind = "subagent_created"
+	EventAgentFinished            EventKind = "subagent_finished"
 	EventThreadSummaryForked      EventKind = "thread_summary_forked"
 	EventCompactionStarted        EventKind = "compaction_started"
 	EventPreCompactHookStarted    EventKind = "pre_compact_hook_started"
@@ -195,6 +197,7 @@ type ToolBatchRejectedPayload struct {
 // ToolCallReadyPayload 保存执行前已经durable的完整调用事实。
 type ToolCallReadyPayload struct {
 	MCPInput          *tool.MCPReadyEvidence    `json:"mcp_input,omitempty"`
+	AgentInput        *tool.AgentInput          `json:"agent_input,omitempty"`
 	TaskInput         *tool.TaskInput           `json:"task_input,omitempty"`
 	QuestionInput     *tool.QuestionInput       `json:"question_input,omitempty"`
 	SkillInput        *SkillInputPayload        `json:"skill_input,omitempty"`
@@ -235,6 +238,7 @@ type ToolApprovalDecidedPayload struct {
 
 // ToolExecutionStartedPayload 标记executor接收调用的线性化点。
 type ToolExecutionStartedPayload struct {
+	Agent        *domain.AgentLink `json:"agent,omitempty"`
 	InvocationID tool.InvocationID `json:"invocation_id"`
 }
 
@@ -304,6 +308,7 @@ type PatchResultMetadataPayload struct {
 type ToolCallResultPayload struct {
 	MCPMetadata          *tool.MCPResultMetadata      `json:"mcp_metadata,omitempty"`
 	PreFeedback          *tool.PreFeedbackSection     `json:"pre_feedback,omitempty"`
+	AgentMetadata        *tool.AgentResult            `json:"agent_metadata,omitempty"`
 	TaskMetadata         *TaskResultPayload           `json:"task_metadata,omitempty"`
 	QuestionMetadata     *tool.QuestionResultMetadata `json:"question_metadata,omitempty"`
 	SkillMetadata        *SkillResultPayload          `json:"skill_metadata,omitempty"`
@@ -370,7 +375,8 @@ type TurnFailedPayload struct {
 }
 
 type recordPayload interface {
-	HookRunStarted | HookRunFinished |
+	AgentOrigin | AgentCompletion |
+		HookRunStarted | HookRunFinished |
 		domain.StopPlan | domain.StopDecision | domain.HookPlan | domain.HookRunIdentity | domain.HookFinished | domain.PostHookPlan | domain.PostHookTerminal | domain.HookGateDecision |
 		ForkSummaryFinishedPayload | ThreadSummaryForkedPayload |
 		CompactionStartedPayload | CompactionCompletedPayload | CompactionFailedPayload | PreCompactHookFinishedPayload | PreCompactHookDecidedPayload |

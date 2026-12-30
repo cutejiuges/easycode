@@ -124,6 +124,8 @@ type configEvents struct {
 	StopFailure        []configGroup           `json:"StopFailure,omitempty"`
 	Interrupt          []configGroup           `json:"Interrupt,omitempty"`
 	PreModelRequest    []configGroup           `json:"PreModelRequest,omitempty"`
+	SubagentStart      []configGroup           `json:"SubagentStart,omitempty"`
+	SubagentStop       []configGroup           `json:"SubagentStop,omitempty"`
 	PostModelRequest   []configGroup           `json:"PostModelRequest,omitempty"`
 }
 type configGroup struct {
@@ -233,6 +235,10 @@ func (c *configEvents) groups(event domain.HookEvent) ([]configGroup, error) {
 		return c.Interrupt, nil
 	case domain.HookPreModelRequest:
 		return c.PreModelRequest, nil
+	case domain.HookSubagentStart:
+		return c.SubagentStart, nil
+	case domain.HookSubagentStop:
+		return c.SubagentStop, nil
 	case domain.HookPostModelRequest:
 		return c.PostModelRequest, nil
 	default:

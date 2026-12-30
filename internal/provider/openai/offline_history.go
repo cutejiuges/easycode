@@ -20,6 +20,11 @@ func (*HistoryReader) ProjectStoredHistory(ctx context.Context, source provider.
 	return provider.ProjectStoredNativeHistory(ctx, source, domain.ProviderOpenAI, responsesWire, records, checkUsage, nativeSequenceRules(), nativeReplayCodec(), projectHistory)
 }
 
+// AgentHistory 使用本族原生编解码和终答选择，不装配在线会话。
+func (*HistoryReader) AgentHistory(ctx context.Context, model string, records []provider.RestoreRecord, prompt string) (provider.AgentProjector, error) {
+	return provider.RestoreAgentHistory(ctx, model, records, prompt, nativeSequenceRules(), nativeReplayCodec(), userInputEntry, agentText)
+}
+
 // ValidateCompactionUsage 校验失败压缩的用量证据。
 func (*HistoryReader) ValidateCompactionUsage(envelope provider.NativeCommitEnvelope, expected domain.SampleUsage) error {
 	return validateCompactionUsage(envelope, expected)

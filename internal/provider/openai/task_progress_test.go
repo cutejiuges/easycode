@@ -282,7 +282,7 @@ func TestTaskFacadeStrictFalseAcrossHTTPAndWebSocket(t *testing.T) {
 			if err := codec.Unmarshal(body, &wire); err != nil {
 				t.Fatal(err)
 			}
-			wantCount := 10
+			wantCount := 11
 			if i == 2 {
 				wantCount = 7
 			}
@@ -298,7 +298,7 @@ func TestTaskFacadeStrictFalseAcrossHTTPAndWebSocket(t *testing.T) {
 						t.Fatal("update_plan server best-effort mode was omitted")
 					}
 				case facade.Type == "function":
-					wantStrict := facade.Name == "Write" || facade.Name == "request_user_input"
+					wantStrict := facade.Name == "run_agent" || facade.Name == "Write" || facade.Name == "request_user_input"
 					if facade.Strict == nil || *facade.Strict != wantStrict {
 						t.Fatal("existing function strict mode changed", facade.Name)
 					}

@@ -18,7 +18,7 @@ Write 的稳定 schema/description SHALL 来自同一不可变 catalog；文件�
 
 #### Scenario: Compile the first turn
 - **WHEN** 普通模式下的空会话收到用户输入且 catalog 包含当前 OpenAI facades
-- **THEN** 请求input包含真实用户item，无动态后缀时 tools 包含稳定排序的九个 function 和一个 custom apply_patch，显式 strict 与实际可省略字段相符，并启用stream、禁用store
+- **THEN** 请求input包含真实用户item，无动态后缀时 tools 包含稳定排序的十个 function 和一个 custom apply_patch，显式 strict 与实际可省略字段相符，并启用stream、禁用store
 
 #### Scenario: Compile the first turn without project instructions
 - **WHEN** 项目指令为空
@@ -50,7 +50,7 @@ Write 的稳定 schema/description SHALL 来自同一不可变 catalog；文件�
 - **WHEN** 显式 effort high 与 summary auto 配置合法
 - **THEN** 顶层 reasoning 精确包含这两个字段，input、tools 和 include 不增加合成内容，store=false
 
-Plan Mode 的普通采样 SHALL 使用原样的本机固定规划指令作为 Responses 顶层 `instructions`，并使用同一操作冻结的 Read、Glob、Grep、ReadArtifact、Skill、`request_user_input` 和 `update_plan` 七项定义。HTTP 与 WebSocket create SHALL 使用相同的规划指令与目录快照。规划指令 SHALL 独立于项目指令，并只随本次请求发送。完整逻辑 `input` 继续按原顺序回放原生历史，保留 call/output、phase 及 opaque reasoning。普通模式 MUST 省略 `instructions` 并使用完整内置目录及当次获准的动态后缀。独立摘要 SHALL 只使用既有完整内置工具定义、专用摘要提示和实际请求预算，保持 `tool_choice=none`，并省略普通 Plan Mode 的 `instructions`。
+Plan Mode 的普通采样 SHALL 使用原样的本机固定规划指令作为 Responses 顶层 `instructions`，并使用同一操作冻结的 Read、Glob、Grep、ReadArtifact、Skill、`request_user_input` 和 `update_plan` 七项定义。HTTP 与 WebSocket create SHALL 使用相同的规划指令与目录快照。规划指令 SHALL 独立于项目指令，并只随本次请求发送。完整逻辑 `input` 继续按原顺序回放原生历史，保留 call/output、phase 及 opaque reasoning。父线程普通模式 MUST 省略 `instructions` 并使用完整内置目录及当次获准的动态后缀。独立摘要 SHALL 只使用既有完整内置工具定义、专用摘要提示和实际请求预算，保持 `tool_choice=none`，并省略普通 Plan Mode 的 `instructions`。
 
 规划指令与当前已声明工具定义 SHALL 参与完整逻辑请求的确定性内容与属性比较。当存活连接中上一已提交普通请求的属性与当前请求因进出 Plan Mode 而不同时，WebSocket SHALL 按 provider/openai-websocket 发送 full create，并记录 `request_properties_changed`。若中间模式选择未发出实际请求，选回原模式且实际属性、原生前缀及连接资格均相同，选择行为本身 MUST NOT 使已有增量资格失效。
 
@@ -80,7 +80,7 @@ Plan Mode 的普通采样 SHALL 使用原样的本机固定规划指令作为 Re
 
 #### Scenario: Validate explicit modes on every request that carries a tool catalog
 - **WHEN** 编译带工具目录的普通、规划、续写或摘要请求，并派生 HTTP 与 WebSocket 请求
-- **THEN** 递归检查数组成员和所有对象。默认模式有七个显式 false、两个显式 true 和一个无该字段的 custom，规划模式有六个显式 false 与一个显式 true。每项策略来自冻结目录，false 不被省略
+- **THEN** 递归检查数组成员和所有对象。默认模式有七个显式 false、三个显式 true 和一个无该字段的 custom，规划模式有六个显式 false 与一个显式 true。每项策略来自冻结目录，false 不被省略
 - **THEN** 未声明工具的独立探测仍无工具字段，服务端拒绝时不重发、不改写工具列表或协议
 
 ### Requirement: Reduce supported Responses stream events
@@ -362,3 +362,19 @@ Responses SHALL 只把 MCP 工具追加为带显式 strict 的 function，保留
 #### Scenario: Keep bounded constraints when strict mode is not selected
 - **WHEN** 全必需的动态参数中有带长度上限的字符串，另一个工具未被勾选
 - **THEN** HTTP 与 WebSocket 均只声明前者且显式 strict 为 false，保留原上限。越界的最终输入或未披露工具的调用均在 ready 前失败
+
+### Requirement: Responses delegation uses a strict function and isolated continuations
+
+Responses SHALL 对 run_agent 声明 function 和显式 `strict:true`，三字段全必填且禁止额外键。只从完整合法的 function_call 取得参数与 call_id，唯一 function_call_output 按原位置配对。子 HTTP 和 WebSocket 均用相同固定角色 instructions、字面任务、四个 `strict:false` 读取 function 和冻结推理选择。完整请求与增量派生分别按本线程判定。
+
+#### Scenario: Keep native identity and reasoning
+- **WHEN** 父响应在 reasoning、commentary 和其他调用之间包含 run_agent
+- **THEN** 父工具结果使用原 call_id，输出按序配对。原始 phase、encrypted_content 和其他原生项不变。子内部调用与进度不进入父 input
+
+#### Scenario: Start a fresh child connection
+- **WHEN** 父已有可增量续写的 WebSocket 并发起委派
+- **THEN** 子首请求独立 full create，禁止继承父连接、响应 ID 和增量基线。子后续仅可续写自己的已提交前缀。父恢复时按自身资格判断，父 HTTP 仍发送完整逻辑请求
+
+#### Scenario: Derive cache identity for the actual child
+- **WHEN** 同一父线程连续发起两个角色相同的委派，分别启用 thread 和 omit 策略验证
+- **THEN** thread 键按各自子线程身份派生，omit 不发送该字段。角色与目录指纹不因调用 ID 改变，父连接的增量基线不由子提交推进

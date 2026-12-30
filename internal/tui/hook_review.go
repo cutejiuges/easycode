@@ -38,6 +38,10 @@ func hookPurpose(event domain.HookEvent) string {
 		return "Provider or stream failure"
 	case domain.HookInterrupt:
 		return "An interrupted turn"
+	case domain.HookSubagentStart:
+		return "After a subagent accepts its task"
+	case domain.HookSubagentStop:
+		return "After a subagent result is saved"
 	case domain.HookPreModelRequest:
 		return "Before a provider request"
 	case domain.HookPostModelRequest:
@@ -114,6 +118,11 @@ func hookDisclosure(d domain.HookDeclaration) []string {
 		lines = []string{"Receives the provider or stream failure category without raw error text."}
 	case domain.HookInterrupt:
 		lines = []string{"Receives the accepted interruption kind and turn identity."}
+	case domain.HookSubagentStart, domain.HookSubagentStop:
+		lines = []string{"Receives the parent session, thread, turn, workspace, child thread and role. No task, files or answer."}
+		if r.Event == domain.HookSubagentStop {
+			lines = append(lines, "Also receives the final status.")
+		}
 	case domain.HookPreModelRequest, domain.HookPostModelRequest:
 		lines = []string{"Receives request metadata only. Prompt, response, headers and credentials are excluded."}
 	}

@@ -34,6 +34,7 @@ type Capabilities struct {
 
 // TurnInput 是共享 turn 模板交给 Provider Kernel 的最小输入。
 type TurnInput struct {
+	role                   domain.AgentRole
 	inference              domain.InferenceSettings
 	workMode               domain.WorkMode
 	skillCatalog           domain.SkillCatalog
@@ -63,8 +64,11 @@ func (input TurnInput) Validate() error {
 	if err := input.workMode.Validate(); err != nil {
 		return err
 	}
+	if input.role != "" && (!input.hasToolCatalog || input.skillCatalog.HasEntries()) {
+		return fmt.Errorf("invalid agent sampling input")
+	}
 	if input.hasToolCatalog || input.workMode == domain.WorkModePlan {
-		return input.toolCatalog.ValidateForWorkMode(input.workMode)
+		return input.toolCatalog.ValidateExecution(input.workMode, input.role)
 	}
 	return nil
 }
@@ -96,12 +100,21 @@ func (input TurnInput) ProjectInstructions() (domain.ProjectInstructionsSnapshot
 
 // WithToolCatalog 返回绑定不可变工具目录快照的输入副本。
 func (input TurnInput) WithToolCatalog(snapshot tool.CatalogSnapshot) (TurnInput, error) {
-	if err := snapshot.ValidateForWorkMode(input.workMode); err != nil {
+	if err := snapshot.ValidateExecution(input.workMode, input.role); err != nil {
 		return TurnInput{}, fmt.Errorf("tool catalog snapshot is invalid: %w", err)
 	}
 	input.toolCatalog = snapshot.Clone()
 	input.hasToolCatalog = true
 	return input, nil
+}
+
+// WithAgentCatalog 只为受限目录启用独立角色。
+func (input TurnInput) WithAgentCatalog(role domain.AgentRole, snapshot tool.CatalogSnapshot) (TurnInput, error) {
+	if !role.Valid() || input.skillCatalog.HasEntries() {
+		return TurnInput{}, fmt.Errorf("invalid agent sampling role")
+	}
+	input.role = role
+	return input.WithToolCatalog(snapshot)
 }
 
 // WithPlanMode 一次冻结规划工作方式和其受限工具声明。
@@ -116,7 +129,7 @@ func (input TurnInput) ToolCatalog() (tool.CatalogSnapshot, bool, error) {
 		return tool.CatalogSnapshot{}, false, nil
 	}
 	clone := input.toolCatalog.Clone()
-	if err := clone.ValidateForWorkMode(input.workMode); err != nil {
+	if err := clone.ValidateExecution(input.workMode, input.role); err != nil {
 		return tool.CatalogSnapshot{}, false, fmt.Errorf("tool catalog snapshot is invalid: %w", err)
 	}
 	return clone, true, nil

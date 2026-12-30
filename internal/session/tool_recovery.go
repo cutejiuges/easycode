@@ -18,6 +18,7 @@ const (
 
 // ReplayedToolCall 保存恢复所需的typed调用、结果和事实顺序。
 type ReplayedToolCall struct {
+	Agent                domain.AgentLink
 	finished             *CommandOutcome
 	Origin               tool.ToolCallOrigin
 	PostHooks            *ReplayedPostHooks
@@ -61,10 +62,34 @@ func (call *ReplayedToolCall) OutcomeUncertain() bool {
 
 // ToolRecoveryPlan 描述活动Tool Loop尾部唯一允许的恢复动作输入。
 type ToolRecoveryPlan struct {
+	checkedAgent    tool.InvocationID
+	agentResult     tool.InvocationResult
 	turnID          domain.TurnID
 	nextSampleIndex uint32
 	calls           []ReplayedToolCall
 	outputs         ToolOutputState
+}
+
+// WithAgentEvidence 只有一个独占的已启动缺口。无凭据时也必须显式确认核验结束。
+func (p ToolRecoveryPlan) WithAgentEvidence(id tool.InvocationID, r tool.InvocationResult) (ToolRecoveryPlan, error) {
+	for _, call := range p.calls {
+		if call.Invocation.InvocationID() == id && call.State == ReplayedToolCallStarted && call.matchesAgent() && p.checkedAgent == "" {
+			if r.InvocationID() != "" && (tool.ValidateResultInput(call.Invocation, r) != nil || r.AgentResult().Receipt == nil || !call.validAgentSettlement(r, call.Agent.Allowance, false)) {
+				break
+			}
+			p.checkedAgent, p.agentResult = id, r
+			return p, nil
+		}
+	}
+	return ToolRecoveryPlan{}, replayCorrupt("unexpected subagent recovery")
+}
+
+// AgentEvidenceFor 区分未核验、确认缺失与已有冻结结果。
+func (p ToolRecoveryPlan) AgentEvidenceFor(id tool.InvocationID) (tool.InvocationResult, error) {
+	if p.checkedAgent != id || id == "" {
+		return tool.InvocationResult{}, replayCorrupt("unchecked subagent recovery")
+	}
+	return p.agentResult, nil
 }
 
 // NewToolRecoveryPlan 创建经过完整校验的活动工具turn恢复计划。
@@ -162,6 +187,9 @@ func (plan ToolRecoveryPlan) Validate() error {
 					return fmt.Errorf("hook gate crossed an unfinished call")
 				}
 			}
+		}
+		if (call.Invocation.Capability() == tool.CapabilityAgent && call.StartedSequence != 0) != (call.Agent != (domain.AgentLink{})) || call.Agent != (domain.AgentLink{}) && !call.matchesAgent() {
+			return fmt.Errorf("invalid subagent recovery binding")
 		}
 		lastReadySequence = call.ReadySequence
 		if !call.Invocation.Capability().RequiresApproval() {

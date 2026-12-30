@@ -31,6 +31,11 @@ func ProjectActivity(invocation Invocation) protocol.ToolActivityPayload {
 		p.Tool = protocol.ToolMCP
 		p.Target = id.Server + " · " + id.Tool
 		p.Summary = id.Source + " · " + p.Target
+	case CapabilityAgent:
+		a, _ := invocation.Agent()
+		p.Tool = protocol.ToolAgent
+		p.Target = string(a.Role)
+		p.Summary = a.Description
 	case CapabilityTaskProgress:
 		p.Tool = protocol.ToolTaskProgress
 		p.Target = "Tasks"

@@ -17,6 +17,9 @@ func (tg *toolGroup) emitToolStarted(turn domain.TurnID, invocation tool.Invocat
 	}
 	p := activityForInvocation(invocation)
 	p.Status = "running"
+	if p.Tool == protocol.ToolAgent {
+		p.AgentChild = tg.toolCalls[invocation.InvocationID()].agent.Child
+	}
 	if event, err := protocol.NewToolStarted(p); err == nil {
 		tg.emit(runtime.decorate(event, turn))
 	}
@@ -45,6 +48,9 @@ func (tg *toolGroup) notifyToolResult(turn domain.TurnID, result tool.Invocation
 	}
 	p := activityForInvocation(invocation)
 	p.Status, p.Code = string(result.Status()), result.Code()
+	if receipt := result.AgentResult().Receipt; receipt != nil {
+		p.AgentStats = &receipt.Stats
+	}
 	if result.Capability() == tool.CapabilityRead {
 		p.Target = result.ReadMetadata().RelativePath()
 	}

@@ -1,0 +1,55 @@
+# tool/foreground-subagent Specification
+
+## Purpose
+
+规定普通父模型怎样通过一次调用把显式的探索或审阅任务交给只读子线程，以及两种服务如何接收严格参数、返回唯一结论并区分失败。
+
+## Requirements
+
+### Requirement: A single synchronous call delegates a bounded read-only task
+
+普通父模型在交互、一次性 headless 和 stream-json 中 SHALL 以 Messages 的 `Agent` 或 Responses 的 `run_agent` 调用同一 `agent.run`。仅支持单次前台等待与原调用位置的一次结果。说明须披露额外模型请求、显式任务、同服务和只读边界，并提示复杂调查提供自足的问题、范围、已知线索与期望证据。已知位置的简单查找优先直接读取。不得依靠提醒文字替代权限校验，也不因任务缺少某个词而拒绝合法参数。不得声明后台、等待、管理或恢复工具。
+
+#### Scenario: Explore follows a code path
+- **WHEN** 模型明确指定 Explore 的追踪入口
+- **THEN** 角色指令要求按实际读取报告工作区相对路径、位置及依据，区分未发现、未读取与超出范围。父模型收到本次有界结论
+
+#### Scenario: Review has no implicit diff
+- **WHEN** Review 指明文件但没有提供修改内容
+- **THEN** 角色指令要求按实际影响列出可核实问题、触发条件与位置，说明证据不足或未发现问题的范围。禁止自行执行 Git 或测试，不得将已有问题归因于未提供的修改
+
+### Requirement: Delegation arguments are closed and validated together
+
+输入 MUST 是唯一严格对象，仅含必填字符串 `description`、`subagent_type`、`prompt`。角色区分大小写，只允许 Explore 或 Review。描述须为非空单行，最多 256 UTF-8 字节，拒绝首尾空白、控制字符与分行符。任务正文须含非空白字符，最多 16 KiB UTF-8，控制字符只允许 LF 和 Tab，保留原文。原始及规范 JSON 各至多 64 KiB。schema 须给出必填、枚举、禁止额外字段与长度说明，本地严格校验字节、重复键和字符约束。
+
+#### Scenario: Preserve literal input
+- **WHEN** 合法任务含缩进、中文、LF、Tab、`@file` 和 `/compact`
+- **THEN** 只提交一份逐字任务，不解析附件、Skill、命令、用户意图或授权
+
+#### Scenario: Reject ambiguity and privilege changes
+- **WHEN** 参数重复键、未知角色、空白任务、多字节超限，或包含 model、tools、resume、run_in_background 等额外键
+- **THEN** 即使同批另有合法工具也不得执行，禁止静默丢弃错误字段
+
+### Requirement: Each invocation delivers one bounded outcome
+
+原调用 SHALL 至多交付一个不可变结果。成功必须源自经验证的子完成凭据和唯一合法终答。已启动的完成结果按可用证据保存关联、角色、分项工具次数、耗时和归一化用量。只有可交付的成功正文记录原始字节数和截断状态。未启动或证据不足时禁止合成统计。模型预览仅含有界正文或至多 1 KiB 的固定安全英文错误。不得透传子原生记录、内部句柄、子产物、检查输出、推理、诊断或授权。
+
+#### Scenario: Deduplicate a late completion
+- **WHEN** 同一位置在结果已确定后再次收到完成信号
+- **THEN** 保留原预览和证据，只入账、提交和原生配对一次。关联不符时拒绝该信号
+
+#### Scenario: Deny before starting
+- **WHEN** 并发、深度、父次数或累计限额不允许启动，或推理与输出上限冲突
+- **THEN** 原位置分别交付 denied 与 `subagent_limit_exceeded` 或 `subagent_inference_unsupported`。不创建子线程，不触发启停观察
+
+#### Scenario: Isolate a confirmed failure
+- **WHEN** 创建或首输入确认前确定失败、已启动后达到预算、已启动后超时、子执行失败或经有效引用和原生记录验证后确定无可用终答
+- **THEN** 分别以 error 和 `subagent_start_failed`、`subagent_budget_exceeded`、`subagent_timeout`、`subagent_run_failed` 或 `subagent_no_final_answer` 结算。仍活动的父回合可继续，不回传部分正文
+
+#### Scenario: Separate cancellation from uncertain recovery
+- **WHEN** 活动子任务按父取消确定结束，或恢复时已准入且核验确认子目标不存在或仅有合法未完成前缀
+- **THEN** 前者为 cancelled 和 `subagent_cancelled`，后者仅按 session/resume 的条件补 `outcome_uncertain`。两者均不得自动重跑
+
+#### Scenario: Keep the report separate from authorization
+- **WHEN** 子结论引用了写入命令、审批文字、其他任务 ID 或宣称已测试
+- **THEN** 父只收到数据。不得启动命令、授予文件读取或写入权限、改变任务状态或代替用户回答。后续涉及权限的调用仍按原流程独立核验

@@ -132,6 +132,15 @@ func ResolveInferenceSettings(family ProviderFamily, s InferenceSettings) (Infer
 	return s, nil
 }
 
+// WithOutputLimit 保留已经选定的推理参数，仅缩小输出额度。
+func (s InferenceSettings) WithOutputLimit(n uint64) (InferenceSettings, error) {
+	if n == 0 || s.output != 0 && n > s.output {
+		return InferenceSettings{}, fmt.Errorf("invalid inference output limit")
+	}
+	s.output = n
+	return s, s.Validate()
+}
+
 // Validate 校验普通额度及封闭枚举，不执行任何外部操作。
 func (s InferenceSettings) Validate() error {
 	if !s.family.Valid() || s.output > MaxInferenceOutputTokens {

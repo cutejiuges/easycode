@@ -15,7 +15,56 @@ import (
 	"time"
 
 	"easycode/internal/domain"
+	"easycode/internal/tool"
 )
+
+func TestAgentPublicationAndCrashRelease(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fail := true
+	repo := openBranchTestRepository(t, securePathHooks{beforeJournalPublish: func(string) { cancel() }, syncJournalDirectory: func(dir *os.File) error {
+		if fail {
+			return io.ErrShortWrite
+		}
+		return dir.Sync()
+	}})
+	h := domain.ContentFingerprint(nil)
+	cfg := AgentConfig{Service: testServiceID, Family: domain.ProviderOpenAI, Wire: domain.OpenAIResponsesWire, Model: "fixture", Output: 4096, Instructions: h, Tools: h, Project: h}
+	link := domain.AgentLink{Child: testBranchID, Role: domain.Explore, Input: h, Config: cfg.Digest(), Allowance: 1024}
+	inv, err := tool.GenerateInvocationID()
+	requireNoError(t, err)
+	draft, err := NewAgentStartedDraft(testTurnID, inv, link)
+	requireNoError(t, err)
+	o := AgentOrigin{Root: testThreadID, Parent: tool.ToolCallOrigin{SessionID: testSessionID, ThreadID: testThreadID, TurnID: testTurnID}, Call: "fixture", Invocation: inv, Started: 6, StartedDigest: domain.ContentFingerprint(draft.PayloadBytes()), Link: link, Config: cfg}
+	writer, state, err := repo.PublishAgent(ctx, o)
+	if !errors.Is(err, io.ErrShortWrite) || state != PublicationUncertain || writer != nil || ctx.Err() == nil {
+		t.Fatalf("wrong publication: %v %v", state, err)
+	}
+	fail = false
+	ctx = t.Context()
+	helper := startJournalLeaseHelperForThread(t, filepath.Join(repo.rootPath, "subagents"), link.Child)
+	if _, err := repo.OpenAgent(ctx, link); !IsJournalBusy(err) {
+		t.Fatal("private journal not held by owner", err)
+	}
+	helper.kill(t)
+	if _, err := repo.Create(ctx, link.Child); !errors.Is(err, fs.ErrExist) {
+		t.Fatal("regular namespace claimed child")
+	}
+	if _, state, err = repo.PublishAgent(ctx, o); !errors.Is(err, fs.ErrExist) || state != PublicationUncertain {
+		t.Fatal("reused private id", err)
+	}
+	lease, err := repo.OpenAgent(ctx, link)
+	requireNoError(t, err)
+	defer lease.Close()
+	loaded, err := NewLoader().Load(ctx, lease)
+	requireNoError(t, err)
+	expected, err := NewAgentOriginDraft(o)
+	requireNoError(t, err)
+	if loaded.NextSequence != 2 || !bytes.Equal(loaded.Records[0].Payload, expected.PayloadBytes()) {
+		t.Fatal("existing origin changed")
+	}
+	requireNoError(t, repo.ConfirmJournalDurability(ctx, lease))
+}
 
 func TestPublicationRejectsReplacementAndDoesNotOverwrite(t *testing.T) {
 	ctx := context.Background()

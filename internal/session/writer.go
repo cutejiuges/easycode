@@ -162,7 +162,7 @@ func (writer *JournalWriter) AppendBatch(ctx context.Context, drafts []RecordDra
 	}
 	prepared := make([]RecordDraft, 0, len(drafts))
 	for _, draft := range drafts {
-		if draft.EventKind() == EventThreadForked || draft.EventKind() == EventThreadSummaryForked {
+		if draft.EventKind() == EventAgentCreated || draft.EventKind() == EventThreadForked || draft.EventKind() == EventThreadSummaryForked {
 			return nil, fmt.Errorf("thread fork record requires staged journal publication")
 		}
 		if draft.EventKind() == EventSessionTitleUpdated && len(drafts) != 1 {

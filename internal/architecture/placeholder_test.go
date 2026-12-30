@@ -15,7 +15,6 @@ func approvedPlaceholders() map[string]placeholder {
 	return map[string]placeholder{
 		"internal/domain/types.go":     {"P3", "ItemID,CallID"},
 		"internal/protocol/event.go":   {"P3", "Event"},
-		"internal/subagent/control.go": {"P7", "Control"},
 		"internal/telemetry/logger.go": {"P8", "NewLogger"},
 	}
 }

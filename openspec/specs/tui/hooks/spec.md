@@ -50,7 +50,7 @@ Stop SHALL 明确显示回合完成检查、feedback 策略和现有信任状态
 
 ### Requirement: Hook trust review is distinct and correlated
 
-支持真实触发审查的同步声明在其事件规定的时机首次匹配且无有效决定时 SHALL 显示独立 overlay，完整展示命令、实际来源、声明匹配范围与当前真实目标、相对执行范围、timeout、读取内容、反馈用途、只读/禁网限制与脚本可变性。真实触发审查默认拒绝，仅提供本会话信任和拒绝。当前激活实例已有精确绑定的信任或拒绝时按其决定处理，不重复弹窗。此处不得提供代批委托。全部异步声明以及 SessionEnd、Notification、StopFailure、Interrupt、PreModelRequest、PostModelRequest 的同步声明只能使用空闲预审取得的信任，不在实际事件发生时请求授权。普通工具批准与 Hook 信任 overlay MUST 互斥，任何按键不得同时消费到 composer 或其他请求。
+支持真实触发审查的同步声明在其事件规定的时机首次匹配且无有效决定时 SHALL 显示独立 overlay，完整展示命令、实际来源、声明匹配范围与当前真实目标、相对执行范围、timeout、读取内容、反馈用途、只读/禁网限制与脚本可变性。真实触发审查默认拒绝，仅提供本会话信任和拒绝。当前激活实例已有精确绑定的信任或拒绝时按其决定处理，不重复弹窗。此处不得提供代批委托。全部异步声明以及 SessionEnd、Notification、StopFailure、Interrupt、PreModelRequest、PostModelRequest、SubagentStart、SubagentStop 的同步声明只能使用空闲预审取得的信任，不在实际事件发生时请求授权。普通工具批准与 Hook 信任 overlay MUST 互斥，任何按键不得同时消费到 composer 或其他请求。
 
 确认 SHALL 只发送当前有效身份的 typed response，最终授权由 Runtime 确认；重复、旧请求或取消后的完成消息不得改变投影、草稿或后续 turn。真实触发审查中的 Esc SHALL 拒绝当前声明，Ctrl+C 定向取消活动 turn，独立手动压缩审查则定向取消本次压缩。浏览列表不能通过本地状态直接建立授权。
 
@@ -140,7 +140,7 @@ TUI SHALL 将同步检查中、被检查阻断、检查失败、异步观察与�
 
 ### Requirement: Hooks review exposes event timing and model disclosure
 
-`/hooks` SHALL 展示 PreToolUse、PostToolUse、PostToolUseFailure、Stop、PreCompact、PostCompact、SessionStart、UserPromptSubmit、PermissionRequest、SessionEnd、Notification、StopFailure、Interrupt、PreModelRequest 和 PostModelRequest 共十五种事件。每一项按实际能力解释 matcher 或适用范围、执行时机、能否阻断、运行授权与反馈用途。须标明本地命令是否读取明文、哪些内容可能保存并发给配置的 Provider。仅显示当前事件和执行模式实际支持的选项。完整详情支持窄屏滚动且不执行 I/O。两个同步后置分支的信任 overlay MUST 出现在原工具候选/普通批准/执行之前，分别说明成功后检查或执行尝试确定失败后检查、只读/禁网及 model 模式内容会发送给 Provider 并保存到 Session；失败说明须明确准入后的启动失败可诊断、正常非零退出仍走成功事件，不宣传测试失败自动修复。默认拒绝、Esc 拒绝、Ctrl+C 取消。reset 不隐式开启披露、不重试旧工具，历史信任不建立当前授权。paste、过期响应和 modal 输入不得泄漏到 composer 或其他批准。
+`/hooks` SHALL 展示 PreToolUse、PostToolUse、PostToolUseFailure、Stop、PreCompact、PostCompact、SessionStart、UserPromptSubmit、PermissionRequest、SessionEnd、Notification、StopFailure、Interrupt、PreModelRequest、PostModelRequest、SubagentStart 和 SubagentStop 共十七种事件。每一项按实际能力解释 matcher 或适用范围、执行时机、能否阻断、运行授权与反馈用途。须标明本地命令是否读取明文、哪些内容可能保存并发给配置的 Provider。仅显示当前事件和执行模式实际支持的选项。完整详情支持窄屏滚动且不执行 I/O。两个同步后置分支的信任 overlay MUST 出现在原工具候选/普通批准/执行之前，分别说明成功后检查或执行尝试确定失败后检查、只读/禁网及 model 模式内容会发送给 Provider 并保存到 Session；失败说明须明确准入后的启动失败可诊断、正常非零退出仍走成功事件，不宣传测试失败自动修复。默认拒绝、Esc 拒绝、Ctrl+C 取消。reset 不隐式开启披露、不重试旧工具，历史信任不建立当前授权。paste、过期响应和 modal 输入不得泄漏到 composer 或其他批准。
 
 同步失败检查的审查 MUST 发生于原工具候选与普通批准前，不因可能不执行而隐式信任。实际运行期间主线与详情 SHALL 保留原 Error/Conflict，检查成功不能显示为工具修复成功。只有当前选择分支可发布 checking/finished；不同事件、plan、旧 turn 或过期 detail_sequence 不得覆盖当前状态。Ctrl+O 只展示安全统计及已授权 durable 反馈；未披露 stdout/stderr 不展示。原 error 保存后当前取消不得把已选失败事件改成 none 或把原工具显示为未执行；原 result 自身 cancelled 而选择 none 时也不得据此显示工具从未运行。取消后等待唯一 owner cleanup，保留草稿/锚点，完成前不能 idle。
 
@@ -214,7 +214,7 @@ continued 决定的正文虽然已 durable，也只能在 Stop 详情显示待�
 
 #### Scenario: Explain all available events without suggesting unsupported handlers
 - **WHEN** 用户在没有声明时浏览事件，或查看一个已有配置的事件
-- **THEN** 可以辨认十五个支持事件的真实触发时机与当前配置数量。SessionEnd 只说明同步收尾，异步项只说明观察和实际允许的反馈。不得展示尚未落地的子代理、其他处理器或自动唤醒选项
+- **THEN** 可以辨认十七个支持事件的真实触发时机与当前配置数量。SessionEnd 只说明同步收尾，异步项只说明观察和实际允许的反馈。不得展示后台子代理、未支持的处理器或自动唤醒选项
 
 ### Requirement: Hook replacement review shows actual effective execution
 
@@ -455,7 +455,7 @@ TUI SHALL 仅在 `/hooks` 空闲预审中向已受信的用户级同步 Permissi
 
 Notification SHALL 只在存在相应启用声明且满足真实等待条件时提供一次固定的本地提示，保留原问题或人工审批的选择、输入和焦点，不以脚本输出作通知正文。审批、提问从实际等待开始或最近一次用户交互起算，移动选项、滚动 diff、编辑答案等真实操作重置 6 秒计时，流式消息、重绘与自动布局不重置。回合后的 60 秒空闲提醒要求无草稿、活动面板、新工作和用户交互。用户一旦操作便撤销该次空闲提醒，关闭面板或清空草稿不补发。提示及执行前均须核对同一实例、原等待身份及计时起点。
 
-Notification、StopFailure、Interrupt、SessionEnd、PreModelRequest 和 PostModelRequest 的观察状态与安全诊断 SHALL 只保留在本次激活实例中，所有允许的执行模式均不产生 Hook journal 记录、历史游标或最近会话排序更新。恢复或切换后不显示旧观察记录，不以原业务事实推断脚本曾执行。其他事件仍按各自已提交的运行事实及上下文交付规则展示。StopFailure、Interrupt 和 SessionEnd 只反映真实失败、中断及退出原因和观察状态，不改变原终态。PreModelRequest 和 PostModelRequest 须能按请求类型、尝试序号及模型对应，展示可用的耗时与已知用量，未知和不适用不能补零，不显示请求、响应或原生推理正文。无新增 headless 外部事件或控制。
+Notification、StopFailure、Interrupt、SessionEnd、PreModelRequest、PostModelRequest、SubagentStart 和 SubagentStop 的观察状态与安全诊断 SHALL 只保留在本次激活实例中，所有允许的执行模式均不产生 Hook journal 记录、历史游标或最近会话排序更新。恢复或切换后不显示旧观察记录，不以原业务事实推断脚本曾执行。其他事件仍按各自已提交的运行事实及上下文交付规则展示。StopFailure、Interrupt 和 SessionEnd 只反映真实失败、中断及退出原因和观察状态，不改变原终态。PreModelRequest 和 PostModelRequest 须能按请求类型、尝试序号及模型对应，展示可用的耗时与已知用量，未知和不适用不能补零，不显示请求、响应或原生推理正文。无新增 headless 外部事件或控制。
 
 #### Scenario: Show late completion only for its original target
 - **WHEN** 先前工具的后台检查在新一轮工具运行期间完成，另一个检查因队列已满被跳过
@@ -506,3 +506,15 @@ Notification、StopFailure、Interrupt、SessionEnd、PreModelRequest 和 PostMo
 
 - **WHEN** 正在执行、清理、管理或领取输入，或管理所依据的声明已失效
 - **THEN** 过期界面不能授予管理权限。遵守原有受理限制，只有待投反馈时仍保留允许的撤销路径。管理限制不能直接替代会话移交的判据
+
+### Requirement: Child hook review explains the exact observation scope
+
+`/hooks` SHALL 分别显示 SubagentStart 和 SubagentStop 的真实时机、角色匹配、实际字段与命令权限、同步或异步、独立预审、共享期限及无反馈限制。不得显示未授权正文或把观察呈现为可阻断门禁。
+
+#### Scenario: Inspect child event trust
+- **WHEN** 用户审查一个按角色匹配的停止声明并返回列表
+- **THEN** 能辨别角色范围、终态类别、当前信任与执行限制，清楚任务与结论均不传给命令。浏览不执行脚本，不改变批准状态
+
+#### Scenario: Explain actual execution eligibility
+- **WHEN** 查看停止观察的取消行为和两个事件的运行详情
+- **THEN** 说明首输入确认和子完成凭据分别确定触发时机。只写入 turn_started 不触发，取消时停止观察只有受限清理资格，离线恢复不补执行

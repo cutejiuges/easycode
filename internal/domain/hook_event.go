@@ -18,6 +18,8 @@ const (
 	HookStopFailure        HookEvent = "StopFailure"
 	HookInterrupt          HookEvent = "Interrupt"
 	HookPreModelRequest    HookEvent = "PreModelRequest"
+	HookSubagentStart      HookEvent = "SubagentStart"
+	HookSubagentStop       HookEvent = "SubagentStop"
 	HookPostModelRequest   HookEvent = "PostModelRequest"
 )
 
@@ -27,7 +29,7 @@ func (e HookEvent) targetKind() HookTargetKind {
 	switch e {
 	case HookPreToolUse, HookPostToolUse, HookPostToolUseFailure, HookPermissionRequest:
 		return HookTargetToolCall
-	case HookNotification, HookSessionEnd, HookStopFailure, HookInterrupt, HookPreModelRequest, HookPostModelRequest:
+	case HookNotification, HookSessionEnd, HookStopFailure, HookInterrupt, HookPreModelRequest, HookPostModelRequest, HookSubagentStart, HookSubagentStop:
 		return HookTargetObservation
 	case HookStop:
 		return HookTargetTurnStop
@@ -61,7 +63,7 @@ func (p HookFeedbackPolicy) ValidFor(e HookEvent) bool {
 
 // HookEvents 返回规范配置、审查与运行共用的固定顺序。
 func HookEvents() []HookEvent {
-	return []HookEvent{HookPreToolUse, HookPostToolUse, HookPostToolUseFailure, HookStop, HookPreCompact, HookPostCompact, HookSessionStart, HookUserPromptSubmit, HookPermissionRequest, HookSessionEnd, HookNotification, HookStopFailure, HookInterrupt, HookPreModelRequest, HookPostModelRequest}
+	return []HookEvent{HookPreToolUse, HookPostToolUse, HookPostToolUseFailure, HookStop, HookPreCompact, HookPostCompact, HookSessionStart, HookUserPromptSubmit, HookPermissionRequest, HookSessionEnd, HookNotification, HookStopFailure, HookInterrupt, HookPreModelRequest, HookPostModelRequest, HookSubagentStart, HookSubagentStop}
 }
 func (e HookEvent) Observer() bool { return e.targetKind() == HookTargetObservation }
 func (e HookEvent) Tool() bool     { return e.targetKind() == HookTargetToolCall }
@@ -94,6 +96,8 @@ func (e HookEvent) validFilter(v string) bool {
 		return v == "provider_error" || v == "stream_error"
 	case HookInterrupt:
 		return v == "interrupt" || v == "stop_turn"
+	case HookSubagentStart, HookSubagentStop:
+		return AgentRole(v).Valid()
 	case HookPreModelRequest, HookPostModelRequest:
 		return v == "sampling" || v == "compaction"
 	}

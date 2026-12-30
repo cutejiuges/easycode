@@ -15,15 +15,27 @@ func (conversation *Conversation) ProjectPlanProposal(reference domain.Assistant
 		return "", false
 	}
 	entry, ok := provider.LatestNativeAssistantSample(&conversation.history, reference)
-	if !ok || entry.Metadata.StopReason.Known && entry.Metadata.StopReason.Value != "end_turn" {
+	if !ok {
 		return "", false
+	}
+	return domain.ParsePlanProposal(terminalText(entry))
+}
+
+// ProjectAgentAnswer 从最后一次已提交的原生采样中选择终答，不读取更早的过程文字。
+func (c *Conversation) ProjectAgentAnswer(ref domain.AssistantSampleReference) (string, error) {
+	return provider.ProjectAgentAnswer(&c.history, ref, terminalText)
+}
+
+func terminalText(entry nativeHistoryEntry) string {
+	if entry.Metadata.StopReason.Known && entry.Metadata.StopReason.Value != "end_turn" {
+		return ""
 	}
 	for _, block := range entry.Assistant.Content {
 		if block.Type == blockTypeToolUse {
-			return "", false
+			return ""
 		}
 	}
-	return domain.ParsePlanProposal(nativeAssistantText(entry))
+	return nativeAssistantText(entry)
 }
 
 // ProjectHistory 返回已提交 Anthropic 原生历史的独立文本语义快照。

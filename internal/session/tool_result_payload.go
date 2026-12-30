@@ -38,7 +38,7 @@ func DecodeToolCallResultPayload(record Record) (ToolCallResultPayload, error) {
 // fields 是单行解码和真实调用还原的共同入口。逐个核对分支是否恰好属于声明的能力。
 func (p ToolCallResultPayload) fields() (tool.ModelPreview, error) {
 	c := p.Capability
-	if (p.MCPMetadata != nil) != (c == tool.CapabilityMCP) || (p.TaskMetadata != nil) != (c == tool.CapabilityTaskProgress) ||
+	if (p.AgentMetadata != nil) != (c == tool.CapabilityAgent) || (p.MCPMetadata != nil) != (c == tool.CapabilityMCP) || (p.TaskMetadata != nil) != (c == tool.CapabilityTaskProgress) ||
 		(p.QuestionMetadata != nil) != (c == tool.CapabilityQuestion) ||
 		(p.SkillMetadata != nil) != (c == tool.CapabilitySkill) ||
 		(p.ReadArtifactMetadata != nil) != (c == tool.CapabilityReadArtifact) ||
@@ -72,6 +72,8 @@ func validateToolCallResultPayload(p ToolCallResultPayload) error {
 	switch p.Capability {
 	case tool.CapabilityMCP:
 		return p.MCPMetadata.Validate(p.InvocationID, p.Status, p.Code, preview)
+	case tool.CapabilityAgent:
+		return p.AgentMetadata.Validate(p.Status, p.Code, preview, p.Budget)
 	case tool.CapabilityTaskProgress:
 		return tool.ValidateTaskResultShape(p.TaskMetadata.Input, p.TaskMetadata.applied(), p.Status, preview)
 	case tool.CapabilityQuestion:
@@ -165,6 +167,8 @@ func (p ToolCallResultPayload) bindResult(inv tool.Invocation, preview tool.Mode
 	case tool.CapabilityMCP:
 		v, _ := inv.MCP()
 		return v.Result(p.Status, p.Code, preview, *p.MCPMetadata)
+	case tool.CapabilityAgent:
+		return tool.RestoreAgentResult(inv, *p.AgentMetadata, p.Status, p.Code, preview, p.Budget)
 	case tool.CapabilityTaskProgress:
 		v, _ := inv.Task()
 		if !v.Input().Equal(p.TaskMetadata.Input) {

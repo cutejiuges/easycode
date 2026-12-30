@@ -27,6 +27,7 @@ type onlineProvider interface {
 // branchHistoryReader 在装配边界组合原生回放、源端选文与目标编码，预览仅用只读子集。
 type branchHistoryReader interface {
 	provider.StoredHistoryReader
+	AgentHistory(context.Context, string, []provider.RestoreRecord, string) (provider.AgentProjector, error)
 	provider.ImportedSummaryReader
 	SelectForkSummary(provider.CheckpointEnvelope) (domain.ContextSummary, error)
 }

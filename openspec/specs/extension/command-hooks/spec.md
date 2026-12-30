@@ -8,14 +8,14 @@
 
 ### Requirement: Command hook configuration is bounded strict and frozen
 
-系统 SHALL 显式加载用户 `~/.config/easycode/hooks.json` 与启动 workspace 根 `.easycode/hooks.json`，并纳入 extension/local-plugins 中显式绑定的插件文件。顶层仅允许 hooks 对象，按 PreToolUse、PostToolUse、PostToolUseFailure、Stop、PreCompact、PostCompact、SessionStart、UserPromptSubmit、PermissionRequest、SessionEnd、Notification、StopFailure、Interrupt、PreModelRequest、PostModelRequest 的固定顺序规范化实际声明的事件数组。Stop 和 UserPromptSubmit 的 group 只有 hooks，其他事件要求 matcher 与 hooks。四种工具事件包括 PermissionRequest，其余新增事件的单一字面 matcher 及星号分别按 extension/lifecycle-hooks、extension/model-request-hooks 校验。单条必需 id、type、command，type 必为 command，可选 timeout、feedback 和布尔 async，SessionEnd 禁止 async 字段。缺失用户或项目文件表示该来源为空；重复/未知字段、非 UTF-8、大小写别名、null、尾随 JSON、错误类型与未支持事件或行为 MUST 使整个来源无效。timeout 除 SessionEnd 默认 1 秒外省略为 5 秒，只允许整数 1..30；id 为 1..64 字节小写 ASCII 字母/数字/单连字符、首尾字母数字且来源内唯一，command 非空且最多 8 KiB。
+系统 SHALL 显式加载用户 `~/.config/easycode/hooks.json` 与启动 workspace 根 `.easycode/hooks.json`，并纳入 extension/local-plugins 中显式绑定的插件文件。顶层仅允许 hooks 对象，按 PreToolUse、PostToolUse、PostToolUseFailure、Stop、PreCompact、PostCompact、SessionStart、UserPromptSubmit、PermissionRequest、SessionEnd、Notification、StopFailure、Interrupt、PreModelRequest、PostModelRequest、SubagentStart、SubagentStop 的固定顺序规范化实际声明的事件数组。Stop 和 UserPromptSubmit 的 group 只有 hooks，其他事件要求 matcher 与 hooks。四种工具事件包括 PermissionRequest，其余新增事件的单一字面 matcher 及星号分别按 extension/lifecycle-hooks、extension/model-request-hooks 校验。单条必需 id、type、command，type 必为 command，可选 timeout、feedback 和布尔 async，SessionEnd 禁止 async 字段。缺失用户或项目文件表示该来源为空；重复/未知字段、非 UTF-8、大小写别名、null、尾随 JSON、错误类型与未支持事件或行为 MUST 使整个来源无效。timeout 除 SessionEnd 默认 1 秒外省略为 5 秒，只允许整数 1..30；id 为 1..64 字节小写 ASCII 字母/数字/单连字符、首尾字母数字且来源内唯一，command 非空且最多 8 KiB。
 
 每来源 SHALL 最多 64 KiB 和 32 条 Hook，合并最多 64 条；单调用每事件最多匹配 8 条。工具事件的 matcher MUST 是 `*` 或以 `|` 分隔的非重复字面名称：Edit/apply_patch 对应 fs.patch，Write 对应 fs.write，Bash/exec_command 对应 process.exec。空分支、未知名称或正则语法 MUST 拒绝；别名命中相同能力不得重复执行一条声明。工具事件的 `*` SHALL 仅指上述三项能力。两个压缩事件的 matcher SHALL 仅接受单一字面 `manual`、`auto` 或 `*`，其中 `*` 匹配两种压缩触发。SessionStart 的 matcher SHALL 仅接受单一字面 `startup`、`resume`、`compact` 或 `*`，其中 `*` 匹配三个已支持来源。
 
 同一事件 SHALL 按用户来源、项目来源、插件 ID 的 ASCII 顺序及各来源数组位置稳定选择，分别按原序执行同步项和派发异步项。source revision SHALL 由完整规范内容派生；绝对路径、时间、inode、执行或信任身份不得参与内容 revision。相同内容和数组顺序 MUST 产生相同 bytes/revision，getter 返回值修改不得改变快照。快照只在启动或显式重载成功时发布，磁盘编辑本身不改变运行语义。
 
 
-所有反馈省略时规范化为 none。同步 PreToolUse、PostToolUse、PostToolUseFailure、Stop、PreCompact、SessionStart、UserPromptSubmit 及 extension/async-hooks 指定的五种异步声明 SHALL 允许显式 model。其他组合只允许 none。async 缺省为同步。声明总数和来源内 id 唯一性跨十五种事件计算。source revision 覆盖全部规范声明，命令指纹绑定事件、匹配范围、执行模式、命令、超时和反馈。单目标单事件 8 条上限在分流前计算，不截取前八条。包含同步门禁时超限按对应目标拒绝，只有异步项或只有观察项时整组跳过并报告安全诊断。无交互 mutation 按 tool/approval 的前检次序拒绝。
+所有反馈省略时规范化为 none。同步 PreToolUse、PostToolUse、PostToolUseFailure、Stop、PreCompact、SessionStart、UserPromptSubmit 及 extension/async-hooks 指定的五种异步声明 SHALL 允许显式 model。其他组合只允许 none。async 缺省为同步。声明总数和来源内 id 唯一性跨十七种事件计算。source revision 覆盖全部规范声明，命令指纹绑定事件、匹配范围、执行模式、命令、超时和反馈。单目标单事件 8 条上限在分流前计算，不截取前八条。包含同步门禁时超限按对应目标拒绝，只有异步项或只有观察项时整组跳过并报告安全诊断。无交互 mutation 按 tool/approval 的前检次序拒绝。
 
 #### Scenario: Load two ordered sources
 - **WHEN** 用户和项目各有合法的匹配 Hook，文件对象键顺序不同
@@ -38,7 +38,7 @@
 - **THEN** 首次规范值为 none，第二次 source revision/command fingerprint 改变，旧信任不适用；对象键顺序不影响 bytes
 
 #### Scenario: Reject frontloaded disclosure on PreToolUse
-- **WHEN** PreToolUse 声明包含不支持的 feedback 值或十五个事件合计超出来源数量上限
+- **WHEN** PreToolUse 声明包含不支持的 feedback 值或十七个事件合计超出来源数量上限
 - **THEN** 整个来源无效且工具与 Hook 均不执行
 
 #### Scenario: Freeze failure declarations in the same source
@@ -49,11 +49,11 @@
 - **WHEN** 同来源成功和失败声明使用相同 id
 - **THEN** 整个来源无效，不以另一事件或合法来源部分放行 mutation
 
-同步 Stop SHALL 仅按回合完成事件选择，不与任一工具能力匹配。每候选最多 8 项，保持 用户、项目、插件及数组顺序；十五事件共享来源计数/id 唯一规则。合法无诊断且 Stop 为空时保留无 Stop 快速路径，既有工具 matcher 的 * 仍只指三种 mutation。
+同步 Stop SHALL 仅按回合完成事件选择，不与任一工具能力匹配。每候选最多 8 项，保持 用户、项目、插件及数组顺序；十七事件共享来源计数/id 唯一规则。合法无诊断且 Stop 为空时保留无 Stop 快速路径，既有工具 matcher 的 * 仍只指三种 mutation。
 
 #### Scenario: Load a completion hook without a matcher
 - **WHEN** Stop group 只含合法 hooks，feedback 省略
-- **THEN** 规范化为 feedback=none 并保持顺序；任何 Stop matcher、十五事件重复 id 或合计超限使来源无效
+- **THEN** 规范化为 feedback=none 并保持顺序；任何 Stop matcher、十七事件重复 id 或合计超限使来源无效
 
 #### Scenario: Preserve a valid tool-only configuration
 - **WHEN** 全部来源合法且未配置 Stop
@@ -169,7 +169,7 @@ UserPromptSubmit 现场信任请求 SHALL 绑定实际已领取的 turn、采样
 - **WHEN** 当前正在审查一条提示词，前一个输入的响应迟到，且两次使用同一命令声明
 - **THEN** 当前信任请求保持原身份，该响应无授权效果，未获授权的命令启动次数为零
 
-同步 PermissionRequest SHALL 先有真实审批候选才可现场审查。异步声明和六类新增观察事件只用当前激活实例的预审信任。空闲预审按声明展示所有匹配范围、传入字段、命令限制、可能的控制作用和正文去向，不制造调用、审批或会话结束。通配声明审查展示全部触发范围，即使当前只命中其中之一。普通信任不授予代批。委托另按 extension/permission-request-hooks 单独确认。空闲预审、委托和停用面板中退出、取消或未确认只返回原视图，不保存拒绝、不改变授权，主动选择拒绝才记录该决定。实际触发的信任问题继续按默认拒绝处理。
+同步 PermissionRequest SHALL 先有真实审批候选才可现场审查。异步声明和八类纯观察事件只用当前激活实例的预审信任。空闲预审按声明展示所有匹配范围、传入字段、命令限制、可能的控制作用和正文去向，不制造调用、审批或会话结束。通配声明审查展示全部触发范围，即使当前只命中其中之一。普通信任不授予代批。委托另按 extension/permission-request-hooks 单独确认。空闲预审、委托和停用面板中退出、取消或未确认只返回原视图，不保存拒绝、不改变授权，主动选择拒绝才记录该决定。实际触发的信任问题继续按默认拒绝处理。
 
 #### Scenario: Refuse a stale pre-review
 - **WHEN** 已打开的审查响应在来源替换或激活实例切换后到达
@@ -232,7 +232,7 @@ SessionStart SHALL 先验证原操作的真实接纳边界，执行计划和本�
 - **WHEN** 首轮或已安装 checkpoint 的 SessionStart 正清理运行中的进程与双流
 - **THEN** 同一操作保有执行取消与清理责任，后续请求和新操作等待清理完成
 
-所有可执行分支 SHALL 共用执行前的实际能力检查、严格封闭输入、双流限制和等待清理。预审与上次 availability 不能替代当次前检。真实审批和八种原有事件的后台执行以各自耐久准入为前提。生命周期和模型请求的六种纯观察按各自规格在实例内确认接纳及期限，禁止借用审批或工具的持久化记录，观察失败不得反向改变已提交结果。
+所有可执行分支 SHALL 共用执行前的实际能力检查、严格封闭输入、双流限制和等待清理。预审与上次 availability 不能替代当次前检。真实审批和八种原有事件的后台执行以各自耐久准入为前提。生命周期、模型请求与子代理的八种纯观察按各自规格在实例内确认接纳及期限，禁止借用审批或工具的持久化记录，观察失败不得反向改变已提交结果。
 
 #### Scenario: Lose a capability after opening the browser
 - **WHEN** 浏览时平台可用，但同步 Stop 即将审查时沙箱已失效
@@ -324,3 +324,19 @@ SessionStart SHALL 使用 extension/session-start-context 的封闭 stdin 与结
 #### Scenario: Switch sessions after a successful reload
 - **WHEN** 当前实例接受有效重载并随后切换到另一会话
 - **THEN** 新实例使用已发布声明，重新建立独立信任，不继承旧实例的待投正文或执行状态
+
+### Requirement: Child observer trust is scoped to each real event and role
+
+SubagentStart 和 SubagentStop SHALL 各自接受一个区分大小写的 Explore、Review 或 `*` matcher，星号仅覆盖两种内置角色。仅允许 none 反馈、当前实例中逐条预审的信任和已支持的受限平台。事件、来源、角色范围、同步或异步及命令指纹共同限定资格。两种事件共用现有来源上限与唯一 ID 规则。不得把工具通配或普通 Session 声明的批准当作子事件信任。
+
+#### Scenario: Reject invalid observation declarations
+- **WHEN** 使用角色列表、正则、角色别名、空 matcher、model 反馈或跨事件重复 id
+- **THEN** 整个来源无效，不安装部分声明。工具 matcher 的星号仍只指三项 mutation
+
+#### Scenario: Keep approvals separate
+- **WHEN** 只预审了 Explore 的启动声明，随后出现 Review、停止事件、来源重载或执行方式改变
+- **THEN** 没有匹配当前指纹的单独预审就不运行对应命令。无现场弹窗，不影响合法委派
+
+#### Scenario: Keep two calls with the same role distinct
+- **WHEN** 同一父回合先后启动两个同角色子任务
+- **THEN** 两次各按实际子身份、事件和角色独立关联。角色匹配可复用合规的声明信任，但不同调用不能共用一次运行身份或停止结果

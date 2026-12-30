@@ -135,6 +135,12 @@ func openChatResourcesWithHooks(
 	cleanup.addContext(func(ctx context.Context) error {
 		return hooks.recovery.finishStartupWriter(ctx, assembled.writer)
 	})
+	if assembled.agentLease != nil {
+		cleanup.add(assembled.releaseAgent)
+	}
+	if err := roots.repository.CheckThreadSpace(assembled.identity.ThreadID, false); err != nil {
+		return nil, fault.New(fault.CodeSessionCorruption, "session thread namespace conflict")
+	}
 	reader, err := openChatArtifacts(ctx, roots.layout, &assembled, hooks.recovery, cleanup)
 	if err != nil {
 		return nil, err
@@ -151,6 +157,9 @@ func openChatResourcesWithHooks(
 	restored := resumeThreadID != "" || hooks.creation != nil && hooks.creation.origin != nil
 	journal := hooks.recovery.journalForRecovery(assembled.writer)
 	runtimeConfig := plan.runtimeConfig(&assembled, restored, journal, toolBinding, queries, reader)
+	runtimeConfig.AgentHost = &agentHost{target: target, settings: plan.settings, binding: plan.binding, roots: roots, read: tools.read, glob: tools.glob, grep: tools.grep}
+	runtimeConfig.RootThreadID = assembled.rootThreadID
+	runtimeConfig.ServiceID = binding.serviceID
 	source, closeMCP := attachMCP(creationCWD, plan, binding.serviceID, toolBinding.Catalog(), paths, applicationConfig)
 	if closeMCP != nil {
 		cleanup.add(closeMCP)
@@ -161,6 +170,9 @@ func openChatResourcesWithHooks(
 		return nil, err
 	}
 	if err := recoverChatRuntime(ctx, runtimeInstance, &assembled, journal, hooks.recovery); err != nil {
+		return nil, err
+	}
+	if err := assembled.releaseAgent(); err != nil {
 		return nil, err
 	}
 	if extensions == nil {

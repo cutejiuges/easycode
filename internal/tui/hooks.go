@@ -377,6 +377,8 @@ func hookScopeLabel(d domain.HookDeclaration) string {
 		return label + " (permission_prompt, question_prompt, idle_prompt)"
 	case domain.HookStopFailure:
 		return label + " (provider_error, stream_error)"
+	case domain.HookSubagentStart, domain.HookSubagentStop:
+		return label + " (Explore, Review)"
 	case domain.HookPreModelRequest, domain.HookPostModelRequest:
 		return label + " (sampling, compaction)"
 	}

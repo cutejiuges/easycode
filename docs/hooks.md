@@ -15,6 +15,7 @@
 | `SessionEnd` | `exit`、`shutdown`、`resume`、`branch`、`clear` | 当前交互实例退出或交接。`/clear` 和 `/new` 都匹配 `clear` |
 | `Interrupt`、`StopFailure` | 前者 `interrupt`、`stop_turn`，后者 `provider_error`、`stream_error` | 接受中断，或模型故障导致本回合失败 |
 | `PreModelRequest`、`PostModelRequest` | `sampling`、`compaction` | 采样或摘要的逻辑请求前后，不按流片段触发 |
+| `SubagentStart`、`SubagentStop` | `Explore`、`Review` | 子线程首输入已确认、完成凭据已保存 |
 
 工具名支持 `Edit` 或 `apply_patch`、`Write`、`Bash` 或 `exec_command`，可以用 `|` 连接，如 `Edit|Write`。其余需要匹配的事件每组选择一个值。所有需要匹配的事件也可以单独写 `*`，信任覆盖该声明的全部匹配范围。`Stop`、`UserPromptSubmit` 的组只写 `hooks`。
 
@@ -36,13 +37,19 @@
 也可在原生插件根目录的 `.easycode-plugin/plugin.json` 写入 `{"name":"local-checks","hooks":"./hooks/hooks.json"}`，将上述内容保存到插件根目录下的 `hooks/hooks.json`，用 `easycode --plugin-dir /path/to/local-checks` 启动。在 `/plugins` 打开该插件并按 `h` 可筛选它的声明。插件只贡献配置，命令不会自动进入插件目录。外部格式的导入仍仅支持技能。
 
 - `/hooks` 中用方向键和 Enter 选择事件、匹配范围、声明。仅一条时直接进入详情，再按 Enter 查看最近运行。PgUp/PgDn 翻页，Esc 返回。配置错误卡会标明需修复的来源。
-- 空闲时按 `v` 预审单条声明，Tab 选择后回车确认，Esc 取消且不改变状态。预审不运行命令。真实同步门禁首次触发时也可现场审查，默认拒绝。拒绝会保留到本实例重置。异步命令和 `Notification`、`SessionEnd`、`Interrupt`、`StopFailure`、`PreModelRequest`、`PostModelRequest` 这六种观察事件只能预审，错过的事件不会补跑。
+- 空闲时按 `v` 预审单条声明，Tab 选择后回车确认，Esc 取消且不改变状态。预审不运行命令。真实同步门禁首次触发时也可现场审查，默认拒绝。拒绝会保留到本实例重置。异步命令和 `Notification`、`SessionEnd`、`Interrupt`、`StopFailure`、`PreModelRequest`、`PostModelRequest`、`SubagentStart`、`SubagentStop` 这八种观察事件只能预审，错过的事件不会补跑。
 - `r` 重置决定，`d` 停用或恢复该声明。恢复后需重新审查。大写 `R` 确认重载现有配置，插件只重读启动时绑定的声明文件。修改插件清单或技能请重启。重载失败保留旧快照，来源变化会清除相关审查、委托和停用状态。撤销或变更会丢弃关联的待交付反馈，已进入历史的内容仍保留。
 - 仅对符合资格的用户级同步 `PermissionRequest`，信任后另按 `a` 委托或撤销文件审批。范围必须只含编辑或写入，用户文件须本人所有、无硬链接且没有项目或插件来源别名。受托命令只能使用系统只读资源与 stdin，无法读取工作区和用户脚本。每次允许只覆盖本次最终文件候选，不产生持续授权。项目和插件不能代批，执行命令始终逐次人审。
 
 每份严格 JSON 文件最大 64 KiB、32 条命令，同一来源 `id` 唯一，合计最多 64 条声明。每个目标同一事件最多匹配 8 条。`command` 最大 8 KiB，`timeout` 是 1 至 30 的整数秒，默认 5 秒，`SessionEnd` 默认 1 秒。stdin 最大 512 KiB，stdout、stderr 各最多 16 KiB。
 
 默认同步运行且 `feedback` 为 `none`。除 `SessionEnd` 禁止出现 `async` 字段外，均可用 `"async":true` 后台观察。后台命令不能阻断、改参或审批。`PreToolUse`、两种工具后置、`UserPromptSubmit`、`SessionStart` 可显式设 `"feedback":"model"` 并返回对应事件的 `hookSpecificOutput.additionalContext`。异步反馈只在合适的模型请求边界进入历史，不唤醒空闲会话。异步前置检查只看到最初的工具参数。同步 `Stop`、`PreCompact` 另有专用的模型反馈格式，详见[架构说明](architecture/overall-architecture.md)。
+
+## 观察前台子代理
+
+按事件分别预审。每组只写一个 `matcher`，支持大小写精确的 `Explore`、`Review` 或 `*`。可同步或异步观察，不接受模型反馈，不能阻止委派或更改结果。每个事件最多匹配 8 项，共享一秒期限。非交互模式、平台不支持、未预审或已关闭启动权限时不会运行。
+
+输入仅有 `hook_event_name`、`session_id`、`thread_id`、`turn_id`、`cwd`、`subagent_thread_id` 和 `subagent_type`。线程和回合指向直接父。停止时额外提供 `status`，取值为 `success`、`failed`、`timeout` 或 `cancelled`。不包含任务、路径列表、答案或推理。只创建线程没有启动观察，缺完成凭据没有停止观察。取消后仅保留已确认停止的清理机会，恢复不补发。子内部不执行普通 Hook。
 
 ## 压缩结果检查
 

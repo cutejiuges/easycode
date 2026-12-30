@@ -112,6 +112,7 @@ func (metadata ReadResultMetadata) OutputTruncated() bool   { return metadata.ou
 
 // InvocationResult 是可直接持久化并交给 Provider result codec 的冻结结果。
 type InvocationResult struct {
+	agent            AgentResult
 	mcpInput         MCPInput
 	mcpMetadata      MCPResultMetadata
 	preFeedback      *PreFeedbackSection
@@ -228,7 +229,7 @@ func (result InvocationResult) Validate() error {
 	if err := ValidateResultFields(result.invocationID, c, result.wireKind, result.status, result.code, result.preview, result.budget, result.preFeedback); err != nil {
 		return err
 	}
-	if c != CapabilityMCP && (result.mcpInput.data != nil || result.mcpMetadata != (MCPResultMetadata{})) || c != CapabilityTaskProgress && (!result.taskInput.IsZero() || !result.taskUpdate.IsZero()) ||
+	if c != CapabilityAgent && result.agent != (AgentResult{}) || c != CapabilityMCP && (result.mcpInput.data != nil || result.mcpMetadata != (MCPResultMetadata{})) || c != CapabilityTaskProgress && (!result.taskInput.IsZero() || !result.taskUpdate.IsZero()) ||
 		c != CapabilityQuestion && (result.questionInput != (QuestionInput{}) || result.questionMetadata != (QuestionResultMetadata{})) ||
 		c != CapabilitySkill && (result.skillInput != (SkillInput{}) || result.skillAttachment != (domain.SkillAttachment{})) ||
 		c != CapabilityReadArtifact && (result.artifactInput != (ReadArtifactInput{}) || result.artifactPage != (ArtifactPage{})) ||
@@ -247,6 +248,8 @@ func (result InvocationResult) Validate() error {
 			return err
 		}
 		return result.mcpMetadata.Validate(result.invocationID, result.status, result.code, result.preview)
+	case CapabilityAgent:
+		return result.agent.Validate(result.status, result.code, result.preview, result.budget)
 	case CapabilityTaskProgress:
 		return ValidateTaskResultShape(result.taskInput, result.taskUpdate, result.status, result.preview)
 	case CapabilityQuestion:
@@ -359,6 +362,8 @@ func NewInvocationErrorResult(invocation Invocation, status ResultStatus, code s
 	case CapabilityMCP:
 		v, _ := invocation.MCP()
 		return v.failure(status, code, message)
+	case CapabilityAgent:
+		return agentError(invocation, status, code)
 	case CapabilityTaskProgress:
 		v, _ := invocation.Task()
 		return newTaskErrorResult(v, status, code, message)

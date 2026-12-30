@@ -65,8 +65,9 @@ func TestContractBoundaryExamples(t *testing.T) {
 		{"runtime", `import p "easycode/internal/protocol"; func f(){e:=&p.Event{}; _=e.CallID}`, "reserved-id", "Event.CallID"},
 		{"app", `func f(item Item){ _=item.CallID }`, "", ""},
 		{"app", `// TODO(P6): 临时`, "placeholder", "TODO(P6)"},
-		{"subagent", `type Control interface{}`, "placeholder", "P7"},
-		{"subagent", "type Control interface{}\n// TODO(P7): 缺少退出条件", "placeholder", "TODO(P7)"},
+		{"subagent", `type Control interface{}`, "subagent-placeholder", "Control"},
+		{"subagent", `import _ "easycode/internal/session"`, "dependency", "easycode/internal/session"},
+		{"subagent", "// TODO(P7): 缺少退出条件", "placeholder", "TODO(P7)"},
 	} {
 		name := "internal/" + tc.pkg + "/fixture_windows.go"
 		rules := make(map[string]placeholder)

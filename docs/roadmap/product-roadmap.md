@@ -1,6 +1,6 @@
 # EasyCode 产品与工程 Roadmap
 
-[F12 已批准命令转后台](../usage.md#把已批准的命令转入后台) 已实现。交互聊天支持单项交接、继续对话、查看输出与停止，模型工具仍为十项。后台 Subagent、可写 stdin、PTY 和自动交接仍未开放。
+[F12 已批准命令转后台](../usage.md#把已批准的命令转入后台) 已实现。交互聊天支持单项交接、继续对话、查看输出与停止，后台命令不增加模型工具。后台 Subagent、可写 stdin、PTY 和自动交接仍未开放。
 
 `fix-responses-patch-creation` 已实现[单文件创建与一次纠错](../usage.md#用编辑工具新建文件)。同一入口按完整内容决定操作，跨协议复用写入、审批和恢复。搜索目录支持单独的点号，服务端工具声明与可省略字段保持一致，错误反馈和展示不按模型名分支。
 
@@ -61,7 +61,7 @@
 
 ## 当前状态总览（2026-12-16）
 
-实现与测试逐项核对见[当前能力清单](capability-status.md)。P0–P8 是并行推进的阶段目标，不以某个后期切片交付推定整个阶段完成。当前已交付十项内置模型工具、macOS 本地 stdio MCP、本地 Skills、15 种命令 Hook、单项预审和手动重载、三能力 PreToolUse 完整参数改写、结构化提问、任务清单、流式 Markdown、交互帮助与快捷键速查、命令/Skill 首词补全、正文文件引用与路径补全、会话内 effort、会话命名、按标题查找、聊天内会话恢复、命名模型配置、同服务最新及历史回合分支、同协议同模型的跨服务授权分支、跨协议摘要分支、会话状态与用量、Provider 缓存、手动/自动压缩、双 Provider 推理阅读及启动推理/display/输出配置。原生插件技能和 Hook 声明及受限 importer 已交付。仍缺少 effort 之外的运行中推理切换、交互式进程、插件脚本执行、远程 MCP、Subagent 与完整发布矩阵。
+实现与测试逐项核对见[当前能力清单](capability-status.md)。P0–P8 是并行推进的阶段目标，不以某个后期切片交付推定整个阶段完成。当前已交付十一项内置模型工具、macOS 本地 stdio MCP、本地 Skills、17 种命令 Hook、单项预审和手动重载、三能力 PreToolUse 完整参数改写、结构化提问、任务清单、流式 Markdown、交互帮助与快捷键速查、命令/Skill 首词补全、正文文件引用与路径补全、会话内 effort、会话命名、按标题查找、聊天内会话恢复、命名模型配置、同服务最新及历史回合分支、同协议同模型的跨服务授权分支、跨协议摘要分支、会话状态与用量、Provider 缓存、手动/自动压缩、双 Provider 推理阅读及启动推理/display/输出配置。原生插件技能和 Hook 声明及受限 importer 已交付。仍缺少 effort 之外的运行中推理切换、交互式进程、插件脚本执行、远程 MCP、Subagent 与完整发布矩阵。
 
 下文“工作内容/交付物/验收标准”保留阶段的完整目标；已完成状态以本总览、各节进度和当前能力清单为准。所有迁移、历史 reader 或兼容窗口必须先有用户明确要求及新 OpenSpec，不因路线图提到未来发布而预先授权。
 
@@ -276,9 +276,9 @@ TUI、一次性 `--print`/`--json` 和 stream-json 共用 AgentLoop。自动输�
 
 根记录、`thread_forked`、`thread_summary_forked` 与私有 Catalog 条目保存 `service_id`。它只标识实际 API 前缀，包含路径差异，不包含密钥或账号信息。服务地址、配置名、配置文件路径和密钥不写入这些元数据。允许同一服务更名或轮换密钥，无法区分仅凭密钥路由的租户。旧开发日志缺少服务标识时保留原文件并拒绝恢复。
 
-ContextPlanner 固定六类来源：`provider_profile -> tool_catalog -> [project_instructions] -> [skill_catalog] -> committed_history -> current_input`，使用 canonical bytes、内容 revision 与本地 `byte_heuristic_v1`。十项真实工具纳入 schema/预算；配置/trust/真实命令和环境不污染稳定前缀。层级项目指令在正式装配聊天时首次成功加载后冻结。浏览启动选择器不读指令。本地 Skill catalog 仍由宿主冻结。Provider 缓存、三态 usage、`/cache`、`/context`、手动与阈值自动压缩已在 P4 切片交付，不能继续列为 P2 未实现。
+ContextPlanner 固定六类来源：`provider_profile -> tool_catalog -> [project_instructions] -> [skill_catalog] -> committed_history -> current_input`，使用 canonical bytes、内容 revision 与本地 `byte_heuristic_v1`。十一项真实工具纳入 schema/预算；配置/trust/真实命令和环境不污染稳定前缀。层级项目指令在正式装配聊天时首次成功加载后冻结。浏览启动选择器不读指令。本地 Skill catalog 仍由宿主冻结。Provider 缓存、三态 usage、`/cache`、`/context`、手动与阈值自动压缩已在 P4 切片交付，不能继续列为 P2 未实现。
 
-P2 后续范围为更完整的会话检索/线程组织、费用与配额、后台索引和跨平台运行矩阵；全工具 artifact 与 Subagent 在对应阶段另行推进。没有 migration/legacy reader，不把尚未授权的兼容转换列为当前实现承诺。工程与平台证据分别见[能力清单](capability-status.md)、各 change 验收和根 AGENTS 规约。
+P2 后续范围为更完整的会话检索/线程组织、费用与配额、后台索引和跨平台运行矩阵；全工具 artifact 与后台 Subagent 在对应阶段另行推进。没有 migration/legacy reader，不把尚未授权的兼容转换列为当前实现承诺。工程与平台证据分别见[能力清单](capability-status.md)、各 change 验收和根 AGENTS 规约。
 
 ### 6.1 目标
 
@@ -304,7 +304,7 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 - 已实现 `--resume <thread-id>`、`--continue`、单 turn `--print`/JSONL v1 `--json`，以及独立 `stream-json` 双向控制模式的同进程多 turn。
 - 已实现当前文本 Chat 的用户中断、依赖有序 shutdown 和中断 turn 补偿；后台任务的完整 shutdown 随对应能力补充。
 - 提供 transcript/debug log 分离。
-- 十项 Tool、RuntimeCommand、Skill/Hook 已有真实消费者、validator 与测试。仅 Subagent、telemetry 及预留 ItemID/CallID 仍在 AGENTS.md 精确 TODO allowlist；extension 根和 plugin 已由真实技能贡献替换并退出占位。
+- 十一项 Tool、RuntimeCommand、Skill/Hook 已有真实消费者、validator 与测试。仅 telemetry 及预留 ItemID/CallID 仍在 AGENTS.md 精确 TODO allowlist；extension 根和 plugin 已由真实技能贡献替换并退出占位。
 
 ### 6.4 交付物
 
@@ -345,7 +345,7 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 
 ## 7. P3：Coding Tools 与安全执行
 
-命令输出切片 `add-command-output-artifacts` 已接入双流私有前缀存储、当时七工具 catalog 中的 ReadArtifact（当前共十项）、durable descriptor 授权、完整命令历史和 Ctrl+O 列表/分页详情。默认预算为每流 16 MiB、调用预留 32 MiB、thread 256 MiB、root 1 GiB；后续 `add-tool-transcript-and-result-budget` 已统一工具主线与完整 transcript（当前十项），增加搜索保存及 sample/turn 累计预算，Session 当前格式不含版本字段。P3 尚未整体完成；PTY、自动转后台、其他平台命令适配和自动过期仍未实现。平台运行验证范围以 change 的最终验收记录为准。
+命令输出切片 `add-command-output-artifacts` 已接入双流私有前缀存储、当时七工具 catalog 中的 ReadArtifact（当前共十一项）、durable descriptor 授权、完整命令历史和 Ctrl+O 列表/分页详情。默认预算为每流 16 MiB、调用预留 32 MiB、thread 256 MiB、root 1 GiB；后续 `add-tool-transcript-and-result-budget` 已统一工具主线与完整 transcript（当前十一项），增加搜索保存及 sample/turn 累计预算，Session 当前格式不含版本字段。P3 尚未整体完成；PTY、自动转后台、其他平台命令适配和自动过期仍未实现。平台运行验证范围以 change 的最终验收记录为准。
 
 ### 7.1 目标
 
@@ -366,7 +366,7 @@ P2 后续范围为更完整的会话检索/线程组织、费用与配额、后�
 
 P3 不采用一个覆盖全部工具的长线 change。以下名称是推荐顺序，不代表 change 已创建；每项仍需独立执行 `propose -> review/confirm -> apply -> verify -> archive`：
 
-当前状态：`add-read-tool-loop`、`add-search-tools-and-ordered-parallelism`、`add-approved-file-patch-flow`、`add-file-write-tool` 与 `add-command-execution` 已实现，提供 Read/Glob/Grep/单文件 Patch/Write、Darwin 和 Linux amd64/arm64 前台 Exec、双 Provider 原生 wire、多 sample Runtime、最多 8 路只读并行、Patch/Write/Exec 独占屏障、按 call index durable/提交、崩溃补偿和本地-only resume。Patch 已实现 allow/ask/deny、Runtime 局部 session grant、headless 失败关闭和 Claude 风格 diff approval overlay；Write 已实现 create/overwrite 完整审批、独立 session grant、先前完整 Read 证据和私有目录树 no-replace 发布；Exec 始终只允许单次批准并在 headless 失败关闭。命令/搜索输出 artifact、ReadArtifact、当前十项工具主线与统一详情已接入；Read/Patch/Write 自动 artifact、PTY 和可写 stdin 仍未实现。Linux 执行条件和验证范围见[前台命令验收](../testing.md#linux-前台命令验收)。
+当前状态：`add-read-tool-loop`、`add-search-tools-and-ordered-parallelism`、`add-approved-file-patch-flow`、`add-file-write-tool` 与 `add-command-execution` 已实现，提供 Read/Glob/Grep/单文件 Patch/Write、Darwin 和 Linux amd64/arm64 前台 Exec、双 Provider 原生 wire、多 sample Runtime、最多 8 路只读并行、Patch/Write/Exec 独占屏障、按 call index durable/提交、崩溃补偿和本地-only resume。Patch 已实现 allow/ask/deny、Runtime 局部 session grant、headless 失败关闭和 Claude 风格 diff approval overlay；Write 已实现 create/overwrite 完整审批、独立 session grant、先前完整 Read 证据和私有目录树 no-replace 发布；Exec 始终只允许单次批准并在 headless 失败关闭。命令/搜索输出 artifact、ReadArtifact、当前十一项工具主线与统一详情已接入；Read/Patch/Write 自动 artifact、PTY 和可写 stdin 仍未实现。Linux 执行条件和验证范围见[前台命令验收](../testing.md#linux-前台命令验收)。
 
 Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘要与展开详情决定交互；Codex `c248f6d48b` 的 unified_exec、Seatbelt 和进程生命周期分层决定内核边界。当前固定 non-login `/bin/sh`、环境 allowlist、workspace 写入和禁用网络；缺少适配时返回 `unsupported_platform`。Darwin 清理原进程组，Linux 用独立 PID 命名空间收回后代。输出或清理无法确认仍报告不确定并停止续写。P8 的完整平台矩阵尚未完成。
 
@@ -379,7 +379,7 @@ F10 `add-linux-command-sandbox` 已在 Linux amd64 和 arm64 客户机验证非�
 5. `add-command-execution`（已实现）：Darwin 前台 exec、进程 owner、取消/timeout、确定性输出预算、sandbox、单次批准与命令详情；双 Provider 的 Read → Patch → Exec → 总结及拒绝/中断/崩溃恢复均有回归。
 6. `add-command-output-artifacts`（已实现）：命令输出保存、当前线程 ReadArtifact、完整历史查询与 Claude 风格列表/详情；保持冻结预览和原生恢复独立于对象存在性。
 7. [F12](../../openspec/changes/archive/2026-12-27-add-background-process-control/verification.md) 已实现已批准 Shell 的手动交接与单项停止，复用既有输出、超时和清理责任。命令生命周期由当前会话持有。PTY 和 `write_stdin` 另议。
-8. `add-tool-transcript-and-result-budget`（已实现，合并原工具预算与 UI 切片）：单调用 256 KiB（搜索 64 KiB）、sample 512 KiB、turn 2 MiB，顺序冻结、搜索原文保存、工具紧凑主线（当前十项）及四页缓存详情；不改写历史 native outputs，不实现上下文替换。
+8. `add-tool-transcript-and-result-budget`（已实现，合并原工具预算与 UI 切片）：单调用 256 KiB（搜索 64 KiB）、sample 512 KiB、turn 2 MiB，顺序冻结、搜索原文保存、工具紧凑主线（当前十一项）及四页缓存详情；不改写历史 native outputs，不实现上下文替换。
 9. `add-same-turn-steering`（已实现）：活动 composer 自动追加，单 FIFO/strict 屏障；仅在完整 tool outputs 后、下一 sample 前注入独立原生输入。支持按 IDs 原子取回、停止返还、提交前预检、input-only 恢复，当前只维护唯一无版本 Session 结构，自动压缩直接更新其字段与 fixture。
 
 10. [F07](../../openspec/changes/archive/2026-12-26-add-progressive-patch-preview/verification.md) 已实现[双协议修改草稿](../usage.md#查看生成中的修改草稿)。在已有参数流上展示进度、有限增删片段和等待状态。仅对交互聊天可见，单项收齐后仍等待整批提交。正式审批依据有效候选，恢复不回放临时事件。
@@ -590,7 +590,7 @@ F10 `add-linux-command-sandbox` 已在 Linux amd64 和 arm64 客户机验证非�
 
 [F11 本地 stdio MCP](../usage.md#连接本地-mcp-服务)已接入 macOS 交互聊天。授权按实际激活实例隔离，准备、连接、共享和调用需要分别确认。工具清单进入两家 Provider 的普通采样，空目录、Plan 和独立摘要保持内置契约。宿主只在明确批准后查官方包源，准备和常驻服务均禁网。
 
-P6 后续事项包括远程 MCP、自动热加载、跨平台执行沙箱、结果改写和具有真实触发源的[十五项事件缺口](capability-status.md#hook-后续缺口)。每项按独立变更补齐生产者、消费者、失败收口与验证。真实子代理的两个事件列入 P7 退出条件。
+P6 后续事项包括远程 MCP、自动热加载、跨平台执行沙箱、结果改写和具有真实触发源的[十三项事件缺口](capability-status.md#hook-后续缺口)。每项按独立变更补齐生产者、消费者、失败收口与验证。真实子代理的启停观察已随 F13 接入。
 
 ### PostToolUse 同步检查与显式模型反馈
 
@@ -694,6 +694,8 @@ manifest ID 冲突先于扫描，原始枚举、候选、读取和合并目录�
 hook、skill、MCP、plugin 的信任、热加载、失败隔离和缓存回归测试通过。
 
 ## 11. P7：Subagent
+
+[F13 前台只读委派](../usage.md#委派只读调查和审阅)已实现，通过 macOS 上的 [Ghostty 人工验收和 IDEA 集成终端实测](../../openspec/changes/archive/2026-12-30-add-foreground-subagent/verification.md)。当前仅支持同服务、无自动继承、单层串行执行，包含启停观察、父侧详情及本地恢复。以下为完整阶段目标。F14 后台协作、并行与消息投递尚未实现。
 
 ### 11.1 目标
 

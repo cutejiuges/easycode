@@ -10,6 +10,8 @@ import (
 
 // HookObservation 是观察命令的封闭输入。无正文、未发出和未知计量分别编码。
 type HookObservation struct {
+	Child            ThreadID           `json:"subagent_thread_id,omitempty"`
+	Role             AgentRole          `json:"subagent_type,omitempty"`
 	Event            HookEvent          `json:"hook_event_name"`
 	SessionID        SessionID          `json:"session_id"`
 	ThreadID         ThreadID           `json:"thread_id"`
@@ -42,6 +44,8 @@ func (o HookObservation) Filter() string {
 		return o.NotificationType
 	case HookStopFailure:
 		return o.ErrorType
+	case HookSubagentStart, HookSubagentStop:
+		return string(o.Role)
 	case HookPreModelRequest, HookPostModelRequest:
 		return o.Kind
 	default:
@@ -54,6 +58,19 @@ func (o HookObservation) Validate() error {
 	}
 	v := HookObservation{Event: o.Event, SessionID: o.SessionID, ThreadID: o.ThreadID, TurnID: o.TurnID, CWD: o.CWD}
 	switch o.Event {
+	case HookSubagentStart, HookSubagentStop:
+		if !o.TurnID.Valid() || !o.Child.Valid() || o.Child == o.ThreadID {
+			return HookConfigInvalid
+		}
+		v.Child, v.Role = o.Child, o.Role
+		if o.Event == HookSubagentStop {
+			switch o.Status {
+			case "success", "failed", "timeout", "cancelled":
+				v.Status = o.Status
+			default:
+				return HookConfigInvalid
+			}
+		}
 	case HookSessionEnd:
 		if o.TurnID != "" {
 			return HookConfigInvalid

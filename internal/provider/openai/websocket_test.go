@@ -243,13 +243,13 @@ func assertPlanWebSocketTransitions(t *testing.T, c *Conversation, requests <-ch
 				t.Fatal(err)
 			}
 		}
-		wantedTools := 10
+		wantedTools := 11
 		if i == 4 || i == 5 {
 			input, err = input.WithToolCatalog(testsupport.MCPTools(t))
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantedTools = 13
+			wantedTools = 14
 		}
 		if test.mode == domain.WorkModePlan {
 			input = testPlanModeInput(t, input)
@@ -520,7 +520,7 @@ func TestWebSocketSummaryUsesSeparateFullConnectionAndResets(t *testing.T) {
 			}
 			var summary websocketCreate
 			body := <-bodies
-			if codec.Unmarshal(body, &summary) != nil || summary.PreviousResponseID != "" || summary.ToolChoice != "none" || summary.Instructions != "" || len(summary.Tools) != 10 || !bytes.Contains(body, []byte(`preserve tests\n\nretain hook emphasis`)) {
+			if codec.Unmarshal(body, &summary) != nil || summary.PreviousResponseID != "" || summary.ToolChoice != "none" || summary.Instructions != "" || len(summary.Tools) != 11 || !bytes.Contains(body, []byte(`preserve tests\n\nretain hook emphasis`)) {
 				t.Fatal("summary was not a separate full create")
 			}
 			var records []provider.RestoreRecord

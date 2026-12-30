@@ -115,7 +115,7 @@ type commandLedger struct {
 }
 
 func (a *activeReplayTurn) commandBlocks(call *ReplayedToolCall) bool {
-	return a.command != nil && a.command.call != nil && call.Invocation.Capability().RequiresApproval()
+	return a.command != nil && a.command.call != nil && call.Invocation.Capability().WaitsForCommand()
 }
 
 // 可插入点不得拆开当轮的审批、检查或提交前缀。

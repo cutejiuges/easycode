@@ -14,6 +14,7 @@ import (
 	"easycode/internal/protocol"
 	"easycode/internal/provider"
 	"easycode/internal/session"
+	"easycode/internal/subagent"
 	"easycode/internal/tool"
 )
 
@@ -46,6 +47,9 @@ type ContextPlanner interface {
 
 // Config 固定一个 Session-bound Runtime 的身份与 durable 边界。
 type Config struct {
+	AgentHost                 AgentHost
+	RootThreadID              domain.ThreadID
+	ServiceID                 domain.ServiceID
 	MCP                       MCPSource
 	InitialSessionTitle       domain.SessionTitle
 	InitialTaskProgress       domain.TaskProgressState
@@ -80,6 +84,11 @@ type Config struct {
 
 // Runtime 持有一条会话级 Provider Conversation 和同一 thread journal。
 type Runtime struct {
+	agentHost            AgentHost
+	rootID               domain.ThreadID
+	serviceID            domain.ServiceID
+	agent                *agentRun
+	tree                 *subagent.Tree
 	commands             commandSlot
 	mcp                  MCPSource
 	background           hookBackground
@@ -139,9 +148,15 @@ type Runtime struct {
 
 // New 创建已绑定稳定 Session 身份的共享 Runtime。
 func New(bound BoundConversation, config Config) (*Runtime, error) {
+	return newRuntime(bound, config, nil)
+}
+func newRuntime(bound BoundConversation, config Config, agent *agentRun) (*Runtime, error) {
 	conversation := bound.conversation
 	if conversation == nil {
 		return nil, fault.New(fault.CodeInvalidConfiguration, "bound provider conversation is required")
+	}
+	if (bound.operations.agentAnswer != nil) != (agent != nil) {
+		return nil, fault.New(fault.CodeInvalidConfiguration, "provider execution role mismatch")
 	}
 	if !config.SessionID.Valid() || !config.ThreadID.Valid() || config.ParentThreadID != "" &&
 		(!config.ParentThreadID.Valid() || config.ParentThreadID == config.ThreadID) {
@@ -172,9 +187,25 @@ func New(bound BoundConversation, config Config) (*Runtime, error) {
 	if _, err := catalog.View(conversation.Family()); err != nil {
 		return nil, fault.Wrap(fault.CodeInvalidConfiguration, "runtime tool catalog Provider view is invalid", err)
 	}
-	planCatalog, err := catalog.ForPlanMode()
-	if err != nil {
-		return nil, fault.Wrap(fault.CodeInvalidConfiguration, "runtime plan tool catalog is invalid", err)
+	var planCatalog tool.CatalogSnapshot
+	var tree *subagent.Tree
+	if agent == nil {
+		if config.ContextProfile.AgentRole() != "" {
+			return nil, fault.New(fault.CodeInvalidConfiguration, "subagent requires private execution")
+		}
+		var err error
+		planCatalog, err = catalog.ForPlanMode()
+		if err != nil {
+			return nil, fault.Wrap(fault.CodeInvalidConfiguration, "runtime plan tool catalog is invalid", err)
+		}
+		if config.AgentHost != nil {
+			if !config.RootThreadID.Valid() || !config.ServiceID.Valid() {
+				return nil, fault.New(fault.CodeInvalidConfiguration, "invalid subagent root")
+			}
+			tree = subagent.NewTree(config.ThreadID)
+		}
+	} else if catalog.ValidateExecution(domain.WorkModeDefault, agent.trace.Origin.Link.Role) != nil || config.AgentHost != nil || config.ContextProfile.AgentRole() != agent.trace.Origin.Link.Role {
+		return nil, fault.New(fault.CodeInvalidConfiguration, "invalid private tool catalog")
 	}
 	if config.GenerateQuestionRequestID == nil {
 		config.GenerateQuestionRequestID = domain.GenerateQuestionRequestID
@@ -215,7 +246,7 @@ func New(bound BoundConversation, config Config) (*Runtime, error) {
 		}
 	}
 	usage := config.ThreadUsage
-	return &Runtime{
+	return &Runtime{tree: tree, agentHost: config.AgentHost, agent: agent, rootID: config.RootThreadID, serviceID: config.ServiceID,
 		commands:               commandSlot{wake: make(chan struct{}, 1)},
 		background:             newHookBackground(),
 		parentThreadID:         config.ParentThreadID,
@@ -311,6 +342,11 @@ func (runtime *Runtime) beginTurn(ctx context.Context, emit Emitter) (domain.Tur
 
 func (runtime *Runtime) failTurn(ctx context.Context, emit Emitter, turnID domain.TurnID, cause error, presentation *samplePresentationState) error {
 	code, message, cancelled := failureSummary(cause)
+	if runtime.agent != nil {
+		code = fault.Code(runtime.agent.failure(cause))
+		message = ""
+		cancelled = code == "subagent_cancelled"
+	}
 	if !runtime.executionUnavailable() {
 		failureDraft, draftErr := session.NewTurnFailedDraft(turnID, session.TurnFailedPayload{
 			Code: string(code), Message: message, Cancelled: cancelled,
