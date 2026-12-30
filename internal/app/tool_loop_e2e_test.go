@@ -717,7 +717,9 @@ func submitObservedFollowUp(t *testing.T, ctx context.Context, host *chatResourc
 	if !completed {
 		t.Fatal("follow-up failed")
 	}
-	return completionCacheSnapshot(t, ctx, host).LastSample
+	queryID, err := domain.GenerateTurnID()
+	requireNoError(t, err)
+	return queryFixtureCacheSnapshot(t, ctx, host, protocol.RequestID(queryID)).LastSample
 }
 
 func compareFollowUpObservations(t *testing.T, ctx context.Context, first, restarted *chatResources) {

@@ -679,3 +679,189 @@ func TestStopForegroundSubagent(t *testing.T) {
 		})
 	}
 }
+
+// 让子流始终等到父回合结束。相同前缀的恢复实例不复制私有日志。
+func TestBackgroundAgentHandoff(t *testing.T) {
+	for _, family := range []domain.ProviderFamily{domain.ProviderOpenAI, domain.ProviderAnthropic} {
+		t.Run(string(family), func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			name, model := "run_agent", "gpt-test"
+			stop := family == domain.ProviderAnthropic
+			if stop {
+				name, model = "Agent", "claude-test"
+			}
+			var requests requestRecorder
+			release := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n, body := requests.record(t, r)
+				w.Header().Set("Content-Type", "text/event-stream")
+				switch n {
+				case 0:
+					serveWriteScenarioSample(w, family, 1, []writeScenarioCall{{name, `{"description":"Trace settings","subagent_type":"Explore","prompt":"TRACE_SETTINGS"}`}})
+					return
+				case 1:
+					w.(http.Flusher).Flush()
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return
+					case <-r.Context().Done():
+						if !stop {
+							t.Error("parent cancelled the child")
+						}
+						return
+					}
+				case 3:
+					if !stop {
+						writeCompactionSample(w, family, compactionTextSample(family, 4))
+						return
+					}
+				case 2:
+					if !bytes.Contains(body, []byte("This receipt contains no result")) || bytes.Contains(body, []byte("Background agent report.")) {
+						t.Error("missing sole handoff receipt")
+					}
+				}
+				var buf bytes.Buffer
+				serveWriteScenarioSample(&buf, family, min(n+1, 4), nil)
+				_, _ = w.Write(bytes.ReplaceAll(buf.Bytes(), []byte(`"phase":"final"`), []byte(`"phase":"final_answer"`)))
+			}))
+			defer server.Close()
+			defer cancel()
+			workspace := privateAppTempDir(t)
+			paths := dataPaths{sessionRoot: filepath.Join(privateAppTempDir(t), "sessions")}
+			cfg := cacheFixtureConfig(t, config.Config{Provider: config.Provider{Family: family, Model: model, BaseURL: server.URL, APIKey: secret.New("agent-fixture")}}, true)
+			cfg.ContextBudget, _ = contextplan.NewBudget(200000, 16384, 100)
+			h := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, workspace, chatResourceHooks{})
+			control := mustStartTUIControlSession(t, ctx, h)
+			defer h.close(context.Background())
+			watch, _ := protocol.NewWatchBackgroundAgentCommand("watch")
+			_, err := control.ControlCommand(ctx, watch)
+			requireNoError(t, err)
+			_, err = appendInteractiveText(ctx, control, strings.Repeat("inspect ", 600))
+			requireNoError(t, err)
+			var target protocol.BackgroundTarget
+			var complete, handed, unblocked, settled bool
+			for !settled {
+				select {
+				case <-ctx.Done():
+					t.Fatalf("stalled at %d requests, target=%+v complete=%v", len(requests.snapshot()), target, complete)
+				case item, ok := <-control.Outputs():
+					if !ok {
+						t.Fatal("control stream closed")
+					}
+					if e, ok := item.ContextEvent(); ok && e.Kind == protocol.EventBackgroundAgentUpdate {
+						p, err := protocol.DecodeBackgroundAgentUpdate(e)
+						requireNoError(t, err)
+						if a := p.Current; a != nil {
+							target = a.Target
+							if a.Phase == protocol.BackgroundAgentOffered && !handed {
+								cmd, err := protocol.NewBackgroundAgentCommand("move", target)
+								requireNoError(t, err)
+								ack, err := control.ControlCommand(ctx, cmd)
+								if err != nil || ack.Disposition() != protocol.CommandDispositionResolving {
+									t.Fatal("not handed off", ack, err)
+								}
+								handed = true
+							}
+							settled = a.Phase == protocol.BackgroundAgentPending && p.Finished > target.Receipt
+						}
+					}
+					if e, ok := item.TurnEvent(); ok {
+						if e.Kind == protocol.EventTurnFailed {
+							t.Fatalf("turn failed: %s", e.Payload)
+						}
+						if e.Kind == protocol.EventTurnCompleted {
+							complete = true
+						}
+					}
+					if complete && target.Receipt != 0 && !unblocked {
+						if stop {
+							cmd, err := protocol.NewStopBackgroundAgentCommand("stop", target)
+							requireNoError(t, err)
+							ack, err := control.ControlCommand(ctx, cmd)
+							if err != nil || ack.Disposition() != protocol.CommandDispositionStopping {
+								t.Fatal("not stopped", ack, err)
+							}
+						} else {
+							close(release)
+						}
+						unblocked = true
+					}
+				}
+			}
+			if !unblocked || len(requests.snapshot()) != 3 {
+				t.Fatal("unexpected child execution or wake")
+			}
+			appEffortIdle(t, h)
+			id := h.identity.ThreadID
+			path, err := h.service.repository.JournalPath(id)
+			requireNoError(t, err)
+			first := 3
+			if !stop {
+				compactForSwitch(t, ctx, h)
+				first++
+			}
+			root := copyCompletionJournal(t, id, readAppTestFile(t, path))
+			_, plan := loadToolLoopPlan(t, root, id)
+			p, ok := plan.PendingReport()
+			if !ok || len(plan.Tools) != 1 || p.Report.Description != "Trace settings" || stop && p.Report.Code != "subagent_cancelled" || !stop && p.Report.Code != "ok" {
+				t.Fatal("missing settlement", p.Report.Code)
+			}
+			notice, err := h.transcriptQueries.NextAgentResult(ctx, id, 0, p.Source.Finished)
+			requireNoError(t, err)
+			// 展示端只应持有快照，对快照的修改不能污染原调用或下一次详情查询。
+			if notice.Agent == nil || notice.Agent.Stats == nil {
+				t.Fatal("missing settlement statistics")
+			}
+			notice.Agent.Stats.Millis = -1
+			page, err := h.transcriptQueries.ListTranscript(ctx, protocol.TranscriptListQuery{Mode: protocol.TranscriptDetail, ThreadID: id, Agent: target.Invocation, Limit: 1})
+			requireNoError(t, err)
+			if len(page.Items) != 1 || page.Items[0].Cursor != notice.Cursor || page.Items[0].Agent.Stats.Millis < 0 || notice.Agent.Code != p.Report.Code || notice.Agent.Started != target.Started || notice.Agent.Receipt != target.Receipt || notice.Agent.Delivered != 0 {
+				t.Fatal("invalid agent lookup", notice.Agent, target)
+			}
+			reopened := mustOpenChatResources(t, ctx, cfg, root, string(id), workspace)
+			defer reopened.close(context.Background())
+			mustStartTUIControlSession(t, ctx, reopened)
+			compareFollowUpObservations(t, ctx, h, reopened)
+			bodies := requests.snapshot()
+			if len(bodies) != first+2 || !bytes.Equal(bodies[first], bodies[first+1]) || bytes.Count(bodies[first], []byte("Background agent report.")) != 1 || bytes.Contains(bodies[first], []byte("This receipt contains no result")) != stop || !bytes.Contains(bodies[first], []byte("Trace settings")) {
+				t.Fatal("inconsistent report delivery")
+			}
+			delivered := readAppTestFile(t, path)
+			afterRoot := copyCompletionJournal(t, id, delivered)
+			_, after := loadToolLoopPlan(t, afterRoot, id)
+			seq := after.Tools[0].Settlement.Delivered
+			if _, waiting := after.PendingReport(); waiting || seq <= p.Source.Finished {
+				t.Fatal("delivery was not installed")
+			}
+			body, err := h.transcriptQueries.ReadTranscriptBody(ctx, protocol.TranscriptBodyQuery{ThreadID: id, Cursor: notice.Cursor, Source: protocol.TranscriptResult, DetailSequence: seq, Limit: 4096})
+			requireNoError(t, err)
+			if body.Agent.Delivered != seq || !strings.Contains(body.Text, p.Report.Result) || !strings.Contains(body.Text, "Handoff receipt") {
+				t.Fatal("missing inspection result")
+			}
+			restored := mustOpenChatResources(t, ctx, cfg, afterRoot, string(id), workspace)
+			defer restored.close(context.Background())
+			mustStartTUIControlSession(t, ctx, restored)
+			compareFollowUpObservations(t, ctx, h, restored)
+			bodies = requests.snapshot()
+			if len(bodies) != first+4 || !bytes.Equal(bodies[first+2], bodies[first+3]) || bytes.Count(bodies[first+3], []byte("Background agent report.")) != 1 {
+				t.Fatal("replayed delivery")
+			}
+			requireNoError(t, h.close(ctx))
+			// 分别截在交接回执、正常退场及报告发布处。恢复不得另发请求。
+			for _, cut := range []uint64{target.Receipt, p.Source.Finished - 1, seq} {
+				writeJournalPrefix(t, path, delivered, cut)
+				recovered := mustOpenChatResources(t, ctx, cfg, paths.sessionRoot, string(id), workspace)
+				closeAppTestResources(t, recovered)
+				_, replay := loadToolLoopPlan(t, paths.sessionRoot, id)
+				_, pending := replay.PendingReport()
+				result := replay.Tools[0].Settlement
+				if pending != (cut != seq) || result == nil || result.Outcome.Code != p.Report.Code || len(requests.snapshot()) != first+4 {
+					t.Fatalf("invalid independent recovery at %d: pending=%t, result=%+v", cut, pending, result)
+				}
+			}
+
+		})
+	}
+}

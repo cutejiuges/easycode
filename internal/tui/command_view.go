@@ -16,7 +16,7 @@ func commandConclusion(a protocol.ToolActivityPayload) string {
 func (m Model) canOfferCommand() bool {
 	v := &m.commands
 	a := v.update.Current
-	return a != nil && a.Phase == protocol.ShellOffered && a.Target.Turn == m.activeTurnID && !m.history.toolClosed[a.Target.Invocation] && v.accepted && v.pending == "" && !v.blurred && m.chatComposerEditable() && m.editor.composer.text == "" && m.editor.candidateRows() == 0 && m.help.surface != helpShortcuts && m.handoffIntent == nil
+	return (m.background.update.Current == nil || m.background.update.Current.Phase != protocol.BackgroundAgentOffered) && a != nil && a.Phase == protocol.ShellOffered && a.Target.Turn == m.activeTurnID && !m.history.toolClosed[a.Target.Invocation] && v.accepted && v.pending == "" && !v.blurred && m.chatComposerEditable() && m.editor.composer.text == "" && m.editor.candidateRows() == 0 && m.help.surface != helpShortcuts && m.handoffIntent == nil
 }
 
 func (v *commandPanel) phase() string {

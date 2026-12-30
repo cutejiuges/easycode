@@ -84,6 +84,7 @@ func (ops providerOperations) checkStopRecovery(state session.ReplayedStop) erro
 type providerOperations struct {
 	inputEncoding provider.UserInputEncoder
 	userInputs    provider.UserInputPreparer
+	reports       provider.AgentContextPreparer
 	async         provider.AsyncContextPreparer
 	toolOutputs   provider.ToolResultPreparer
 	stopEncoding  provider.StopFeedbackEncoder
@@ -106,6 +107,7 @@ func bindProviderOperations(conversation provider.Conversation, agent bool) prov
 		operations.agentAnswer, _ = conversation.(provider.AgentProjector)
 		return operations
 	}
+	operations.reports, _ = conversation.(provider.AgentContextPreparer)
 	operations.async, _ = conversation.(provider.AsyncContextPreparer)
 	operations.stopEncoding, _ = conversation.(provider.StopFeedbackEncoder)
 	operations.stop, _ = conversation.(provider.StopContinuationPreparer)

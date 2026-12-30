@@ -150,7 +150,7 @@ func (loop *AgentLoop) submitRequest(ctx context.Context, request loopCommandReq
 		request.cancelled = ctx.Done()
 	case protocol.CommandManageMCP, protocol.CommandManageHooks:
 		request.cancelled = ctx.Done()
-	case protocol.CommandStopForegroundSubagent, protocol.CommandWatchCommands, protocol.CommandBackgroundExec, protocol.CommandStopBackgroundExec, protocol.CommandQueryStatus, protocol.CommandWatchStatus, protocol.CommandApprovePlan:
+	case protocol.CommandStopForegroundSubagent, protocol.CommandWatchBackgroundAgent, protocol.CommandBackgroundAgent, protocol.CommandStopBackgroundAgent, protocol.CommandWatchCommands, protocol.CommandBackgroundExec, protocol.CommandStopBackgroundExec, protocol.CommandQueryStatus, protocol.CommandWatchStatus, protocol.CommandApprovePlan:
 		if loop == nil || request.hostStopped == nil || request.hostStopped != loop.interactiveStopped {
 			return protocol.CommandResult{}, fault.New(fault.CodeInvalidInput, "command requires the current interactive host")
 		}
@@ -290,6 +290,7 @@ type agentLoopRunState struct {
 	selectedProfile    contextplan.ProviderProfile
 	selectionRevision  uint64
 	status             statusObservation
+	agents             commandObservation
 	commands           commandObservation
 	compaction         *activeLoopCompaction
 	cacheSnapshot      protocol.CacheSnapshotPayload
@@ -355,6 +356,7 @@ func (state *agentLoopRunState) handleLifecycle(lifecycle loopLifecycleRequest) 
 			state.mode = loopModeDraining
 		}
 	case loopLifecycleStop:
+		state.loop.runtime.agents.cancel("")
 		state.loop.runtime.commands.cancelTurn("")
 		if state.mode != loopModeClosing {
 			state.mode = loopModeClosing
@@ -366,6 +368,7 @@ func (state *agentLoopRunState) handleLifecycle(lifecycle loopLifecycleRequest) 
 }
 
 func (state *agentLoopRunState) handleContextDone(ctx context.Context) {
+	state.loop.runtime.agents.cancel("")
 	state.loop.runtime.commands.cancelTurn("")
 	state.clearResumePermit()
 	if state.runErr == nil {
@@ -406,6 +409,20 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 	defer state.clearResumePermit()
 	defer state.retireStatus()
 	defer state.retireCommands()
+	defer state.retireAgents()
+	// 即使有序输出被阻塞，宿主取消也要直达已脱离父回合的私有连接。
+	if loop.interactiveStopped != nil {
+		interrupted := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() {
+			loop.runtime.agents.cancel("")
+			close(interrupted)
+		})
+		defer func() {
+			if !stop() {
+				<-interrupted
+			}
+		}()
+	}
 	state.refreshContextSnapshot()
 	loop.state.Store(agentLoopRunning)
 	close(loop.ready)
@@ -414,14 +431,14 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 		if state.active == nil {
 			if state.shouldExit() {
 				state.closeNotice()
-				if err := errors.Join(loop.runtime.closeCommand(ctx), loop.runtime.closeHookOwner()); err != nil {
+				if err := errors.Join(loop.runtime.closeAgent(ctx), loop.runtime.closeCommand(ctx), loop.runtime.closeHookOwner()); err != nil {
 					return errors.Join(state.runErr, err)
 				}
 				return state.runErr
 			}
 			// 前台可能在取消后排空完成通道，回到空闲时仍须推进其他回合的等待项。
 			if state.compaction == nil && state.resumePermit == nil {
-				if err := loop.runtime.collectCommand(ctx, false); err != nil {
+				if err := loop.runtime.collectBackground(ctx, false); err != nil {
 					state.runErr = err
 					state.mode = loopModeClosing
 					state.discardQueue(protocol.ControlErrorSessionFailed)
@@ -438,6 +455,9 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 			if state.shouldExit() {
 				continue
 			}
+		}
+		if state.agents.id != "" && (state.mode != loopModeAccepting || state.hostClosed(loop.interactiveStopped)) {
+			state.retireAgents()
 		}
 		if state.commands.id != "" && (state.mode != loopModeAccepting || state.hostClosed(loop.interactiveStopped)) {
 			state.retireCommands()
@@ -457,10 +477,19 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 		}
 
 		var handoffAccepted <-chan struct{}
-		if (state.status.id != "" || state.commands.id != "") && state.resumePermit != nil {
+		if (state.agents.id != "" || state.status.id != "" || state.commands.id != "") && state.resumePermit != nil {
 			handoffAccepted = state.resumePermit.accepted
 		}
 		select {
+		case <-loop.runtime.agents.wake:
+			if err := state.refreshAgents(); err != nil || loop.runtime.executionBlocked.Load() {
+				state.runErr = errors.Join(state.runErr, err, fault.New(fault.CodeSessionWrite, "background agent session failed"))
+				state.mode = loopModeClosing
+				state.cancelActive()
+				state.discardQueue(protocol.ControlErrorSessionFailed)
+			}
+		case state.agents.send <- state.agents.pending:
+			state.sentAgentUpdate()
 		case <-loop.runtime.commands.wake:
 			if loop.runtime.commands.uncertain.Load() {
 				state.cancelActive()
@@ -474,6 +503,7 @@ func (loop *AgentLoop) Run(ctx context.Context) error {
 		case state.commands.send <- state.commands.pending:
 			state.commands.send, state.commands.pending = nil, protocol.ControlItem{}
 		case <-handoffAccepted:
+			state.retireAgents()
 			state.retireStatus()
 			state.retireCommands()
 		case state.status.send <- state.status.pending:

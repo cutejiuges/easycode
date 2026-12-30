@@ -94,7 +94,7 @@ func (p ForkSummaryFinishedPayload) Validate() error {
 	}
 	if v := p.Provenance; v != nil {
 		fields, err := codec.ObjectMembers(v.Payload)
-		if err != nil || len(fields) == 0 || v.Async != nil || v.Wire != v.Provider.Wire() {
+		if err != nil || len(fields) == 0 || (v.Async != nil || v.Agent != nil) || v.Wire != v.Provider.Wire() {
 			return fmt.Errorf("invalid fork summary provenance")
 		}
 	}

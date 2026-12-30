@@ -21,7 +21,7 @@ func (conversation *Conversation) PrepareUserInputs(a domain.InputAssociation, i
 func (conversation *Conversation) inputPreparation() provider.NativeInputPreparation[nativeHistoryEntry] {
 	return provider.NativeInputPreparation[nativeHistoryEntry]{
 		History: &conversation.history, Operations: &conversation.operations,
-		UserEntry: userInputEntry, Async: asyncHookEntry, Feedback: stopFeedbackEntry, SessionStart: sessionStartEntry, Encode: encodeNativeCommit,
+		UserEntry: userInputEntry, Async: asyncHookEntry, Agent: agentReportEntry, Feedback: stopFeedbackEntry, SessionStart: sessionStartEntry, Encode: encodeNativeCommit,
 		Validate: func(window nativeWindowSnapshot) error {
 			return provider.ValidateNativeWindow(window, nativeSequenceRules())
 		},

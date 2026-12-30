@@ -204,7 +204,13 @@ func ValidateResultFields(id InvocationID, capability CapabilityID, wire Provide
 	if err := preview.Validate(); err != nil {
 		return err
 	}
-	if (status == ResultBackgrounded) != (code == "user_backgrounded") || status == ResultBackgrounded && (capability != CapabilityExec || budget.Reason() != BudgetPreserved || !validHandoffPreview(preview.Text())) {
+	if status == ResultBackgrounded {
+		shell := capability == CapabilityExec && code == "user_backgrounded" && validHandoffPreview(preview.Text())
+		agent := capability == CapabilityAgent && code == "subagent_backgrounded" && domain.ValidAgentHandoff(preview.Text())
+		if budget.Reason() != BudgetPreserved || !shell && !agent {
+			return errors.New("invalid background handoff")
+		}
+	} else if code == "user_backgrounded" || code == "subagent_backgrounded" {
 		return errors.New("invalid background handoff")
 	}
 	limit, err := resultPreviewLimit(capability)

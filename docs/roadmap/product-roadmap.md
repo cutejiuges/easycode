@@ -1,6 +1,6 @@
 # EasyCode 产品与工程 Roadmap
 
-[F12 已批准命令转后台](../usage.md#把已批准的命令转入后台) 已实现。交互聊天支持单项交接、继续对话、查看输出与停止，后台命令不增加模型工具。后台 Subagent、可写 stdin、PTY 和自动交接仍未开放。
+[F12 已批准命令转后台](../usage.md#把已批准的命令转入后台) 已实现。交互聊天支持单项交接、继续对话、查看输出与停止，后台命令不增加模型工具。命令的可写 stdin、PTY 和自动交接仍未开放。
 
 `fix-responses-patch-creation` 已实现[单文件创建与一次纠错](../usage.md#用编辑工具新建文件)。同一入口按完整内容决定操作，跨协议复用写入、审批和恢复。搜索目录支持单独的点号，服务端工具声明与可省略字段保持一致，错误反馈和展示不按模型名分支。
 
@@ -278,7 +278,7 @@ TUI、一次性 `--print`/`--json` 和 stream-json 共用 AgentLoop。自动输�
 
 ContextPlanner 按固定顺序组织来源 `provider_profile -> tool_catalog -> [mcp_catalog] -> [project_instructions] -> [skill_catalog] -> committed_history -> current_input`，使用 canonical bytes、内容 revision 与本地 `byte_heuristic_v1`。十一项真实工具纳入 schema/预算；配置/trust/真实命令和环境不污染稳定前缀。层级项目指令在正式装配聊天时首次成功加载后冻结。浏览启动选择器不读指令。本地 Skill catalog 仍由宿主冻结。Provider 缓存、三态 usage、`/cache`、`/context`、手动与阈值自动压缩已在 P4 切片交付，不能继续列为 P2 未实现。
 
-P2 后续范围为更完整的会话检索/线程组织、费用与配额、后台索引和跨平台运行矩阵；全工具 artifact 与后台 Subagent 在对应阶段另行推进。没有 migration/legacy reader，不把尚未授权的兼容转换列为当前实现承诺。工程与平台证据分别见[能力清单](capability-status.md)、各 change 验收和根 AGENTS 规约。
+P2 后续范围为更完整的会话检索/线程组织、费用与配额、后台索引和跨平台运行矩阵；全工具 artifact 与子代理协作在对应阶段另行推进。没有 migration/legacy reader，不把尚未授权的兼容转换列为当前实现承诺。工程与平台证据分别见[能力清单](capability-status.md)、各 change 验收和根 AGENTS 规约。
 
 ### 6.1 目标
 
@@ -695,7 +695,9 @@ hook、skill、MCP、plugin 的信任、热加载、失败隔离和缓存回归�
 
 ## 11. P7：Subagent
 
-[F13 前台只读委派](../usage.md#委派只读调查和审阅)已实现，单项体验通过 macOS 上的 [Ghostty 人工验收和 IDEA 集成终端实测](../../openspec/changes/archive/2026-12-30-add-foreground-subagent/verification.md)。[F14a 前台并行](../../openspec/changes/archive/2026-12-30-parallelize-foreground-subagents/verification.md)已扩展为同服务、无自动继承、单层只读、同批相邻两项并行，包含独立启停观察、逐项进度、父侧原序交付与本地恢复。[F14b 单项停止](../../openspec/changes/archive/2026-12-30-stop-foreground-subagent/verification.md)已支持从 Ctrl+O 列表或详情单独停止一项前台委派，保留同伴执行、父输入队列与原序交付。以下为完整阶段目标。跨回合后台驻留、完成通知、协作与消息投递尚未实现。
+[F13 前台只读委派](../usage.md#委派只读调查和审阅)已实现，单项体验通过 macOS 上的 [Ghostty 人工验收和 IDEA 集成终端实测](../../openspec/changes/archive/2026-12-30-add-foreground-subagent/verification.md)。[F14a 前台并行](../../openspec/changes/archive/2026-12-30-parallelize-foreground-subagents/verification.md)已扩展为同服务、无自动继承、单层只读、同批相邻两项并行，包含独立启停观察、逐项进度、父侧原序交付与本地恢复。[F14b 单项停止](../../openspec/changes/archive/2026-12-30-stop-foreground-subagent/verification.md)已支持从 Ctrl+O 列表或详情单独停止一项前台委派，保留同伴执行、父输入队列与原序交付。[F14c 单项转后台](../../openspec/changes/archive/2026-12-30-background-subagent-handoff/verification.md)支持用 Ctrl+B 交接独立的只读委派，跨回合查看和停止，结算后单次通知，在原线程下次合适的普通请求前交付。
+
+以下为完整阶段目标。自动派发、批量交接、跟进和多轮协作尚未实现。
 
 ### 11.1 目标
 

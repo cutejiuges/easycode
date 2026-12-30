@@ -23,6 +23,13 @@ func TestAgentBoundaries(t *testing.T) {
 	}
 	id, _ := GenerateInvocationID()
 	inv, _ := NewInvocation(id, call)
+	h, err := NewAgentHandoff(inv, 42, 8192)
+	if err != nil || h.Budget().ActualBytes() != len(domain.AgentHandoffText(42)) || h.Budget().Allowance() != 8192 || h.Status() != ResultBackgrounded || h.AgentResult().Receipt != nil {
+		t.Fatal("handoff", err)
+	}
+	if _, err = NewAgentHandoff(inv, 0, 8192); err == nil {
+		t.Fatal("missing admission")
+	}
 	child, _ := domain.GenerateThreadID()
 	usage := domain.UnknownUsageMetric()
 	sample, _ := domain.NewSampleUsage(usage, usage, usage, usage, usage)

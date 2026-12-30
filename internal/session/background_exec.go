@@ -114,12 +114,12 @@ type commandLedger struct {
 	paired  bool
 }
 
-func (a *activeReplayTurn) commandBlocks(call *ReplayedToolCall) bool {
-	return a.command != nil && a.command.call != nil && call.Invocation.Capability().WaitsForCommand()
+func (a *activeReplayTurn) workspaceBlocks(call *ReplayedToolCall) bool {
+	return (a.agent.pending() || a.command != nil && a.command.call != nil) && call.Invocation.Capability().WaitsForWorkspace()
 }
 
 // 可插入点不得拆开当轮的审批、检查或提交前缀。
-func (a *activeReplayTurn) allowsCommandFinish(batch []Record) bool {
+func (a *activeReplayTurn) allowsBackgroundFinish(batch []Record) bool {
 	if a == nil {
 		return true
 	}
@@ -148,7 +148,7 @@ func (a *activeReplayTurn) allowsCommandFinish(batch []Record) bool {
 func (c *replayCursor) acceptBackgroundFinished(batch []Record) error {
 	b := &c.plan.command
 	r := batch[0]
-	if len(batch) != 1 || b.call == nil || !b.paired || r.TurnID != b.command.TurnID || c.compaction.active != nil || c.compaction.postCompact != nil || c.sessionStart.open != nil || !c.active.allowsCommandFinish(batch) {
+	if len(batch) != 1 || b.call == nil || !b.paired || r.TurnID != b.command.TurnID || c.compaction.active != nil || c.compaction.postCompact != nil || c.sessionStart.open != nil || !c.active.allowsBackgroundFinish(batch) {
 		return replayCorrupt("background command settlement out of order")
 	}
 	p, err := DecodeBackgroundExecFinished(r)

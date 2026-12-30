@@ -49,7 +49,7 @@ func (model Model) readDetail(read *detailRead) tea.Cmd {
 		reply := transcriptReply{generation: generation, page: cachedTranscriptPage{key: key}}
 		switch key.kind {
 		case transcriptListPage:
-			reply.page.list, reply.err = queries.ListTranscript(ctx, protocol.TranscriptListQuery{Mode: key.mode, ThreadID: thread, Before: key.cursor, Newer: key.backward, Through: key.through, Limit: 50})
+			reply.page.list, reply.err = queries.ListTranscript(ctx, protocol.TranscriptListQuery{Agent: key.invocation, Mode: key.mode, ThreadID: thread, Before: key.cursor, Newer: key.backward, Through: key.through, Limit: 50})
 		case transcriptBodyPage:
 			reply.page.body, reply.err = queries.ReadTranscriptBody(ctx, key.bodyQuery(thread))
 		case transcriptOutputPage:

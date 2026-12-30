@@ -201,6 +201,8 @@ const (
 
 // nativeHistoryEntry 是 Messages 原生历史唯一的当前内存模型。
 type nativeHistoryEntry struct {
+	AgentInput           *nativeMessage
+	AgentDelivery        *domain.AgentDelivery
 	AsyncInput           *nativeMessage
 	AsyncDelivery        *domain.AsyncHookDelivery
 	SessionStartInput    *nativeMessage
@@ -222,6 +224,14 @@ func (entry nativeHistoryEntry) clone() nativeHistoryEntry {
 		ToolOutputs: entry.ToolOutputs.clone(), Metadata: entry.Metadata,
 	}
 	cloned.TurnID = entry.TurnID
+	if entry.AgentInput != nil {
+		input := entry.AgentInput.clone()
+		cloned.AgentInput = &input
+	}
+	if entry.AgentDelivery != nil {
+		delivery := *entry.AgentDelivery
+		cloned.AgentDelivery = &delivery
+	}
 	if entry.AsyncInput != nil {
 		input := entry.AsyncInput.clone()
 		cloned.AsyncInput = &input

@@ -12,7 +12,7 @@ const (
 type Placement string
 
 const (
-	PlacementBackgroundExec     Placement = "background_exec"
+	PlacementBackgroundFinish   Placement = "background_finish"
 	PlacementHookRun            Placement = "hook_run"
 	PlacementCompactionStart    Placement = "compaction_start"
 	PlacementCompactionHook     Placement = "compaction_hook"
@@ -87,8 +87,8 @@ func descriptorByKind(kind EventKind) (Descriptor, bool) {
 		}, true
 	case EventToolApprovalDecided:
 		return Descriptor{Kind: EventToolApprovalDecided, Cardinality: CardinalityMany, Placement: PlacementActiveTurn}, true
-	case EventBackgroundExecFinished:
-		return Descriptor{Kind: kind, Cardinality: CardinalityMany, Placement: PlacementBackgroundExec}, true
+	case EventBackgroundAgentFinished, EventBackgroundExecFinished:
+		return Descriptor{Kind: kind, Cardinality: CardinalityMany, Placement: PlacementBackgroundFinish}, true
 	case EventToolCallResult:
 		return Descriptor{
 			Kind:        EventToolCallResult,

@@ -30,6 +30,7 @@ const (
 
 // TranscriptListQuery 的零 Before 指向最新逻辑页。
 type TranscriptListQuery struct {
+	Agent     string             `json:"agent,omitempty"`
 	Mode      TranscriptListMode `json:"mode"`
 	ThreadID  domain.ThreadID    `json:"thread_id"`
 	Before    TranscriptCursor   `json:"before"`
@@ -40,6 +41,9 @@ type TranscriptListQuery struct {
 }
 
 func (q TranscriptListQuery) Validate() error {
+	if q.Agent != "" && (q.Mode != TranscriptDetail || q.Before.Valid() || q.Newer || !validUUIDv7Text(q.Agent)) {
+		return errors.New("invalid transcript agent anchor")
+	}
 	if q.FromStart && (q.Mode != TranscriptMain || q.Before.Valid() || q.Newer) || (q.Mode != TranscriptMain && q.Mode != TranscriptDetail) || !q.ThreadID.Valid() || q.Limit == 0 || q.Limit > 50 || (q.Before.Sequence == 0 && q.Before.Item != 0) {
 		return errors.New("invalid transcript list query")
 	}
@@ -48,15 +52,16 @@ func (q TranscriptListQuery) Validate() error {
 
 // TranscriptResultNotes 供列表、结果正文与保存输出共用，独立于保存流的完整性。
 type TranscriptResultNotes struct {
-	CommandSequence    uint64 `json:"command_sequence"`
-	ModelShortened     bool   `json:"model_shortened"`
-	CoverageIncomplete bool   `json:"coverage_incomplete"`
-	SummaryOnly        bool   `json:"summary_only"`
+	Agent              *AgentHistory `json:"agent,omitempty"`
+	CommandSequence    uint64        `json:"command_sequence"`
+	ModelShortened     bool          `json:"model_shortened"`
+	CoverageIncomplete bool          `json:"coverage_incomplete"`
+	SummaryOnly        bool          `json:"summary_only"`
 }
 
-// ValidFor 仅允许对应能力携带专属提示，后台结论不进入模型正文。
+// ValidFor 仅允许对应能力携带专属提示，后台结论的展示不决定模型交付。
 func (n TranscriptResultNotes) ValidFor(tool ToolName) bool {
-	return (n.CommandSequence == 0 || tool == ToolShell && !n.ModelShortened) &&
+	return (n.Agent == nil || tool == ToolAgent && n.Agent.valid()) && (n.CommandSequence == 0 || tool == ToolShell && !n.ModelShortened) &&
 		(!n.CoverageIncomplete || tool == ToolGlob || tool == ToolGrep) &&
 		(!n.SummaryOnly || tool == ToolPatch || tool == ToolWrite)
 }
@@ -136,7 +141,7 @@ func (v *TranscriptListItem) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range []string{"pre_hook", "post_hook", "presentation", "thinking"} {
+	for _, name := range []string{"pre_hook", "post_hook", "presentation", "thinking", "agent"} {
 		if _, present := members[name]; present {
 			if err := codec.ValidateObjectFields(data, name); err != nil {
 				return err
@@ -268,9 +273,9 @@ func (v TranscriptListItem) Validate() error {
 		if !v.InputID.Valid() || v.Activity != (ToolActivityPayload{}) {
 			return errors.New("invalid user transcript item")
 		}
-	case domain.TranscriptPromptContext, domain.TranscriptAsyncHookContext:
-		if v.Kind == domain.TranscriptPromptContext && !v.InputID.Valid() || v.Kind == domain.TranscriptAsyncHookContext && v.InputID != "" ||
-			v.Activity != (ToolActivityPayload{}) || !v.More || v.Text != savedHookContextSummary(v.Kind) {
+	case domain.TranscriptPromptContext, domain.TranscriptAsyncHookContext, domain.TranscriptAgentReport:
+		if v.Kind == domain.TranscriptPromptContext && !v.InputID.Valid() || v.Kind != domain.TranscriptPromptContext && v.InputID != "" ||
+			v.Activity != (ToolActivityPayload{}) || !v.More || v.Text != savedContextSummary(v.Kind) {
 			return errors.New("invalid saved context transcript item")
 		}
 	case domain.TranscriptAssistant:
@@ -293,6 +298,9 @@ func (v TranscriptListItem) Validate() error {
 		}
 		if v.Activity.Tool != ToolGlob && v.Activity.Tool != ToolGrep && v.Search != (ToolOutputSummary{}) {
 			return errors.New("invalid search output metadata")
+		}
+		if (v.Agent != nil) != (v.Activity.Tool == ToolAgent && v.Activity.Status == "backgrounded") || v.Agent != nil && v.Agent.Started <= v.Cursor.Sequence {
+			return errors.New("invalid agent history")
 		}
 		if !v.TranscriptResultNotes.ValidFor(v.Activity.Tool) || v.CommandSequence != 0 && (v.CommandSequence <= v.Cursor.Sequence || v.Activity.Status == "running" || v.Activity.Status == "waiting" || v.Activity.Status == "backgrounded") {
 			return errors.New("invalid transcript result metadata")
@@ -433,9 +441,9 @@ const TranscriptChanged TranscriptQueryError = "transcript_changed"
 
 func (e TranscriptQueryError) Error() string { return string(e) }
 
-// NewSavedHookContextListItem 仅展示真实来源，已提交正文通过详情读取。
-func NewSavedHookContextListItem(cursor TranscriptCursor, kind domain.TranscriptKind, turn domain.TurnID, input domain.InputID) (TranscriptListItem, error) {
-	text := savedHookContextSummary(kind)
+// NewSavedContextListItem 仅展示真实来源，已提交正文通过详情读取。
+func NewSavedContextListItem(cursor TranscriptCursor, kind domain.TranscriptKind, turn domain.TurnID, input domain.InputID) (TranscriptListItem, error) {
+	text := savedContextSummary(kind)
 	if text == "" {
 		return TranscriptListItem{}, errors.New("invalid saved context source")
 	}
@@ -443,10 +451,12 @@ func NewSavedHookContextListItem(cursor TranscriptCursor, kind domain.Transcript
 	return item, item.Validate()
 }
 
-func savedHookContextSummary(kind domain.TranscriptKind) string {
+func savedContextSummary(kind domain.TranscriptKind) string {
 	switch kind {
 	case domain.TranscriptPromptContext:
 		return "UserPromptSubmit · Saved model context"
+	case domain.TranscriptAgentReport:
+		return "Background agent · Added to context"
 	case domain.TranscriptAsyncHookContext:
 		return "Async hook · Saved model context"
 	}

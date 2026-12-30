@@ -6,7 +6,7 @@ import (
 )
 
 // PrepareAsyncContext 准备工具结果之后无用户追加的异步上下文。
-func (conversation *Conversation) PrepareAsyncContext(value domain.AsyncHookContext) (*provider.PreparedAsyncContext, error) {
+func (conversation *Conversation) PrepareAsyncContext(value domain.AsyncHookContext) (*provider.PreparedModelContext, error) {
 	return conversation.inputPreparation().PrepareAsyncContext(value)
 }
 
@@ -28,4 +28,23 @@ func (entry nativeHistoryEntry) NativeAsyncContext() domain.AsyncHookContext {
 		value.Blocks[i] = block.Text
 	}
 	return value
+}
+
+func (c *Conversation) PrepareAgentContext(value domain.AgentContext) (*provider.PreparedModelContext, error) {
+	return c.inputPreparation().PrepareAgentContext(value)
+}
+
+func agentReportEntry(value domain.AgentContext) nativeHistoryEntry {
+	input := NativeItem{Type: "message", Role: "user", Content: []ContentPart{{Type: "input_text", Text: value.Text}}}
+	return nativeHistoryEntry{Kind: domain.NativeCommitAgentReport, TurnID: value.Delivery.TurnID, AgentInput: &input, AgentDelivery: &value.Delivery}
+}
+
+func (e nativeHistoryEntry) NativeAgentContext() domain.AgentContext {
+	return domain.AgentContext{Delivery: *e.AgentDelivery, Text: e.AgentInput.Content[0].Text}
+}
+
+// CheckAgentBase 在相同窗口上验证不带报告的完整请求，不建立流。
+func (c *Conversation) CheckAgentBase(input provider.TurnInput) error {
+	_, err := c.compileSamplingWindow(c.history.ActiveSnapshot().RequestEntries(), input)
+	return err
 }

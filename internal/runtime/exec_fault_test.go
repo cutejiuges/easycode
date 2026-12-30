@@ -276,3 +276,10 @@ func TestExecTurnDurabilityAndFinalizersFailClosedAtEveryBoundary(t *testing.T) 
 func (failedResultObserver) CommandFinished(uint64, session.CommandOutcome) error {
 	return errors.New("command result rejected")
 }
+
+func (failedResultObserver) AgentFinished(session.AgentSettlement) error {
+	return errors.New("agent result rejected")
+}
+func (failedResultObserver) AgentDelivered(tool.InvocationID, uint64) error {
+	return errors.New("agent report rejected")
+}

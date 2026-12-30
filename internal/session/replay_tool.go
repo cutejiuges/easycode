@@ -9,6 +9,9 @@ import (
 
 func (c *replayCursor) acceptToolFact(batch []Record) error {
 	active := c.active
+	if active != nil && active.cancelledWait && batch[0].EventKind != EventToolCallResult {
+		return replayCorrupt("tool work after cancelled wait")
+	}
 	switch batch[0].EventKind {
 	case EventToolPostHookPlanned, EventToolPostHookCompleted, EventToolHookGatePlanned, EventHookExecutionStarted, EventHookExecutionFinished, EventToolHookGateDecided:
 		if active == nil {
@@ -86,7 +89,7 @@ func acceptToolOutputs(plan *replayAccumulator, active *activeReplayTurn, record
 		}
 	}
 	commit, err := DecodeNativeCommitPayload(record)
-	if err != nil || commit.Async != nil {
+	if err != nil || (commit.Async != nil || commit.Agent != nil) {
 		return replayCorrupt("provider native commit payload is invalid")
 	}
 	plan.recordNative(NativeCommitRecord{
@@ -94,6 +97,9 @@ func acceptToolOutputs(plan *replayAccumulator, active *activeReplayTurn, record
 	})
 	if plan.command.call != nil {
 		plan.command.paired = true
+	}
+	if plan.agent.pending() {
+		plan.agent.paired = true
 	}
 	active.position = replayPosition{phase: pairedToolOutputs, outputs: state, closeOnly: active.position.closeOnly}
 	active.lastSequence = record.Sequence
@@ -114,8 +120,8 @@ func (c *replayCursor) acceptStarted(record Record) error {
 		if call.Invocation.InvocationID() != payload.InvocationID {
 			continue
 		}
-		if active.commandBlocks(call) {
-			return replayCorrupt("mutation overlaps a background command")
+		if active.workspaceBlocks(call) {
+			return replayCorrupt("mutation overlaps background work")
 		}
 		if call.State != ReplayedToolCallReady || call.Hooks != nil && (call.Hooks.Decision == nil || call.Hooks.Decision.Status != domain.HookContinue) {
 			return replayCorrupt("tool execution order is invalid")
@@ -188,8 +194,8 @@ func (active *activeReplayTurn) acceptApproval(batch []Record) error {
 		if call.Invocation.InvocationID() != payload.InvocationID {
 			continue
 		}
-		if active.command != nil && active.command.call != nil {
-			return replayCorrupt("approval overlaps a background command")
+		if active.agent.pending() || active.command != nil && active.command.call != nil {
+			return replayCorrupt("approval overlaps background work")
 		}
 		if !call.Invocation.Capability().RequiresApproval() || call.State != ReplayedToolCallReady || call.ApprovalSequence != 0 || call.Hooks != nil && (call.Hooks.Decision == nil || call.Hooks.Decision.Status != domain.HookContinue) {
 			return replayCorrupt("tool approval does not match a pending exclusive call")
@@ -296,6 +302,13 @@ func (active *activeReplayTurn) acceptResult(record Record) error {
 		if decodeErr != nil {
 			return replayCorrupt("tool_call_result does not match ready call")
 		}
+		// 冲突调用还在等后台委派，只允许取消这项及全部未准入后缀。
+		if active.cancelledWait || active.agent.pending() && call.Invocation.Capability().WaitsForWorkspace() {
+			if call.State != ReplayedToolCallReady || result.Status() != tool.ResultCancelled {
+				return replayCorrupt("invalid result during cancelled wait")
+			}
+			active.cancelledWait = true
+		}
 		proofCall := *call
 		proofCall.Result = result
 		evidence, proofErr := proofCall.InputResultEvidence()
@@ -374,7 +387,12 @@ func (active *activeReplayTurn) acceptResult(record Record) error {
 				return replayCorrupt("tool results exceed shared budget")
 			}
 		}
-		if result.Status() == tool.ResultBackgrounded {
+		if result.Status() == tool.ResultBackgrounded && result.Capability() == tool.CapabilityAgent {
+			if active.agent == nil || active.agent.call != nil || len(active.position.calls) != 1 || call.State != ReplayedToolCallStarted || call.Hooks != nil || call.PostHooks != nil || call.ApprovalSequence != 0 || hasPre {
+				return replayCorrupt("invalid subagent handoff")
+			}
+			*active.agent = agentLedger{call: call, source: BackgroundAgent{Parent: call.Origin, Invocation: call.Invocation, Link: call.Agent, Started: call.StartedSequence, Receipt: record.Sequence}}
+		} else if result.Status() == tool.ResultBackgrounded {
 			if active.command == nil || active.command.call != nil || index != len(active.position.calls)-1 || call.State != ReplayedToolCallStarted || call.ApprovalOutcome != tool.ApprovalOutcomeAllowOnce || call.PostHooks != nil || hasPre {
 				return replayCorrupt("invalid background handoff")
 			}

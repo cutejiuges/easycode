@@ -282,7 +282,7 @@ func (model transcriptState) installWindow(page protocol.TranscriptListPage, lat
 			}
 			if old, ok := model.mainItem(item.Cursor); ok && old.activity != nil && old.activity.InvocationID == item.Activity.InvocationID {
 				// 原生游标不随本地结算推进，邻页拼接时仍可能带回同一调用的旧回执。
-				if old.notes.CommandSequence > item.CommandSequence {
+				if old.notes.ResultSequence() > item.ResultSequence() {
 					messages = append(messages, old)
 					continue
 				}
@@ -442,6 +442,7 @@ func (model Model) quitTranscript() (tea.Model, tea.Cmd) {
 
 // transcriptState 协调同一挂载的主线、实时投影、详情和阅读位置。
 type transcriptState struct {
+	background                *protocol.BackgroundAgentActivity
 	folds                     foldState
 	livePrompt                protocol.TranscriptPrompt
 	nextTextID, sampleStartID uint64

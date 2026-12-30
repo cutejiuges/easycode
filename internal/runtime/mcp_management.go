@@ -16,7 +16,7 @@ func (s *ChatSession) LoadMCPView(ctx context.Context) (protocol.MCPView, error)
 	s.mu.Lock()
 	v.Busy = !s.runningLocked() || !s.interactive || s.appendAdmissions != 0 || s.workModePending || s.resumePermit != nil
 	s.mu.Unlock()
-	v.Busy = v.Busy || s.runtime.active.Load() || s.runtime.commands.busy()
+	v.Busy = v.Busy || s.runtime.active.Load() || s.runtime.agents.busy() || s.runtime.commands.busy()
 	return v, err
 }
 

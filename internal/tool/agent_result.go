@@ -33,6 +33,12 @@ func (a AgentResult) clone() AgentResult {
 
 func (r InvocationResult) AgentResult() AgentResult { return r.agent.clone() }
 
+// NewAgentHandoff 使用父准入序号与原结果额度，子完成凭据另行结算。
+func NewAgentHandoff(inv Invocation, started uint64, allowance int) (InvocationResult, error) {
+	text := domain.AgentHandoffText(started)
+	return NewAgentResult(inv, "subagent_backgrounded", text, nil, ResultBudgetMetadata{allowance, len(text), BudgetPreserved})
+}
+
 const agentMarker = "\n[truncated]"
 
 // AgentPreview 冻结子终答的字节边界，父侧与离线验证使用同一结果。
@@ -55,6 +61,11 @@ func (a AgentResult) Validate(status ResultStatus, code string, p ModelPreview, 
 		return ValidateAgentOutcome(code, p, r.OriginalBytes, r.Stats, b)
 	}
 	switch code {
+	case "subagent_backgrounded":
+		if b.reason == BudgetPreserved && domain.ValidAgentHandoff(p.text) {
+			return nil
+		}
+		return bad
 	case "session_interrupted_before_execution", "outcome_uncertain":
 		// 补偿结果先按普通预览构造，冻结时才标记恢复来源。
 		if b.reason != BudgetRecovery && b.reason != BudgetPreserved {
@@ -106,6 +117,8 @@ func ValidateAgentOutcome(code string, p ModelPreview, original int, stats domai
 
 func AgentStatus(code string) ResultStatus {
 	switch code {
+	case "subagent_backgrounded":
+		return ResultBackgrounded
 	case "ok":
 		return ResultSuccess
 	case "subagent_limit_exceeded", "subagent_inference_unsupported", "permission_denied":

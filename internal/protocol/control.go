@@ -51,6 +51,7 @@ const (
 	ControlErrorInvalidInput             ControlErrorCode = "invalid_input"
 	ControlErrorInputQueueFull           ControlErrorCode = "input_queue_full"
 	ControlErrorDuplicateRequest         ControlErrorCode = "duplicate_request"
+	ControlErrorBackgroundAgentMismatch  ControlErrorCode = "background_subagent_mismatch"
 	ControlErrorSubagentMismatch         ControlErrorCode = "subagent_mismatch"
 	ControlErrorNoActiveTurn             ControlErrorCode = "no_active_turn"
 	ControlErrorTurnMismatch             ControlErrorCode = "turn_mismatch"
@@ -173,7 +174,7 @@ func (result CommandResult) Validate() error {
 
 // AllowsRejection 将交互专属的拒绝限制在原命令，校验固定文案。
 func (kind CommandKind) AllowsRejection(code ControlErrorCode, message string) bool {
-	return (code != ControlErrorSubagentMismatch || kind == CommandStopForegroundSubagent) && code.MatchesMessage(message)
+	return (code != ControlErrorBackgroundAgentMismatch || kind == CommandBackgroundAgent || kind == CommandStopBackgroundAgent) && (code != ControlErrorSubagentMismatch || kind == CommandStopForegroundSubagent) && code.MatchesMessage(message)
 }
 
 // ValidateAcceptance 核对接纳动作及其关联身份是否符合命令契约。
@@ -325,7 +326,7 @@ func (item ControlItem) Validate() error {
 
 func isCorrelatedContextEvent(event Event) bool {
 	switch event.Kind {
-	case EventCacheSnapshot, EventContextSnapshot, EventEffortSnapshot, EventWorkModeSnapshot, EventPlanReviewOffered, EventTaskProgressSnapshot, EventStatusSnapshot, EventStatusUpdated, EventCommandUpdate,
+	case EventCacheSnapshot, EventContextSnapshot, EventEffortSnapshot, EventWorkModeSnapshot, EventPlanReviewOffered, EventTaskProgressSnapshot, EventStatusSnapshot, EventStatusUpdated, EventBackgroundAgentUpdate, EventCommandUpdate,
 		EventCompactionStarted, EventCompactionCompleted, EventCompactionFailed:
 		return true
 	default:
@@ -336,7 +337,7 @@ func isCorrelatedContextEvent(event Event) bool {
 func validCommandKind(kind CommandKind) bool {
 	switch kind {
 	case CommandResolveUserQuestion, CommandResolveHookTrust, CommandManageMCP, CommandManageHooks, CommandQueryEffort,
-		CommandQueryTasks, CommandQueryStatus, CommandWatchStatus, CommandWatchCommands, CommandBackgroundExec, CommandStopBackgroundExec, CommandSetEffort, CommandSetWorkMode, CommandApprovePlan, CommandRenameSession, CommandQueryCache,
+		CommandQueryTasks, CommandQueryStatus, CommandWatchStatus, CommandWatchBackgroundAgent, CommandBackgroundAgent, CommandStopBackgroundAgent, CommandWatchCommands, CommandBackgroundExec, CommandStopBackgroundExec, CommandSetEffort, CommandSetWorkMode, CommandApprovePlan, CommandRenameSession, CommandQueryCache,
 		CommandQueryContext, CommandCompactContext, CommandCancelCompaction, CommandSubmitConversationalInput,
 		CommandRetractInputs, CommandStopForegroundSubagent, CommandStopTurn, CommandSubmitInput, CommandInterrupt, CommandShutdown, CommandResolveToolApproval:
 		return true
@@ -349,7 +350,7 @@ func dispositionMatches(kind CommandKind, disposition CommandDisposition) bool {
 	switch kind {
 	case CommandQueryCache, CommandQueryContext, CommandQueryEffort, CommandQueryTasks, CommandQueryStatus:
 		return disposition == CommandDispositionQueried
-	case CommandWatchStatus, CommandWatchCommands:
+	case CommandWatchBackgroundAgent, CommandWatchStatus, CommandWatchCommands:
 		return disposition == CommandDispositionWatching
 	case CommandSetEffort, CommandSetWorkMode, CommandRenameSession:
 		return disposition == CommandDispositionUpdated
@@ -363,13 +364,13 @@ func dispositionMatches(kind CommandKind, disposition CommandDisposition) bool {
 		return disposition == CommandDispositionStarting
 	case CommandRetractInputs:
 		return disposition == CommandDispositionRetracted
-	case CommandStopTurn, CommandStopBackgroundExec, CommandStopForegroundSubagent:
+	case CommandStopBackgroundAgent, CommandStopTurn, CommandStopBackgroundExec, CommandStopForegroundSubagent:
 		return disposition == CommandDispositionStopping
 	case CommandInterrupt:
 		return disposition == CommandDispositionInterrupting
 	case CommandShutdown:
 		return disposition == CommandDispositionClosing
-	case CommandBackgroundExec, CommandResolveUserQuestion, CommandResolveToolApproval, CommandResolveHookTrust, CommandManageMCP, CommandManageHooks:
+	case CommandBackgroundAgent, CommandBackgroundExec, CommandResolveUserQuestion, CommandResolveToolApproval, CommandResolveHookTrust, CommandManageMCP, CommandManageHooks:
 		return disposition == CommandDispositionResolving
 	default:
 		return false
@@ -416,6 +417,8 @@ func controlErrorMessage(code ControlErrorCode) (string, bool) {
 		return "input queue is full", true
 	case ControlErrorDuplicateRequest:
 		return "request ID was already used", true
+	case ControlErrorBackgroundAgentMismatch:
+		return "background subagent target is no longer available", true
 	case ControlErrorSubagentMismatch:
 		return "foreground subagent is no longer available to stop", true
 	case ControlErrorNoActiveTurn:

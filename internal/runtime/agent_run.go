@@ -16,8 +16,10 @@ import (
 
 // agentRun 不保存上下文。父调用在子操作和关闭动作全部返回前保持名额。
 type agentRun struct {
-	slot  *subagent.Reservation
-	trace session.AgentTrace
+	started   func(time.Time)
+	withdrawn func()
+	slot      *subagent.Reservation
+	trace     session.AgentTrace
 	// 子执行器只接收两种投影出口，不持有父工具组、宿主或父写入器。
 	report        func(protocol.AgentProgress)
 	observeParent func(context.Context, domain.HookObservation)
@@ -31,8 +33,12 @@ type agentRun struct {
 
 func (a *agentRun) Poisoned() bool { return a.invalid || a.writer.Poisoned() }
 func (a *agentRun) AppendBatch(ctx context.Context, drafts []session.RecordDraft) ([]session.Record, error) {
+	started := a.trace.Started
 	records, err := a.writer.AppendBatch(ctx, drafts)
 	if err != nil {
+		if a.writer.Poisoned() {
+			a.abort()
+		}
 		return nil, err
 	}
 	if err = a.trace.Accept(records); err != nil {
@@ -40,8 +46,14 @@ func (a *agentRun) AppendBatch(ctx context.Context, drafts []session.RecordDraft
 		a.abort()
 		return nil, err
 	}
+	if !started && a.trace.Started && a.started != nil {
+		a.started(time.Now())
+	}
 	if a.trace.Terminal != 0 {
 		a.slot.WithdrawStop()
+		if a.withdrawn != nil {
+			a.withdrawn()
+		}
 	}
 	a.elapsed = time.Since(a.start).Milliseconds()
 	if a.report != nil && a.trace.Started && a.trace.Terminal == 0 {
@@ -84,6 +96,21 @@ func (a *agentRun) failure(err error) string {
 		return "subagent_budget_exceeded"
 	}
 	return "subagent_run_failed"
+}
+
+// executeReservedAgent 在子资源全部关闭后结束执行。名额由前台收集者或接管回执的会话归还。
+func (parent *Runtime) executeReservedAgent(ctx context.Context, a *agentRun, plan agentCandidate, releaseDeadline context.CancelFunc) (tool.InvocationResult, error) {
+	input, _ := plan.inv.Agent()
+	result, err := parent.executeChild(ctx, a, plan.profile, input.Prompt, plan.inv)
+	if err != nil {
+		a.abort()
+	}
+	releaseDeadline()
+	if !a.slot.Finish() {
+		a.abort()
+		err = errors.Join(err, errors.New("subagent already finished"))
+	}
+	return result, err
 }
 
 // executeChild 将存储或清理错误与可交付的业务失败分离。关闭失败时调用方必须保留父前缀。
@@ -131,6 +158,9 @@ func (parent *Runtime) executeChild(ctx context.Context, a *agentRun, p contextp
 	}
 	defer func() { err = errors.Join(err, resources.CloseStorage()) }()
 	closeProvider := interruptOnCancel(ctx, func() error {
+		if a.withdrawn != nil && ctx.Err() != nil {
+			a.withdrawn()
+		}
 		closeErr := resources.CloseProvider()
 		if closeErr != nil {
 			a.abort()

@@ -14,6 +14,7 @@ import (
 
 // transcriptQueries 拥有当前线程查询与事实投影，关闭时取消并等待所有已接收查询。
 type transcriptQueries struct {
+	agentFinishes []tool.InvocationID
 	finished      []tool.InvocationID
 	firstLive     int
 	stopSequences map[uint64]domain.AssistantSampleReference
@@ -301,7 +302,7 @@ func (q *transcriptQueries) CommandFinished(receipt uint64, outcome session.Comm
 	defer q.mu.Unlock()
 	id := outcome.Result.InvocationID()
 	entry := q.tools[id]
-	if q.closed || q.invalid || entry == nil || entry.Origin.ThreadID != q.thread || entry.Result.Status() != tool.ResultBackgrounded || entry.ResultSequence != receipt || outcome.Sequence <= receipt || entry.Finished != nil {
+	if q.closed || q.invalid || entry == nil || entry.Origin.ThreadID != q.thread || entry.Result.Capability() != tool.CapabilityExec || entry.Result.Status() != tool.ResultBackgrounded || entry.ResultSequence != receipt || outcome.Sequence <= receipt || entry.Finished != nil {
 		q.invalid = true
 		return errors.New("invalid background command history")
 	}
@@ -310,5 +311,34 @@ func (q *transcriptQueries) CommandFinished(receipt uint64, outcome session.Comm
 	if outcome.Source == tool.InputResultRecovery {
 		q.firstLive = len(q.finished)
 	}
+	return nil
+}
+
+// AgentFinished 只替换原调用的详情版本，独立结算没有原生位置。
+func (q *transcriptQueries) AgentFinished(s session.AgentSettlement) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	id := s.Outcome.Invocation
+	e := q.tools[id]
+	if q.closed || q.invalid || e == nil || e.Origin.ThreadID != q.thread || e.Result.Capability() != tool.CapabilityAgent || e.Result.Status() != tool.ResultBackgrounded || e.ResultSequence != s.Outcome.Receipt || s.Sequence <= e.ResultSequence || e.Settlement != nil {
+		q.invalid = true
+		return errors.New("invalid background agent history")
+	}
+	e.Settlement = &s
+	q.agentFinishes = append(q.agentFinishes, id)
+	return nil
+}
+
+func (q *transcriptQueries) AgentDelivered(id tool.InvocationID, seq uint64) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	e := q.tools[id]
+	if q.closed || q.invalid || e == nil || e.Origin.ThreadID != q.thread || e.Settlement == nil || e.Settlement.Delivered != 0 || seq <= e.Settlement.Sequence {
+		q.invalid = true
+		return errors.New("invalid background agent delivery")
+	}
+	s := *e.Settlement
+	s.Delivered = seq
+	e.Settlement = &s
 	return nil
 }

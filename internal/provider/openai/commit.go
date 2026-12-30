@@ -14,6 +14,8 @@ const (
 )
 
 type nativeHistoryCommit struct {
+	AgentInput           *NativeItem                    `json:"subagent_input,omitempty"`
+	AgentDelivery        *domain.AgentDelivery          `json:"subagent_delivery,omitempty"`
 	AsyncInput           *NativeItem                    `json:"async_input,omitempty"`
 	AsyncDelivery        *domain.AsyncHookDelivery      `json:"async_delivery,omitempty"`
 	SessionStartInput    *NativeItem                    `json:"session_start_input,omitempty"`
@@ -45,6 +47,7 @@ func encodeNativeCommit(entry nativeHistoryEntry) (provider.NativeCommitEnvelope
 	}
 	commit := nativeHistoryCommit{
 		Kind:       cloned.Kind,
+		AgentInput: cloned.AgentInput, AgentDelivery: cloned.AgentDelivery,
 		AsyncInput: cloned.AsyncInput, AsyncDelivery: cloned.AsyncDelivery,
 		UserInputs: cloned.UserInputs, InputMetadata: cloned.InputMetadata,
 		FeedbackInput: cloned.FeedbackInput, FeedbackMetadata: cloned.FeedbackMetadata,
@@ -92,6 +95,10 @@ func decodeNativeCommit(envelope provider.NativeCommitEnvelope) (nativeHistoryEn
 	entry.SessionStartInput = commit.SessionStartInput
 	entry.SessionStartMetadata = commit.SessionStartMetadata
 	entry.TurnID = entry.NativeSessionStartTarget().TurnID
+	entry.AgentDelivery, entry.AgentInput = commit.AgentDelivery, commit.AgentInput
+	if entry.AgentDelivery != nil {
+		entry.TurnID = entry.AgentDelivery.TurnID
+	}
 	entry.AsyncDelivery, entry.AsyncInput = commit.AsyncDelivery, commit.AsyncInput
 	if entry.AsyncDelivery != nil {
 		entry.TurnID = entry.AsyncDelivery.TurnID
@@ -119,6 +126,9 @@ func decodeNativeCommit(envelope provider.NativeCommitEnvelope) (nativeHistoryEn
 }
 
 func validateNativeHistoryEntry(entry nativeHistoryEntry) error {
+	if entry.Kind != domain.NativeCommitAgentReport && (entry.AgentDelivery != nil || entry.AgentInput != nil) {
+		return fmt.Errorf("unrelated subagent context")
+	}
 	if entry.Kind != nativeHistoryAsyncContext && (entry.AsyncInput != nil || entry.AsyncDelivery != nil) {
 		return fmt.Errorf("unrelated async hook context fields")
 	}
@@ -129,9 +139,15 @@ func validateNativeHistoryEntry(entry nativeHistoryEntry) error {
 		return fmt.Errorf("unrelated hook feedback fields")
 	}
 	switch entry.Kind {
-	case nativeHistorySessionStart, nativeHistoryAsyncContext:
+	case nativeHistorySessionStart, nativeHistoryAsyncContext, domain.NativeCommitAgentReport:
 		if len(entry.UserInputs) != 0 || entry.InputMetadata != nil || len(entry.Outputs) != 0 || len(entry.ToolOutputs) != 0 || entry.Usage != (rawUsage{}) {
 			return fmt.Errorf("session start context contains unrelated fields")
+		}
+		if entry.Kind == domain.NativeCommitAgentReport {
+			if entry.AgentDelivery == nil || entry.AgentDelivery.TurnID != entry.TurnID || entry.AgentInput == nil || len(entry.AgentInput.Content) != 1 || validateUserItem(*entry.AgentInput) != nil {
+				return fmt.Errorf("invalid subagent report")
+			}
+			return entry.NativeAgentContext().Validate()
 		}
 		if entry.Kind == nativeHistoryAsyncContext {
 			if entry.AsyncDelivery == nil || entry.TurnID != entry.AsyncDelivery.TurnID || entry.AsyncInput == nil || validateUserItem(*entry.AsyncInput) != nil {

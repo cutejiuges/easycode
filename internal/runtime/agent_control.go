@@ -52,6 +52,10 @@ func (state *agentLoopRunState) stopForegroundSubagent(request loopCommandReques
 		stop, blocked = r.tree.TakeStop(target.Invocation, target.Child, request.cancelled, request.hostStopped, state.loop.hostLifetimeDone, state.runContextDone)
 		if stop != nil {
 			stop()
+			if state.agents.id != "" {
+				state.agents.send, state.agents.pending = nil, protocol.ControlItem{}
+				signalCommand(r.agents.wake)
+			}
 			state.emitResultItem(request, item)
 			state.completeRequest(request.command.RequestID())
 			return

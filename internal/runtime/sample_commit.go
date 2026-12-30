@@ -16,6 +16,7 @@ import (
 // sampleBatch 将同一次采样的原生记录、用量和缓存观测绑定在一起。
 // 调用方只追加各自的回合终态、工具调用、异步上下文或 Stop 计划。
 type sampleBatch struct {
+	ordinary     bool
 	correcting   bool
 	op           *operation
 	presentation *samplePresentationState

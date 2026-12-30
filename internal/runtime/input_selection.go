@@ -250,6 +250,11 @@ func (tg *toolGroup) installResult(turn domain.TurnID, result tool.InvocationRes
 	if call == nil || call.origin.TurnID != turn || call.resultSequence != 0 || sequence <= tg.lastSequence() {
 		return fault.New(fault.CodeSessionWrite, "tool result has no unique durable sequence")
 	}
+	if !tg.recovery && result.Capability() == tool.CapabilityAgent && result.Status() == tool.ResultBackgrounded {
+		if err := r.agents.acknowledge(result.InvocationID(), sequence); err != nil {
+			return err
+		}
+	}
 	if r.artifactReferences != nil {
 		if err := r.artifactReferences.AuthorizeCommitted(result); err != nil {
 			return fault.New(fault.CodeSessionWrite, "artifact authorization failed")
@@ -270,7 +275,7 @@ func (tg *toolGroup) installResult(turn domain.TurnID, result tool.InvocationRes
 	if err := call.rememberToolResult(result, sequence); err != nil {
 		return err
 	}
-	if !tg.recovery && result.Status() == tool.ResultBackgrounded {
+	if !tg.recovery && result.Status() == tool.ResultBackgrounded && result.Capability() == tool.CapabilityExec {
 		return r.commands.acknowledge(result.InvocationID(), sequence)
 	}
 	return nil

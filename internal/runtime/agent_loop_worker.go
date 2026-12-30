@@ -45,6 +45,7 @@ func startLoopWorker(ctx context.Context, runtime *Runtime, profile contextplan.
 	operationCtx, cancel := context.WithCancel(ctx)
 	events := make(chan runtimePublication)
 	finished := make(chan error, 1)
+	release := runtime.agents.gate.register(&runtime.agents.gate.worker, cancel)
 	catalog, captureErr := runtime.captureCatalog(profile)
 	go func() {
 		op := operation{session: runtime, profile: profile, catalog: catalog, progress: events,
@@ -62,6 +63,7 @@ func startLoopWorker(ctx context.Context, runtime *Runtime, profile contextplan.
 		if err == nil {
 			err = run(operationCtx, &op)
 		}
+		release()
 		close(events)
 		finished <- err
 		close(finished)

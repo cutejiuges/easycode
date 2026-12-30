@@ -237,7 +237,7 @@ func (p SessionStartClosedPayload) validate() error {
 	switch p.State {
 	case SessionStartApplied:
 		if (p.Code == domain.HookOK || p.Code == domain.HookExecutionBudgetExhausted) &&
-			p.Native != nil && p.Native.Async == nil && validateNativeCommitPayload(*p.Native) == nil &&
+			p.Native != nil && p.Native.Async == nil && p.Native.Agent == nil && validateNativeCommitPayload(*p.Native) == nil &&
 			len(p.Proofs) > 0 && len(p.Proofs) <= p.Finished && validSessionStartProofList(p.Proofs) {
 			return nil
 		}

@@ -44,7 +44,7 @@ func CheckAsyncContext(t *testing.T, c CheckpointConversation, records []provide
 	if err != nil {
 		t.Fatal(err)
 	}
-	var candidate *provider.PreparedAsyncContext
+	var candidate *provider.PreparedModelContext
 	var steering provider.RestoreRecord
 	var finalized func() bool
 	if sample == nil {

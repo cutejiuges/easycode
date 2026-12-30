@@ -733,7 +733,7 @@ Task success SHALL 使用最多 1 KiB 的固定格式英文计数确认 preview�
 
 ### Requirement: Foreground delegation occupies an exclusive tool position
 
-`agent.run` SHALL 按 tool/foreground-subagent 暴露为可执行能力。普通父采样允许，无需普通副作用批准，不触发 mutation 工具检查。仅接受当前实际声明的调用。一项或连续两项委派对其他工具形成独占屏障。前序调用、结果预算、同步检查和需要等待的后台命令必须先结清。由当前尚未处理的位置起，只允许同一父采样的两个紧邻 Agent 在名额、推理和两种额度均允许时并行。符合条件时两项必须独立推进，其他情形先处理当前单项再判断下一位置。每一批按调用顺序确认 started，完成准入阶段后才能派发。若父取消且无致命故障，当前批次按序结算所选区间内的真实结论及未接收取消，外层只补该区间之后的未执行位置。致命封锁时不补写后缀。批内结果按调用顺序逐项提交已就绪的连续前缀，两项结果及清理和预算全部结清后才可准入后续调用。等待命令与申请普通审批分别判断，离线核验须拒绝仍存在未结算后台命令时的 Agent started。后续独立工具不因普通委派失败而取消。
+`agent.run` SHALL 按 tool/foreground-subagent 暴露为可执行能力。普通父采样允许，无需普通副作用批准，不触发 mutation 工具检查。仅接受当前实际声明的调用。一项或连续两项委派在前台对其他工具形成独占屏障。只有整个工具组仅含一项委派并按 runtime/background-subagent 完成交接时，父回合才可以在该子操作退出前继续。前序调用、结果预算、同步检查和需要等待的后台命令必须先结清。由当前尚未处理的位置起，只允许同一父采样的两个紧邻 Agent 在名额、推理和两种额度均允许时并行。符合条件时两项必须独立推进，其他情形先处理当前单项再判断下一位置。每一批按调用顺序确认 started，完成准入阶段后才能派发。前台等待期间若父取消且无致命故障，当前批次按序结算所选区间内的真实结论及未接收取消，外层只补该区间之后的未执行位置。致命封锁时不补写后缀。批内结果按调用顺序逐项提交已就绪的连续前缀，两项结果及清理和预算全部结清后才可准入后续调用。等待命令与申请普通审批分别判断，离线核验须拒绝仍存在未结算后台命令时的 Agent started。后续独立工具不因普通委派失败而取消。
 
 #### Scenario: Enforce declaration at the batch boundary
 - **WHEN** Plan 或子采样发出 Agent、run_agent 或其他未声明能力，且与合法 Read 混合
@@ -774,3 +774,19 @@ Task success SHALL 使用最多 1 KiB 的固定格式英文计数确认 preview�
 #### Scenario: Reconsider the next position after an unaccepted start
 - **WHEN** 两项已保留，首项在 started 接收前到期但父仍可执行，或仅第二项在接收前到期
 - **THEN** 前者归还两份未接收保留，当前批次只结算首项，再从下一位置重新判断。后者仅派发首项，按原序结算第二项的未准入取消。不接收的名额都不计入累计次数
+
+### Requirement: A running investigation blocks conflicting admissions
+
+后台委派未结算时 SHALL 允许原生配对后的后续采样、普通读取、对话与结束。Patch、Write、Exec、MCP 和其他 Agent 仅可先确认模型调用位置，须等本项结算后才能进行候选准备、检查、领取执行额度、申请批准、占用子名额或执行。禁止提前执行受阻位置之后的调用。后台 Shell 反向阻止 Agent 的规则继续成立。结果待进入父上下文不再占执行名额。原有 Question、Task 和 Skill 按各自目录、权限与顺序执行，不自动归为工作区冲突。等待期间前台被中断时从当前未准入位置开始处理取消，不能跳过此位置、误启动新委派或误记正常取消为持久故障。
+
+#### Scenario: Read immediately and wait before a mutation
+- **WHEN** 父收到交接回执并在后续采样要求 Read、Write、Grep
+- **THEN** Read 可以完成。后台结算前不启动 Write 的检查或审批，也不越过它执行 Grep。结算后独立校验读证据和权限，子读取不能授权覆盖。父自己的已确认完整读取仍适用原证据规则。后台命令导致的失效条件不扩展到只读委派。
+
+#### Scenario: Preserve cancellation of a waiting suffix
+- **WHEN** 后续回合的 Agent 正在等原调查结束，此时取消该回合
+- **THEN** 不占新子名额，原顺序补齐未执行位置，旧调查继续执行。不得取消另一回合或把新 Agent 直接转为后台
+
+#### Scenario: Wait at a later exclusive position
+- **WHEN** 交接后父依次请求 Task、Question、Exec，用户仍在答题时子操作已结束
+- **THEN** Task 和 Question 不需等待委派结算。不得在问卷准入和结果之间插入独立结算。问卷结束后在合法位置先结算，才可以处理 Exec 的执行检查和审批

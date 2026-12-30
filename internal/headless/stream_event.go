@@ -357,7 +357,7 @@ func validateStreamEvent(event StreamEvent) error {
 		}
 		return validateFailure(value.Error)
 	case StreamInputDiscardedEvent:
-		if value.Version != eventVersion || value.Type != "input.discarded" || !value.InputID.Valid() || value.Error.Code == "" || value.Error.Code == protocol.ControlErrorSubagentMismatch || value.Error.Message == "" {
+		if value.Version != eventVersion || value.Type != "input.discarded" || !value.InputID.Valid() || value.Error.Code == "" || value.Error.Code == protocol.ControlErrorBackgroundAgentMismatch || value.Error.Code == protocol.ControlErrorSubagentMismatch || value.Error.Message == "" {
 			return fmt.Errorf("stream input.discarded envelope is invalid")
 		}
 		return nil

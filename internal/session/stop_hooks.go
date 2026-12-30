@@ -256,7 +256,7 @@ func acceptStopDelivery(plan *replayAccumulator, active *activeReplayTurn, batch
 		return replayCorrupt("invalid compound stop delivery roles")
 	}
 	commit, err := DecodeNativeCommitPayload(batch[0])
-	if err != nil || commit.Async != nil {
+	if err != nil || (commit.Async != nil || commit.Agent != nil) {
 		return replayCorrupt("invalid stop native delivery")
 	}
 	feedback, _ := s.Decision.Feedback()

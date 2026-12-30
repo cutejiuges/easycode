@@ -48,7 +48,7 @@ func (t *AgentTrace) Accept(records []Record) error {
 			t.Started = true
 		case EventProviderNativeCommit:
 			p, err := DecodeNativeCommitPayload(r)
-			if err != nil || p.Async != nil {
+			if err != nil || (p.Async != nil || p.Agent != nil) {
 				return bad
 			}
 		case EventSampleUsage:

@@ -1,8 +1,9 @@
 package tui
 
 import (
-	"easycode/internal/domain"
 	tea "github.com/charmbracelet/bubbletea"
+
+	"easycode/internal/domain"
 )
 
 func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
@@ -26,6 +27,15 @@ func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
 	if focus == focusCommands {
 		press.local = true
 		return model.commandKey(key)
+	}
+	if focus == focusComposer && key.Type == tea.KeyCtrlB && !key.Alt && !key.Paste && model.background.shown.Child != "" {
+		press.local = true
+		if target := model.auxiliaryLayout(model.editor.candidateRows()).agentOffer; target == model.background.shown {
+			cmd := model.sendAgentControl(target, false)
+			model.prepareChatRows()
+			return model, cmd
+		}
+		return model, nil
 	}
 	if focus == focusComposer && key.Type == tea.KeyCtrlB && !key.Alt && !key.Paste && model.canOfferCommand() {
 		press.local = true
@@ -156,7 +166,12 @@ func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
 	}
 	if key.Type == tea.KeyCtrlO {
 		model.effort.clearFeedback()
-		read := model.history.openTranscriptBrowser(model.selectedFoldCursor())
+		target := model.selectedFoldCursor()
+		id := ""
+		if !target.Valid() && !model.history.detailOpen {
+			id = model.background.activeID()
+		}
+		read := model.history.openAtCall(target, id)
 		return model, model.readDetail(read)
 	}
 	if focus == focusTranscript {

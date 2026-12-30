@@ -27,6 +27,7 @@ const (
 	SemanticUser                SemanticRole = "user"
 	SemanticAssistant           SemanticRole = "assistant"
 	SemanticHook                SemanticRole = "hook"
+	SemanticAgentReport         SemanticRole = "subagent_result_context"
 	SemanticAsyncHookContext    SemanticRole = "async_hook_context"
 	SemanticSessionStartContext SemanticRole = "session_start_context"
 )
@@ -34,6 +35,7 @@ const (
 // SemanticMessage 保留 turn 内消息顺序；InputID 只用于用户消息关联。
 type SemanticMessage struct {
 	Prompt       []PromptAttachment   `json:"prompt_contexts,omitempty"`
+	Agent        *AgentDelivery       `json:"subagent_delivery,omitempty"`
 	Async        *AsyncHookContext    `json:"async_hook_context,omitempty"`
 	Files        FileAttachments      `json:"files,omitempty,omitzero"`
 	HookSource   *HookMessageSource   `json:"hook_source,omitempty"`
@@ -69,7 +71,7 @@ func (m SemanticMessage) Validate() error {
 	if len(m.Prompt) > 0 && (m.Role != SemanticUser || (UserInput{id: m.InputID, prompt: m.Prompt}).validatePromptAttachments() != nil) {
 		return fmt.Errorf("invalid semantic prompt context")
 	}
-	if (m.Async != nil) != (m.Role == SemanticAsyncHookContext) {
+	if (m.Agent != nil) != (m.Role == SemanticAgentReport) || (m.Async != nil) != (m.Role == SemanticAsyncHookContext) {
 		return fmt.Errorf("unexpected async context")
 	}
 	if m.Files.Len() > 0 && (m.Role != SemanticUser || ValidateFileAttachments(m.Text, m.Files) != nil) {
@@ -99,6 +101,10 @@ func (m SemanticMessage) Validate() error {
 	case SemanticHook:
 		if m.InputID != "" || m.HookSource == nil || m.HookSource.Validate() != nil {
 			return fmt.Errorf("invalid semantic hook source")
+		}
+	case SemanticAgentReport:
+		if m.InputID != "" || (AgentContext{Delivery: *m.Agent, Text: m.Text}).Validate() != nil {
+			return fmt.Errorf("invalid semantic subagent context")
 		}
 	case SemanticAsyncHookContext:
 		if m.InputID != "" || m.Async.Validate() != nil || m.Async.ModelText() != m.Text {
@@ -141,6 +147,9 @@ func (turn SemanticTurn) Validate() error {
 	}
 	seen := make(map[InputID]struct{})
 	for i, m := range turn.Messages {
+		if m.Agent != nil && m.Agent.TurnID != turn.TurnID {
+			return fmt.Errorf("invalid report turn")
+		}
 		if m.Async != nil && m.Async.Delivery.TurnID != turn.TurnID {
 			return fmt.Errorf("async context turn mismatch")
 		}
@@ -216,6 +225,10 @@ func cloneSemanticMessages(messages []SemanticMessage) []SemanticMessage {
 	for i := range out {
 		out[i].Files = out[i].Files.Clone()
 		out[i].Prompt = slices.Clone(out[i].Prompt)
+		if out[i].Agent != nil {
+			d := *out[i].Agent
+			out[i].Agent = &d
+		}
 		if out[i].Async != nil {
 			value := out[i].Async.Clone()
 			out[i].Async = &value

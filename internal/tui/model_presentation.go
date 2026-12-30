@@ -90,6 +90,9 @@ func (w *modelPageWriter) Write(p []byte) (int, error) {
 	if err != nil {
 		return n, err
 	}
+	if frame != nil && frame.agentNotice != nil {
+		frame.agentNotice.painted.Store(true)
+	}
 	if page > 0 {
 		w.shown.Store(page)
 	}

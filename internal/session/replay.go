@@ -13,6 +13,7 @@ import (
 
 // NativeCommitRecord 将通过 lifecycle 校验的 opaque commit 与顺序绑定。
 type NativeCommitRecord struct {
+	Agent        *domain.AgentContext
 	Rejected     *ToolBatchRejectedPayload
 	SessionStart *SessionStartRestoreEvidence
 	Feedback     *domain.StopFeedback
@@ -118,6 +119,7 @@ type ReplayMetadata struct {
 }
 
 type replayAccumulator struct {
+	agent   agentLedger
 	command commandLedger
 	ReplayPlan
 	runs               hookRunLedger

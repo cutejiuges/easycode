@@ -9,6 +9,7 @@ import (
 
 // ToolHistoryEntry 保存已验证工具事实的纯内存投影，不保存文件句柄或实时进度。
 type ToolHistoryEntry struct {
+	Settlement        *AgentSettlement
 	Finished          *CommandOutcome
 	ResultSequence    uint64
 	PreDetailSequence uint64
@@ -51,7 +52,7 @@ func projectToolHistory(ctx context.Context, samples []replayedToolSample) ([]To
 				Invocation: call.Invocation, Admission: admission, Result: call.Result,
 				ResultSequence: call.ResultSequence, HasResult: call.State == ReplayedToolCallResult,
 				PreHooks: call.Hooks, PostHooks: call.PostHooks, PreDetailSequence: call.preDetailSequence,
-				DetailSequence: max(call.preDetailSequence, call.postDetailSequence), Finished: call.finished,
+				DetailSequence: max(call.preDetailSequence, call.postDetailSequence), Finished: call.finished, Settlement: call.settlement,
 			}
 			if entry.PreHooks != nil {
 				entry.appendHookHistory(entry.PreHooks.Finished)

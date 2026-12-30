@@ -281,9 +281,10 @@
   {
     "package": "easycode/internal/app",
     "tests": [
-      "TestInterruptForegroundAgent"
+      "TestInterruptForegroundAgent",
+      "TestBackgroundAgentHandoff"
     ],
-    "reason": "子连接中断、父结果写入、租约释放和中断凭据恢复需要覆盖同一真实调用"
+    "reason": "前台中断和后台交接涉及父子连接、跨回合停止、独立结算与租约释放"
   },
   {
     "package": "easycode/internal/runtime",

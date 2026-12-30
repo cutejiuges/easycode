@@ -105,6 +105,7 @@ func markdownLayoutRows(layout markdownLayout, source string, width int) []markd
 }
 
 func (m *Model) prepareChatRows() {
+	m.history.background = m.background.activity()
 	m.history.prepareMarkdownView(m.widthOrDefault(), m.transcriptHeight(), m.planReview.open, m.state == stateStreaming, m.liveThinking())
 }
 
@@ -249,6 +250,9 @@ func (model *transcriptState) prepareMarkdownView(screenWidth, viewportHeight in
 				}
 			}
 			key := foldKey{call: message.activity.InvocationID}
+			if a := model.background; a != nil && a.Target.Invocation == key.call {
+				messages[index].background = a
+			}
 			rows := model.folds.tools(key, messages[index:last+1], screenWidth, color)
 			if screenWidth >= 24 && message.agentNumber != 0 && !hasToolResult(*message.activity) && !liveAgentPair(messages, index-1) && !liveAgentPair(messages, index) {
 				rows = append(rows, styled(color, "2", "  Ctrl+O · Details"))

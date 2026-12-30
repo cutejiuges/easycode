@@ -138,6 +138,17 @@ func (batch *sampleBatch) runProviderSample(ctx context.Context, turnID domain.T
 	if err != nil {
 		return provider.StreamEvent{}, nil, err
 	}
+	if batch.ordinary && runtime.agent == nil && batch.op.profile.WorkMode() == domain.WorkModeDefault {
+		if err := runtime.collectAgent(ctx, false); err != nil {
+			return provider.StreamEvent{}, nil, err
+		}
+		if report := runtime.agents.report(); report != nil {
+			providerInput, plan, err = batch.op.deliverAgentReport(ctx, *report, domain.AssistantSampleReference{TurnID: turnID, SampleIndex: index}, providerInput, plan)
+			if err != nil {
+				return provider.StreamEvent{}, nil, err
+			}
+		}
+	}
 	batch.sources, err = runtime.freezeCacheSources(plan)
 	if err != nil {
 		return provider.StreamEvent{}, nil, err

@@ -69,6 +69,7 @@ func (id RequestID) Valid() bool {
 
 // Command 是封闭的 Runtime 输入命令值对象。
 type Command struct {
+	backgroundAgent  BackgroundTarget
 	shell            ShellTarget
 	agent            ForegroundTarget
 	inputDraft       domain.InputDraft
@@ -191,6 +192,13 @@ func (command Command) Validate() error {
 	if command.kind != CommandApprovePlan && command.planReview != (PlanReviewRef{}) {
 		return fmt.Errorf("command contains an unrelated plan review")
 	}
+	if command.kind == CommandBackgroundAgent || command.kind == CommandStopBackgroundAgent {
+		if !command.backgroundAgent.valid() || (command.kind == CommandStopBackgroundAgent) != (command.backgroundAgent.Receipt != 0) {
+			return fmt.Errorf("invalid subagent target")
+		}
+	} else if command.backgroundAgent != (BackgroundTarget{}) {
+		return fmt.Errorf("unexpected subagent target")
+	}
 	if command.kind == CommandBackgroundExec || command.kind == CommandStopBackgroundExec {
 		if !command.shell.valid() {
 			return fmt.Errorf("invalid command target")
@@ -272,7 +280,7 @@ func (command Command) Validate() error {
 		if !command.expectedTurnID.Valid() || command.questionResponse.Validate() != nil || command.text != "" || command.approvalRequestID != "" || command.invocationID != "" || command.fingerprint != "" || command.decision != "" || command.feedback != "" {
 			return fmt.Errorf("invalid question command payload")
 		}
-	case CommandStopForegroundSubagent, CommandQueryCache, CommandQueryContext, CommandQueryEffort, CommandQueryTasks, CommandQueryStatus, CommandWatchStatus, CommandWatchCommands, CommandBackgroundExec, CommandStopBackgroundExec, CommandSetEffort, CommandCompactContext, CommandCancelCompaction:
+	case CommandStopForegroundSubagent, CommandQueryCache, CommandQueryContext, CommandQueryEffort, CommandQueryTasks, CommandQueryStatus, CommandWatchStatus, CommandWatchBackgroundAgent, CommandBackgroundAgent, CommandStopBackgroundAgent, CommandWatchCommands, CommandBackgroundExec, CommandStopBackgroundExec, CommandSetEffort, CommandCompactContext, CommandCancelCompaction:
 		if command.text != "" || command.expectedTurnID != "" || command.approvalRequestID != "" || command.invocationID != "" || command.fingerprint != "" || command.decision != "" || command.feedback != "" {
 			return fmt.Errorf("context command contains unrelated payload")
 		}

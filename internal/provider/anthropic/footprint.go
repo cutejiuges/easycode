@@ -12,6 +12,9 @@ func historyFootprint(entries []nativeHistoryEntry, revision uint64) (domain.Nat
 
 func nativeRequestMessages(entry nativeHistoryEntry) iter.Seq[nativeMessage] {
 	return func(yield func(nativeMessage) bool) {
+		if entry.AgentInput != nil && !yield(*entry.AgentInput) {
+			return
+		}
 		if entry.AsyncInput != nil && !yield(*entry.AsyncInput) {
 			return
 		}

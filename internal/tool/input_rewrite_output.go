@@ -327,6 +327,12 @@ func (v InputResultEvidence) ValidateResult(result InvocationResult) error {
 		return errors.New("execution result impersonates recovery")
 	}
 	note, err := inputRewriteNote(v, result.Status())
+	if result.Status() == ResultBackgrounded && result.Capability() == CapabilityAgent {
+		if err != nil || note != "" || result.Preview().Text() != domain.AgentHandoffText(v.admission.Sequence()) {
+			return errors.New("invalid subagent handoff")
+		}
+		return nil
+	}
 	if err != nil || !strings.HasPrefix(result.Preview().Text(), note) || result.Status() == ResultBackgrounded && result.Preview().Text() != note+BackgroundReceipt {
 		return errors.New("input rewrite note mismatch")
 	}
