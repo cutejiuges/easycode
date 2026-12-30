@@ -58,6 +58,8 @@ type transcriptMessage struct {
 	excerpt                  bool
 	activity                 *protocol.ToolActivityPayload
 	agentPhase               protocol.AgentProgressPhase
+	agentNumber              int
+	agentStop                agentStopState
 	approval                 protocol.ApprovalDecision
 	preview                  string
 	saving                   string
@@ -124,6 +126,7 @@ type Model struct {
 	statusPanel sessionStatusPanel
 	profile     mountedProfile
 	commands    commandPanel
+	agents      agentPanel
 	statusLine  statusLineView
 	inspection  inspectionView
 	tasks       taskProgressView
@@ -196,6 +199,13 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		next, cmd = model.handleKey(&key)
 	case commandReply:
 		cmd = model.receiveCommands(value)
+		next = model
+	case agentDeliveryFailure:
+		state := agentNotSent
+		if value.unknown {
+			state = agentUnconfirmed
+		}
+		refresh = model.resolveAgentStop(value.id, state)
 		next = model
 	case commandFailed:
 		model.commands.reject(value.id)

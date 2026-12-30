@@ -695,7 +695,7 @@ hook、skill、MCP、plugin 的信任、热加载、失败隔离和缓存回归�
 
 ## 11. P7：Subagent
 
-[F13 前台只读委派](../usage.md#委派只读调查和审阅)已实现，单项体验通过 macOS 上的 [Ghostty 人工验收和 IDEA 集成终端实测](../../openspec/changes/archive/2026-12-30-add-foreground-subagent/verification.md)。[F14a 前台并行](../../openspec/changes/archive/2026-12-30-parallelize-foreground-subagents/verification.md)已扩展为同服务、无自动继承、单层只读、同批相邻两项并行，包含独立启停观察、逐项进度、父侧原序交付与本地恢复。以下为完整阶段目标。跨回合后台驻留、协作与消息投递尚未实现。
+[F13 前台只读委派](../usage.md#委派只读调查和审阅)已实现，单项体验通过 macOS 上的 [Ghostty 人工验收和 IDEA 集成终端实测](../../openspec/changes/archive/2026-12-30-add-foreground-subagent/verification.md)。[F14a 前台并行](../../openspec/changes/archive/2026-12-30-parallelize-foreground-subagents/verification.md)已扩展为同服务、无自动继承、单层只读、同批相邻两项并行，包含独立启停观察、逐项进度、父侧原序交付与本地恢复。[F14b 单项停止](../../openspec/changes/archive/2026-12-30-stop-foreground-subagent/verification.md)已支持从 Ctrl+O 列表或详情单独停止一项前台委派，保留同伴执行、父输入队列与原序交付。以下为完整阶段目标。跨回合后台驻留、完成通知、协作与消息投递尚未实现。
 
 ### 11.1 目标
 

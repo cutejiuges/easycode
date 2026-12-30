@@ -175,14 +175,14 @@ func TestSessionStartSavedContextAdvancesOpenTranscriptWithoutMovingAnchor(t *te
 	}
 	model = updateModel(t, model, command())
 	if queries.last.Through != 9 || queries.last.Before != key.cursor || !queries.last.Newer || model.history.browser.items[model.history.browser.selected].Cursor != anchor || model.editor.composer.text != "kept draft" ||
-		!strings.Contains(model.history.renderTranscriptBrowser(model.widthOrDefault(), model.heightOrDefault(), model.turnStop != nil), "SessionStart (resume) · Saved model context") {
+		!strings.Contains(model.history.renderTranscriptBrowser(model.widthOrDefault(), model.heightOrDefault(), model.turnStop != nil, false), "SessionStart (resume) · Saved model context") {
 		t.Fatal("new transcript did not retain the current reading anchor and saved source")
 	}
 	model, _ = browserKey(t, model, tea.KeyUp)
 	model, _ = browserKey(t, model, tea.KeyUp)
 	model, command = browserKey(t, model, tea.KeyEnter)
 	model = updateModel(t, model, command())
-	if !strings.Contains(model.history.renderTranscriptBrowser(model.widthOrDefault(), model.heightOrDefault(), model.turnStop != nil), "frozen new") || strings.Contains(model.history.renderTranscriptBrowser(model.widthOrDefault(), model.heightOrDefault(), model.turnStop != nil), "input/result/saved") {
+	if !strings.Contains(model.history.renderTranscriptBrowser(model.widthOrDefault(), model.heightOrDefault(), model.turnStop != nil, false), "frozen new") || strings.Contains(model.history.renderTranscriptBrowser(model.widthOrDefault(), model.heightOrDefault(), model.turnStop != nil, false), "input/result/saved") {
 		t.Fatal("saved context did not use the standalone text detail")
 	}
 }

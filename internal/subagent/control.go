@@ -51,6 +51,7 @@ type Reservation struct {
 	used                uint64
 	pending             uint64
 	sealed              <-chan struct{}
+	control             ExecutionControl
 }
 
 // CanPair 只试算已知首轮成本，零表示无法取得下界。派发前由回合唯一提交者决定分组。
@@ -106,17 +107,63 @@ func (r *Reservation) current() bool { return r.tree.active[r.index] == r }
 func (r *Reservation) Child() domain.ThreadID { return r.position.Child }
 
 // Blocked 与父 writer 观察同一撤销信号，不等执行上下文的取消传播完成。
-func (r *Reservation) Blocked() bool {
+func (r *Reservation) Blocked() bool { return signalClosed(r.sealed) }
+
+func signalClosed(done <-chan struct{}) bool {
 	select {
-	case <-r.sealed:
+	case <-done:
 		return true
 	default:
 		return false
 	}
 }
 
+// ExecutionControl 将一次父调用的取消权绑定到已保留的位置，零值表示不能停止。
+type ExecutionControl struct {
+	Invocation string
+	Done       <-chan struct{}
+	Cancel     context.CancelFunc
+}
+
+// TakeStop 与终态撤销共用树锁。取走后由调用者在锁外立即发出取消。
+// 封锁信号先于父执行失效标记到达，须把观察到的封锁一同交回。
+func (t *Tree) TakeStop(invocation string, child domain.ThreadID, revoked ...<-chan struct{}) (cancel context.CancelFunc, blocked bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, r := range t.active {
+		if r == nil {
+			continue
+		}
+		if r.position.Child != child || r.control.Invocation != invocation || r.control.Cancel == nil {
+			if r.Blocked() {
+				return nil, true
+			}
+			continue
+		}
+		for _, signal := range revoked {
+			if signalClosed(signal) {
+				return nil, false
+			}
+		}
+		if blocked = r.Blocked(); blocked || signalClosed(r.control.Done) || !time.Now().Before(r.Deadline()) {
+			return nil, blocked
+		}
+		cancel = r.control.Cancel
+		r.control = ExecutionControl{}
+		return cancel, false
+	}
+	return nil, false
+}
+
+// WithdrawStop 在子结论确定时收回停止资格，名额与账本仍由执行者持有。
+func (r *Reservation) WithdrawStop() {
+	r.tree.mu.Lock()
+	r.control = ExecutionControl{}
+	r.tree.mu.Unlock()
+}
+
 // Confirm 只在父 started 耐久后记一次，交给执行者前固定本批停止信号。
-func (r *Reservation) Confirm(sealed <-chan struct{}) bool {
+func (r *Reservation) Confirm(sealed <-chan struct{}, control ExecutionControl) bool {
 	r.tree.mu.Lock()
 	defer r.tree.mu.Unlock()
 	if !r.current() || r.confirmed {
@@ -129,7 +176,7 @@ func (r *Reservation) Confirm(sealed <-chan struct{}) bool {
 		}
 		first.limit, r.limit = shares(TurnTokens - r.turn.used)
 	}
-	r.confirmed, r.sealed = true, sealed
+	r.confirmed, r.sealed, r.control = true, sealed, control
 	r.turn.seen[r.turn.starts] = r.position
 	r.turn.starts++
 	return true
@@ -143,6 +190,7 @@ func (r *Reservation) Finish() bool {
 		return false
 	}
 	r.finished = true
+	r.control = ExecutionControl{}
 	return true
 }
 
@@ -157,13 +205,14 @@ func (r *Reservation) Release() {
 
 // Charge 在进入采样时一起扣除两层预留。未发起操作从不调用本方法。
 func (r *Reservation) Charge(ctx context.Context, input, output uint64) bool {
+	done := ctx.Done()
 	r.tree.mu.Lock()
 	defer r.tree.mu.Unlock()
 	if !r.current() || !r.confirmed || r.finished || r.pending != 0 {
 		return false
 	}
 	left := min(r.limit-r.used, TurnTokens-r.turn.used)
-	if input == 0 || output == 0 || input > left || output > left-input || ctx.Err() != nil || r.Blocked() {
+	if input == 0 || output == 0 || input > left || output > left-input || signalClosed(done) || r.Blocked() {
 		return false
 	}
 	r.pending = input + output

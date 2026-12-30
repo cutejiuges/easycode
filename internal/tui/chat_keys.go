@@ -11,6 +11,18 @@ func (model Model) handleKey(press *chatKey) (tea.Model, tea.Cmd) {
 	}
 	key := press.msg
 	focus := model.focus()
+	if focus == focusTranscript && (model.agents.confirm != (agentSelection{}) || agentStopKey(key)) {
+		if !key.Alt && (key.Type == tea.KeyCtrlO || key.Type == tea.KeyCtrlC) {
+			model.agents.dismiss()
+		} else {
+			cmd := model.agentKey(key)
+			press.local = true
+			if cmd != nil {
+				model.prepareChatRows()
+			}
+			return model, cmd
+		}
+	}
 	if focus == focusCommands {
 		press.local = true
 		return model.commandKey(key)

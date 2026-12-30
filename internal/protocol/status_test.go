@@ -183,3 +183,35 @@ func TestCommandWatchRejectsForeignTargetAndUnrelatedFields(t *testing.T) {
 		t.Fatal("receipt contains exit status")
 	}
 }
+
+func TestForegroundStopTarget(t *testing.T) {
+	s, h, turn := taskScopeForTest()
+	child, _ := domain.GenerateThreadID()
+	target := ForegroundTarget{Session: s, Parent: h, Turn: turn, Invocation: string(turn), Child: child}
+	c, err := NewStopForegroundSubagentCommand("stop", target)
+	if got, ok := c.ForegroundTarget(); err != nil || !ok || got != target {
+		t.Fatal("invalid target", err)
+	}
+	a, err := NewAcceptedCommandResult(c, CommandDispositionStopping)
+	r, rejected := NewRejectedCommandResult(c, ControlErrorSubagentMismatch)
+	if err != nil || rejected != nil || a.RequestID() != c.RequestID() || r.RequestID() != c.RequestID() {
+		t.Fatal("lost stop correlation", err, rejected)
+	}
+	parent, _ := NewStopTurnCommand("parent", turn)
+	if _, err := NewRejectedCommandResult(parent, ControlErrorSubagentMismatch); err == nil {
+		t.Fatal("rejected wrong kind")
+	}
+	for _, bad := range []func(*Command){
+		func(b *Command) { b.agent.Child = h }, func(b *Command) { b.agent.Invocation = "call-123" },
+		func(b *Command) { b.agent.Turn = "" }, func(b *Command) { b.expectedTurnID = turn },
+		func(b *Command) { b.kind = CommandManageMCP; b.mcpControl = &MCPControl{} },
+		func(b *Command) { b.kind = CommandManageHooks }, func(b *Command) { b.shell.Started = 1 },
+		func(b *Command) { b.kind = CommandQueryStatus },
+	} {
+		b := c
+		bad(&b)
+		if _, ok := b.ForegroundTarget(); ok || b.Validate() == nil {
+			t.Fatal("accepted mixed or malformed command")
+		}
+	}
+}

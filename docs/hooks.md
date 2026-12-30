@@ -51,6 +51,8 @@
 
 输入仅有 `hook_event_name`、`session_id`、`thread_id`、`turn_id`、`cwd`、`subagent_thread_id` 和 `subagent_type`。线程和回合指向直接父。停止时额外提供 `status`，取值为 `success`、`failed`、`timeout` 或 `cancelled`。不包含任务、路径列表、答案或推理。只创建线程没有启动观察，缺完成凭据没有停止观察。取消后仅保留已确认停止的清理机会，恢复不补发。子内部不执行普通 Hook。
 
+在 Ctrl+O 中[只停止一项委派](usage.md#委派只读调查和审阅)不会触发父回合的 `Interrupt`，同伴和已启动的父回合后台 Hook 继续运行。停止回执本身不触发 `SubagentStop`。若首输入前取消，没有启停观察。若终答已获接收并最终成功，停止观察仍报告 `success`。
+
 ## 压缩结果检查
 
 将下面的声明合并到项目的 `.easycode/hooks.json` 或用户的 `~/.config/easycode/hooks.json`，空闲时在 `/hooks` 按大写 `R` 确认重载。运行 `/compact 保留 main.go 的变更`，在新窗口保存后审查并授权检查。示例用 macOS 的 `plutil` 读取完整 JSON 输入并提取 `compact_summary`，以退出状态报告摘要是否包含 `main.go`。

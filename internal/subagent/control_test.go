@@ -1,6 +1,7 @@
 package subagent
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ func TestReservation(t *testing.T) {
 	old := root.Reserve(&turn, p, at, call)[0]
 	old.Release()
 	r := root.Reserve(&turn, p, at, call)[0]
-	if old.Confirm(nil) || !r.Confirm(nil) || r.Confirm(nil) {
+	if old.Confirm(nil, ExecutionControl{}) || !r.Confirm(nil, ExecutionControl{}) || r.Confirm(nil, ExecutionControl{}) {
 		t.Fatal("invalid start")
 	}
 	old.Release()
@@ -48,7 +49,7 @@ func TestReservation(t *testing.T) {
 		first = second
 	}
 	seal := make(chan struct{})
-	if !first[0].Confirm(seal) {
+	if !first[0].Confirm(seal, ExecutionControl{}) {
 		t.Fatal("missing owner")
 	}
 	close(seal)
@@ -62,7 +63,7 @@ func TestReservation(t *testing.T) {
 	for _, early := range []bool{true, false} {
 		batchTurn := Turn{used: TurnTokens - 100001, starts: 2}
 		pair := root.Reserve(&batchTurn, p, at, call, Position{2, fresh})
-		if len(pair) != 2 || pair[1].Confirm(nil) || !pair[0].Confirm(nil) || !pair[1].Confirm(nil) {
+		if len(pair) != 2 || pair[1].Confirm(nil, ExecutionControl{}) || !pair[0].Confirm(nil, ExecutionControl{}) || !pair[1].Confirm(nil, ExecutionControl{}) {
 			t.Fatal("pair admission")
 		}
 		a, b := pair[0], pair[1]
@@ -97,6 +98,62 @@ func TestReservation(t *testing.T) {
 	low := Turn{used: TurnTokens - 8194}
 	if root.CanPair(&low, 4098, 4098) || !root.CanPair(&low, 4097, 4097) || low.starts != 0 {
 		t.Fatal("incorrect estimate preflight")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	take := func(inv string, id domain.ThreadID, revoked ...<-chan struct{}) context.CancelFunc {
+		cancel, _ := root.TakeStop(inv, id, revoked...)
+		return cancel
+	}
+	control := ExecutionControl{Invocation: "first", Done: ctx.Done(), Cancel: cancel}
+	for _, mode := range []string{"expired", "sealed", "withdrawn", "active"} {
+		start := time.Now()
+		if mode == "expired" {
+			start = at
+		}
+		closed := make(chan struct{})
+		close(closed)
+		ledger := &Turn{}
+		slot := root.Reserve(ledger, p, start, call)[0]
+		var blocked <-chan struct{}
+		if mode == "sealed" {
+			blocked = closed
+		}
+		if take("first", c) != nil || !slot.Confirm(blocked, control) {
+			t.Fatal("invalid control before start")
+		}
+		old.WithdrawStop()
+		if mode == "withdrawn" {
+			slot.WithdrawStop()
+		}
+		if take("other", c) != nil || take("first", fresh) != nil || take("first", c, closed) != nil || take("first", c, nil, closed) != nil {
+			t.Fatal("stale control")
+		}
+		if mode == "active" {
+			withdrawn := make(chan struct{})
+			result := make(chan context.CancelFunc, 1)
+			root.mu.Lock()
+			go func() { result <- take("first", c, withdrawn) }()
+			close(withdrawn)
+			root.mu.Unlock()
+			if <-result != nil {
+				t.Fatal("accepted a revoked request")
+			}
+		}
+		stop, sealed := root.TakeStop("first", c)
+		if sealed != (mode == "sealed") || (stop != nil) != (mode == "active") || take("first", c) != nil || ctx.Err() != nil {
+			t.Fatal("unexpected cancellation", mode)
+		}
+		if stop != nil {
+			if !slot.Charge(ctx, 1, 10) {
+				t.Fatal("stop not yet effective")
+			}
+			stop()
+		}
+		if root.CanPair(ledger, 1, 1) || ledger.starts != 1 || mode == "active" && ledger.used != 11 {
+			t.Fatal("released on stop")
+		}
+		slot.Release()
 	}
 	last := Turn{starts: 3}
 	if root.Reserve(&last, p, at, call, Position{2, fresh}) != nil || root.Reserve(&last, p, at, call) == nil {

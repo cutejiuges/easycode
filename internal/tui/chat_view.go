@@ -52,7 +52,11 @@ func (model Model) chatView() string {
 	case focusTasks:
 		return model.modalWorkModeView(model.tasks.renderTasksPanel(model.widthOrDefault(), model.heightOrDefault()))
 	case focusTranscript:
-		return model.modalWorkModeView(model.history.renderTranscriptBrowser(model.widthOrDefault(), model.heightOrDefault(), model.turnStop != nil))
+		frame := model.agentFrame()
+		if frame.confirm {
+			return model.renderAgentConfirmation()
+		}
+		return model.modalWorkModeView(model.history.renderTranscriptBrowser(model.widthOrDefault(), model.heightOrDefault(), model.turnStop != nil, frame.selection.target.Child != ""))
 	case focusTitle:
 		if model.title.editor != nil {
 			return model.modalWorkModeView(model.renderSessionTitleEditor())

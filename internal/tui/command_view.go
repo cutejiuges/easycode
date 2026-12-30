@@ -208,6 +208,13 @@ func (m Model) commandKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func stopChoices(subject string, stop bool) string {
+	if stop {
+		return "  Keep running    › Stop " + subject
+	}
+	return "› Keep running      Stop " + subject
+}
+
 func (m Model) renderCommands() string {
 	v := &m.commands
 	w, h := m.widthOrDefault(), m.heightOrDefault()
@@ -238,11 +245,7 @@ func (m Model) renderCommands() string {
 		body := v.commandBody(w)
 		start := min(v.confirmScroll, max(0, len(body)-(h-3)))
 		lines = append(lines, body[start:min(len(body), start+h-3)]...)
-		if v.stop {
-			add("  Keep running    › Stop command")
-		} else {
-			add("› Keep running      Stop command")
-		}
+		add(stopChoices("command", v.stop))
 		add("←/→ choose · Enter · ↑/↓ read · Esc")
 		return strings.Join(lines, "\n")
 	}

@@ -13,6 +13,7 @@ import (
 // toolActivityState 只保留活动工具的瞬态状态；终态后删除，由宿主历史查询提供冻结结果。
 type toolActivityState struct {
 	agentSeq uint64
+	agent    *agentControl
 	activity protocol.ToolActivityPayload
 }
 
@@ -144,8 +145,9 @@ func toolHeader(group []transcriptMessage, width int, color, expanded bool) []st
 	marker = styled(color, tone, marker)
 	summary := strings.NewReplacer("\t", "\\t", "\n", " ↵ ").Replace(commandDisplayText(a.Summary))
 	if a.Tool == protocol.ToolAgent {
-		title := styled(color, "1", a.Target) + "(" + truncateRunes(summary, max(1, space-len(a.Target)-2)) + ")"
-		details := append([]string{agentOutcome(a, m.agentPhase)}, agentDetails(a)...)
+		label := agentLabel(a.Target, m.agentNumber)
+		title := styled(color, "1", label) + "(" + truncateRunes(summary, max(1, space-len(label)-2)) + ")"
+		details := append([]string{m.agentOutcome(a)}, agentDetails(a)...)
 		if hasToolResult(a) {
 			details = append(details, "Ctrl+O")
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"easycode/internal/subagent"
 	"easycode/internal/tool"
 )
 
@@ -13,6 +14,7 @@ type heldTextCapture struct {
 	release  chan struct{}
 	closed   chan struct{}
 	atFinish bool
+	closeErr error
 }
 
 func (c *heldTextCapture) WriteText(string) error {
@@ -30,12 +32,12 @@ func (c *heldTextCapture) Finish(bool, bool) tool.ArtifactSaving {
 	saving, _ := tool.NewArtifactSaving(tool.ArtifactUnavailable, "sync_failed", tool.ArtifactDescriptor{})
 	return saving
 }
-func (c *heldTextCapture) Close() error { close(c.closed); return nil }
+func (c *heldTextCapture) Close() error { close(c.closed); return c.closeErr }
 
-type heldTextStore struct{ capture *heldTextCapture }
+type heldTextStore map[tool.InvocationID]*heldTextCapture
 
-func (s heldTextStore) StartTextCapture(context.Context, tool.InvocationID, tool.CapabilityID) (tool.TextOutputCapture, error) {
-	return s.capture, nil
+func (s heldTextStore) StartTextCapture(_ context.Context, id tool.InvocationID, _ tool.CapabilityID) (tool.TextOutputCapture, error) {
+	return s[id], nil
 }
 
 type capturedGlobExecutor struct{}
@@ -80,22 +82,45 @@ func TestGrepModeMismatchDoesNotPublishCapture(t *testing.T) {
 }
 
 func TestSearchOwnerRetainsCaptureAcrossCancellationAndBlockedPublication(t *testing.T) {
-	for _, phase := range []string{"write", "finish", "blocked"} {
+	for _, phase := range []string{"write", "finish", "blocked", "child cleanup"} {
 		t.Run(phase, func(t *testing.T) {
 			capture := &heldTextCapture{entered: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{}), atFinish: phase != "write"}
 			journal := &fakeJournal{failAt: 2, definiteFailure: true}
 			rt := newTestRuntime(t, &fakeConversation{}, journal)
-			rt.textOutputStore = heldTextStore{capture}
+			store := heldTextStore{}
+			rt.textOutputStore = store
 			rt.tools.Glob = capturedGlobExecutor{}
-			input, _ := tool.NewGlobInput("*.txt", "", 10)
-			ready, _ := tool.NewGlobReadyCall("search", input)
-			id, _ := tool.GenerateInvocationID()
-			inv, _ := tool.NewInvocation(id, ready)
+			var calls []tool.Invocation
+			add := func(id tool.ProviderCallID, c *heldTextCapture) {
+				input, _ := tool.NewGlobInput("*.txt", "", 10)
+				ready, _ := tool.NewGlobReadyCall(id, input)
+				invocation, _ := tool.GenerateInvocationID()
+				inv, _ := tool.NewInvocation(invocation, ready)
+				store[invocation] = c
+				calls = append(calls, inv)
+			}
+			add("search", capture)
+			aborted := false
+			if phase == "child cleanup" {
+				journal.failAt = 0
+				capture.closeErr = errors.New("private storage detail")
+				next := &heldTextCapture{entered: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{})}
+				close(next.release)
+				add("peer", next)
+				rt.agent = &agentRun{slot: &subagent.Reservation{}, abort: func() {
+					select {
+					case <-next.closed:
+						t.Error("cleanup failure sealed too late")
+					default:
+						aborted = true
+					}
+				}}
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				_, err := executeReadyFixtureCalls(t, &toolGroup{session: rt}, ctx, runtimeTurnID, []tool.Invocation{inv})
+				_, err := executeReadyFixtureCalls(t, &toolGroup{session: rt}, ctx, runtimeTurnID, calls)
 				done <- err
 			}()
 			<-capture.entered
@@ -114,16 +139,22 @@ func TestSearchOwnerRetainsCaptureAcrossCancellationAndBlockedPublication(t *tes
 			default:
 			}
 			close(capture.release)
-			if err := <-done; err == nil || errors.Is(err, context.Canceled) {
+			err := <-done
+			if phase == "child cleanup" && (!aborted || !rt.executionUnavailable() || !errors.Is(err, AgentCleanupError{}) || errors.Is(err, capture.closeErr)) {
+				t.Fatal("child cleanup did not seal the batch with a safe error", err)
+			}
+			if err == nil || errors.Is(err, context.Canceled) {
 				t.Fatal("durable failure was hidden")
 			}
 			if phase == "blocked" && journal.calls != 1 {
 				t.Fatal("appended a result after execution was blocked during publication")
 			}
-			select {
-			case <-capture.closed:
-			default:
-				t.Fatal("capture cleanup incomplete at return")
+			for _, c := range store {
+				select {
+				case <-c.closed:
+				default:
+					t.Fatal("capture cleanup incomplete at return")
+				}
 			}
 		})
 	}

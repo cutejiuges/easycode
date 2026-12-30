@@ -10,6 +10,7 @@ import (
 
 func (h *transcriptState) startTurn() {
 	h.sampleIndex = 0
+	h.agentStarts = [domain.MaxAgentStarts]string{}
 	h.uncertainToolNotice = ""
 	h.folds.selected = foldKey{}
 	h.sampleStartID = h.nextTextID
@@ -135,6 +136,20 @@ func (h *transcriptState) appendDelta(payload protocol.AssistantTextDeltaPayload
 	item.sourceStart += total - len(item.text)
 }
 
+// 退出画面替换整个转录。保留已有的副作用提醒，按启动顺序列出仍缺少父结果的项。
+func (h *transcriptState) controlClosedNotice() string {
+	notice := h.uncertainToolNotice
+	if notice == "" {
+		notice = "Conversation control closed unexpectedly"
+	}
+	for i, id := range h.agentStarts {
+		if live := h.toolActivities[id]; live.agent != nil && !hasToolResult(live.activity) {
+			notice += "\n" + agentLabel(live.activity.Target, i+1) + " · Result not confirmed"
+		}
+	}
+	return notice
+}
+
 func hasToolResult(activity protocol.ToolActivityPayload) bool {
 	return activity.Status != "waiting" && activity.Status != "running"
 }
@@ -197,8 +212,8 @@ func (m *Model) applyTool(event protocol.Event) (*detailRead, string) {
 		h.transcript[index].admitted = true
 	}
 	if event.Kind == protocol.EventToolTerminal {
-		if payload.Tool == protocol.ToolAgent && index+1 < len(h.transcript) && h.transcript[index+1].agentPhase == protocol.AgentAwaitingDelivery {
-			h.transcript[index+1].agentPhase = ""
+		if a := h.toolActivities[payload.InvocationID].agent; a != nil {
+			h.settleAgentRow(index, a)
 		}
 		h.transcript[index].preview = terminalPayload.ResultPreview
 		h.transcript[index].saving = savingNotice(terminalPayload.Stdout.Summary, terminalPayload.Stderr.Summary, terminalPayload.Search.Summary, terminalPayload.MCP.Summary)
@@ -209,7 +224,11 @@ func (m *Model) applyTool(event protocol.Event) (*detailRead, string) {
 	if event.Kind == protocol.EventToolTerminal {
 		delete(h.toolActivities, payload.InvocationID)
 	} else {
-		h.toolActivities[payload.InvocationID] = toolActivityState{activity: payload}
+		live := toolActivityState{activity: payload}
+		if event.Kind == protocol.EventToolStarted && payload.Tool == protocol.ToolAgent {
+			live.agent = h.startAgent(event, payload, &h.transcript[index])
+		}
+		h.toolActivities[payload.InvocationID] = live
 	}
 	if event.Kind == protocol.EventToolTerminal || event.Kind == protocol.EventToolStarted {
 		m.observeCommand(payload)
@@ -224,6 +243,9 @@ func (m *Model) applyTool(event protocol.Event) (*detailRead, string) {
 		}
 		b := &h.browser
 		item, selected := b.currentCall(payload.InvocationID)
+		if item != nil && payload.Tool == protocol.ToolAgent && event.Kind == protocol.EventToolStarted {
+			h.observeAgentResult(*item)
+		}
 		cursor, confirmed := b.pruneToolLists(payload.InvocationID, item, event.Kind)
 		if confirmed {
 			return nil, ""

@@ -267,6 +267,10 @@ func (model transcriptState) installWindow(page protocol.TranscriptListPage, lat
 			message.admitted = item.ExecutionAdmitted
 			activity := item.Activity
 			message.activity = &activity
+			if activity.Tool == protocol.ToolAgent {
+				message.agentNumber = model.agentNumber(activity.InvocationID)
+				model.observeAgentResult(item)
+			}
 			if item.PreHook != nil {
 				summary := *item.PreHook
 				message.hook = &summary
@@ -457,6 +461,7 @@ type transcriptState struct {
 	toolClosed                map[string]bool
 	uncertainToolNotice       string
 	toolActivities            map[string]toolActivityState
+	agentStarts               [domain.MaxAgentStarts]string
 	detailOpen                bool
 	detailScroll              int
 }

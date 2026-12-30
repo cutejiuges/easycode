@@ -225,7 +225,7 @@ func TestHookObserversUseCommittedAttemptsAndLeaveJournalUntouched(t *testing.T)
 	b, _ := domain.GenerateThreadID()
 	pair := subagent.NewTree(r.threadID).Reserve(&subagent.Turn{}, r.threadID, time.Now(), subagent.Position{Ready: 1, Child: a}, subagent.Position{Ready: 2, Child: b})
 	turn := observed[0].TurnID
-	if !pair[0].Confirm(nil) || !pair[1].Confirm(nil) {
+	if !pair[0].Confirm(nil, subagent.ExecutionControl{}) || !pair[1].Confirm(nil, subagent.ExecutionControl{}) {
 		t.Fatal("invalid admission")
 	}
 	var wg sync.WaitGroup
@@ -235,6 +235,9 @@ func TestHookObserversUseCommittedAttemptsAndLeaveJournalUntouched(t *testing.T)
 			defer wg.Done()
 			defer slot.Release()
 			run := agentRun{slot: slot, observeParent: r.observe, trace: session.AgentTrace{Origin: session.AgentOrigin{Parent: tool.ToolCallOrigin{TurnID: turn}, Link: domain.AgentLink{Child: slot.Child(), Role: domain.Explore}}}}
+			stopped, cancel := context.WithCancel(ctx)
+			cancel()
+			run.observe(stopped, domain.HookSubagentStart, "")
 			run.observe(ctx, domain.HookSubagentStart, "")
 			run.observe(ctx, domain.HookSubagentStop, "cancelled")
 		}()

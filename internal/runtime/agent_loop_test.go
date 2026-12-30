@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"easycode/internal/domain"
+	"easycode/internal/fault"
 	"easycode/internal/protocol"
 	"easycode/internal/provider"
 	"easycode/internal/session"
+	"easycode/internal/subagent"
 )
 
 type controlledInvocation struct {
@@ -628,4 +630,91 @@ func TestHostCancellationDuringPrefixSelection(t *testing.T) {
 	if status, ok := (<-loop.outputs).InputStatus(); !ok || status.Reason() != protocol.InputReasonShutdown {
 		t.Fatal("cancelled input was not returned for shutdown")
 	}
+}
+
+// 直接推进单一控制循环，区分提交取消、宿主退役、目标消失与整轮中断。
+func TestAgentLoopForegroundStop(t *testing.T) {
+	r := newTestRuntime(t, &fakeConversation{}, &fakeJournal{})
+	loop, err := NewAgentLoop(r, DefaultAgentLoopConfig())
+	requireNoError(t, err)
+	state := newAgentLoopRunState(t.Context(), loop)
+	state.recent = newRecentRequestLedger(1)
+	host := make(chan struct{})
+	loop.interactiveStopped = host
+	child, _ := domain.GenerateThreadID()
+	target := protocol.ForegroundTarget{Session: r.sessionID, Parent: r.threadID, Turn: runtimeTurnID, Invocation: string(runtimeTurnID), Child: child}
+	cmd, _ := protocol.NewStopForegroundSubagentCommand("foreign", target)
+	if _, err = loop.Submit(t.Context(), cmd); !errors.Is(err, &fault.Error{Code: fault.CodeInvalidInput}) {
+		t.Fatal("accepted unbound control")
+	}
+	var revoked <-chan struct{}
+	try := func(id protocol.RequestID, want protocol.ControlErrorCode) {
+		t.Helper()
+		command, err := protocol.NewStopForegroundSubagentCommand(id, target)
+		requireNoError(t, err)
+		req := loopCommandRequest{command: command, hostStopped: host, cancelled: revoked, result: make(chan loopCommandResponse, 1)}
+		state.handleCommand(t.Context(), req)
+		got := <-req.result
+		if len(state.outstanding) != 0 {
+			t.Fatal("leaked request")
+		}
+		if revoked != nil {
+			if !errors.Is(got.err, &fault.Error{Code: fault.CodeUserCancelled}) || len(loop.outputs) != 0 {
+				t.Fatal("revoked request reached controls")
+			}
+			return
+		}
+		requireNoError(t, got.err)
+		item := <-loop.outputs
+		if result, ok := item.CommandResult(); !ok || result != got.result || result.RequestID() != id {
+			t.Fatal("wrong reply")
+		}
+		if want != "" {
+			assertRejectedCode(t, got.result, want)
+		} else if got.result.Disposition() != protocol.CommandDispositionStopping {
+			t.Fatal("not accepted")
+		}
+	}
+	state.active = &activeLoopTurn{}
+	try("early", protocol.ControlErrorNoActiveTurn)
+	state.active.turnID = target.Turn
+	try("disabled", protocol.ControlErrorSubagentMismatch)
+	target.Parent, _ = domain.GenerateThreadID()
+	try("branch", protocol.ControlErrorTurnMismatch)
+	target.Parent = r.threadID
+	state.resumePermit = &ResumePermit{}
+	try("busy", protocol.ControlErrorSessionBusy)
+	state.resumePermit = nil
+	r.tree = subagent.NewTree(r.threadID)
+	slot := r.tree.Reserve(&subagent.Turn{}, r.threadID, time.Now(), subagent.Position{Ready: 1, Child: child})[0]
+	defer slot.Release()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	seal := make(chan struct{})
+	if !slot.Confirm(seal, subagent.ExecutionControl{Invocation: target.Invocation, Cancel: cancel, Done: ctx.Done()}) {
+		t.Fatal("missing reservation")
+	}
+	expired := make(chan struct{})
+	close(expired)
+	revoked = expired
+	try("revoked", "")
+	revoked = nil
+	if ctx.Err() != nil {
+		t.Fatal("revocation stopped child")
+	}
+	try("once", "")
+	if ctx.Err() == nil || state.active.worker.cancelRequested || state.active.stopping {
+		t.Fatal("incorrect cancellation scope")
+	}
+	try("once", protocol.ControlErrorDuplicateRequest)
+	try("again", protocol.ControlErrorSubagentMismatch)
+	try("once", protocol.ControlErrorSubagentMismatch)
+	close(seal)
+	try("sealed", protocol.ControlErrorSessionFailed)
+	state.active.worker.cancelRequested = true
+	try("parent", protocol.ControlErrorNoActiveTurn)
+	r.blockExecution()
+	try("failed", protocol.ControlErrorSessionFailed)
+	close(host)
+	try("retired", protocol.ControlErrorSessionClosing)
 }

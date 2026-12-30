@@ -24,7 +24,7 @@ func savedContextTitle(item protocol.TranscriptListItem) string {
 func (model *transcriptState) displayedActivity(item transcriptDetailItem) protocol.ToolActivityPayload {
 	a := item.Activity
 	if !model.review.open && !hasToolResult(a) {
-		if live := model.toolActivities[a.InvocationID].activity; live.Status == "running" {
+		if live := model.toolActivities[a.InvocationID].activity; live.Status == "running" || live.Tool == protocol.ToolAgent && hasToolResult(live) {
 			return live
 		}
 	}
@@ -34,16 +34,16 @@ func (model *transcriptState) displayedActivity(item transcriptDetailItem) proto
 func (model *transcriptState) transcriptToolTitle(item transcriptDetailItem) string {
 	a := model.displayedActivity(item)
 	if a.Tool == protocol.ToolAgent {
-		var phase protocol.AgentProgressPhase
+		var row transcriptMessage
 		i, live := model.toolItems[a.InvocationID]
 		live = live && i < len(model.transcript) && !model.review.open
 		if live {
-			phase = model.transcript[i].agentPhase
+			row = model.transcript[i]
 		}
 		if a.Status == "waiting" && item.ExecutionAdmitted {
 			a.Status = "running"
 		}
-		title := a.Target + " · " + agentOutcome(a, phase)
+		title := agentLabel(a.Target, model.agentNumber(a.InvocationID)) + " · " + row.agentOutcome(a)
 		if live && (liveAgentPair(model.transcript, i) || liveAgentPair(model.transcript, i-1)) {
 			title += " · 2 agents"
 		}
@@ -59,7 +59,11 @@ func (model *transcriptState) transcriptToolTitle(item transcriptDetailItem) str
 	return string(a.Tool) + " · " + status
 }
 
-func (model *transcriptState) renderTranscriptBrowser(screenWidth, screenHeight int, cancelling bool) string {
+func (model *transcriptState) renderTranscriptBrowser(screenWidth, screenHeight int, cancelling, stoppable bool) string {
+	back := "Ctrl+O/Esc: close"
+	if stoppable {
+		back = "x stop agent · " + back
+	}
 	b := model.browser
 	width, visible := max(1, screenWidth-4), b.listHeight(screenHeight, cancelling)
 	if !b.detail {
@@ -108,7 +112,7 @@ func (model *transcriptState) renderTranscriptBrowser(screenWidth, screenHeight 
 		if b.errorText != "" {
 			lines = append(lines, b.errorText)
 		}
-		return strings.Join(lines, "\n") + "\n" + truncateRunes("↑/↓: select · Enter: details · PgUp/PgDn: page", width) + "\n" + truncateRunes("Ctrl+O/Esc: close", width) + "\n"
+		return strings.Join(lines, "\n") + "\n" + truncateRunes("↑/↓: select · Enter: details · PgUp/PgDn: page", width) + "\n" + truncateRunes(back, width) + "\n"
 	}
 	if b.selected >= len(b.items) {
 		return "Details unavailable\n"
@@ -133,7 +137,11 @@ func (model *transcriptState) renderTranscriptBrowser(screenWidth, screenHeight 
 		}
 	}
 	title = styled(model.markdown.color, detailStyle(item.TranscriptListItem), title)
-	lines := model.transcriptDetailLines(screenWidth, screenHeight, title, "Esc: transcript · Ctrl+O: close")
+	back = "Esc: transcript · Ctrl+O: close"
+	if stoppable {
+		back = "x stop agent · Esc back · Ctrl+O"
+	}
+	lines := model.transcriptDetailLines(screenWidth, screenHeight, title, back)
 	return strings.Join(lines, "\n")
 }
 

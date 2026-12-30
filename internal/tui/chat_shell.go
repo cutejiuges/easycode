@@ -408,6 +408,7 @@ func (m *StartupModel) mount(chat Model, resumed bool) {
 	chat.profile = m.config.mounted()
 	chat.resumed = resumed
 	m.generation++
+	chat.agents = agentPanel{mount: m.generation}
 	m.chat, m.phase = &chat, shellChat
 	m.request, m.awaiting = PickerRequest{ID: m.request.ID}, false
 	m.picker, m.draft = pickerModel{}, composer{}
@@ -494,10 +495,7 @@ func (m StartupModel) receiveChat(message scopedChatMessage) (tea.Model, tea.Cmd
 		}
 		chat, _, _ := m.chat.updateMounted(value, false)
 		m.chat = &chat
-		if notice := chat.history.uncertainToolNotice; notice != "" {
-			return m.stop(1, notice)
-		}
-		return m.stop(1, "Conversation control closed unexpectedly")
+		return m.stop(1, chat.history.controlClosedNotice())
 	default:
 		return m.updateChat(value)
 	}
