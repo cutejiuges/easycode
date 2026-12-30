@@ -37,6 +37,7 @@ func (m Model) chatShortcuts() []helpShortcut {
 		{"", "Ctrl+R", "Take the first returned input", "Take returned"},
 		{"", "Ctrl+D", "Discard the first returned input", "Drop returned"},
 		{"Reading", "Ctrl+O", "Browse transcript details", "Transcript"},
+		{"", "x", "In Ctrl+O, stop one agent. Ctrl+C stops the turn", ""},
 		{"", "Ctrl+Y", "Expand or collapse a tool or thinking in chat", "Fold"},
 		{"", "Alt+Up/Down", "Select a visible group. Click its heading to toggle", ""},
 		{"", "Ctrl+Home", "First message", "First"},

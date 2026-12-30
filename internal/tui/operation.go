@@ -98,6 +98,7 @@ func (m *Model) clearTurnStop() {
 
 // retireOperations 只结束界面等待，不把尚未确认的交付当作已拒绝。
 func (m *Model) retireOperations() {
+	m.retireAgentControls()
 	m.outputs = nil
 	m.history.patch = patchDraft{}
 	m.revokeDecision()

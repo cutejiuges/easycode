@@ -19,16 +19,25 @@ type readJob struct {
 	materialErr  error
 }
 
-func (tg *toolGroup) executeReadBatch(ctx context.Context, turnID domain.TurnID, calls []*toolExecutionCall) error {
+func (tg *toolGroup) executeReadBatch(ctx context.Context, turnID domain.TurnID, calls []*toolExecutionCall) (err error) {
 	runtime := tg.session
 	// 批次内完成的命令也不能为已开始的读取恢复覆盖资格。
 	allowObservation := !runtime.commands.busy()
 	jobs := make([]readJob, 0, len(calls))
 	defer func() {
+		// 子任务不能等到存储关闭才发现归还失败。先封锁父交付，再归还余下的捕获器。
+		failed := false
 		for _, job := range jobs {
-			if job.capture != nil {
-				_ = job.capture.Close()
+			if job.capture == nil {
+				continue
 			}
+			if closeErr := job.capture.Close(); closeErr != nil && runtime.agent != nil && !failed {
+				runtime.blockExecution()
+				failed = true
+			}
+		}
+		if failed {
+			err = errors.Join(err, AgentCleanupError{})
 		}
 	}()
 	var admissionErr error

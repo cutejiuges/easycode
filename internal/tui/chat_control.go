@@ -137,6 +137,8 @@ func (model Model) projectCommandItem(item protocol.ControlItem) (tea.Model, tea
 	changed := false
 	if result, ok := item.CommandResult(); ok {
 		switch result.CommandKind() {
+		case protocol.CommandStopForegroundSubagent:
+			changed = model.agentStopResult(result)
 		case protocol.CommandWatchCommands, protocol.CommandBackgroundExec, protocol.CommandStopBackgroundExec:
 			model.commands.resolve(result)
 			changed = true

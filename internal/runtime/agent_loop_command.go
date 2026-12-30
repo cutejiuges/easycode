@@ -126,6 +126,8 @@ func (state *agentLoopRunState) handleCommand(ctx context.Context, request loopC
 	}
 
 	switch request.command.Kind() {
+	case protocol.CommandStopForegroundSubagent:
+		state.stopForegroundSubagent(request)
 	case protocol.CommandWatchCommands, protocol.CommandBackgroundExec, protocol.CommandStopBackgroundExec:
 		state.controlCommand(request)
 	case protocol.CommandSetWorkMode:

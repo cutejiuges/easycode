@@ -200,7 +200,14 @@ func (tg *toolGroup) admitToolExecution(ctx context.Context, turnID domain.TurnI
 			return true, err
 		}
 	}
-	tg.emitToolStarted(turnID, inv)
+	// 委派须先登记单项控制权，启动通知由 admitAgent 发布。
+	if state.agent == nil && tg.emit != nil {
+		event, err := tg.toolStarted(turnID, inv)
+		if err != nil {
+			return true, err
+		}
+		tg.emit(event)
+	}
 	// 同步写入和通知期间可能发生独立故障。已接纳的位置仍须派发一次，交给调用方取消。
 	return true, r.requireExecution()
 }

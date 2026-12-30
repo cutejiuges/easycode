@@ -50,6 +50,18 @@ func TestStreamProjectorAndEncoderMatchV1Fixture(t *testing.T) {
 	if err := encoder.Write(badResponse); err == nil || output.Len() != 0 {
 		t.Fatalf("invalid response write = %v, output = %q", err, output.String())
 	}
+	child, _ := domain.GenerateThreadID()
+	stop, _ := protocol.NewStopForegroundSubagentCommand("stop", protocol.ForegroundTarget{Session: testSessionID, Parent: testThreadID, Turn: testTurnID, Invocation: string(testTurnID), Child: child})
+	private, _ := protocol.NewRejectedCommandResult(stop, protocol.ControlErrorSubagentMismatch)
+	if _, err := projectorValue.Project(mustResultItem(t, private)); err == nil {
+		t.Fatal("projected private stop")
+	}
+	e, _ := private.Error()
+	bad := StreamControlError{Code: e.Code(), Message: e.Message()}
+	badResponse.CommandType, badResponse.Status, badResponse.Disposition, badResponse.Error = "turn.stop", protocol.CommandStatusRejected, "", &bad
+	if encoder.Write(badResponse) == nil || encoder.Write(StreamInputDiscardedEvent{Version: eventVersion, Type: "input.discarded", InputID: "input-2", Error: bad}) == nil {
+		t.Fatal("leaked private rejection")
+	}
 	for _, event := range events {
 		if err := encoder.Write(event); err != nil {
 			t.Fatal(err)

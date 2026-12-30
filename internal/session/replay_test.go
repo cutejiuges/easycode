@@ -133,6 +133,10 @@ func TestReplayAgentPairs(t *testing.T) {
 		return prefix
 	}
 	pair := appendFacts(*f, starts[0], starts[1])
+	cancelled, err := NewToolCallResultDraft(testTurnID, tool.NewInvocationErrorResult(inv[0], tool.ResultCancelled, "subagent_cancelled", tool.AgentFailure("subagent_cancelled")))
+	requireNoError(t, err)
+	cancelledPair := appendFacts(pair, cancelled, results[1])
+	replayBoth(t, cancelledPair.loaded())
 	p := replayBoth(t, pair.loaded()).TurnRecovery().(ToolRecoveryPlan)
 	if _, err := p.WithAgentEvidence(inv[1].InvocationID(), tool.InvocationResult{}); err == nil {
 		t.Fatal("out-of-order evidence")

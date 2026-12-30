@@ -357,7 +357,7 @@ func validateStreamEvent(event StreamEvent) error {
 		}
 		return validateFailure(value.Error)
 	case StreamInputDiscardedEvent:
-		if value.Version != eventVersion || value.Type != "input.discarded" || !value.InputID.Valid() || value.Error.Code == "" || value.Error.Message == "" {
+		if value.Version != eventVersion || value.Type != "input.discarded" || !value.InputID.Valid() || value.Error.Code == "" || value.Error.Code == protocol.ControlErrorSubagentMismatch || value.Error.Message == "" {
 			return fmt.Errorf("stream input.discarded envelope is invalid")
 		}
 		return nil
@@ -387,7 +387,7 @@ func validateStreamControlResponse(value StreamControlResponseEvent) error {
 		return kind.ValidateAcceptance(value.Disposition, value.CompactionID, value.EntryID)
 	case protocol.CommandStatusRejected:
 		if value.CompactionID != "" || value.EntryID != "" || value.Disposition != "" ||
-			value.Error == nil || !value.Error.Code.MatchesMessage(value.Error.Message) {
+			value.Error == nil || !kind.AllowsRejection(value.Error.Code, value.Error.Message) {
 			return fmt.Errorf("stream rejected response is invalid")
 		}
 		return nil

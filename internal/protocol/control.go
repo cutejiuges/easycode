@@ -51,6 +51,7 @@ const (
 	ControlErrorInvalidInput             ControlErrorCode = "invalid_input"
 	ControlErrorInputQueueFull           ControlErrorCode = "input_queue_full"
 	ControlErrorDuplicateRequest         ControlErrorCode = "duplicate_request"
+	ControlErrorSubagentMismatch         ControlErrorCode = "subagent_mismatch"
 	ControlErrorNoActiveTurn             ControlErrorCode = "no_active_turn"
 	ControlErrorTurnMismatch             ControlErrorCode = "turn_mismatch"
 	ControlErrorNoActiveApproval         ControlErrorCode = "no_active_approval"
@@ -161,13 +162,18 @@ func (result CommandResult) Validate() error {
 		}
 		return result.commandKind.ValidateAcceptance(result.disposition, result.compactionID, result.entryID)
 	case CommandStatusRejected:
-		if result.compactionID != "" || result.entryID != "" || result.disposition != "" || result.controlErr.Validate() != nil {
+		if result.compactionID != "" || result.entryID != "" || result.disposition != "" || !result.commandKind.AllowsRejection(result.controlErr.code, result.controlErr.message) {
 			return fmt.Errorf("rejected command result is invalid")
 		}
 	default:
 		return fmt.Errorf("command result status is invalid")
 	}
 	return nil
+}
+
+// AllowsRejection 将交互专属的拒绝限制在原命令，校验固定文案。
+func (kind CommandKind) AllowsRejection(code ControlErrorCode, message string) bool {
+	return (code != ControlErrorSubagentMismatch || kind == CommandStopForegroundSubagent) && code.MatchesMessage(message)
 }
 
 // ValidateAcceptance 核对接纳动作及其关联身份是否符合命令契约。
@@ -332,7 +338,7 @@ func validCommandKind(kind CommandKind) bool {
 	case CommandResolveUserQuestion, CommandResolveHookTrust, CommandManageMCP, CommandManageHooks, CommandQueryEffort,
 		CommandQueryTasks, CommandQueryStatus, CommandWatchStatus, CommandWatchCommands, CommandBackgroundExec, CommandStopBackgroundExec, CommandSetEffort, CommandSetWorkMode, CommandApprovePlan, CommandRenameSession, CommandQueryCache,
 		CommandQueryContext, CommandCompactContext, CommandCancelCompaction, CommandSubmitConversationalInput,
-		CommandRetractInputs, CommandStopTurn, CommandSubmitInput, CommandInterrupt, CommandShutdown, CommandResolveToolApproval:
+		CommandRetractInputs, CommandStopForegroundSubagent, CommandStopTurn, CommandSubmitInput, CommandInterrupt, CommandShutdown, CommandResolveToolApproval:
 		return true
 	default:
 		return false
@@ -357,7 +363,7 @@ func dispositionMatches(kind CommandKind, disposition CommandDisposition) bool {
 		return disposition == CommandDispositionStarting
 	case CommandRetractInputs:
 		return disposition == CommandDispositionRetracted
-	case CommandStopTurn, CommandStopBackgroundExec:
+	case CommandStopTurn, CommandStopBackgroundExec, CommandStopForegroundSubagent:
 		return disposition == CommandDispositionStopping
 	case CommandInterrupt:
 		return disposition == CommandDispositionInterrupting
@@ -410,6 +416,8 @@ func controlErrorMessage(code ControlErrorCode) (string, bool) {
 		return "input queue is full", true
 	case ControlErrorDuplicateRequest:
 		return "request ID was already used", true
+	case ControlErrorSubagentMismatch:
+		return "foreground subagent is no longer available to stop", true
 	case ControlErrorNoActiveTurn:
 		return "there is no active turn", true
 	case ControlErrorTurnMismatch:

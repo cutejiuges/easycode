@@ -10,8 +10,12 @@ import (
 	"easycode/internal/protocol"
 )
 
-// 只有相邻两项都已确认 started 且尚未交付时才显示并行提示。
+// 未确认的操作不展示并行提示，但同伴仍可收到有效的等待快照。
 func liveAgentPair(messages []transcriptMessage, index int) bool {
+	return pendingAgentPair(messages, index) && messages[index].agentStop != agentUnconfirmed && messages[index+1].agentStop != agentUnconfirmed
+}
+
+func pendingAgentPair(messages []transcriptMessage, index int) bool {
 	if index < 0 || index+1 >= len(messages) {
 		return false
 	}
@@ -38,8 +42,15 @@ func (m *Model) applyAgentProgress(event protocol.Event) {
 		a.AgentChild != p.Child || a.Target != string(p.Role) || p.Sequence <= live.agentSeq {
 		return
 	}
-	if p.Phase == protocol.AgentAwaitingDelivery && !liveAgentPair(h.transcript, i-1) {
+	row := &h.transcript[i]
+	if row.agentStop == agentUnconfirmed || row.agentStop == agentAwaiting {
 		return
+	}
+	if p.Phase == protocol.AgentAwaitingDelivery {
+		if !pendingAgentPair(h.transcript, i-1) {
+			return
+		}
+		row.agentStop = agentAwaiting
 	}
 	a.AgentStats = &p.Stats
 	live.activity, live.agentSeq = a, p.Sequence

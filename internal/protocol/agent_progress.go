@@ -48,3 +48,29 @@ func DecodeAgentProgress(e Event) (AgentProgress, error) {
 	}
 	return p, p.Validate()
 }
+
+// ForegroundTarget 定位当前交互宿主内一次已准入的父调用与子执行。
+type ForegroundTarget struct {
+	Session    domain.SessionID
+	Parent     domain.ThreadID
+	Turn       domain.TurnID
+	Invocation string
+	Child      domain.ThreadID
+}
+
+// NewStopForegroundSubagentCommand 创建单项停止请求，不使用整轮中断的目标字段。
+func NewStopForegroundSubagentCommand(id RequestID, target ForegroundTarget) (Command, error) {
+	c := Command{kind: CommandStopForegroundSubagent, requestID: id, agent: target}
+	if err := c.Validate(); err != nil {
+		return Command{}, err
+	}
+	return c, nil
+}
+
+// ForegroundTarget 仅从合法的单项停止命令中读取目标。
+func (command Command) ForegroundTarget() (ForegroundTarget, bool) {
+	if command.kind != CommandStopForegroundSubagent || command.Validate() != nil {
+		return ForegroundTarget{}, false
+	}
+	return command.agent, true
+}

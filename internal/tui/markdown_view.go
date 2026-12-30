@@ -250,6 +250,9 @@ func (model *transcriptState) prepareMarkdownView(screenWidth, viewportHeight in
 			}
 			key := foldKey{call: message.activity.InvocationID}
 			rows := model.folds.tools(key, messages[index:last+1], screenWidth, color)
+			if screenWidth >= 24 && message.agentNumber != 0 && !hasToolResult(*message.activity) && !liveAgentPair(messages, index-1) && !liveAgentPair(messages, index) {
+				rows = append(rows, styled(color, "2", "  Ctrl+O · Details"))
+			}
 			if screenWidth >= 24 && liveAgentPair(messages, index) {
 				rows = append([]string{styled(color, "1", "2 agents") + "  " + styled(color, "2", "(Ctrl+O)")}, rows...)
 			}

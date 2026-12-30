@@ -24,27 +24,43 @@ func terminalInput(input io.Reader, output io.Writer) (io.Reader, bool) {
 	return &terminalReader{in}, true
 }
 
-// Bubble Tea 将不足 256 字节的读取当成事件边界。预留报告尾部空间，
-// 只短暂等待未闭合的前缀，完整粘贴仍由原解析器消费，取消读者仍持有文件描述符。
+// Bubble Tea 只识别位于本次读取末尾的焦点报告。每步最多取一份报告的长度，
+// 遇到未闭合前缀逐字节补齐。后续键留在原描述符，取消读者仍可轮询，粘贴由原解析器消费。
 func (r *terminalReader) Read(dst []byte) (int, error) {
 	if len(dst) == 0 {
 		return 0, nil
 	}
-	n, err := r.File.Read(dst[:max(1, len(dst)-48)])
-	if err != nil || n == 0 {
+	const focusSize = len("\x1b[O")
+	limit := max(1, len(dst)-48)
+	step := min(focusSize, limit)
+	n, err := r.File.Read(dst[:step])
+	if err != nil || n == 0 || n < step && !partialReport(dst[:n]) {
 		return n, err
 	}
 	deadline := time.Now().Add(45 * time.Millisecond)
-	for n < len(dst) && partialReport(dst[:n]) {
-		timeout := time.Until(deadline).Milliseconds()
-		if timeout <= 0 {
+	for n < len(dst) {
+		if bytes.HasSuffix(dst[:n], []byte("\x1b[O")) || bytes.HasSuffix(dst[:n], []byte("\x1b[I")) {
 			break
 		}
-		ready, pollErr := unix.Poll([]unix.PollFd{{Fd: int32(r.Fd()), Events: unix.POLLIN}}, int(timeout))
+		// 完整键只合并描述符内已有的字节，沿用 45 毫秒上限等待分片。
+		timeout := 0
+		if partialReport(dst[:n]) {
+			timeout = int(time.Until(deadline).Milliseconds())
+			if timeout <= 0 {
+				break
+			}
+			step = 1
+		} else {
+			if n >= limit {
+				break
+			}
+			step = min(focusSize, limit-n)
+		}
+		ready, pollErr := unix.Poll([]unix.PollFd{{Fd: int32(r.Fd()), Events: unix.POLLIN}}, timeout)
 		if pollErr != nil || ready != 1 {
 			break
 		}
-		k, readErr := r.File.Read(dst[n : n+1])
+		k, readErr := r.File.Read(dst[n : n+step])
 		n += k
 		if readErr != nil || k == 0 {
 			break

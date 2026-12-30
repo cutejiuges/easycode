@@ -18,6 +18,7 @@ func (a screenArea) contains(x, y int) bool {
 
 type terminalGeometry struct {
 	command               commandFrame
+	agent                 agentFrame
 	scope                 chatScope
 	width, height         int
 	focus                 chatFocus
@@ -48,6 +49,7 @@ type terminalState struct {
 	exchange          *terminalExchange
 	frame             terminalFrame
 	measured, blurred bool
+	leavingAgent      bool
 }
 
 // WithTerminalFrames 只在交互终端装配。初始尺寸只供估排。
@@ -96,6 +98,14 @@ func (m StartupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.chat != nil {
 		chat := *m.chat
 		m.chat = &chat
+	}
+	if m.terminal.leavingAgent {
+		t := &m.terminal
+		if shown := t.exchange.shown.Load(); shown != nil && shown.epoch == t.frame.epoch && !shown.blurred && !shown.agent.confirm {
+			t.leavingAgent = false
+		} else if k, ok := msg.(tea.KeyMsg); ok && obsoleteAgentKey(k) {
+			return m, nil
+		}
 	}
 	before := m.approvalFrame()
 	if before.active() {
@@ -151,9 +161,11 @@ func (m StartupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if chat := m.chat; chat != nil {
 		v := &chat.commands
 		v.shown = commandFrame{}
+		chat.agents.shown = agentFrame{}
 		v.blurred = t.blurred || m.phase != shellChat
 		if reset || v.blurred {
 			v.confirm, v.stop = false, false
+			chat.agents.dismiss()
 			chat.mcp.yes = false
 			if o := chat.approval; o != nil && o.request.MCP != nil {
 				o.selected = 1
@@ -162,6 +174,7 @@ func (m StartupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if t.exchange != nil && t.measured && !t.blurred && !reset && m.phase == shellChat {
 			if shown := t.exchange.shown.Load(); shown != nil && shown.epoch == t.frame.epoch && shown.scope == chat.scope {
 				v.shown = shown.command
+				chat.agents.shown = shown.agent
 			}
 		}
 	}
@@ -189,6 +202,10 @@ func (m *StartupModel) planFrame(reset bool) {
 		chat.mouseEnabled = chat.mouseSupported && !t.mouse.paused
 		m.chat = &chat
 		c := m.chat
+		c.agents.enabled = !t.blurred
+		if c.agents.confirm != (agentSelection{}) && c.agents.confirm != c.selectedAgent() {
+			c.agents.dismiss()
+		}
 		frame.terminalGeometry = terminalGeometry{width: m.width, height: m.height, scope: c.scope, focus: c.focus(), blurred: t.blurred}
 		if frame.focus == focusComposer {
 			layout := c.auxiliaryLayout(c.editor.candidateRows())
@@ -221,10 +238,14 @@ func (m *StartupModel) planFrame(reset bool) {
 			frame.controls = !p.disabled && !c.approval.editing && !c.approval.submitted && p.count > p.area.bottom-p.area.top
 		}
 		if frame.focus == focusTranscript {
-			frame.controls = true
+			frame.agent = c.agentFrame()
+			frame.controls = !frame.agent.confirm
 			frame.detail = c.history.browser.detail
 			frame.body = c.history.detailArea(m.width, m.height, c.turnStop != nil)
 		}
+	}
+	if last.agent.confirm && !frame.agent.confirm {
+		t.leavingAgent = true
 	}
 	if reset || frame.terminalGeometry != last.terminalGeometry {
 		frame.epoch++

@@ -174,7 +174,7 @@ internal/
     catalog/                可重建 Catalog 快照 与前台 reconciliation
   executor/process/         Exec/Hook 共用进程生命周期
   extension/                本地 Skills、显式 Plugin 贡献、17 种命令 Hook、macOS 本地 stdio MCP
-  subagent/                 前台委派名额和两层 token 预算
+  subagent/                 前台委派名额、单项取消权和两层 token 预算
   tui/                      Bubble Tea、输入、消息 view、overlay 和 diff
   telemetry/                P8 目标：slog、redaction、metrics 和 diagnostics
 pkg/                        仅放需要对外稳定复用的 API，默认保持为空
@@ -914,6 +914,10 @@ Session 的 compaction_started/completed/failed 具有强类型 scope（manual�
 
 [执行树](../../internal/subagent/control.go)在保留时确定期限，待确认和已确认准入合计至多四次。首轮估算只排除已知放不下的组合。两项都确认才固定平分父剩余 token，余数归前项，未用份额不在批内调剂。每次采样在进入前原子预留，提交后按已知归一化用量独立补足个人和父账，补差先后可能影响后续准入。父侧始终单独结算结果字节。
 
+[单项停止](../../internal/runtime/agent_control.go)只对当前交互宿主开放。父 `tool_execution_started` 已同步并安装历史、保留已确认并登记取消权后才发启动事件。[Ctrl+O 确认](../../internal/tui/agent_confirmation.go)依据终端已写完的目标和选择发起 `stop_foreground_subagent`。序号只用于显示。控制循环核对宿主、会话、直接父线程和活动回合，执行树在同一把锁下核对本地调用 ID、子线程、期限和撤销信号。仅可取走一次本项的取消函数，在锁外调用后按序回复 `stopping`。子终态经核验或已确定未启动时撤销资格。每项在自身清理完成后立即释放期限计时器，名额由父调度器在整批清理结束后统一归还。
+
+回执不写入历史，不触发父中断，不替代工具结果。首输入前确定取消可在父调用处交付无凭据的 `subagent_cancelled`，实际启动后按私有完成凭据结算。恢复只核验缺失的结果，不能从停止回执或单独的子终态重建凭据和控制权。
+
 父中断传播到两项，独立超时只结束本项。子终答与工具候选以写入方接收为取消边界。执行者负责关闭私有资源，取消和正常收尾共用一个连接关闭者。发布、写入或清理失去确认时，知情方先撤销父结果提交资格并中断同伴，再等待清理。父结果写入只响应这类封锁，已接收的仍等真实回执。父侧排空完成值并等全部执行者退出才释放名额。
 
 每项进度可丢弃，终态可靠投递。后项先结束时，父侧用真实完成序号报告 `awaiting_delivery`，进程内共用一个定时器，按项限频重试。只展示统计，不提前公开结论。详见[使用限制](../usage.md#委派只读调查和审阅)。
@@ -1036,7 +1040,7 @@ Session 使用 `session_start_hook_planned`、`session_start_hook_started`、`se
 
 #### 12.1.10 观察事件
 
-Notification、SessionEnd、Interrupt、StopFailure、PreModelRequest、PostModelRequest、SubagentStart、SubagentStop 属于纯观察。无论同步或异步都只接受提前审查的授权，结果只留在实例内，不写运行记录、不送模、不恢复。Notification 对仍在等待的审批、问题和回合后空闲状态计时，真实交互重置或抑制提醒，重绘不算用户活动。SessionEnd 只对真正活动的交互实例退役一次，区分 exit、shutdown、resume、branch、clear，使用有界同步清理。Interrupt 依据实际接受的中断或停止，StopFailure 区分提供方和流错误。模型请求事件按采样或压缩的逻辑请求成对观察，不按 SSE 片段或握手回退重复发送。
+Notification、SessionEnd、Interrupt、StopFailure、PreModelRequest、PostModelRequest、SubagentStart、SubagentStop 属于纯观察。无论同步或异步都只接受提前审查的授权，结果只留在实例内，不写运行记录、不送模、不恢复。Notification 对仍在等待的审批、问题和回合后空闲状态计时，真实交互重置或抑制提醒，重绘不算用户活动。SessionEnd 只对真正活动的交互实例退役一次，区分 exit、shutdown、resume、branch、clear，使用有界同步清理。Interrupt 依据实际接受的父回合中断或整轮停止，StopFailure 区分提供方和流错误。模型请求事件按采样或压缩的逻辑请求成对观察，不按 SSE 片段或握手回退重复发送。
 
 #### 12.1.11 宿主管理与配置发布
 

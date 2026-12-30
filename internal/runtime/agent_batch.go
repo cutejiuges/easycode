@@ -111,7 +111,7 @@ func (g *toolGroup) executeAgents(ctx context.Context, turn domain.TurnID, index
 }
 
 // admitAgent 只由父提交者调用。启动投影失败也必须归还已接收位置的取消收尾责任。
-func (g *toolGroup) admitAgent(ctx context.Context, c *toolExecutionCall, plan agentCandidate, sealed <-chan struct{}, slot *subagent.Reservation, allowance int) (*agentRun, error) {
+func (g *toolGroup) admitAgent(ctx context.Context, stop context.CancelFunc, c *toolExecutionCall, plan agentCandidate, sealed <-chan struct{}, slot *subagent.Reservation, allowance int) (*agentRun, error) {
 	inv := plan.inv
 	input, _ := inv.Agent()
 	link := domain.AgentLink{Child: slot.Child(), Role: input.Role, Input: input.Digest(), Config: plan.config.Digest(), Allowance: allowance}
@@ -123,8 +123,20 @@ func (g *toolGroup) admitAgent(ctx context.Context, c *toolExecutionCall, plan a
 	if !admitted {
 		return nil, err
 	}
-	if !slot.Confirm(sealed) {
+	var event protocol.Event
+	if err == nil && g.emit != nil {
+		event, err = g.toolStarted(c.origin.TurnID, inv)
+	}
+	var control subagent.ExecutionControl
+	if err == nil {
+		control = subagent.ExecutionControl{Invocation: string(inv.InvocationID()), Done: ctx.Done(), Cancel: stop}
+	}
+	if !slot.Confirm(sealed, control) {
 		return nil, errors.New("subagent reservation lost")
+	}
+	if err == nil && g.emit != nil {
+		g.emit(event)
+		err = g.session.requireExecution()
 	}
 	return &agentRun{slot: slot, start: slot.Start(), trace: session.AgentTrace{Origin: *c.agent}, observeParent: g.session.observe}, err
 }
@@ -149,18 +161,19 @@ func (g *toolGroup) runAgents(ctx context.Context, calls []*toolExecutionCall, p
 	}
 	var runs [2]*agentRun
 	var children [2]context.Context
+	var releaseDeadline [2]context.CancelFunc
 	var failure error
 	n := len(calls)
 	for i, c := range calls {
 		child, stop := context.WithDeadlineCause(execution, slots[i].Deadline(), errAgentTimeout)
-		defer stop()
-		children[i] = child
-		runs[i], failure = g.admitAgent(child, c, plans[i], commit.Done(), slots[i], allowance)
+		children[i], releaseDeadline[i] = child, stop
+		runs[i], failure = g.admitAgent(child, stop, c, plans[i], commit.Done(), slots[i], allowance)
 		if failure != nil {
 			abort()
 			break
 		}
 		if runs[i] == nil {
+			stop()
 			if i == 0 && ctx.Err() == nil {
 				n = 1
 			}
@@ -188,11 +201,14 @@ func (g *toolGroup) runAgents(ctx context.Context, calls []*toolExecutionCall, p
 			defer workers.Done()
 			input, _ := plan.inv.Agent()
 			result, err := r.executeChild(children[i], run, plan.profile, input.Prompt, plan.inv)
-			if !run.slot.Finish() {
-				err = errors.Join(err, errors.New("subagent already finished"))
-			}
 			if err != nil {
 				abort()
+			}
+			// 执行和清理都已结束，期限无需等同伴或父写入。名额仍由整批归还。
+			releaseDeadline[i]()
+			if !run.slot.Finish() {
+				abort()
+				err = errors.Join(err, errors.New("subagent already finished"))
 			}
 			done <- agentDelivery{index: i, result: result, err: err}
 		}()

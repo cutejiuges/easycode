@@ -40,6 +40,9 @@ func (a *agentRun) AppendBatch(ctx context.Context, drafts []session.RecordDraft
 		a.abort()
 		return nil, err
 	}
+	if a.trace.Terminal != 0 {
+		a.slot.WithdrawStop()
+	}
 	a.elapsed = time.Since(a.start).Milliseconds()
 	if a.report != nil && a.trace.Started && a.trace.Terminal == 0 {
 		a.progress(records[len(records)-1])
@@ -88,6 +91,7 @@ func (parent *Runtime) executeChild(ctx context.Context, a *agentRun, p contextp
 	failed := func() tool.InvocationResult {
 		// 首输入前的失败若已写入，以当时的取消来源为准。
 		if a.trace.Terminal == 0 {
+			a.slot.WithdrawStop()
 			a.cause = context.Cause(ctx)
 		}
 		return agentFailure(inv, a.failure(nil))

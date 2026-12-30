@@ -357,6 +357,9 @@ func (model *transcriptState) receiveDetailList(p cachedTranscriptPage) *detailR
 	b.nextBefore = p.list.NextBefore
 	b.listDirty = false
 	b.items = detailItems(p.list.Items)
+	for _, item := range p.list.Items {
+		model.observeAgentResult(item)
+	}
 	b.selected = max(0, selected)
 	b.entryCursor = protocol.TranscriptCursor{}
 	model.mergeLiveReasoning()

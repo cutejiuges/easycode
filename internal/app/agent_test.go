@@ -26,7 +26,7 @@ func TestForegroundAgent(t *testing.T) {
 	for _, family := range []domain.ProviderFamily{domain.ProviderOpenAI, domain.ProviderAnthropic} {
 		t.Run(string(family), func(t *testing.T) {
 			ctx := context.Background()
-			workspace := t.TempDir()
+			workspace := privateAppTempDir(t)
 			base := privateAppTempDir(t)
 			paths := dataPaths{sessionRoot: filepath.Join(base, "sessions"), catalogPath: filepath.Join(base, "catalog.json")}
 			writeAppTestFile(t, filepath.Join(workspace, "guide.txt"), []byte("CHILD_ONLY_EVIDENCE"), 0600)
@@ -99,11 +99,7 @@ func TestForegroundAgent(t *testing.T) {
 			repo := resources.service.repository
 			parent, err := repo.JournalPath(id)
 			requireNoError(t, err)
-			ordinary, err := repo.JournalPath(receipt.Child)
-			requireNoError(t, err)
-			rel, err := filepath.Rel(paths.sessionRoot, ordinary)
-			requireNoError(t, err)
-			childPath := filepath.Join(paths.sessionRoot, "subagents", rel)
+			childPath := agentJournalPath(t, repo, paths.sessionRoot, receipt.Child)
 			baseline, private := readAppTestFile(t, parent), readAppTestFile(t, childPath)
 			resume := func() {
 				t.Helper()
@@ -210,7 +206,7 @@ func TestForegroundAgentPair(t *testing.T) {
 			defer server.Close()
 			paths := dataPaths{sessionRoot: filepath.Join(privateAppTempDir(t), "sessions")}
 			cfg := cacheFixtureConfig(t, config.Config{Provider: config.Provider{Family: family, Model: model, BaseURL: server.URL, APIKey: secret.New("agent-fixture")}}, false)
-			workspace := t.TempDir()
+			workspace := privateAppTempDir(t)
 			h := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, workspace, chatResourceHooks{})
 			requireNoError(t, h.session.Start(ctx))
 			events, err := h.session.Submit(ctx, "PARENT_SCOPE")
@@ -263,6 +259,15 @@ func TestForegroundAgentPair(t *testing.T) {
 	}
 }
 
+func agentJournalPath(t *testing.T, repo *session.Repository, root string, child domain.ThreadID) string {
+	t.Helper()
+	path, err := repo.JournalPath(child)
+	requireNoError(t, err)
+	rel, err := filepath.Rel(root, path)
+	requireNoError(t, err)
+	return filepath.Join(root, "subagents", rel)
+}
+
 func checkPairRecovery(t *testing.T, ctx context.Context, cfg config.Config, paths dataPaths, workspace string, id domain.ThreadID) {
 	t.Helper()
 	loaded, plan := loadToolLoopPlan(t, paths.sessionRoot, id)
@@ -276,11 +281,7 @@ func checkPairRecovery(t *testing.T, ctx context.Context, cfg config.Config, pat
 		s, err := session.DecodeToolExecutionStartedPayload(loaded.Records[c.Admission.Sequence()-1])
 		requireNoError(t, err)
 		links[i] = *s.Agent
-		path, err := holder.repository.JournalPath(links[i].Child)
-		requireNoError(t, err)
-		rel, err := filepath.Rel(paths.sessionRoot, path)
-		requireNoError(t, err)
-		files[i] = filepath.Join(paths.sessionRoot, "subagents", rel)
+		files[i] = agentJournalPath(t, holder.repository, paths.sessionRoot, links[i].Child)
 	}
 	baseline, first, second := readAppTestFile(t, parent), readAppTestFile(t, files[0]), readAppTestFile(t, files[1])
 	writeJournalPrefix(t, parent, baseline, plan.Tools[1].Admission.Sequence())
@@ -360,7 +361,7 @@ func checkPairRecovery(t *testing.T, ctx context.Context, cfg config.Config, pat
 // 相同任务在不同调用处独立结算。越权、无终答和第五次拒绝都不可触发额外执行。
 func TestAgentOrderedLimits(t *testing.T) {
 	ctx := t.Context()
-	workspace := t.TempDir()
+	workspace := privateAppTempDir(t)
 	var requests requestRecorder
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		i, body := requests.record(t, r)
@@ -440,7 +441,7 @@ func TestInterruptForegroundAgent(t *testing.T) {
 		t.Error("parent restarted after interrupt")
 	}))
 	defer server.Close()
-	workspace := t.TempDir()
+	workspace := privateAppTempDir(t)
 	paths := dataPaths{sessionRoot: filepath.Join(t.TempDir(), "sessions")}
 	cfg := cacheFixtureConfig(t, config.Config{Provider: config.Provider{Family: domain.ProviderOpenAI, Model: "gpt-test", BaseURL: server.URL, APIKey: secret.New("agent-fixture")}}, false)
 	writeAppTestFile(t, filepath.Join(workspace, "before.txt"), []byte("first result"), 0600)
@@ -485,7 +486,8 @@ func TestInterruptForegroundAgent(t *testing.T) {
 	}
 	path, err := host.service.repository.JournalPath(id)
 	requireNoError(t, err)
-	writeJournalPrefix(t, path, readAppTestFile(t, path), plan.Tools[2].Admission.Sequence())
+	baseline := readAppTestFile(t, path)
+	writeJournalPrefix(t, path, baseline, plan.Tools[2].Admission.Sequence())
 	resumed := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, string(id), false, workspace, chatResourceHooks{})
 	closeAppTestResources(t, resumed)
 	after, restored := loadToolLoopPlan(t, paths.sessionRoot, id)
@@ -494,5 +496,180 @@ func TestInterruptForegroundAgent(t *testing.T) {
 		!reflect.DeepEqual(restored.Tools[2].Result, plan.Tools[2].Result) ||
 		restored.Tools[3].Result.Code() != "session_interrupted_before_execution" || len(recorder.snapshot()) != 3 {
 		t.Fatal("cancelled proof was not restored locally")
+	}
+	// A 已交付，B 仅留私有终态。不能把缺失的完成凭据推断为已取消。
+	proof := plan.Tools[2].Result.AgentResult().Receipt
+	private := agentJournalPath(t, host.service.repository, paths.sessionRoot, proof.Child)
+	writeJournalPrefix(t, private, readAppTestFile(t, private), proof.Sequence-1)
+	writeJournalPrefix(t, path, baseline, plan.Tools[1].ResultSequence)
+	resumed = mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, string(id), false, workspace, chatResourceHooks{})
+	closeAppTestResources(t, resumed)
+	after, restored = loadToolLoopPlan(t, paths.sessionRoot, id)
+	end, err := session.DecodeTurnFailedPayload(after.Records[len(after.Records)-1])
+	requireNoError(t, err)
+	if !reflect.DeepEqual(restored.Tools[1], plan.Tools[1]) || restored.Tools[2].Result.Code() != "outcome_uncertain" || end.Code != "outcome_uncertain" || len(recorder.snapshot()) != 3 {
+		t.Fatal("inferred a cancellation without proof")
+	}
+}
+
+// 服务端以正文识别两个同名委派。目标连接断开后才许可同伴回答。
+func TestStopForegroundSubagent(t *testing.T) {
+	for _, family := range []domain.ProviderFamily{domain.ProviderOpenAI, domain.ProviderAnthropic} {
+		t.Run(string(family), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			name, model, index := "run_agent", "gpt-test", 1
+			if family == domain.ProviderAnthropic {
+				name, model, index = "Agent", "claude-test", 0
+			}
+			var requests requestRecorder
+			ready := make(chan struct{}, 2)
+			stopped, release := make(chan struct{}), make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n, body := requests.record(t, r)
+				w.Header().Set("Content-Type", "text/event-stream")
+				switch n {
+				case 0:
+					serveWriteScenarioSample(w, family, 1, []writeScenarioCall{
+						{"Read", `{"file_path":"guide.txt"}`},
+						{name, `{"description":"Trace","subagent_type":"Explore","prompt":"TRACE_A"}`},
+						{name, `{"description":"Trace","subagent_type":"Explore","prompt":"TRACE_B"}`},
+						{"Grep", `{"pattern":"evidence"}`},
+					})
+				case 1, 2:
+					first := bytes.Contains(body, []byte("TRACE_A"))
+					if first == bytes.Contains(body, []byte("TRACE_B")) {
+						t.Error("ambiguous child")
+						return
+					}
+					w.(http.Flusher).Flush()
+					ready <- struct{}{}
+					if first == (index == 0) {
+						select {
+						case <-r.Context().Done():
+							close(stopped)
+						case <-ctx.Done():
+						}
+						return
+					}
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return
+					case <-r.Context().Done():
+						t.Error("peer stopped")
+						return
+					}
+					var buf bytes.Buffer
+					serveWriteScenarioSample(&buf, family, 2, nil)
+					_, _ = w.Write(bytes.ReplaceAll(buf.Bytes(), []byte(`"phase":"final"`), []byte(`"phase":"final_answer"`)))
+				default:
+					serveWriteScenarioSample(w, family, min(5, n+1), nil)
+				}
+			}))
+			defer server.Close()
+			defer cancel()
+			workspace := privateAppTempDir(t)
+			writeAppTestFile(t, filepath.Join(workspace, "guide.txt"), []byte("evidence"), 0600)
+			paths := dataPaths{sessionRoot: filepath.Join(privateAppTempDir(t), "sessions")}
+			cfg := cacheFixtureConfig(t, config.Config{Provider: config.Provider{Family: family, Model: model, BaseURL: server.URL, APIKey: secret.New("agent-fixture")}}, true)
+			h := mustOpenChatResourcesWithHooks(t, ctx, cfg, paths, "", false, workspace, chatResourceHooks{})
+			control := mustStartTUIControlSession(t, ctx, h)
+			defer h.close(context.Background())
+			// 唯一消费者与提交方独立。父终态后交还控制流给后续缓存观测。
+			starts := make(chan protocol.ForegroundTarget, 2)
+			finished := make(chan bool, 1)
+			go func() {
+				var ack, completed bool
+				defer func() { finished <- ack && completed }()
+				for item := range control.Outputs() {
+					if r, ok := item.CommandResult(); ok && r.CommandKind() == protocol.CommandStopForegroundSubagent {
+						ack = r.RequestID() == "stop-one" && r.Disposition() == protocol.CommandDispositionStopping
+					}
+					e, ok := item.TurnEvent()
+					if !ok {
+						continue
+					}
+					switch e.Kind {
+					case protocol.EventToolStarted:
+						p, err := protocol.DecodeToolActivity(e)
+						if err == nil && p.Tool == protocol.ToolAgent {
+							starts <- protocol.ForegroundTarget{Session: e.SessionID, Parent: e.ThreadID, Turn: e.TurnID, Invocation: p.InvocationID, Child: p.AgentChild}
+						}
+					case protocol.EventTurnCompleted, protocol.EventTurnFailed:
+						completed = e.Kind == protocol.EventTurnCompleted
+						return
+					}
+				}
+			}()
+			_, err := appendInteractiveText(ctx, control, "inspect")
+			requireNoError(t, err)
+			var targets [2]protocol.ForegroundTarget
+			for i := range targets {
+				select {
+				case <-ready:
+				case <-finished:
+					t.Fatal("parent ended before parallel requests")
+				case <-ctx.Done():
+					t.Fatal("no parallel requests")
+				}
+				select {
+				case targets[i] = <-starts:
+				case <-finished:
+					t.Fatal("parent ended before target identification")
+				case <-ctx.Done():
+					t.Fatal("missing identity")
+				}
+			}
+			queued, err := appendInteractiveText(ctx, control, "RETRACT_THIS")
+			requireNoError(t, err)
+			out, err := control.StopForegroundSubagent(ctx, "stop-one", targets[index])
+			if err != nil || out.Disposition() != protocol.CommandDispositionStopping {
+				t.Fatal("stop not accepted", err, out)
+			}
+			select {
+			case <-stopped:
+			case <-ctx.Done():
+				t.Fatal("target connection retained")
+			}
+			if got, err := control.Retract(ctx, []domain.InputID{queued.EntryID()}); err != nil || got.Disposition() != protocol.CommandDispositionRetracted {
+				t.Fatal("parent queue changed", err)
+			}
+			close(release)
+			select {
+			case ok := <-finished:
+				if !ok {
+					t.Fatal("missing stop receipt or completion")
+				}
+			case <-ctx.Done():
+				t.Fatal("parent stalled")
+			}
+			appEffortIdle(t, h)
+			id := h.identity.ThreadID
+			path, err := h.service.repository.JournalPath(id)
+			requireNoError(t, err)
+			prefix := readAppTestFile(t, path)
+			root := copyCompletionJournal(t, id, prefix)
+			_, plan := loadToolLoopPlan(t, root, id)
+			if len(plan.Tools) != 4 {
+				t.Fatal("missing calls")
+			}
+			a, b := plan.Tools[1], plan.Tools[2]
+			if plan.Tools[0].Result.Code() != "ok" || plan.Tools[3].Result.Code() != "ok" || plan.Tools[3].Admission.Sequence() <= b.ResultSequence || a.ResultSequence >= b.ResultSequence || plan.Tools[index+1].Result.Code() != "subagent_cancelled" || plan.Tools[2-index].Result.Code() != "ok" || a.Result.AgentResult().Receipt == nil || b.Result.AgentResult().Receipt == nil {
+				t.Fatal("wrong ordered settlement", a.Result.Code(), b.Result.Code(), plan.Tools[3].Result.Code())
+			}
+			reopened := mustOpenChatResources(t, ctx, cfg, root, string(id), workspace)
+			defer reopened.close(context.Background())
+			mustStartTUIControlSession(t, ctx, reopened)
+			compareFollowUpObservations(t, ctx, h, reopened)
+			bodies := requests.snapshot()
+			if len(bodies) != 6 || !bytes.Equal(bodies[4], bodies[5]) || bytes.Contains(prefix, []byte("stop-one")) || bytes.Contains(bodies[3], []byte("RETRACT_THIS")) || !bytes.Contains(bodies[3], []byte("subagent_cancelled")) || !bytes.Contains(bodies[3], []byte("answer-2")) {
+				t.Fatal("changed canonical continuation")
+			}
+			for _, call := range []string{"write-1-0", "write-1-1", "write-1-2", "write-1-3"} {
+				if bytes.Count(bodies[3], []byte(`"`+call+`"`)) != 2 {
+					t.Fatal("incorrect native pairing", call)
+				}
+			}
+		})
 	}
 }

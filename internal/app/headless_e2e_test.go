@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -353,28 +354,40 @@ func privateAppTempDir(t *testing.T) string {
 	return resolved
 }
 
-func TestHeadlessJSONBrokenPipeCancelsAndReleasesLease(t *testing.T) {
-	requestStarted := make(chan struct{})
+// 断流应发生在收到部分响应之后。隔离工作区，避免检出目录的权限或项目 Hook 干预请求。
+func servePartialHeadlessOutput(t *testing.T) string {
+	t.Helper()
+	t.Chdir(privateAppTempDir(t))
+	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
 		writer.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(writer, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-partial\"}}\n\n")
 		_, _ = io.WriteString(writer, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n")
 		if flusher, ok := writer.(http.Flusher); ok {
 			flusher.Flush()
 		}
-		close(requestStarted)
 		<-request.Context().Done()
 	}))
-	defer server.Close()
+	t.Cleanup(func() {
+		server.Close()
+		if n := requests.Load(); n != 1 {
+			t.Errorf("expected one interrupted provider request, got %d", n)
+		}
+	})
+	return server.URL
+}
+
+func TestHeadlessJSONBrokenPipeCancelsAndReleasesLease(t *testing.T) {
+	endpoint := servePartialHeadlessOutput(t)
 
 	dataRoot := filepath.Join(t.TempDir(), "sessions")
-	configPath := writeAppConfig(t, t.TempDir(), domain.ProviderOpenAI, server.URL)
+	configPath := writeAppConfig(t, t.TempDir(), domain.ProviderOpenAI, endpoint)
 	writer := &failOnHeadlessWrite{failCall: 3}
-	outcome := Run(context.Background(), Options{
+	outcome := Run(t.Context(), Options{
 		Mode: headless.ModeJSON, Prompt: "hello", ConfigPath: configPath,
 		SessionDataRoot: dataRoot, Output: writer,
 	})
-	<-requestStarted
 	if outcome.ExitCode() != 1 || outcome.Report != ReportOutputUnavailable || outcome.Failure.Code != fault.CodeOutput {
 		t.Fatalf("broken pipe outcome = %#v", outcome)
 	}
@@ -391,30 +404,18 @@ func TestHeadlessJSONBrokenPipeCancelsAndReleasesLease(t *testing.T) {
 }
 
 func TestStreamJSONBrokenOutputCancelsAgentLoopAndReleasesLease(t *testing.T) {
-	requestStarted := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		writer.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(writer, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-partial\"}}\n\n")
-		_, _ = io.WriteString(writer, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n")
-		if flusher, ok := writer.(http.Flusher); ok {
-			flusher.Flush()
-		}
-		close(requestStarted)
-		<-request.Context().Done()
-	}))
-	defer server.Close()
+	endpoint := servePartialHeadlessOutput(t)
 
 	dataRoot := filepath.Join(privateAppTempDir(t), "sessions")
 	output := &failOnHeadlessWrite{failCall: 4}
 	input := io.NopCloser(strings.NewReader(
 		`{"version":1,"type":"input.submit","request_id":"broken-output-input","text":"hello"}` + "\n",
 	))
-	outcome := Run(context.Background(), Options{
+	outcome := Run(t.Context(), Options{
 		Mode:            headless.ModeStreamJSON,
-		ConfigPath:      writeAppConfig(t, t.TempDir(), domain.ProviderOpenAI, server.URL),
+		ConfigPath:      writeAppConfig(t, t.TempDir(), domain.ProviderOpenAI, endpoint),
 		SessionDataRoot: dataRoot, Input: input, Output: output,
 	})
-	<-requestStarted
 	if outcome.ExitCode() != 1 || outcome.Report != ReportOutputUnavailable || outcome.Failure.Code != fault.CodeOutput {
 		t.Fatalf("broken stream output outcome = %#v", outcome)
 	}
@@ -431,6 +432,7 @@ func TestStreamJSONBrokenOutputCancelsAgentLoopAndReleasesLease(t *testing.T) {
 }
 
 func TestHeadlessCancellationWaitsForDurableFailureAndReleasesLease(t *testing.T) {
+	t.Chdir(privateAppTempDir(t))
 	requestStarted := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "text/event-stream")
@@ -442,7 +444,8 @@ func TestHeadlessCancellationWaitsForDurableFailureAndReleasesLease(t *testing.T
 	}))
 	defer server.Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	dataRoot := filepath.Join(t.TempDir(), "sessions")
 	configPath := writeAppConfig(t, t.TempDir(), domain.ProviderOpenAI, server.URL)
 	var output bytes.Buffer
@@ -454,8 +457,12 @@ func TestHeadlessCancellationWaitsForDurableFailureAndReleasesLease(t *testing.T
 			SessionDataRoot: dataRoot, Output: &output,
 		})
 	}()
-	<-requestStarted
-	cancel()
+	select {
+	case <-requestStarted:
+		cancel()
+	case early := <-result:
+		t.Fatalf("headless run ended before provider request: %s", early.Failure.Code)
+	}
 	outcome := <-result
 	if outcome.ExitCode() != 1 || outcome.Report != ReportComplete ||
 		outcome.Failure.Code != fault.CodeUserCancelled || !outcome.Failure.Cancelled {

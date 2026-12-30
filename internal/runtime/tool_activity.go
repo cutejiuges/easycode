@@ -10,19 +10,18 @@ func activityForInvocation(invocation tool.Invocation) protocol.ToolActivityPayl
 	return tool.ProjectActivity(invocation)
 }
 
-func (tg *toolGroup) emitToolStarted(turn domain.TurnID, invocation tool.Invocation) {
-	runtime := tg.session
-	if tg.emit == nil {
-		return
-	}
+func (tg *toolGroup) toolStarted(turn domain.TurnID, invocation tool.Invocation) (protocol.Event, error) {
 	p := activityForInvocation(invocation)
 	p.Status = "running"
 	if p.Tool == protocol.ToolAgent {
 		p.AgentChild = tg.toolCalls[invocation.InvocationID()].agent.Link.Child
 	}
-	if event, err := protocol.NewToolStarted(p); err == nil {
-		tg.emit(runtime.decorate(event, turn))
+	event, err := protocol.NewToolStarted(p)
+	if err != nil {
+		tg.session.blockExecution()
+		return protocol.Event{}, err
 	}
+	return tg.session.decorate(event, turn), nil
 }
 
 // notifyToolResult 只在 result Sync 成功后发布；进度永远不能替代此终态。

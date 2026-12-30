@@ -150,7 +150,7 @@ func (loop *AgentLoop) submitRequest(ctx context.Context, request loopCommandReq
 		request.cancelled = ctx.Done()
 	case protocol.CommandManageMCP, protocol.CommandManageHooks:
 		request.cancelled = ctx.Done()
-	case protocol.CommandWatchCommands, protocol.CommandBackgroundExec, protocol.CommandStopBackgroundExec, protocol.CommandQueryStatus, protocol.CommandWatchStatus, protocol.CommandApprovePlan:
+	case protocol.CommandStopForegroundSubagent, protocol.CommandWatchCommands, protocol.CommandBackgroundExec, protocol.CommandStopBackgroundExec, protocol.CommandQueryStatus, protocol.CommandWatchStatus, protocol.CommandApprovePlan:
 		if loop == nil || request.hostStopped == nil || request.hostStopped != loop.interactiveStopped {
 			return protocol.CommandResult{}, fault.New(fault.CodeInvalidInput, "command requires the current interactive host")
 		}

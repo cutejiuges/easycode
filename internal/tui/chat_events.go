@@ -108,6 +108,7 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 		model.sessionStartStatus = ""
 		model.history.beginReviewTurn(event.TurnID)
 		model.history.startTurn()
+		model.agents.disabled = false
 	case protocol.EventAssistantReasoning:
 		if err := model.history.acceptReasoning(event, model.activeTurnID); err != nil {
 			model.errorSummary = "stream_protocol_error: invalid reasoning event"
@@ -186,6 +187,7 @@ func (model Model) projectRuntimeEvent(event protocol.Event) (tea.Model, tea.Cmd
 		return model.resolveApproval(event)
 	}
 	if terminal {
+		model.retireAgentControls()
 		model.history.patch = patchDraft{}
 		if r := &model.history.review; r.turn == event.TurnID && r.readable && r.open {
 			r.dirty = true
