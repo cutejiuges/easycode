@@ -334,13 +334,21 @@ easycode sessions list --all --search payment --limit 10 --cursor TOKEN
 
 ### Linux 执行条件
 
-支持 amd64、arm64 的普通非特权账号。系统目录须由系统所有且普通用户不可改写。需要宿主允许创建用户、挂载、PID、网络、IPC 和 UTS 命名空间，并支持身份映射、pidfd、seccomp、`openat2`、挂载克隆与属性设置、切根和关闭句柄继承。特权身份、受限容器、额外子挂载、未知文件系统或无法核实的挂载别名都可能导致拒绝。`easycode doctor` 的 `Command sandbox` 只报告构建支持，不启动进程探测。Linux 上 `Hook process` 仍为 `unsupported`，必须执行的同步检查不能跳过。`/diff` 仍限 macOS。
+**用普通账号启动 `easycode`。** Linux amd64、arm64 支持逐次批准的离线 Shell。审批默认选中 No，按 ↑ 选择本次允许后回车。不要用 `sudo easycode`。特权身份、受限容器、不可信系统目录、额外子挂载或无法核实的文件系统都可能导致拒绝。Hook 进程和 `/diff` 仍不可用。
 
-**用普通账号启动 `easycode`。** 不要使用 `sudo easycode`，命令执行器会拒绝特权身份。遇到 `sandbox_unavailable` 时，可按以下步骤检查。
+在 Ubuntu 26.04 上，已验证的组合是发行版的 `/usr/bin/bwrap`、系统默认且生效的受限 AppArmor 规则，以及由 root 持有的公开程序 `/usr/local/bin/easycode`。程序必须可读、可执行，只有一个硬链接，不带提权位或文件能力，普通用户不能修改它或替换父目录。发行版镜像可能只有规则，没有程序。EasyCode 不自动安装软件、加载规则或重试其他后端。
 
-1. 先运行 `easycode doctor` 确认构建支持。再在不含敏感文件的临时工程中，请助手只执行 `/bin/true`，核对命令并允许本次。看到 `exit 0` 才能确认这次执行成功。
-2. 若仍无法建立隔离，请管理员核对主机对该可执行文件的用户命名空间策略。在 Ubuntu 24.04 上，AppArmor 可能允许创建命名空间，却拒绝后续身份映射。可按 [Ubuntu 官方说明](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions)评估对固定、受信任且普通用户不可替换的 EasyCode 程序单独授予 `userns`。无需关闭全局限制。移动安装路径后需重新核对适用规则。
-3. 若 Shell 已启动但某个工具找不到，检查这个工具的实际路径。例如部分发行版的 `/usr/bin/awk` 经过 `/etc/alternatives` 跳转。沙箱内不提供宿主 `/etc`，请使用可见目录内实际存在的工具。
+- **程序可见范围**　发行版路径会把当前 CLI 单文件只读绑定到 `/.easycode-init`。命令能读取和执行这个文件，不能借此获得控制通道或额外安装目录。位于本次已授权读根或工作区内的程序也可核验。读根外的私有安装（包括通常的 `~/.local/bin/easycode`）在这条路径上会被拒绝。
+- **挂载变化**　放行前检查来源和最终目录树，拒绝额外子挂载、遮盖和替换。放行后，宿主在绑定目录下独立挂载或卸载时，命令可能看到不同的内容和访问权限。请避免在执行期间将敏感目录挂入这些位置。命令和后代不能自行挂载或把挂载变化传回宿主。
+- **原生路径**　首次检查确认缺少系统规则或工具时，仍可在独立支持用户命名空间的主机上使用原生隔离。它保持私有挂载传播，不增加 CLI 文件绑定。两条路径都需要独立的进程、网络和文件系统视图、pidfd、no_new_privs 与 seccomp。
+
+遇到 `sandbox_unavailable` 时，命令没有运行。普通聊天和独立文件工具仍可用。
+
+1. `easycode doctor` 的 `Command sandbox` 只报告构建支持。可在无敏感数据的临时工程请求 `/bin/true` 并只批准本次。看到 `exit 0` 才能确认本次成功。
+2. 核对实际安装位置、程序权限、发行版工具与[内核审计记录](https://documentation.ubuntu.com/security/security-features/privilege-restriction/apparmor/#audit-logs)。Ubuntu 24.04 上已观察到默认策略拒绝隔离准备，本次未解决该组合。不要关闭全局保护或给 CLI 添加额外权限。
+3. 如果 Shell 已启动但某个工具找不到，检查真实路径。例如部分发行版的 `/usr/bin/awk` 经过 `/etc/alternatives` 跳转，沙箱不提供宿主 `/etc`。
+
+若已经放行但监督中断，界面提示 `Command outcome unknown` 时请先检查工作区。命令可能已经产生副作用，恢复会话不会重跑它。
 
 工程映射为 `/workspace`。只读系统目录为 `/bin`、`/usr/bin`、`/lib`、`/usr/lib`，以及存在且可信的 `/lib64`、`/usr/lib64`、`/usr/libexec`、`/usr/include`、`/usr/share`、`/usr/local/go`。另提供核验过的 `/dev/null`、`/dev/zero`、`/dev/random`、`/dev/urandom`。每次新建私有 `/tmp`、`HOME=/tmp/home` 和 `GOCACHE=/tmp/go-build`。不挂载宿主家目录、`/etc`、`/proc`、`/sys`、`/run` 或工程外的 Git 管理目录。宿主 PATH、代理、凭据及启动脚本不会传入。依赖未暴露资源、下载或特殊系统调用的构建可能失败。没有 CPU 或内存配额保证。
 

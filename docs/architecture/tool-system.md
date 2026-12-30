@@ -69,7 +69,7 @@ Exec/Hook 共享 `internal/executor/process` 的单次接收、stdin/双流、�
 
 `artifact.read` 的两家 facade 都命名为 `ReadArtifact`。输入为不透明 `artifact_id`、raw-byte `offset` 和 `limit`，单页最多 65,536 bytes；它不接受文件路径，不生成工作区 Read 证据。当前目录稳定排序与 schema 估算包括十一项工具。
 
-`session/artifact` 在 Session 根的 `artifacts/<thread-id>/<invocation-id>/` 保存 stdout/stderr/search_result。每对象最多 16 MiB 连续前缀，Exec 原子预留 32 MiB，Glob/Grep 单文本预留 16 MiB，thread/root 分别为 256 MiB/1 GiB。内存仍是每流 512 KiB 头尾，模型预览连同引用提示不超过 256 KiB。完整内联小输出为 not_needed。取得捕获器后，已确认 EOF 的空流还可独立省略。其余结果分别记录 complete、partial、unavailable，保持 exit/timeout/cancelled。
+`session/artifact` 在 Session 根的 `artifacts/<thread-id>/<invocation-id>/` 保存命令、搜索及 MCP 结果。Exec 为 stdout/stderr 原子预留 32 MiB，Glob/Grep 为 search_result 预留 16 MiB，每流最多保存 16 MiB 连续前缀。MCP 仅在需要保存时为 mcp_result 预留 1 MiB，只发布完整结果。thread/root 共享上限分别为 256 MiB/1 GiB。内存仍是每流 512 KiB 头尾，模型预览连同引用提示不超过 256 KiB。完整内联小输出为 not_needed。取得捕获器后，已确认 EOF 的空流还可独立省略。其余结果分别记录 complete、partial、unavailable，保持 exit/timeout/cancelled。
 
 Exec 取得捕获器后立即登记归还。只读批次提交者在 started 持久化且启动投影成功后按序预留，worker 只借用写入。等生产者退出后，提交者按序结算并在退出时归还，无效材料不发布。部分创建失败由 Store 收回已取得的文件和目录，最后释放预留。每次 Close 同步报告安全结果，所属 Store 在宿主关闭时保留同一失败。
 
@@ -81,9 +81,15 @@ Exec 取得捕获器后立即登记归还。只读批次提交者在 started 持
 
 [预留发布](../../internal/session/artifact/reservation_unix.go)在根目录 `accounting` 排他锁下进行。独占创建调用目录后，在同一 FD 持锁写入并同步 `reservation.pending`，不覆盖地改名为 `reservation`，同步调用和线程目录后，再核对调用目录、唯一预留和锁的身份，随后才能打开数据流。预留的正式正文保持唯一当前结构。准备失败时，Store 在对账锁内按已验证的描述符核对目录项身份，只撤销自己新建的预留和空目录。身份不符时保留现场并报告清理失败。历史预留损坏仍拒绝新申请。等待只读 worker 或发布期间如果执行已被封锁，提交者等待原工作退出并归还捕获器，停止新增结果。已发布但未经结果授权的文件仍由后续持有 lease 的维护流程处理。
 
-[跨线程对账](../../internal/session/artifact/quota_unix.go)只读目录和元数据。Store 在加锁和提交准入决定时复核存储路径、产物根、线程目录和锁文件。计量时核对持有的实际 FD 与调用目录、输出及预留的目录项，身份变化即拒绝本次申请。安全空目录或仅含无人持锁且匹配当前正文前缀的准备项计零，不授予重用权。先探测正式预留锁，再枚举流。活跃调用计整笔，合法发布和丢弃引起的重查最多每流一次。取得锁后按实际暂存与成品字节计量。全部可验证但余额不足返回 `quota_exceeded`，损坏或有输出却缺预留时拒绝新保存，需要保存的结果报告 `storage_unavailable`。
+[跨线程对账](../../internal/session/artifact/quota_unix.go)在同一次根锁独占期间核算全根和当前线程。Store 在加锁和决定准入时复核存储路径、产物根、本线程及锁文件。每次使用独立游标，根和线程各按 128 项分批读取，短批仍读到 EOF。本线程必须恰好出现一次且与所持目录一致。累计超过预算后仍检查后续对象。仅完整核算确认不足时返回 `quota_exceeded`。读取失败、身份不符或有数据却缺预留时拒绝新保存，需要保存的结果报告 `storage_unavailable`。
 
-[本线程维护](../../internal/session/artifact/cleanup_unix.go)只依赖 lease 和本线程已验证的引用集合。安全且无引用的孤儿即使缺预留也能回收。删除未引用输出后先同步目录，重新核对归属并确认只剩原预留，才可移除无引用的预留。若同步期间出现其他对象，保留预留并报告未完成。移除预留后再次同步并按 FD 身份移除空目录。线程目录同步成功才确认维护持久化。已发生的修改、持久化结果与归还失败独立报告。
+每笔调用先探测预留，再核对完整候选集合中的预留名、输出 ID 和独立流数。正式预留和准备前缀共用[来源与额度清单](../../internal/session/artifact/reservation.go)。打开输出后按实际 FD 核对目录项与大小。单流不得超过通用上限和该次预留额中的较小值，核算不读输出正文。安全空目录或只含无人持锁的合法准备前缀时计零，不授予重用权。活跃调用计整笔一次。同一流暂存和成品短暂同现或暂存消失时，从原调用目录开头重查，重查总数不超过预留的流数。重查不能掩盖已确认的额外独立流。下一次申请重新探测，取得预留排他锁后按稳定的暂存与成品字节计量。
+
+Darwin 与 Linux 共用[调用目录读取](../../internal/session/artifact/quota_unix.go)。按剩余额度加一调用 `os.File.Readdirnames`，最多保留六个名称，含一个超量判据。短批后在同一游标继续，直到明确 EOF 或已取得超量证据。读取失败时丢弃部分结果。首次检查借用尚未读取的调用目录，重查和预留唯一性复核相对该目录重新打开 `.`。不缓存游标，不依赖 cgo 或标准库内部符号。
+
+等锁、读取批次、逐项处理、重查和决定准入时检查取消。已阻塞的操作返回前继续持锁，取消不覆盖已确认的存储失败，关闭失败另报。独占创建调用目录是接收点。此前观察到取消或超时，存储层返回对应上下文错误。此后仍交付唯一捕获者或确定失败。已接纳的工具照常结算，命令在启动进程前再次检查取消。
+
+[本线程维护](../../internal/session/artifact/cleanup_unix.go)依赖 lease 和本线程已验证的引用集合。维护先取齐本线程的调用名，避免删除影响遍历。安全且无引用的孤儿即使缺预留也能回收。删除未引用输出后先同步目录，重新核对归属并用新游标确认只剩原预留，才可移除无引用的预留。若同步期间出现其他对象，保留预留并报告未完成。移除预留后再次同步并按 FD 身份移除空目录。线程目录同步成功才确认维护持久化。已发生的修改、持久化结果与归还失败独立报告。
 
 需要保存的非空前缀按流判定。数据同步后从原文件句柄取得身份与长度。关闭后、发布前核对暂存，目录同步后核对成品。两次均复核存储路径、产物根、线程、调用、预留及单链接私有文件，已失去归属或长度不符时停止发布流程，返回 `unavailable` 且无候选引用。发现变化时不追删，不因另一流单独删除失败而拒绝有效保存。数据文件关闭失败时仅该流返回 unavailable 和 storage_unavailable，不发布引用，不再重复计作归还故障。已确定 sync_failed、无需保存、提前结束或已完成发布时，剩余资源归还失败由 Store 报告，原有结果和已发布对象保持不变。
 
@@ -489,14 +495,16 @@ headless 无交互宿主遇到 `ask` 时默认失败关闭。未来若支持预�
 
 #### Linux 前台命令隔离
 
-[平台入口](../../internal/tool/builtin/exec_linux.go)仅在 Linux amd64、arm64 构建启用。`linux-workspace-offline` 和 `linux-minimal-command-environment` 绑定最终候选。运行环境不继承宿主变量。目录及用户可见限制见[使用指南](../usage.md#linux-执行条件)。构建声明、实际命令许可和 Hook 执行相互独立。
+[平台入口](../../internal/tool/builtin/exec_linux.go)仅在 Linux amd64、arm64 构建启用。`linux-workspace-offline-cli-inbound` 和 `linux-minimal-command-environment` 绑定最终候选。运行环境不继承宿主变量。目录及用户可见限制见[使用指南](../usage.md#linux-执行条件)。构建声明、实际命令许可和 Hook 执行相互独立。
 
 1. [App](../../internal/app/command_source_linux.go)在执行时用已有的 `Layout.CheckSource` 和配置加载时取得的文件身份，检查每个实际目录与存储、选中配置和独立 Catalog 的关系。禁止多链接和已加载文件替换，缺失配置仅核对已有祖先。校验通过回调注入，工具层不读取配置、会话或凭据。
-2. [启动器](../../internal/tool/builtin/sandbox_launch_linux.go)绑定已打开的工作区、工作目录与[真实来源](../../internal/tool/builtin/sandbox_sources_linux.go)，复核受信别名、对象和挂载表。要求非特权身份、本地受支持文件系统和可确认的挂载关系。出现嵌套挂载、额外同设备挂载、非根映射或无法确认的来源即拒绝。旧视图的句柄只用于比对。
-3. 宿主创建独立会话与 user、mount、PID、network、IPC、UTS 六个命名空间，通过 pidfd 持有本次首进程。宿主与辅助入口分别检查命名空间、身份映射和私有通道。子空间私有化挂载传播，再打开来源，非递归克隆、限制属性并复核挂载目标。所有目标均建在私有 tmpfs 内。先取得挂载树再覆盖 `/tmp`，切根、卸载旧根后从新 `/workspace` 重新打开并核对 cwd。见[挂载实现](../../internal/tool/builtin/sandbox_mount_linux.go)。
-4. [PID 1](../../internal/tool/builtin/sandbox_init_linux.go)在固定 OS 线程上限制句柄继承，锁定 securebits，清空能力集合并启用 no_new_privs 和[按 ABI 过滤的系统调用白名单](../../internal/tool/builtin/sandbox_filter_linux.go)。只允许可验证的普通进程和线程创建。Shell 继承空输入和独立双流，无法取得控制端。辅助诊断不进入用户输出。
-5. `process.Owner` 自交接开始计时，隔离准备和命令运行共用同一期限。宿主在就绪时复查来源，串行裁决放行、取消或超时。[控制通道](../../internal/tool/builtin/sandbox_control_linux.go)区分就绪、单次放行、真实启动、前台退出与启动拒绝。PID 1 回收前台和孤儿进程。放行前取消由观察者在就绪后发送停止帧。放行已获许可时，只有放行帧写入、停止请求登记两者都完成后才转发一次 TERM。250 ms 宽限期到达后用 pidfd 升级，最终等待负责确认强停。宿主消失由控制通道关闭通知。首进程停止时内核清理本空间后代。宿主保留唯一最终 Wait 和 1 秒排空期限。
-6. 确认未启动时没有用户退出码。清理已确认的强停保留取消或超时，真实命令的非零退出码按原样报告。放行后丢失证据或无法确认清理时按 `outcome_uncertain` 封闭回合。捕获尚未接管流时仅归还资源，已接管时按实际 EOF 结算。运行、展示与恢复沿用现有有序 ledger、Provider 原生历史和只读输出授权。
+2. [启动器](../../internal/tool/builtin/sandbox_launch_linux.go)绑定已打开的工作区、工作目录与[真实来源](../../internal/tool/builtin/sandbox_sources_linux.go)，复核受信别名、对象和挂载表。要求非特权身份、本地受支持文件系统和可确认的挂载关系。出现嵌套挂载、同一挂载点堆叠、额外同设备挂载、非根映射或无法确认的来源即拒绝。旧视图的句柄只用于比对。
+3. 宿主在批准并接纳执行后选择一次准备方式。首次缺少发行版规则或工具时，[原生路径](../../internal/tool/builtin/sandbox_mount_linux.go)用独立 user、mount、PID、network、IPC、UTS 空间，非递归克隆来源并私有化传播，切根后核对 cwd，锁定 securebits 并撤权。选定后失败不切换路径。
+4. [发行版路径](../../internal/tool/builtin/sandbox_bwrap_linux.go)采用 Claude Code 的独立会话与父进程退出约束、Codex 的固定描述符绑定与 PID 1 监督。宿主[核对受信目录和文件](../../internal/tool/builtin/sandbox_program_linux.go)，用固定句柄执行系统工具。无 proc 的私有根通过 `--ro-bind-fd` 复用正在运行的映像。额外授权仅限公开的 `/usr/local/bin/easycode`，只用其父目录检查存储冲突。程序在 `/.easycode-init` 可见，不复制文件或挂载安装目录。
+5. 发行版工具创建六类独立空间。[内层入口](../../internal/tool/builtin/sandbox_init_linux.go)恢复父进程死亡信号，[宿主](../../internal/tool/builtin/sandbox_identity_linux.go)只在首次通知接收内核凭证和 pidfd，核对父子关系、AppArmor、映射、能力、no_new_privs、内外层实际执行文件及[最终视图](../../internal/tool/builtin/sandbox_view_linux.go)，再确认读根与授权位置仍然一致才传命令。以目标句柄的挂载编号关联同一挂载空间的传播属性。工作区可写，系统目录只读。只允许四个核准字符设备按用途读写。拒绝 `shared:`，允许仅接收上游事件的挂载，放行后宿主挂卸载可能改变可见内容。
+6. 两条路径的 PID 1 在固定线程核对工作目录、关闭附件并应用[系统调用白名单](../../internal/tool/builtin/sandbox_filter_linux.go)。Shell 只继承空输入和双流。[控制通道](../../internal/tool/builtin/sandbox_control_linux.go)分开准备、就绪、放行、真实启动、前台退出与拒绝。就绪后复核来源和最终绑定。`process.Owner` 从交接开始计时，串行裁决放行与停止。放行后至多转发一次 TERM，250 ms 后按 pidfd 升级。内层回收前台和孤儿，宿主只等待直接子进程一次，双流独立排空。
+7. 内层身份发布与强停按本次调用原子裁决。强停先到则关闭准备发送方向，已接管时先停内层。外层退出不能代替内层回收。若工具已自行转交内层的强停退出码，必须同时有本次向存活的内层发送强停信号成功的记录及两层退出证据，才能确认主动停止。未经核验的句柄不用于发信号，身份尚未接管时等待准备通道对端全部关闭。确认未启动时不报用户退出码，真实非零退出按原样报告。失证时按 `outcome_uncertain` 封闭本次执行，保留命令详情的检查提示。后台、原生输出配对和恢复复用原链路。
+8. 工作区、系统读根与公开程序目录共用存储检查。复核因取消中断时保留上下文错误，停止交接或放行。[进程所有者](../../internal/executor/process/owner.go)在尚未放行、本次上下文已取消且最终等待确认同一原因时认定取消。已接纳的超时、清理不确定及真实退出优先。
 
 该切片选择 Exec 优先于整文件 Write，是为了补齐已有“读取/搜索 → Patch → 执行验证 → 总结”的真实闭环。Claude Code 2.1.88 的 Bash 批准、默认 No、命令摘要/展开详情指导产品交互；Codex `c248f6d48b` 的 unified_exec、Seatbelt 与进程 owner 分层指导内核边界。两者均只读参考：不引入 Claude Code 的流内提前副作用，也不提前复制 Codex 的 PTY/后台句柄；当前保留双 Provider 原生 call/output 语义，并以 durable started 作为执行接收点。具体证据和范围取舍见 `add-command-execution` 的 proposal/design。
 

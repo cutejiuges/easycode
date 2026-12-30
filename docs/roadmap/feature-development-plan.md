@@ -34,11 +34,11 @@
 
 ## 第二迭代 · 服务接入与长会话
 
-F02 已通过[本机双协议联合验收和 DeepSeek 端到端验证](../../openspec/changes/archive/2026-12-26-add-provider-probe/verification.md)，[命令行为](../../openspec/specs/cli/provider-probe/spec.md)与[探测契约](../../openspec/specs/provider/connectivity-probe/spec.md)已同步至主规格。探测成功仅代表当次最小文本生成，不能推断工具、推理或缓存兼容性。G29 仍单独排期。
+F02 已通过[本机双协议联合验收和 DeepSeek 端到端验证](../../openspec/changes/archive/2026-12-26-add-provider-probe/verification.md)，[命令行为](../../openspec/specs/cli/provider-probe/spec.md)与[探测契约](../../openspec/specs/provider/connectivity-probe/spec.md)已同步至主规格。探测成功仅代表当次最小文本生成，不能推断工具、推理或缓存兼容性。
 
 | 顺序 | 功能 | 优先级 / 成本 | 范围与验收 |
 |---|---|---|---|
-| 4 | G29 产物配额扫描 | 高 / 中 | Glob、Grep 和前台命令已触发预留。先测锁等待、持锁时间、峰值内存和取消，再做分批遍历与线程内取消。保留实占、归属、租约和损坏判据，按证据决定是否需要索引 |
+| 4 | [G29 产物配额扫描](../architecture/tool-system.md#命令输出存储与查询) | 已实现 | Glob、Grep、Shell 和 MCP 申请保存时分批核算，支持同一线程内取消，保持跨进程占用、归属和损坏判据。[验收](../../openspec/changes/archive/2026-12-30-bound-artifact-quota-scan/verification.md)分测等锁、持锁、扫描、内存和取消 |
 | 5 | [F02 Provider 主动探测](../usage.md#在线验证基础文本生成) | 已实现 | `easycode provider probe [--config PATH]` 先提示可能计费和实际限额。最小生成隔离项目、工具、Hook 和历史。已用本机服务验证两家协议、升级与回退、失败分类、取消和发送后不重放。DeepSeek 的 Messages 和 Responses 均取得完整正文，后者实际经升级 405 回退到 HTTP/SSE |
 | 6 | F04 会话元数据检索与分页 | 已实现 | [交互与命令用法](../usage.md#查找更早的会话)。启动和聊天内选择器均可定位第 201 条，按 ThreadID 保留选择。搜索和翻页只读内存。离线列表用游标校验续页，恢复独立核验日志 |
 | 7 | [F05a 常驻状态与上下文压力](../usage.md#查看会话状态和用量) | 已实现 | 模式行按已发布的状态展示模型、活动捕获与下次 effort、任务补位和普通窗口估算。Status 和 Context 显示有效输入上限。窄屏优先保留操作与上限警告 |
@@ -93,7 +93,7 @@ F05b 的[提案](../../openspec/changes/archive/2026-12-26-add-project-instructi
 
 ## 治理与交付约束
 
-- G29 单独排期。[历史测量](architecture-governance.md#后续治理顺序)包含子进程开销，后续须分离扫描与锁成本。G30 在 F03 核对单轮位置上限（当前 64 次调用）与刷新成本，避免新增全历史索引。F04 已分开测量协调与内存查询，F09 已分开核对租约、扫描、完整回放和独立目标恢复成本。
+- G29 保留每次准入的完整核算，暂不建设持久索引。F11 的 `mcp_result` 已纳入同一核算，覆盖预留正文、准备前缀和 1 MiB 单流上限。G30 在 F03 核对单轮位置上限（当前 64 次调用）与刷新成本，避免新增全历史索引。F04 已分开测量协调与内存查询，F09 已分开核对租约、扫描、完整回放和独立目标恢复成本。
 - G31 在 F07 复核采样展示与调度隔离，工具组无新增依赖。F11、F12 接入执行能力时继续收窄 Runtime 依赖。G32 在 F03 复核 G26 的退出与交接，主线、审阅、详情和预取共用四页预算。F05、F06 继续按各自面板验证焦点与过期回执。G33、G28 静态检查随相应调用点复核。确认提交不一致、越权或资源泄漏时优先修复受影响路径。
 - G34 用 `make test-ratio` 核算整树验证成本。业务 Go 与测试 Go 至少 1.2:1（`5P >= 6T`），Python/Shell 脚本仍为 4,933 行上限。规划起点为业务 Go 99,488 行、测试及专用支持 66,320 行，脚本预算已用满。按[测试维护说明](../testing.md)逐项核对独立风险、净成本和耗时，优先扩充已有关键回归，为后续功能保留空间。
 - 每项功能独立评审、明确授权后实施。按[交付指南](../testing.md)验证新增风险，核对双 Provider 原生语义、缓存、恢复与平台范围，再同步主规格、能力清单和文档并归档。归档时更新本文和其他关联方案中指向该变更的链接。

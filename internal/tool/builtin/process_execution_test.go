@@ -277,7 +277,7 @@ func TestProcessExecutionRetainsIdentityUntilFinalWait(t *testing.T) {
 }
 
 func TestProcessExecutionSettlesOnlyAcquiredStreams(t *testing.T) {
-	for _, failure := range []childprocess.Failure{childprocess.UnsafeLayout, childprocess.SandboxUnavailable, childprocess.StartFailed, childprocess.CleanupUnknown} {
+	for _, failure := range []error{childprocess.UnsafeLayout, childprocess.SandboxUnavailable, childprocess.StartFailed, childprocess.CleanupUnknown, context.Canceled} {
 		capture := &blockedOutputCapture{closed: make(chan struct{})}
 		p := &fakeOwnedProcess{out: io.NopCloser(strings.NewReader("")), errout: io.NopCloser(strings.NewReader("")), waitResult: make(chan processWaitResult, 1), waitError: failure}
 		p.waitResult <- processWaitResult{}
@@ -291,14 +291,21 @@ func TestProcessExecutionSettlesOnlyAcquiredStreams(t *testing.T) {
 			t.Fatal(err)
 		}
 		execution.outputStore = ownedOutputStore{capture}
-		r := execution.Run(t.Context())
+		ctx := t.Context()
+		want := failure.Error()
+		if failure == context.Canceled {
+			// 固定观察者先进入排空、所有者后收到取消的顺序。最终等待仍能确认放行前取消。
+			ctx, execution.observer.Draining = context.WithCancel(ctx)
+			want = "cancelled"
+		}
+		r := execution.Run(ctx)
 		<-execution.Done()
 		select {
 		case <-capture.closed:
 		default:
 			t.Fatal("owner finished before release")
 		}
-		if _, known := r.ExecMetadata().ExitCode(); known || r.Code() != string(failure) || (r.Status() == tool.ResultOutcomeUncertain) != (failure == childprocess.CleanupUnknown) {
+		if _, known := r.ExecMetadata().ExitCode(); known || r.Code() != want || (r.Status() == tool.ResultOutcomeUncertain) != (failure == childprocess.CleanupUnknown) {
 			t.Fatalf("%s: %s", failure, r.Code())
 		}
 		if (capture.finished == 1) != started || started && capture.outcome != [3]bool{true, true, false} {

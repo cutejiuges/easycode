@@ -104,7 +104,7 @@ func TestInterruptedPreparation(t *testing.T) {
 	if _, err := a.Start(t.Context(), id); !errors.Is(err, tool.ArtifactReadUnavailable) {
 		t.Fatal("reused invocation", err)
 	}
-	for _, data := range []string{"", "{", searchReservation().wire, commandReservation().wire + "!"} {
+	for _, data := range []string{"", "{", searchReservation().wire, strings.TrimSuffix(mcpReservation().wire, "\n"), commandReservation().wire + "!"} {
 		requireOK(t, os.WriteFile(item, []byte(data), 0600))
 		if strings.HasSuffix(data, "!") {
 			check(tool.ArtifactReadUnavailable)
@@ -124,6 +124,13 @@ func TestInterruptedPreparation(t *testing.T) {
 	requireOK(t, os.Remove(filepath.Join(dir, "reservation")))
 	lock, err := os.Open(item)
 	requireOK(t, err)
+	// 准备项排在读取上限之后，前两个输出已足以确认损坏。
+	read := func(int) ([]string, error) {
+		return []string{strings.Repeat("a", 32), strings.Repeat("b", 32)}, nil
+	}
+	if _, err := outputNames(read, reservationState{name: pendingName, file: lock}); err != tool.ArtifactReadCorrupt {
+		t.Errorf("excess entries hid corrupt preparation: %v", err)
+	}
 	requireOK(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB))
 	check(tool.ArtifactReadUnavailable)
 	requireOK(t, lock.Close())
@@ -439,8 +446,114 @@ func TestArtifactRejectsObjectSymlinksAndHardlinks(t *testing.T) {
 	}
 }
 
+func TestQuotaBatchBoundary(t *testing.T) {
+	for _, end := range []error{io.EOF, unix.EIO, context.Canceled} {
+		ctx, cancel := context.WithCancel(t.Context())
+		reads, visited := 0, ""
+		read := func(n int) ([]string, error) {
+			reads++
+			if n <= 0 || reads > 2 {
+				t.Fatal("unbounded quota scan")
+			}
+			if reads == 1 {
+				return []string{"a"}, nil
+			}
+			if end == context.Canceled {
+				cancel()
+				return []string{"b"}, io.EOF
+			}
+			return []string{"b"}, end
+		}
+		err := walkQuotaNames(ctx, read, func(name string) error {
+			visited += name
+			return nil
+		})
+		cancel()
+		if end == io.EOF {
+			if err != nil || visited != "ab" {
+				t.Fatal("lost final entry", visited, err)
+			}
+		} else if err != end || visited != "a" {
+			t.Fatal("accepted incomplete batch", visited, err)
+		}
+		if end == context.Canceled {
+			continue
+		}
+		// 唯一性复核不能漏掉短批后的第二个名称，也不能采纳读错前的部分结果。
+		reads = 0
+		names, err := invocationNames(read, 1)
+		if end == io.EOF {
+			if err != nil || len(names) != 2 || names[0] != "a" || names[1] != "b" {
+				t.Fatal("lost excess entry", names, err)
+			}
+		} else if err != end || len(names) != 0 {
+			t.Fatal("accepted partial invocation", names, err)
+		}
+	}
+}
+
+func TestQuotaCancellationWithinThread(t *testing.T) {
+	s, _ := testStore(t)
+	for range 2 {
+		requireOK(t, startCapture(t, s).Close())
+	}
+	probe, err := openObject(s.root, "accounting", unix.O_RDWR)
+	requireOK(t, err)
+	defer probe.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	original := s.openQuota
+	s.openQuota = func(dir *os.File, name string) (*os.File, error) {
+		if ctx.Err() != nil || name != reservationName {
+			t.Fatal("quota scan continued after cancellation")
+		}
+		cancel()
+		if err := unix.Flock(int(probe.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
+			t.Fatal("accounting lock released during probe", err)
+		}
+		return original(dir, name)
+	}
+	id, _ := tool.GenerateInvocationID()
+	s.rootBudget = 0
+	if capture, err := s.Start(ctx, id); capture != nil || err != context.Canceled {
+		t.Fatal("quota hid cancellation", err)
+	}
+	requireOK(t, unix.Flock(int(probe.Fd()), unix.LOCK_EX|unix.LOCK_NB))
+	requireOK(t, unix.Flock(int(probe.Fd()), unix.LOCK_UN))
+	// 同一身份可成功接收一次，证明中断没有留下调用目录或耗尽下一轮游标。
+	s.openQuota, s.rootBudget = original, tool.ArtifactRootBytes
+	capture, err := s.Start(t.Context(), id)
+	requireOK(t, err)
+	requireOK(t, capture.Close())
+}
+
+func TestQuotaExcessBeforeStageRetry(t *testing.T) {
+	a, b, root := quotaStores(t)
+	id, _ := tool.GenerateInvocationID()
+	c, err := a.StartText(t.Context(), id, tool.CapabilityGrep)
+	requireOK(t, err)
+	defer c.Close()
+	extra := filepath.Join(root, string(a.threadID), string(id), "0123456789abcdef0123456789abcdef.stage")
+	requireOK(t, os.WriteFile(extra, nil, 0600))
+	// 单流预留出现两个独立暂存。无论枚举顺序如何，先尝试打开的那个都会消失。
+	removed := false
+	b.openQuota = func(dir *os.File, name string) (*os.File, error) {
+		if !removed && strings.HasSuffix(name, ".stage") {
+			requireOK(t, unix.Unlinkat(int(dir.Fd()), name, 0))
+			removed = true
+		}
+		return openQuotaObject(dir, name)
+	}
+	next, _ := tool.GenerateInvocationID()
+	capture, err := b.Start(t.Context(), next)
+	requireOK(t, capture.Close())
+	if err != tool.ArtifactReadUnavailable || removed {
+		t.Fatal("stage retry hid an excess stream", err)
+	}
+}
+
 func TestQuotaAtPublication(t *testing.T) {
-	for _, mode := range []string{"release", "publish", "discard"} {
+	for _, mode := range []string{"release", "publish", "publish-tight", "discard"} {
 		t.Run(mode, func(t *testing.T) {
 			a, b, root := quotaStores(t)
 			id, _ := tool.GenerateInvocationID()
@@ -472,10 +585,17 @@ func TestQuotaAtPublication(t *testing.T) {
 			}
 			b.threadBudget = tool.ArtifactInvocationBytes
 			b.rootBudget = tool.ArtifactInvocationBytes + tool.ArtifactStreamBytes
-			if mode == "release" {
+			switch mode {
+			case "release":
 				b.rootBudget = tool.ArtifactInvocationBytes + 3
 				probe(b, tool.ArtifactQuotaExceeded)
-			} else {
+			case "publish-tight":
+				// 发布发生在探测后。该轮计整笔，下一轮只计发布的六字节。
+				b.rootBudget--
+				probe(b, tool.ArtifactQuotaExceeded)
+				b.rootBudget = tool.ArtifactInvocationBytes + 6
+				probe(b, nil)
+			default:
 				probe(b, nil)
 			}
 			if !finished {

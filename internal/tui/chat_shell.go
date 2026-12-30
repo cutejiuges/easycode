@@ -494,8 +494,8 @@ func (m StartupModel) receiveChat(message scopedChatMessage) (tea.Model, tea.Cmd
 		}
 		chat, _, _ := m.chat.updateMounted(value, false)
 		m.chat = &chat
-		if chat.history.mcpUncertain {
-			return m.stop(1, "MCP outcome is uncertain. Verify effects before retrying.")
+		if notice := chat.history.uncertainToolNotice; notice != "" {
+			return m.stop(1, notice)
 		}
 		return m.stop(1, "Conversation control closed unexpectedly")
 	default:

@@ -938,7 +938,7 @@ Session 的 compaction_started/completed/failed 具有强类型 scope（manual�
 
 同步门禁在 exclusive 屏障内、候选准备前冻结计划并 Sync。AgentLoop 接受真实触发时的信任响应。用户、项目和原生插件均默认拒绝，授权只在本 Runtime 的 Session 和工作区内生效，按来源 revision 与声明指纹隔离。headless 匹配同步 Pre 时以 `hook_trust_required` 关闭，无匹配不增添门禁记录。
 
-Exec 与 Hook 共用 `executor/process.Owner`，由窄 launcher/handle/clock 注入平台策略，保持独立业务结果、输出与 artifact 策略。Darwin Hook adapter 复用目录 FD、内部 helper、kqueue 注册后放行的启动屏障，采用工作区只读、禁网及最小环境；不存在未受限 fallback。Owner 同时持有 stdin writer、双流 reader、退出观察、原组清理和直接 Wait，Done 只在 owned 清理结束后关闭。Linux 将[受限命令](tool-system.md#linux-前台命令隔离)接入同一 Owner。Hook 进程和宿主 Git 审阅仍限 Darwin。
+Exec 与 Hook 共用 `executor/process.Owner`，由窄 launcher/handle/clock 注入平台策略，保持独立业务结果、输出与 artifact 策略。Darwin Hook adapter 复用目录 FD、内部 helper、kqueue 注册后放行的启动屏障，采用工作区只读、禁网及最小环境；不存在未受限 fallback。Owner 同时持有 stdin writer、双流 reader、退出观察、原组清理和直接 Wait，Done 只在 owned 清理结束后关闭。Linux 的[原生隔离与发行版 Bubblewrap](tool-system.md#linux-前台命令隔离)共用该 Owner。进程适配层核实辅助进程的身份与回收，Owner 串行裁决命令放行、取消和超时。Hook 进程和宿主 Git 审阅仍限 Darwin。
 
 Session 当前词汇增加 `tool_hook_gate_planned`、`hook_execution_started`、`hook_execution_finished`、`tool_hook_gate_decided`。计划与 started 各自单批；最后成功 finished/gate 同批，终止 finished/gate/result 同批，信任拒绝 gate/result 同批。计划没有 command，结果没有 stdout/stderr/reason、PID 或环境。恢复先消费冻结计划：未开始/成功前缀补取消；started 无 finished 补 Hook 不确定和目标工具 cancelled；不把 Hook started 当作目标工具 started。恢复从 frozen results 补齐原生 outputs，最后关闭旧 turn，不加载配置、询问信任或执行脚本；当前快照随后只服务未来调用。
 

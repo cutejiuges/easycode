@@ -274,6 +274,11 @@ wait:
 	r.ExitKnown = r.WaitError == nil
 	if r.WaitError != nil {
 		switch {
+		case errors.Is(r.WaitError, CleanupUnknown):
+			r.Uncertain = true
+		case !released && ctx.Err() != nil && errors.Is(r.WaitError, ctx.Err()):
+			// 准备复核可能因取消先结束观察。只认最终等待确认的放行前取消，保留已接纳的超时。
+			r.Cancelled = !r.TimedOut
 		case errors.Is(r.WaitError, ConfirmedStop):
 			r.Uncertain = r.Uncertain || !(r.Cancelled || r.TimedOut)
 		case errors.Is(r.WaitError, SandboxUnavailable), errors.Is(r.WaitError, UnsafeLayout), errors.Is(r.WaitError, StartFailed):

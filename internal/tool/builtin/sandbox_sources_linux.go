@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 type linuxMount struct {
 	id                       uint64
 	device, root, path, kind string
+	shared                   bool
 }
 type linuxSource struct {
 	target, path string
@@ -26,12 +28,16 @@ type linuxSource struct {
 	mountID      uint64
 }
 
-func readMounts() ([]linuxMount, error) {
-	f, err := os.Open("/proc/self/mountinfo")
+func readMounts(pid string) ([]linuxMount, error) {
+	f, err := os.Open("/proc/" + pid + "/mountinfo")
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
+	return parseLinuxMounts(f)
+}
+
+func parseLinuxMounts(f io.Reader) ([]linuxMount, error) {
 	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 	var table []linuxMount
 	scan := bufio.NewScanner(f)
@@ -46,7 +52,15 @@ func readMounts() ([]linuxMount, error) {
 		if err != nil {
 			return nil, err
 		}
-		table = append(table, linuxMount{id, fields[2], unescape.Replace(fields[3]), unescape.Replace(fields[4]), kind})
+		// 从属挂载也可能同时共享。只在可选字段中识别共享关系。
+		_, optional, _ := strings.Cut(fields[5], " ")
+		mount := linuxMount{id: id, device: fields[2], root: unescape.Replace(fields[3]), path: unescape.Replace(fields[4]), kind: kind}
+		for field := range strings.FieldsSeq(optional) {
+			if key, _, ok := strings.Cut(field, ":"); ok && key == "shared" {
+				mount.shared = true
+			}
+		}
+		table = append(table, mount)
 	}
 	return table, scan.Err()
 }
@@ -83,7 +97,7 @@ func checkSourceMount(table []linuxMount, s linuxSource) error {
 		return process.SandboxUnavailable
 	}
 	for _, m := range table {
-		if m.id != found.id && m.device == found.device {
+		if m.id != found.id && (m.device == found.device || m.path == found.path) {
 			return process.SandboxUnavailable
 		}
 	}
@@ -154,15 +168,11 @@ func systemDirectory(name string) (string, error) {
 	if resolved != name && !((name == "/bin" || name == "/lib" || name == "/lib64") && resolved == "/usr"+name) {
 		return "", process.SandboxUnavailable
 	}
-	for p := resolved; ; p = filepath.Dir(p) {
-		var st unix.Stat_t
-		if unix.Lstat(p, &st) != nil || st.Uid != 0 || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Mode&0022 != 0 {
-			return "", process.SandboxUnavailable
-		}
-		if p == "/" {
-			break
-		}
+	dir, e := trustedLinuxDirectory(resolved)
+	if e != nil {
+		return "", e
 	}
+	_ = dir.Close()
 	return resolved, nil
 }
 
@@ -215,7 +225,7 @@ func openLinuxSource(target, path string) (linuxSource, error) {
 	return linuxSource{target, path, f, id}, nil
 }
 
-// linuxGrant 在启动和放行两个边界持有并核对同一批宿主对象。
+// linuxGrant 持有同一批宿主对象，供启动、发行版交接和放行时复核。
 type linuxGrant struct {
 	mask    uint32
 	sources []linuxSource
@@ -272,11 +282,32 @@ func (g *linuxGrant) collect(plan SandboxPlan, root *os.File) error {
 	return nil
 }
 
-func (g *linuxGrant) verify(ctx context.Context, workdir string) error {
-	table, err := readMounts()
+func (p *linuxProcess) verifySources(ctx context.Context) error {
+	table, err := readMounts("self")
 	if err != nil {
 		return process.SandboxUnavailable
 	}
+	if err = p.grant.verify(ctx, p.workdir, table); err != nil {
+		return err
+	}
+	if p.distro != nil {
+		return p.distro.verifyFiles(ctx, p.grant, table)
+	}
+	return nil
+}
+
+// 工作区、系统读根和公开程序所在目录使用相同的存储检查和取消判据。
+func checkLinuxStorage(ctx context.Context, source *os.File, check func(context.Context, *os.File) error) error {
+	if err := check(ctx, source); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return process.UnsafeLayout
+	}
+	return nil
+}
+
+func (g *linuxGrant) verify(ctx context.Context, workdir string, table []linuxMount) error {
 	for _, s := range g.sources {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -287,11 +318,8 @@ func (g *linuxGrant) verify(ctx context.Context, workdir string) error {
 		if linuxDevice(s.target) != 0 {
 			continue
 		}
-		if err := g.check(ctx, s.file); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return process.UnsafeLayout
+		if err := checkLinuxStorage(ctx, s.file, g.check); err != nil {
+			return err
 		}
 		if s.target == "/workspace" {
 			fd, e := linuxCwd(int(s.file.Fd()), workdir, int(g.cwd.handle.Fd()))

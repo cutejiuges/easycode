@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"strings"
 
 	"easycode/internal/tool"
 	"golang.org/x/sys/unix"
@@ -66,7 +65,12 @@ func (c *Capture) rollbackReservation(name string) error {
 
 // 同步期间若出现其他对象，既不能开始写入，也不能撤走唯一计量依据。
 func (s *Store) onlyReservation(dir *os.File, name string) error {
-	entries, err := s.names(dir)
+	cursor, err := openChildDirectory(dir, ".", false)
+	if err != nil {
+		return err
+	}
+	defer s.release(cursor)
+	entries, err := invocationNames(cursor.Readdirnames, 1)
 	if err != nil {
 		return err
 	}
@@ -143,21 +147,16 @@ func (s *Store) inspectReservation(dir *os.File) (reservationState, error) {
 		return reservationState{}, err
 	}
 	state := reservationState{name: name, file: f}
-	command, search := commandReservation(), searchReservation()
-	data, err := io.ReadAll(io.LimitReader(f, int64(max(len(command.wire), len(search.wire)))+1))
-	if err != nil {
+	// 多读一个字节，避免把超长正文的合法开头当作完整预留。
+	var data [maxReservationBytes + 1]byte
+	n, err := f.ReadAt(data[:], 0)
+	if err != nil && err != io.EOF {
 		return state, err
 	}
-	if name == pendingName {
-		if !strings.HasPrefix(command.wire, string(data)) && !strings.HasPrefix(search.wire, string(data)) {
-			return state, tool.ArtifactReadCorrupt
-		}
-	} else {
-		var ok bool
-		state.spec, ok = decodeReservation(string(data))
-		if !ok {
-			return state, tool.ArtifactReadCorrupt
-		}
+	var ok bool
+	state.spec, ok = decodeReservation(data[:n], name == pendingName)
+	if !ok {
+		return state, tool.ArtifactReadCorrupt
 	}
 	err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 	if name == reservationName && errors.Is(err, unix.EWOULDBLOCK) {
