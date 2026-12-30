@@ -165,11 +165,11 @@ func TestHelpKeepsTranscriptReadsAndScrollIndependent(t *testing.T) {
 	m = updateModel(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	question := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")}
 	esc := tea.KeyMsg{Type: tea.KeyEsc}
-	for _, key := range []tea.KeyMsg{{Type: tea.KeyEnter}, {Type: tea.KeyTab}, {Type: tea.KeyPgDown}, esc, question, esc} {
+	for _, key := range []tea.KeyMsg{{Type: tea.KeyEnter}, {Type: tea.KeyTab}, {Type: tea.KeyPgDown}, esc, question, esc, {Type: tea.KeyCtrlR}, question, {Type: tea.KeyPgDown}, esc} {
 		var cmd tea.Cmd
 		m, cmd = updateModelWithCommand(t, m, key)
 		if cmd != nil || queries.reads != 0 || m.history.main.hydrating || !m.history.main.awaitingProjection {
-			t.Fatalf("help key %v scheduled work or settled the projection", key)
+			t.Fatalf("local key %v scheduled work or settled the projection", key)
 		}
 	}
 	m, body := updateModelWithCommand(t, m, tea.KeyMsg{Type: tea.KeyPgDown})
@@ -190,6 +190,11 @@ func TestHelpKeepsTranscriptReadsAndScrollIndependent(t *testing.T) {
 	m = updateModel(t, m, esc)
 	if !m.history.reading.detached || m.history.reading.anchor != anchor || !strings.Contains(m.View(), "New content") || queries.reads != 1 {
 		t.Fatalf("help changed the reading position or lost a background update: %s", m.View())
+	}
+	m = searchPrompts(t, m, "help")
+	m = updateModel(t, updateModel(t, m, RuntimeEventMsg{Event: delta}), esc)
+	if m.history.reading.anchor != anchor || !strings.Contains(m.View(), "New content") || queries.reads != 1 {
+		t.Fatal("search changed the reading position or triggered a read")
 	}
 }
 

@@ -1,14 +1,10 @@
 package tui
 
 import (
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"easycode/internal/domain"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/rivo/uniseg"
 )
 
 // PickerConfig 是当前激活目标的兼容性与启动时冻结的目录投影。
@@ -106,18 +102,14 @@ func (m *pickerModel) key(v tea.KeyMsg) pickerAction {
 		return pickerAction{operation: PickerRefresh}
 	case tea.KeyBackspace, tea.KeyCtrlH:
 		if m.query != "" {
-			g := uniseg.NewGraphemes(m.query)
-			end := 0
-			for g.Next() {
-				end, _ = g.Positions()
-			}
-			m.query, m.inputFailure = m.query[:end], ""
+			m.query, m.inputFailure = deleteQueryGrapheme(m.query), ""
 			return pickerAction{operation: PickerList}
 		}
 	case tea.KeyRunes, tea.KeySpace:
-		before := m.query
-		m.addQuery(v)
-		if m.query != before {
+		query, notice := appendQuery(m.query, v)
+		m.inputFailure = notice.detail
+		if query != m.query {
+			m.query = query
 			return pickerAction{operation: PickerList}
 		}
 	default:
@@ -192,31 +184,6 @@ func (m *pickerModel) scrollKey(key tea.KeyType) {
 		lines, height := m.panelLines()
 		m.scroll = scrollLines(key, m.scroll, len(lines), height)
 	}
-}
-
-func (m *pickerModel) addQuery(key tea.KeyMsg) {
-	runes := key.Runes
-	if key.Type == tea.KeySpace {
-		runes = []rune{' '}
-	}
-	// 在构造字符串前按码点拒绝整次超限粘贴，不改变已有选择。
-	if len(runes) > 256-utf8.RuneCountInString(m.query) {
-		m.inputFailure = "Search is limited to 256 Unicode characters"
-		return
-	}
-	var text strings.Builder
-	text.WriteString(m.query)
-	for _, r := range runes {
-		if key.Paste && (r == '\r' || r == '\n' || r == '\t') {
-			r = ' '
-		}
-		if !utf8.ValidRune(r) || unicode.IsControl(r) {
-			m.inputFailure = "Search contains invalid characters"
-			return
-		}
-		text.WriteRune(r)
-	}
-	m.query, m.inputFailure = text.String(), ""
 }
 
 func (m pickerModel) compatible(e SessionEntry) bool {

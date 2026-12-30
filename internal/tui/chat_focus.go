@@ -25,6 +25,7 @@ const (
 	focusTitle
 	focusPlanReview
 	focusRecalledSend
+	focusPromptSearch
 )
 
 func (model Model) focus() chatFocus {
@@ -39,6 +40,8 @@ func (model Model) focus() chatFocus {
 		return focusHookTrust
 	case model.approval != nil:
 		return focusApproval
+	case model.editor.search.revision != 0:
+		return focusPromptSearch
 	case model.help.surface == helpPanel:
 		return focusHelp
 	case model.commands.open:

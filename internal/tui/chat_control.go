@@ -174,7 +174,7 @@ func (model Model) projectCommandItem(item protocol.ControlItem) (tea.Model, tea
 				}
 				model.interruptNext = false
 				model.planReview.clearOffer()
-				model.editor.composer.history.addWithIntent(draft.text, draft.rewind.intent)
+				model.editor.composer.history.admit(draft, result.EntryID())
 				model.editor.composer.clear()
 			} else {
 				model.interruptNext = false

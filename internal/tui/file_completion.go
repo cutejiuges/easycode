@@ -52,6 +52,7 @@ type fileCompletionState struct {
 
 // WithFileQueries 装配工作区来源并使旧查询失效，不启动后台工作或访问文件。
 func (m Model) WithFileQueries(queries FileQueries) Model {
+	m.editor.search = promptSearch{}
 	m.editor.cancelFileSession()
 	if m.editor.files.waiter != nil && !m.editor.files.waiter.stopped {
 		close(m.editor.files.waiter.stop)
@@ -156,6 +157,9 @@ func (m *editorState) suppressPastedFiles() {
 }
 
 func (m editorState) findFileMentionTarget(cursor int) (domain.FileMentionTarget, bool) {
+	if !strings.Contains(m.composer.text, "@") {
+		return domain.FileMentionTarget{}, false
+	}
 	head, _ := domain.SplitInputHead(m.composer.text)
 	if m.composer.rewind.intent == domain.InputSkillDefault && strings.HasPrefix(head, "/") && (m.completion.catalog == nil || isHostSlashName(head[1:], m.completion.catalog.handoffEnabled, m.completion.catalog.planEnabled)) {
 		return domain.FileMentionTarget{}, false

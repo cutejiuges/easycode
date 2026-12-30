@@ -11,6 +11,7 @@ import (
 
 // WithSkills 接收启动时冻结的列表快照，不在渲染或按键时访问来源。
 func (model Model) WithSkills(entries []domain.SkillListEntry) Model {
+	model.editor.search = promptSearch{}
 	model.directory.skills = append([]domain.SkillListEntry(nil), entries...)
 	model.rebuildCompletion()
 	return model

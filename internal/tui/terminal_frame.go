@@ -27,6 +27,8 @@ type terminalGeometry struct {
 	prompt                protocol.TranscriptCursor
 	detail                bool
 	approvalPage          uint64
+	searchRevision        uint64
+	searchSelectable      bool
 	foldRevision          uint64
 	foldFirst, foldMarker int
 	controls              bool
@@ -50,6 +52,7 @@ type terminalState struct {
 	frame             terminalFrame
 	measured, blurred bool
 	leavingAgent      bool
+	leavingSearch     bool
 }
 
 // WithTerminalFrames 只在交互终端装配。初始尺寸只供估排。
@@ -98,6 +101,9 @@ func (m StartupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.chat != nil {
 		chat := *m.chat
 		m.chat = &chat
+	}
+	if m.blockSearchKey(msg) {
+		return m, nil
 	}
 	if m.terminal.leavingAgent {
 		t := &m.terminal
@@ -187,6 +193,9 @@ func (m StartupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if updated.terminal.exchange == nil {
 		return updated, cmd
 	}
+	if m.chat != nil && m.chat.focus() == focusPromptSearch && updated.chat != nil && updated.chat.focus() == focusComposer {
+		updated.terminal.leavingSearch = true
+	}
 	updated.planFrame(reset)
 	mode := updated.mouseCommand()
 	return updated, tea.Batch(cmd, extra, mode)
@@ -207,6 +216,13 @@ func (m *StartupModel) planFrame(reset bool) {
 			c.agents.dismiss()
 		}
 		frame.terminalGeometry = terminalGeometry{width: m.width, height: m.height, scope: c.scope, focus: c.focus(), blurred: t.blurred}
+		if frame.focus == focusPromptSearch {
+			p := c.promptLayout()
+			frame.searchRevision = p.search.revision
+			frame.searchSelectable = p.selectable
+			frame.caret = p.editable && !t.blurred
+			frame.x, frame.y = p.caretX, p.caretY
+		}
 		if frame.focus == focusComposer {
 			layout := c.auxiliaryLayout(c.editor.candidateRows())
 			if layout.offer {

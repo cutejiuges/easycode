@@ -76,6 +76,29 @@ func TestFileCompletionExclusiveFocusStreamingPasteAndNewline(t *testing.T) {
 	}
 }
 
+func TestPromptSearchRetiresFileAndPanelQueries(t *testing.T) {
+	m, f := fileCompletionModel(t, "@old")
+	id := m.editor.files.identity
+	m.editor.composer.history.add("inspect @new")
+	m = searchPrompts(t, m, "@new")
+	m = fileReply(t, m, id, 1, []string{"old"}, domain.FileSearchComplete, domain.FileDiscoveryReport{})
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	m.prepareCompletion(true)
+	if m.editor.composer.text != "inspect @new" || m.editor.candidateRows() != 0 || len(f.cancels) != 1 || len(f.queries) != 1 {
+		t.Fatal("file result escaped into the restored draft or restarted discovery")
+	}
+
+	m = NewModel(testOperations{context.Background()}, "test", &contextFixtureSession{}).WithTaskProgressScope(taskTestSession, taskTestThread)
+	m.editor.composer = composerWithText(t, "/context")
+	m, command := browserKey(t, m, tea.KeyEnter)
+	m = updateModel(t, m, testAdmissionMessage(m, command))
+	late := contextFixtureItem(t, m.panelQuery.id)
+	m = updateModel(t, searchPrompts(t, m, "context"), late)
+	if m.effort.selection == nil || m.inspection.contextPanel != nil || m.panelQuery.id != "" || m.focus() != focusPromptSearch {
+		t.Fatal("context result took focus or lost the current setting")
+	}
+}
+
 func TestFileCompletionInvalidSubmitAndLateEffortDoNotTouchNewDraft(t *testing.T) {
 	for _, text := range []string{"inspect @../outside", `inspect @"unterminated`, "@a @b @c @d @e @f @g @h @i"} {
 		m, _ := fileCompletionModel(t, text)

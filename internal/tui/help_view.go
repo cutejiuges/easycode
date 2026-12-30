@@ -17,8 +17,17 @@ func (m Model) chatShortcuts() []helpShortcut {
 	if m.hasActiveOperation() {
 		interrupt = "Stop work"
 	}
+	var history, discard string
+	switch m.promptShortcut() {
+	case promptFind:
+		history = "Search inputs"
+	case promptTake:
+		history, discard = "Take returned", "Drop returned"
+	}
 	keys := []helpShortcut{
 		{"Chat keys", "/", "Find commands and skills at the start of input", "Commands"},
+		{"", "Ctrl+R", "Take returned first", history},
+		{"", "Ctrl+R", "Else search inputs in this session", ""},
 		{"", "Ctrl+C", "Stop work or quit when idle with empty input", interrupt},
 		{"", "PgUp/PgDn", "Older/newer messages", "Scroll chat"},
 		{"", "Ctrl+L", "Return to latest and follow new output", "Latest"},
@@ -32,10 +41,14 @@ func (m Model) chatShortcuts() []helpShortcut {
 		{"", "Up / Down", "Move between lines, then browse input history", ""},
 		{"Completion", "Tab", "Fill the selection or reopen suggestions", "Complete"},
 		{"", "Enter", "Run selected command or fill skill/file path", ""},
+		{"Search", "Ctrl+R / Up", "Older match", ""},
+		{"", "Down", "Newer match", ""},
+		{"", "Enter / Tab", "Edit only", ""},
+		{"", "Esc", "Cancel search", ""},
+		{"", "Ctrl+C", "Cancel search and stop active work", ""},
 		{"Queue", "Esc", "Close suggestions > edit queued input > stop", ""},
 		{"", "Up", "Edit queued input when the draft is empty", ""},
-		{"", "Ctrl+R", "Take the first returned input", "Take returned"},
-		{"", "Ctrl+D", "Discard the first returned input", "Drop returned"},
+		{"", "Ctrl+D", "Discard the first returned input", discard},
 		{"Reading", "Ctrl+O", "Browse transcript details", "Transcript"},
 		{"", "x", "In Ctrl+O, stop one agent. Ctrl+C stops the turn", ""},
 		{"", "Ctrl+Y", "Expand or collapse a tool or thinking in chat", "Fold"},

@@ -216,7 +216,10 @@ func (model Model) projectPlanReviewMode(event protocol.Event) Model {
 func (model *Model) rememberCommittedPlanInput(payload protocol.UserInputCommittedPayload) {
 	for _, input := range model.queue.inputs {
 		if input.implementation && input.id == payload.InputID {
-			model.editor.composer.history.add(payload.Text)
+			entry := historyEntry{text: payload.Text}
+			model.editor.composer.history.appendEntry(entry, model.editor.search.revision != 0)
+			// 实施正文可能在另一份输入等待接纳或取回时提交，恢复草稿不能撤销这次追加。
+			model.queue.updateDraftHistory(func(h *composerHistory) { h.appendEntry(entry, true) })
 			return
 		}
 	}

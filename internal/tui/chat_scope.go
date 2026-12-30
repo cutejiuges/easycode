@@ -29,6 +29,7 @@ func (model Model) WithTaskProgressScope(sessionID domain.SessionID, threadID do
 	if model.scope == scope {
 		return model
 	}
+	model.editor.search = promptSearch{}
 	if model.tasks.open {
 		model = model.closeTaskPanel()
 	}
@@ -36,6 +37,9 @@ func (model Model) WithTaskProgressScope(sessionID domain.SessionID, threadID do
 	model = model.WithWorkspaceDiffQueries(nil)
 	model.tasks.endQuery()
 	model.cancelInspectionQuery()
+	if model.scope.valid() && model.scope.threadID != threadID {
+		model.clearInputHistory()
+	}
 	if bound := model.history.browser.thread; bound.Valid() && (bound != threadID || model.scope.valid()) {
 		model = model.WithTranscriptQueries("", nil)
 	}

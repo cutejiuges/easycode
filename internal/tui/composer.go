@@ -157,6 +157,7 @@ func (model *Model) restoreComposer(draft composer) {
 }
 
 func (model *editorState) restore(draft composer, width, height int) {
+	model.search = promptSearch{}
 	model.composer = draft
 	if draft.width != width || draft.height != height {
 		model.composer.resize(width, height)
@@ -168,8 +169,9 @@ func (model *editorState) restore(draft composer, width, height int) {
 	model.files.parsed = false
 }
 
-// editorState 持有同一份草稿、召回意图和互斥的两类候选。
+// editorState 持有草稿、召回意图和互斥的历史搜索与补全状态。
 type editorState struct {
+	search       promptSearch
 	completion   completionState
 	files        fileCompletionState
 	recalledSend rewindChoice

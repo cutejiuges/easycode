@@ -27,6 +27,8 @@ func (model Model) chatView() string {
 		return model.modalWorkModeView(model.renderHookTrust())
 	case focusApproval:
 		return model.conversationView()
+	case focusPromptSearch:
+		return model.promptLayout().view(model.hardwareCaret)
 	case focusHelp:
 		return model.modalWorkModeView(model.renderHelp())
 	case focusCommands:

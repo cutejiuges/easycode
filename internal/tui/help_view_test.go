@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"easycode/internal/domain"
+	"easycode/internal/protocol"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -83,5 +84,72 @@ func TestHelpNavigationPreservesSelectionAndEscapesMetadata(t *testing.T) {
 	shell = next.(StartupModel)
 	if cmd != nil || shell.chat.tasks.open || !strings.Contains(shell.View(), "> /tasks") || len(session.requests)+len(host.requests) > 0 {
 		t.Fatal("switching tabs reset the selection or executed a command")
+	}
+}
+
+func TestPromptSearchHelpAndDispatch(t *testing.T) {
+	m := updateModel(t, completionModel(t, ""), tea.WindowSizeMsg{Width: 28, Height: 10})
+	question := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")}
+	ctrlR := tea.KeyMsg{Type: tea.KeyCtrlR}
+	m.queue.inputs = make([]inputPreview, domain.MaxPendingInputs)
+	m = updateModel(t, m, question)
+	if view := m.View(); !strings.Contains(view, "Search inputs") || strings.Contains(view, "Ctrl+D") {
+		t.Fatal(view)
+	}
+	m = updateModel(t, m, ctrlR)
+	if m.help.surface != helpClosed || m.focus() != focusPromptSearch {
+		t.Fatal("full queue or shortcuts blocked search")
+	}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+	m.queue.inputs = []inputPreview{{state: protocol.InputReturned, text: "first"}, {state: protocol.InputReturned, text: "second"}}
+	m = updateModel(t, m, question)
+	if view := m.View(); m.quitRequested || !strings.Contains(view, "Take returned") {
+		t.Fatal(view)
+	}
+	m = updateModel(t, m, ctrlR)
+	if m.editor.composer.text != "first" || len(m.queue.inputs) != 1 {
+		t.Fatal("failed to take only the first returned input")
+	}
+	m = updateModel(t, updateModel(t, m, ctrlR), ctrlR)
+	if m.editor.composer.text != "second\nfirst" || m.focus() != focusPromptSearch {
+		t.Fatal("failed to resume search after both returns")
+	}
+
+	m = completionModel(t, "/help")
+	m.handoffEnabled = true
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	m = updateModel(t, updateModel(t, m, enter), tea.KeyMsg{Type: tea.KeyDown})
+	pos := m.help.positions
+	m = updateModel(t, m, ctrlR)
+	if m.focus() != focusHelp || m.help.positions != pos || !strings.Contains(m.View(), "Else search inputs") {
+		t.Fatal(m.View())
+	}
+	m = updateModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	m.editor.composer.history.appendEntry(historyEntry{text: "/new", intent: domain.InputSkillLiteral}, false)
+	m.editor.composer.history.add("more\\")
+	m.editor.composer.history.add("/new title")
+	for query, want := range map[string]string{"/new": "Enter submit", "more": "Enter newline", "title": "Enter create"} {
+		found := searchPrompts(t, m, query)
+		if query == "/new" {
+			found = updateModel(t, found, ctrlR)
+		}
+		found = updateModel(t, found, enter)
+		if query == "title" {
+			found = updateModel(t, found, tea.KeyMsg{Type: tea.KeyLeft})
+		}
+		if !strings.Contains(found.View(), want) {
+			t.Fatal(found.View())
+		}
+		if query == "/new" {
+			active := found
+			active.activeTurnID = taskTestTurn
+			if !strings.Contains(active.View(), "Enter queue") {
+				t.Fatal(active.View())
+			}
+		}
+		found = updateModel(t, found, enter)
+		if (found.handoffIntent != nil) != (query == "title") || query == "more" && found.editor.composer.text != "more\n" {
+			t.Fatal("Enter action differed from hint", query)
+		}
 	}
 }

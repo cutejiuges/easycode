@@ -1147,7 +1147,17 @@ Bubble Tea 根循环消费有序的 `ControlItem`。模型只保存操作身份�
 
 当前多行输入由 `internal/tui/composer.go`、`composer_input.go`、`composer_layout.go` 和 `composer_history.go` 组合实现。composer 拥有 UTF-8 正文与字素边界光标；同一不可变布局供视觉行移动、视口和无色光标渲染复用，普通移动与重复 View 不重建布局。历史以写时复制保留至多 100 条/8 MiB，直接消费 SemanticHistoryView，不执行 Session I/O。编辑和输入校验共享 `replace`，没有通用 editor registry 或新的宿主接口。
 
-Model 的渲染、按键与补全共用焦点判定。问卷、Hook 信任及审批优先于只读面板，保留被覆盖面板的位置与草稿。composer 先处理显式换行和反斜杠续行，再处理补全或 slash 提交。内部 Runtime 控制消息只执行一次补全、Markdown 与查询后处理。普通活动 turn 期间可编辑并 Enter 自动追加。ChatSession 的交互模式只有一个长期 Outputs 消费者，Append 接收强类型 InputDraft，返回不是正式 transcript 事实。pending 快照冻结到 admission response：拒绝保留正文/光标/历史，接受后记入 recall 并清空草稿；只有 UserInputCommitted 才将对应 InputID 的正文移入 transcript。Up（空草稿首行）/普通 Esc 原子取回 queued 项，Ctrl+C 或无 queued 的 Esc 按界面已显示的 turn 身份定向停止。活动回合中，即使只读面板打开，Ctrl+C 仍提交一次停止。Ctrl+R 逐条取回 returned，Ctrl+D 逐条丢弃，不自动执行。状态副本与 returned 共用 64 条/16 MiB 本地保留额度，uncertain 不允许取回重试。布局与用户 transcript 的控制字符只在显示副本转义，实际输入除 TUI 的 CRLF/CR → LF 外保真；headless 保留原换行。
+Model 的渲染、按键与补全共用焦点判定。问卷、Hook 信任及审批优先于只读面板，保留被覆盖面板的位置与草稿。composer 先处理显式换行和反斜杠续行，再处理补全或 slash 提交。内部 Runtime 控制消息只执行一次补全、Markdown 与查询后处理。普通活动 turn 期间可编辑并 Enter 自动追加。ChatSession 的交互模式只有一个长期 Outputs 消费者，Append 接收强类型 InputDraft，返回不是正式 transcript 事实。pending 快照冻结到 admission response：拒绝保留正文/光标/历史，接受后记入 recall 并清空草稿；只有 UserInputCommitted 才将对应 InputID 的正文移入 transcript。Up（空草稿首行）/普通 Esc 原子取回 queued 项，Ctrl+C 或无 queued 的 Esc 按界面已显示的 turn 身份定向停止。活动回合中，即使只读面板打开，Ctrl+C 仍提交一次停止。有 returned 时，Ctrl+R 每次只取回队首一项，Ctrl+D 每次只丢弃队首一项，均不自动执行。状态副本与 returned 共用 64 条/16 MiB 本地保留额度，uncertain 不允许取回重试。布局与用户 transcript 的控制字符只在显示副本转义，实际输入除 TUI 的 CRLF/CR → LF 外保真；headless 保留原换行。
+
+#### 当前线程的输入搜索
+
+[查询编辑](../../internal/tui/search_query.go)与 F04 选择器共用单行校验和字素删除。[编辑器搜索状态](../../internal/tui/prompt_search.go)借用打开时的不可变召回切片，首次非空查询按完整原文去重并折叠 ASCII。后续查询只更新命中位置。导航只改变选择，显示围绕命中截取至多 2 KiB 的片段。关闭或退役释放索引和快照引用，不需要额外的 Session 读取或后台任务。
+
+[按键分派](../../internal/tui/prompt_search_keys.go)与[速查](../../internal/tui/help_view.go)共用 `promptShortcut`。聊天编辑器没有返还项且允许搜索时，Ctrl+R 才打开搜索。搜索独占按键，审批、问卷及 Hook 信任可暂时覆盖它。搜索沿 `chatKey.local` 处理，撤销文件候选并保留在途操作的有效事实。[布局](../../internal/tui/prompt_search_view.go)同时决定行数、插入点和可接受性。[终端帧](../../internal/tui/terminal_frame.go)将选择代次纳入已有几何判定，整帧写完后才允许回填，编辑框重新显示前消费连续的确认键。审批结束后的连续回车由[原有审批保护](../../internal/tui/command_input.go)处理，搜索显示 `Release Enter`。
+
+[召回窗口](../../internal/tui/composer_history.go)区分本地命令、已接纳对话和已提交的实施输入。默认对话仅在首词需要区分技能与正文时关联 `EntryID`。当前回合的 [`EventUserInputCommitted`](../../internal/protocol/input.go)（`user_input_committed`）按 `InputID` 确认意图。迟到的意图确认和 Plan 实施正文通过写时复制同步到[待恢复的草稿](../../internal/tui/input.go)，已打开的搜索仍使用原快照。切换线程时 `clearInputHistory` 一并清空编辑器和待恢复草稿中的召回窗口。没有宿主身份时，解绑转录即清空旧窗口。
+
+回填先核对同文草稿的原样确认与首词保护，再与历史分支共用 [`restoreHistoricalInput`](../../internal/tui/rewind_draft.go)，通过一次 `composer.replace` 还原完整输入并使旧文件候选失效。技能和文件仍由用户再次提交时的原路径准备。选择器、历史分支和 Provider 原生历史各自保持原有边界。
 
 #### 工作区 Git 差异审阅
 

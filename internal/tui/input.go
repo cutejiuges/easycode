@@ -30,6 +30,20 @@ type inputRetraction struct {
 	draft      composer
 }
 
+// 接纳失败或取回成功都可能恢复草稿。修改召回事实前先分离快照，保留各自的编辑状态。
+func (q *inputQueue) updateDraftHistory(edit func(*composerHistory)) {
+	if q.pending != nil {
+		draft := *q.pending
+		edit(&draft.history)
+		q.pending = &draft
+	}
+	if q.retracting != nil {
+		r := *q.retracting
+		edit(&r.draft.history)
+		q.retracting = &r
+	}
+}
+
 type retractFailedMsg struct {
 	generation uint64
 	err        error
@@ -173,6 +187,17 @@ func (q *inputQueue) retract(current composer) ([]domain.InputID, uint64, error)
 	generation := q.submissionGeneration
 	q.retracting = &inputRetraction{draft: draft, generation: generation}
 	return ids, generation, nil
+}
+
+func (m Model) handleReturned(take bool) Model {
+	m.effort.clearFeedback()
+	draft, err := m.queue.returned(take, m.editor.composer)
+	if err != nil {
+		m.errorSummary = "input_too_large: returned input does not fit the draft"
+	} else {
+		m.editor.composer = draft
+	}
+	return m
 }
 
 func (q *inputQueue) returned(take bool, current composer) (composer, error) {
