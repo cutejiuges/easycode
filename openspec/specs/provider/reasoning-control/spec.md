@@ -10,7 +10,7 @@
 
 普通请求 SHALL 使用当前完整操作捕获的同一个经验证推理策略：Anthropic thinking 原样编译为 disabled、adaptive 或 enabled/budget_tokens，adaptive/enabled 的可选 display 编译到同一 thinking 对象，effort 编译为 output_config.effort；OpenAI effort/summary 编译为 reasoning 下的对应字段，仅有一个字段时省略另一个，没有字段时省略整个 reasoning。输出上限 SHALL 遵守 config/json-file。参数只能出现在原生请求的对应位置，不注入用户消息、系统指令、工具描述或展示文本来模拟能力。启动设置是初始选择，唯一可在进程内更新的字段为 runtime/effort-control 定义的 effort。
 
-Anthropic disabled/5m/1h 缓存路径与 OpenAI HTTP/WebSocket full/incremental 路径 MUST 保留相同操作推理设置；只允许既有 transport 字段差异。未配置新字段且没有 effort override 时，全部已有默认请求 golden bytes MUST 不变。不得发送未实现的 beta header、sequential_cutoff、configuration_update、reasoning mode/context 或任意扩展请求参数。
+Anthropic disabled/5m/1h 缓存路径与 OpenAI HTTP/WebSocket full/incremental 路径 MUST 保留相同操作推理设置；只允许既有 transport 字段差异。固定执行指令与其余请求输入时，未配置推理或输出字段且没有 effort override 的请求 MUST 与该指令下的当前默认请求 golden bytes 一致。不得发送未实现的 beta header、sequential_cutoff、configuration_update、reasoning mode/context 或任意扩展请求参数。
 
 当前 turn 的输入预检、普通/工具续写、Stop 续轮和自动摘要 SHALL 始终携带启动该操作时捕获的策略；选定未来 effort 不能改变其预检、body、properties 或 receipt。固定相同 native 窗口和候选输入时，策略变化 SHALL 只改变相应原生 effort、provider_profile 和请求属性；控制更新本身不改 native history、目录或旧收据，正常新输入的原生追加不受影响。来源或 selection_revision 变化但 wire 设置等价时 MUST 保持相同规范身份；选择序号不得进入 wire、profile 或 receipt。
 
@@ -29,8 +29,8 @@ Anthropic disabled/5m/1h 缓存路径与 OpenAI HTTP/WebSocket full/incremental 
 - **THEN** 当前回合增量续写仍保留 high 和原输出上限及有序工具结果，store=false，stream 字段按既有 WebSocket 规则省略
 
 #### Scenario: Preserve default requests exactly
-- **WHEN** 使用没有任何新增字段且未执行 effort 更新的既有合法配置
-- **THEN** 两家普通请求的 canonical bytes、catalog 和既有 fingerprint 与修改前固定 golden 一致
+- **WHEN** 使用省略可选推理和输出字段且未执行 effort 更新的合法配置，执行指令及其他输入与当前默认样本相同
+- **THEN** 两家普通请求的 canonical bytes、catalog 和 fingerprint 与同一执行指令下的固定 golden 一致，不增加推理参数或改写指令
 
 #### Scenario: Preserve display through cached thinking requests
 - **WHEN** adaptive 或 enabled 显式 display summarized/omitted 并使用任一支持的缓存策略
@@ -80,13 +80,18 @@ Anthropic disabled/5m/1h 缓存路径与 OpenAI HTTP/WebSocket full/incremental 
 
 ### Requirement: Request settings participate in deterministic cache identity
 
-实际发送的普通推理、display 和输出字段 SHALL 进入确定性的请求属性及非默认 profile 身份。配置来源、是否经 UI 阅读、文件路径、时间、真实密钥和动态调用 ID MUST NOT 进入该身份。默认 profile 的既有 canonical bytes 保持；非默认请求属性变化 SHALL 可定位到 provider_profile，而工具、项目指令、Skill 目录和原生历史各自 fingerprint 不变。raw/normalized usage 不进入这些请求身份，读计量不能改变 prompt。
+实际发送的普通推理、display 和输出字段 SHALL 进入确定性的请求属性及非默认 profile 身份。配置来源、是否经 UI 阅读、文件路径、时间、真实密钥和动态调用 ID MUST NOT 进入该身份。同一执行指令和其他输入下，等价默认推理策略 MUST 保持包含该指令摘要的同一份 profile canonical bytes。仅改变实际推理或输出设置时，变化 SHALL 可定位到 provider_profile，指令摘要、工具、项目指令、Skill 目录和原生历史各自 fingerprint 不变。普通采样的属性证据 MUST 含实际执行指令，独立摘要属性中 MUST 缺少该字段。完整逻辑请求的指纹与有序输入数组的指纹分开核对。raw/normalized usage 不进入这些请求身份，读计量不能改变 prompt。
 
 相同设置与原生前缀才允许 OpenAI 连接内增量；改变属性的独立重建实验 MUST 使用 full 请求。显式 cache key 和 Anthropic marker/TTL 仍使用既有独立策略；fingerprint 相同不能被展示为服务端命中证明。
 
 #### Scenario: Isolate a policy-only change
 - **WHEN** 相同历史/目录仅将 effort low 改为 high 后分别构造两个实例
 - **THEN** 完整请求与 profile fingerprint 改变，首个失效来源是 provider_profile，目录与原生内容 fingerprint 不变
+
+#### Scenario: Change only the default instructions under a frozen reasoning policy
+- **WHEN** 普通主请求只变更默认指令，保持推理设置、工具、项目、Skill 和原生窗口不变
+- **THEN** 完整请求与请求属性的指纹变化，有序输入数组的指纹及原生推理字段保持，连接内增量仅在实际属性和前缀满足条件时可用
+- **THEN** 同一独立摘要在固定来源和关注点下的请求、属性及输入指纹均不因默认指令变化而改变
 
 #### Scenario: Keep equivalent settings deterministic
 - **WHEN** JSON 键顺序或配置文件位置不同但最终设置和全部其他输入相同
@@ -98,11 +103,11 @@ Anthropic disabled/5m/1h 缓存路径与 OpenAI HTTP/WebSocket full/incremental 
 
 ### Requirement: Restore reasoning without policy-derived history rewriting
 
-已提交推理、工具调用、工具结果和 metadata SHALL 继续由各 Provider 当前 native codec 无损保存。相同 ThreadID、model、设置及显式上下文来源下，uninterrupted 和 restored 的完整逻辑请求 canonical bytes、native item 顺序、request/native/profile fingerprint MUST 等价；WebSocket 恢复按既有 full 重建规则单独核验。
+已提交推理、工具调用、工具结果和 metadata SHALL 继续由各 Provider 当前 native codec 无损保存。相同 ThreadID、model、指令原文、推理与缓存设置、实际工具声明及其他显式上下文来源下，uninterrupted 和 restored 的完整逻辑请求 canonical bytes、native item 顺序、request/native/profile fingerprint MUST 等价；WebSocket 恢复按既有 full 重建规则单独核验。
 
 设置不新增到 Session/native/checkpoint envelope，不生成合成原生消息或 opaque 数据。改变设置的 resume SHALL 仅影响下一次显式输入后的请求，不回写历史、不自动采样、不重跑工具，也不承诺与不同设置的 uninterrupted 请求等价。
 
-Anthropic raw usage SHALL 按 provider/usage-accounting 扩展唯一当前形状；固定 current fixture 替换为该形状后，同一记录的恢复和读取仍保真。默认请求 bytes 保持的承诺不意味着旧开发 native fixture 继续可读，也不意味着所有计量状态仍是 not_applicable。设置与 native usage 事实 MUST 分开保存和解释。
+Anthropic raw usage SHALL 按 provider/usage-accounting 扩展唯一当前形状；固定 current fixture 替换为该形状后，同一记录的恢复和读取仍保真。相同执行指令下默认请求 bytes 保持的承诺不意味着旧开发 native fixture 继续可读，也不意味着所有计量状态仍是 not_applicable。设置与 native usage 事实 MUST 分开保存和解释。
 
 #### Scenario: Restore after reasoning and tool results
 - **WHEN** 固定 journal 包含 thinking/signature/redacted 或 summary/encrypted/phase，以及完整调用/结果，随后同配置恢复

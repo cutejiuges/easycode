@@ -26,6 +26,14 @@ func EffortGoldenRecord(t *testing.T, name string, body codec.CanonicalJSON, evi
 	if codec.Unmarshal(body.Bytes(), &wire) != nil || (selected.Family() == domain.ProviderAnthropic && wire.OutputConfig.Effort != selected.Effort() || selected.Family() == domain.ProviderOpenAI && wire.Reasoning.Effort != selected.Effort()) {
 		t.Fatal("body did not use captured effort", string(body.Bytes()))
 	}
+	if purpose == domain.RequestSummary {
+		for _, data := range [][]byte{body.Bytes(), evidence.Properties().Bytes()} {
+			members, err := codec.ObjectMembers(data)
+			if err != nil || members["instructions"] != nil || members["system"] != nil {
+				t.Fatal("execution instructions in summary request or properties", err)
+			}
+		}
+	}
 	if purpose == domain.RequestSummary && wire.MaxTokens+wire.MaxOutput != 4096 {
 		t.Fatal("summary cap changed")
 	}

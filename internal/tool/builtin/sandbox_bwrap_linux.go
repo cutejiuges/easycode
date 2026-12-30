@@ -22,6 +22,7 @@ const (
 
 type linuxBubblewrap struct {
 	rule, tool, image *os.File
+	installDir        *os.File
 	imagePath         string
 	namespaces        [6]uint64
 	pid               int
@@ -32,21 +33,36 @@ type linuxBubblewrap struct {
 }
 
 // 只在首次确认发行版布局不完整时保留原生准备。选中后任何失败均不再选路。
-func selectBubblewrap(namespaces [6]uint64) (*linuxBubblewrap, error) {
+func selectBubblewrap(namespaces [6]uint64, check *SandboxEvidence) (*linuxBubblewrap, error) {
 	rule, err := openLinuxPath(linuxSystemRule)
 	if errors.Is(err, os.ErrNotExist) {
+		if check != nil {
+			check.Rule = Missing
+			check.Isolation = NativeIsolation
+		}
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	if check != nil {
+		check.Rule = Observed
+	}
 	tool, err := openLinuxPath(linuxSystemTool)
 	if err != nil {
 		_ = rule.Close()
 		if errors.Is(err, os.ErrNotExist) {
+			if check != nil {
+				check.Tool = Missing
+				check.Isolation = NativeIsolation
+			}
 			return nil, nil
 		}
 		return nil, err
+	}
+	if check != nil {
+		check.Tool = Observed
+		check.Isolation = DistributionIsolation
 	}
 	image, err := os.Open("/proc/self/exe")
 	if err != nil {
@@ -66,6 +82,9 @@ func selectBubblewrap(namespaces [6]uint64) (*linuxBubblewrap, error) {
 func (b *linuxBubblewrap) close() {
 	_ = b.rule.Close()
 	_ = b.image.Close()
+	if b.installDir != nil {
+		_ = b.installDir.Close()
+	}
 	_ = b.tool.Close()
 	if fd := b.inner.Load(); fd > 0 {
 		_ = unix.Close(int(fd))

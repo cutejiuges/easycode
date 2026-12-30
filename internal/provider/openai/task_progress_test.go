@@ -157,11 +157,11 @@ func TestTaskNativeResultsRestoreExactly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	left, err := compileResponsesRequest("gpt-test", c.historySnapshot(), nil, testOpenAIToolView(t))
+	left, err := testSamplingPlan(t, "gpt-test", c.historySnapshot(), nil, testsupport.ToolCatalog(t)).body()
 	if err != nil {
 		t.Fatal(err)
 	}
-	right, err := compileResponsesRequest("gpt-test", restored.(*Conversation).historySnapshot(), nil, testOpenAIToolView(t))
+	right, err := testSamplingPlan(t, "gpt-test", restored.(*Conversation).historySnapshot(), nil, testsupport.ToolCatalog(t)).body()
 	if err != nil || !bytes.Equal(left.Bytes(), right.Bytes()) {
 		t.Fatal("task restore changed canonical request", err)
 	}

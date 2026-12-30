@@ -51,14 +51,18 @@ func NewSegment(id string, stability Stability, revision string, content codec.C
 		return Segment{}, fmt.Errorf("cache segment %q content is invalid: %w", id, err)
 	}
 	canonical := content.Clone()
-	sum := sha256.Sum256(canonical.Bytes())
 	return Segment{
 		id:            id,
 		stability:     stability,
 		revision:      revision,
-		fingerprint:   hex.EncodeToString(sum[:]),
+		fingerprint:   canonicalFingerprint(canonical),
 		canonicalJSON: canonical,
 	}, nil
+}
+
+func canonicalFingerprint(content codec.CanonicalJSON) string {
+	sum := content.SHA256()
+	return hex.EncodeToString(sum[:])
 }
 
 // ID 返回分段稳定标识。
@@ -94,8 +98,7 @@ func (segment Segment) validate() error {
 	if err := segment.canonicalJSON.Validate(MaxSegmentBytes); err != nil {
 		return fmt.Errorf("cache segment %q content is invalid: %w", segment.id, err)
 	}
-	sum := sha256.Sum256(segment.canonicalJSON.Bytes())
-	if segment.fingerprint != hex.EncodeToString(sum[:]) {
+	if segment.fingerprint != canonicalFingerprint(segment.canonicalJSON) {
 		return fmt.Errorf("cache segment %q fingerprint does not match content", segment.id)
 	}
 	return nil

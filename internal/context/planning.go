@@ -169,22 +169,18 @@ func (profile ProviderProfile) canonical() (codec.CanonicalJSON, string, error) 
 	if err != nil {
 		return codec.CanonicalJSON{}, "", err
 	}
-	instructionsDigest := ""
-	if instructions := ExecutionInstructions(profile.workMode, profile.role); instructions != "" {
-		instructionsDigest = domain.ContentFingerprint([]byte(instructions))
-	}
+	instructionsDigest := domain.ContentFingerprint([]byte(ExecutionInstructions(profile.workMode, profile.role)))
 	value, err := codec.MarshalCanonical(struct {
 		Family             domain.ProviderFamily `json:"family"`
 		Model              string                `json:"model"`
 		SchemaRevision     string                `json:"schema_revision"`
 		Policy             json.RawMessage       `json:"request_policy,omitempty"`
-		InstructionsDigest string                `json:"planning_instructions_digest,omitempty"`
+		InstructionsDigest string                `json:"planning_instructions_digest"`
 	}{profile.family, profile.model, providerProfileRevision, identity, instructionsDigest}, MaxSegmentBytes)
-	revision := providerProfileRevision
-	if len(identity) != 0 || instructionsDigest != "" {
-		revision = domain.ContentFingerprint(value.Bytes())
+	if err != nil {
+		return codec.CanonicalJSON{}, "", err
 	}
-	return value, revision, err
+	return value, canonicalFingerprint(value), nil
 }
 
 // Family 返回 Provider 家族。
@@ -441,11 +437,11 @@ func (*Planner) Plan(input PlanningInput) (ContextPlan, error) {
 		return ContextPlan{}, err
 	}
 
-	_, profileRevision, err := input.profile.canonical()
+	toolView, err := input.toolCatalog.View(input.profile.family)
 	if err != nil {
 		return ContextPlan{}, err
 	}
-	toolView, err := input.toolCatalog.View(input.profile.family)
+	profile, tools, err := stableSegments(input.profile, toolView)
 	if err != nil {
 		return ContextPlan{}, err
 	}
@@ -464,15 +460,12 @@ func (*Planner) Plan(input PlanningInput) (ContextPlan, error) {
 	if input.skillCatalog.HasEntries() {
 		skillEstimate = estimate.String(input.skillCatalog.RenderedText())
 	}
-	mcpEstimate := mustEstimated(0)
-	if toolView.MCPBytes() > 0 {
-		mcpEstimate = estimate.String(string(toolView.MCPDefinitions().Bytes()))
-	}
+	mcpEstimate := mustEstimated(estimate.ByteCount(uint64(toolView.MCPBytes())))
 	totalEstimate := sumEstimates(profileEstimate, toolEstimate, mcpEstimate, projectEstimate, skillEstimate, historyEstimate, currentEstimate)
 
 	sources := []PlannedSource{
-		{kind: SourceProviderProfile, lifecycle: SourceLifecycleReplace, revision: profileRevision, estimate: profileEstimate},
-		{kind: SourceToolCatalog, lifecycle: SourceLifecycleReplace, revision: domain.ContentFingerprint(toolView.BuiltinDefinitions().Bytes()), estimate: toolEstimate},
+		{kind: SourceProviderProfile, lifecycle: SourceLifecycleReplace, revision: profile.Revision(), estimate: profileEstimate},
+		{kind: SourceToolCatalog, lifecycle: SourceLifecycleReplace, revision: tools.Revision(), estimate: toolEstimate},
 	}
 	if toolView.MCPBytes() > 0 {
 		sources = append(sources, PlannedSource{kind: SourceMCPCatalog, lifecycle: SourceLifecycleReplace, revision: toolView.MCPFingerprint(), estimate: mcpEstimate})
@@ -490,13 +483,13 @@ func (*Planner) Plan(input PlanningInput) (ContextPlan, error) {
 		PlannedSource{kind: SourceCommittedHistory, lifecycle: SourceLifecycleAppend, revision: strconv.FormatUint(input.footprint.Revision(), 10), estimate: historyEstimate},
 		PlannedSource{kind: SourceCurrentInput, lifecycle: SourceLifecycleReplace, revision: currentInputRevision, estimate: currentEstimate},
 	)
-	cachePlan, err := buildCachePlan(input)
+	cachePlan, err := buildCachePlan(input, toolView, profile, tools)
 	if err != nil {
 		return ContextPlan{}, err
 	}
 	decision := decideBudget(input.budget, totalEstimate)
 	plan := ContextPlan{
-		sources:   append([]PlannedSource(nil), sources...),
+		sources:   sources,
 		cachePlan: cachePlan, total: totalEstimate, decision: decision,
 	}
 	if err := plan.Validate(); err != nil {
@@ -505,24 +498,30 @@ func (*Planner) Plan(input PlanningInput) (ContextPlan, error) {
 	return plan, nil
 }
 
-func buildCachePlan(input PlanningInput) (Plan, error) {
-	profileJSON, profileRevision, err := input.profile.canonical()
+// 预算来源与缓存前缀使用同一份规范编码和修订号。
+func stableSegments(profile ProviderProfile, view tool.FacadeView) (Segment, Segment, error) {
+	profileJSON, profileRevision, err := profile.canonical()
 	if err != nil {
-		return Plan{}, err
+		return Segment{}, Segment{}, err
 	}
-	toolView, err := input.toolCatalog.View(input.profile.family)
+	settings, err := NewSegment(string(SourceProviderProfile), StabilityStable, profileRevision, profileJSON)
 	if err != nil {
-		return Plan{}, err
+		return Segment{}, Segment{}, err
 	}
+	definitions := view.BuiltinDefinitions().Bytes()
+	revision := domain.ContentFingerprint(definitions)
 	toolJSON, err := codec.MarshalCanonical(struct {
 		Facade      json.RawMessage `json:"facade"`
 		Fingerprint string          `json:"fingerprint"`
-	}{
-		Facade: json.RawMessage(toolView.BuiltinDefinitions().Bytes()), Fingerprint: domain.ContentFingerprint(toolView.BuiltinDefinitions().Bytes()),
-	}, MaxSegmentBytes)
+	}{Facade: definitions, Fingerprint: revision}, MaxSegmentBytes)
 	if err != nil {
-		return Plan{}, err
+		return Segment{}, Segment{}, err
 	}
+	tools, err := NewSegment(string(SourceToolCatalog), StabilityStable, revision, toolJSON)
+	return settings, tools, err
+}
+
+func buildCachePlan(input PlanningInput, toolView tool.FacadeView, profile, tools Segment) (Plan, error) {
 	historyContent, err := semanticContent(input.history.History())
 	if err != nil {
 		return Plan{}, err
@@ -551,15 +550,7 @@ func buildCachePlan(input PlanningInput) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	profile, err := NewSegment(string(SourceProviderProfile), StabilityStable, profileRevision, profileJSON)
-	if err != nil {
-		return Plan{}, err
-	}
-	toolSegment, err := NewSegment(string(SourceToolCatalog), StabilityStable, domain.ContentFingerprint(toolView.BuiltinDefinitions().Bytes()), toolJSON)
-	if err != nil {
-		return Plan{}, err
-	}
-	segments := []Segment{profile, toolSegment}
+	segments := []Segment{profile, tools}
 	if toolView.MCPBytes() > 0 {
 		segment, e := NewSegment(string(SourceMCPCatalog), StabilitySessionStable, toolView.MCPFingerprint(), toolView.MCPDefinitions())
 		if e != nil {
@@ -670,7 +661,7 @@ func semanticContent(history domain.SemanticHistoryView) ([]semanticContentMessa
 
 func stableSourceEstimates(p ProviderProfile, v tool.FacadeView, project domain.ProjectInstructionsSnapshot) (domain.TokenEstimate, domain.TokenEstimate, domain.TokenEstimate) {
 	instructions := estimate.String(ExecutionInstructions(p.workMode, p.role))
-	tools := estimate.Bytes(v.BuiltinDefinitions().Bytes())
+	tools := mustEstimated(estimate.ByteCount(uint64(v.BuiltinDefinitions().Len())))
 	documents := mustEstimated(0)
 	if project.HasDocuments() {
 		documents = estimate.String(project.RenderedText())

@@ -29,6 +29,9 @@ func TestLinuxStopBeforePreparation(t *testing.T) {
 		cancelCheck
 		verified
 		forwarded
+		wrongInner
+		replaced
+		lateChange
 		pending
 	)
 	for stage := graceful; stage <= pending; stage++ {
@@ -50,7 +53,28 @@ func TestLinuxStopBeforePreparation(t *testing.T) {
 			}
 			want = context.Canceled
 		}
-		stop := h.Terminate(false)
+		var stop error
+		switch stage {
+		case wrongInner:
+			// 内层映像身份与进程不一致时直接拒绝，不发送正文。
+			p.distro.image, p.distro.tool = p.distro.tool, p.distro.image
+			want = process.SandboxUnavailable
+		case replaced, lateChange:
+			// 在交接或最后一次来源复核时使安装位置失配。
+			seen := 0
+			p.grant.check = func(_ context.Context, dir *os.File) error {
+				if dir.Name() == workspace.rootPath {
+					seen++
+					if seen == stage-replaced+1 {
+						p.distro.imagePath = "/untrusted/replacement"
+					}
+				}
+				return nil
+			}
+			want = process.SandboxUnavailable
+		default:
+			stop = h.Terminate(false)
+		}
 		if stage == pending {
 			poll := []unix.PollFd{{Fd: int32(p.control), Events: unix.POLLIN}}
 			if n, err := linuxPoll(poll, 5000); n != 1 || err != nil || poll[0].Revents != unix.POLLIN {
@@ -61,7 +85,7 @@ func TestLinuxStopBeforePreparation(t *testing.T) {
 			}
 		}
 		observed := h.ObserveExit(ctx, func() bool {
-			if stage == pending || stage == cancelCheck {
+			if stage == pending || stage == cancelCheck || want == process.SandboxUnavailable {
 				t.Error("requested release after stop")
 			}
 			if p.distro != nil {

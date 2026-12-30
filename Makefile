@@ -81,3 +81,40 @@ install-hooks:
 
 clean:
 	rm -f "$(BIN_PATH)"
+
+# 手动构建，不参与日常质量门。签名在独立的发布环境中完成。
+.PHONY: linux-dist
+linux-dist:
+	@set -eu; export LC_ALL=C; umask 022; \
+	version=$$(awk '/^const Version = "/ {gsub(/"/, "", $$4); print $$4}' internal/app/app.go); \
+	dpkg --validate-version "$$version"; \
+	rev=$$(git rev-parse --verify HEAD 2>/dev/null || printf '%s' "$${EASYCODE_SOURCE_REVISION:-}"); \
+	test "$${#rev}" -eq 40; printf '%s\n' "$$rev" | grep -Eq '^[0-9a-f]{40}$$'; \
+	case "$$version" in \
+	  *-dev) channel=candidate ;; \
+	  *) test "$$(git describe --tags --exact-match HEAD)" = "v$$version"; \
+	     changes=$$(git status --porcelain); test -z "$$changes"; channel=release ;; \
+	esac; \
+	dest="dist/$$channel-$$version"; \
+	if [ -e "$$dest" ] || [ -L "$$dest" ]; then \
+	  printf '%s\n' 'Linux distribution already exists. Check the existing output before rebuilding.' >&2; exit 1; \
+	fi; \
+	mkdir -p dist; stage=$$(mktemp -d dist/.linux-XXXXXXXX); trap 'rm -rf -- "$$stage"' EXIT; \
+	out="$$stage/output"; mkdir "$$out"; \
+	for arch in amd64 arm64; do \
+	  bin="easycode-linux-$$arch"; deb="easycode_$${version}_$$arch.deb"; \
+	  GOOS=linux GOARCH=$$arch CGO_ENABLED=0 $(GO) build -buildvcs=false -trimpath -o "$$out/$$bin" $(CMD_PATH); \
+	  pkg="$$stage/$$arch"; mkdir -p "$$pkg/DEBIAN" "$$pkg/usr/bin" "$$pkg/usr/share/doc/easycode"; \
+	  printf '%s\n' 'Package: easycode' "Version: $$version" "Architecture: $$arch" \
+	    'Maintainer: EasyCode contributors' 'Description: EasyCode local coding agent' >"$$pkg/DEBIAN/control"; \
+	  install -m 0755 "$$out/$$bin" "$$pkg/usr/bin/easycode"; \
+	  install -m 0644 LICENSE "$$pkg/usr/share/doc/easycode/copyright"; \
+	  dpkg-deb --root-owner-group -Zgzip --build "$$pkg" "$$out/$$deb"; \
+	  dpkg-deb -x "$$out/$$deb" "$$pkg-extracted"; cmp "$$out/$$bin" "$$pkg-extracted/usr/bin/easycode"; \
+	  for name in "$$bin" "$$deb"; do \
+	    digest=$$(sha256sum "$$out/$$name"); bytes=$$(stat -c %s "$$out/$$name"); \
+	    printf '%s %s linux %s %s %s %s\n' "$$version" "$$rev" "$$arch" "$$name" "$$bytes" "$${digest%% *}" >> "$$stage/manifest"; \
+	  done; \
+	done; \
+	sort "$$stage/manifest" >"$$out/manifest"; \
+	mv -nT "$$out" "$$dest"; test ! -d "$$out"; printf 'Unsigned %s: %s\n' "$$channel" "$$dest"

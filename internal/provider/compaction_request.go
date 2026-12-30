@@ -26,11 +26,11 @@ func NewCompactionInput(sampling TurnInput, instructions string, outputTokens ui
 	if !utf8.ValidString(instructions) || len(instructions) > MaxCompactionInstructionsBytes || outputTokens == 0 || outputTokens > 65536 {
 		return CompactionInput{}, fmt.Errorf("compaction input is invalid")
 	}
-	if sampling.WorkMode() != domain.WorkModeDefault {
+	if sampling.WorkMode() != domain.WorkModeDefault || sampling.role != "" {
 		return CompactionInput{}, fmt.Errorf("compaction requires default sampling sources")
 	}
-	if _, exists, err := sampling.ToolCatalog(); err != nil || !exists {
-		return CompactionInput{}, fmt.Errorf("compaction tool catalog is required")
+	if catalog, exists, err := sampling.ToolCatalog(); err != nil || !exists || len(catalog.MCPBindings()) != 0 {
+		return CompactionInput{}, fmt.Errorf("compaction requires the built-in tool catalog")
 	}
 	if _, _, err := sampling.ProjectInstructions(); err != nil {
 		return CompactionInput{}, err

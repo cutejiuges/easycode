@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 
 	"easycode/internal/app"
@@ -124,6 +125,9 @@ func formatDoctor(report app.DoctorReport) string {
 	support("Workspace files", report.Workspace)
 	support("Command sandbox", report.CommandSandbox)
 	support("Hook process", report.HookProcess)
+	if runtime.GOOS == "linux" && report.CommandSandbox {
+		b.WriteString("Optional offline test with the same installation: easycode sandbox check\n")
+	}
 	if r.Stage == config.ChecksPassed {
 		b.WriteString("Optional online check (may incur charges)\n  easycode provider probe [--config PATH] [--profile NAME]\nUse the same --config path and profile selection.\n")
 	}

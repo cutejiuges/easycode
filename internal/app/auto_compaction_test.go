@@ -117,7 +117,13 @@ func TestAutomaticCompactionRealProvidersAndResume(t *testing.T) {
 				if count != 2+wantSummary || summaryCount != wantSummary || runner.runs != wantSummary+wantPost || runner.postRuns != wantPost {
 					t.Fatalf("requests=%d summaries=%d checks=%d", count, summaryCount, runner.runs)
 				}
+				if wantSummary == 1 {
+					assertExecutionInstructions(t, family, captured[1], "")
+				}
 				next := captured[count-1]
+				if scenario != "plan" {
+					assertExecutionInstructions(t, family, next, contextplan.WorkModeInstructions(domain.WorkModeDefault))
+				}
 				if bytes.Count(next, []byte("new-exact-correction\\n  keep this indentation  ")) != 1 || bytes.Contains(next, []byte(preCompactFixtureFocus)) {
 					t.Fatal("input text lost")
 				}
@@ -130,8 +136,8 @@ func TestAutomaticCompactionRealProvidersAndResume(t *testing.T) {
 				if scenario == "plan" {
 					path, err := resources.service.repository.JournalPath(thread)
 					requireNoError(t, err)
-					if bytes.Count(readSwitchJournal(t, path), []byte(`"event_kind":"compaction_completed"`)) != 1 || bytes.Contains(captured[1], []byte(`"system":`)) {
-						t.Fatal("expected one committed summary without Plan instructions")
+					if bytes.Count(readSwitchJournal(t, path), []byte(`"event_kind":"compaction_completed"`)) != 1 {
+						t.Fatal("expected one committed summary")
 					}
 					for i, body := range captured {
 						var wire struct {

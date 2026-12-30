@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"easycode/internal/domain"
+	"easycode/internal/provider"
 	"easycode/internal/tool"
 )
 
@@ -56,23 +57,22 @@ type customToolFormat struct {
 	Definition string `json:"definition"`
 }
 
-func buildResponsesRequest(
-	model string,
-	history []nativeHistoryEntry,
-	projectInstructions *domain.ProjectInstructionsSnapshot,
-	toolView tool.FacadeView,
-) responsesRequest {
-	input := make([]NativeItem, 0, len(history))
-	if projectInstructions != nil && projectInstructions.HasDocuments() {
-		input = append(input, NewUserItem(projectInstructions.RenderedText()))
+func buildResponsesRequest(model string, sources provider.SamplingSources[nativeHistoryEntry]) responsesRequest {
+	input := make([]NativeItem, 0, len(sources.History)+2)
+	if project := sources.Instructions; project != nil {
+		input = append(input, NewUserItem(project.RenderedText()))
 	}
-	for _, entry := range history {
+	if sources.Skills.HasEntries() {
+		input = append(input, NewUserItem(sources.Skills.RenderedText()))
+	}
+	// 窗口已经是独立快照。请求只重排外层切片，原生内容保持只读。
+	for _, entry := range sources.History {
 		for item := range nativeRequestItems(entry) {
-			input = append(input, item.clone())
+			input = append(input, item)
 		}
 	}
 
-	facades := toolView.Facades()
+	facades := sources.Tools.Facades()
 	tools := make([]responseTool, 0, len(facades))
 	for _, facade := range facades {
 		switch facade.WireKind() {
@@ -92,13 +92,17 @@ func buildResponsesRequest(
 			tools = append(tools, responseTool{Type: "custom", Name: facade.Name(), Description: facade.Description(), Format: &customToolFormat{Type: format.Type(), Syntax: format.Syntax(), Definition: format.Definition()}})
 		}
 	}
-	return responsesRequest{
-		responsesInputFields: responsesInputFields{Model: model, Input: input, Tools: tools},
-		Stream:               true,
+	request := responsesRequest{
+		responsesInputFields: responsesInputFields{
+			Model: model, Instructions: sources.ModeInstructions(), Input: input, Tools: tools,
+		},
+		Stream: true,
 		responsesStorageFields: responsesStorageFields{
 			Include: []string{"reasoning.encrypted_content"},
 		},
 	}
+	request.applyInference(sources.Inference)
+	return request
 }
 
 func (request *responsesRequest) applyInference(settings domain.InferenceSettings) {

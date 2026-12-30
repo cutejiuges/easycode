@@ -13,8 +13,10 @@ import (
 
 const commandsName = "ps"
 
-func commandsSupported() bool {
-	return runtime.GOOS == "darwin" || runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+func commandsSupported() bool { return runtime.GOOS == "darwin" || linuxCommandsSupported() }
+
+func linuxCommandsSupported() bool {
+	return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 }
 func isCommandsName(name string) bool  { return name == commandsName && commandsSupported() }
 func isCommandsSlash(head string) bool { return head == "/"+commandsName && commandsSupported() }

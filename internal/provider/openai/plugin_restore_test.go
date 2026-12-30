@@ -54,6 +54,7 @@ func TestPluginFixedNativeRestorePreservesOpaqueOrderCacheAndPrivateRevision(t *
 	if !bytes.Equal(before.Bytes(), private.Bytes()) || !live.TestCacheSources(t).Equal(changed.TestCacheSources(t)) {
 		t.Fatal("private attachment revision polluted model-visible bytes")
 	}
+	testsupport.CheckSkillRequestSources(t, live, restored, sampling, testOpenAIProjectInstructions(t, "AGENTS.md", "Project rule"))
 	forged := bytes.Replace(bytes.Split(bytes.TrimSpace(fixture), []byte("\n"))[0], []byte(`"directory":"qa"`), []byte(`"directory":"docs"`), 1)
 	envelope, err := provider.NewNativeCommitEnvelope(domain.ProviderOpenAI, "responses", forged)
 	if err != nil {

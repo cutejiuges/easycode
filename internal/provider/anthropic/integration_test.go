@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"easycode/internal/codec"
+	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
 	"easycode/internal/provider"
 	"easycode/internal/provider/testsupport"
@@ -78,18 +79,18 @@ func TestConversationUsesNativeHistoryAcrossTwoTurnsAndBaseURLForms(t *testing.T
 			if len(requests) != 2 {
 				t.Fatalf("request count: %d", len(requests))
 			}
-			firstCompiled, err := compileMessagesRequest("claude-test", DefaultMaxOutputTokens, append([]nativeHistoryEntry(nil), testInputEntry(t, newUserMessage("first"))), nil, testAnthropicToolView(t))
+			firstCompiled, err := testSamplingPlan(t, "claude-test", []nativeHistoryEntry{testInputEntry(t, newUserMessage("first"))}, nil, testsupport.ToolCatalog(t)).body(domain.AnthropicCacheDisabled)
 			if err != nil {
 				t.Fatalf("compile first expected request: %v", err)
 			}
-			secondCompiled, err := compileMessagesRequest("claude-test", DefaultMaxOutputTokens, append(testAssociatedHistory([]nativeHistoryEntry{testInputEntry(t, newUserMessage("first")), {
+			secondCompiled, err := testSamplingPlan(t, "claude-test", append(testAssociatedHistory([]nativeHistoryEntry{testInputEntry(t, newUserMessage("first")), {
 				Kind: nativeHistorySample,
 				Assistant: nativeMessage{Role: roleAssistant, Content: []NativeItem{
 					{Type: blockTypeThinking, Thinking: "private", Signature: "opaque-signature"},
 					{Type: blockTypeRedactedThinking, RedactedData: "opaque-data"},
 					{Type: blockTypeText, Text: "answer"},
 				}},
-			}}), testInputEntry(t, newUserMessage("second"))), nil, testAnthropicToolView(t))
+			}}), testInputEntry(t, newUserMessage("second"))), nil, testsupport.ToolCatalog(t)).body(domain.AnthropicCacheDisabled)
 			if err != nil {
 				t.Fatalf("compile second expected request: %v", err)
 			}
@@ -195,8 +196,13 @@ func runCompletedAnthropicTurn(t *testing.T, conversation provider.Conversation,
 
 func TestProviderRequestErrorIsSanitizedAndNotRetried(t *testing.T) {
 	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, r *http.Request) {
 		requests++
+		var request messagesRequest
+		body, err := io.ReadAll(r.Body)
+		if err != nil || codec.Unmarshal(body, &request) != nil || request.System != contextplan.WorkModeInstructions(domain.WorkModeDefault) {
+			t.Error("rejected request lacked default instructions")
+		}
 		writer.WriteHeader(http.StatusUnauthorized)
 		_, _ = io.WriteString(writer, "sensitive-response-body")
 	}))

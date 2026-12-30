@@ -135,6 +135,15 @@ func forbiddenDependency(source, target string) bool {
 	}
 	layer, _, _ := strings.Cut(src, "/")
 	to, _, _ := strings.Cut(dst, "/")
+	if src == "executor/linuxinstall" {
+		return dst != "executor/linuxfs"
+	}
+	if src == "executor/linuxfs" {
+		return true
+	}
+	if dst == "executor/linuxinstall" || dst == "executor/linuxfs" {
+		return src != "tool/builtin" && (src != "app" || dst != "executor/linuxinstall")
+	}
 	if inPackage(src, "executor/stdio") {
 		return dst != "extension/localfile" && dst != "codec"
 	}

@@ -6,17 +6,7 @@ import (
 	"easycode/internal/domain"
 	"easycode/internal/provider"
 	"easycode/internal/provider/testsupport"
-	"easycode/internal/tool"
 )
-
-func testAnthropicToolView(t *testing.T) tool.FacadeView {
-	t.Helper()
-	view, err := testsupport.ToolCatalog(t).View(domain.ProviderAnthropic)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return view
-}
 
 func testAnthropicTurnInput(t *testing.T, conversation provider.Conversation, text string) provider.TurnInput {
 	t.Helper()

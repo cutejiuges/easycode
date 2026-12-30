@@ -495,16 +495,18 @@ headless 无交互宿主遇到 `ask` 时默认失败关闭。未来若支持预�
 
 #### Linux 前台命令隔离
 
-[平台入口](../../internal/tool/builtin/exec_linux.go)仅在 Linux amd64、arm64 构建启用。`linux-workspace-offline-cli-inbound` 和 `linux-minimal-command-environment` 绑定最终候选。运行环境不继承宿主变量。目录及用户可见限制见[使用指南](../usage.md#linux-执行条件)。构建声明、实际命令许可和 Hook 执行相互独立。
+[平台入口](../../internal/tool/builtin/exec_linux.go)仅在 Linux amd64、arm64 构建启用。`linux-workspace-offline-user-cli-inbound` 和 `linux-minimal-command-environment` 绑定最终候选。运行环境不继承宿主变量。目录及用户可见限制见[使用指南](../usage.md#linux-执行条件)。构建声明、实际命令许可和 Hook 执行相互独立。
 
 1. [App](../../internal/app/command_source_linux.go)在执行时用已有的 `Layout.CheckSource` 和配置加载时取得的文件身份，检查每个实际目录与存储、选中配置和独立 Catalog 的关系。禁止多链接和已加载文件替换，缺失配置仅核对已有祖先。校验通过回调注入，工具层不读取配置、会话或凭据。
 2. [启动器](../../internal/tool/builtin/sandbox_launch_linux.go)绑定已打开的工作区、工作目录与[真实来源](../../internal/tool/builtin/sandbox_sources_linux.go)，复核受信别名、对象和挂载表。要求非特权身份、本地受支持文件系统和可确认的挂载关系。出现嵌套挂载、同一挂载点堆叠、额外同设备挂载、非根映射或无法确认的来源即拒绝。旧视图的句柄只用于比对。
 3. 宿主在批准并接纳执行后选择一次准备方式。首次缺少发行版规则或工具时，[原生路径](../../internal/tool/builtin/sandbox_mount_linux.go)用独立 user、mount、PID、network、IPC、UTS 空间，非递归克隆来源并私有化传播，切根后核对 cwd，锁定 securebits 并撤权。选定后失败不切换路径。
-4. [发行版路径](../../internal/tool/builtin/sandbox_bwrap_linux.go)采用 Claude Code 的独立会话与父进程退出约束、Codex 的固定描述符绑定与 PID 1 监督。宿主[核对受信目录和文件](../../internal/tool/builtin/sandbox_program_linux.go)，用固定句柄执行系统工具。无 proc 的私有根通过 `--ro-bind-fd` 复用正在运行的映像。额外授权仅限公开的 `/usr/local/bin/easycode`，只用其父目录检查存储冲突。程序在 `/.easycode-init` 可见，不复制文件或挂载安装目录。
+4. [发行版路径](../../internal/tool/builtin/sandbox_bwrap_linux.go)采用 Claude Code 的独立会话与父进程退出约束、Codex 的固定描述符绑定与 PID 1 监督。宿主[核对受信目录和文件](../../internal/tool/builtin/sandbox_program_linux.go)，用固定句柄执行系统工具。无 proc 的私有根通过 `--ro-bind-fd` 复用正在运行的映像。`/usr/bin/easycode` 沿用系统读根。读根外只接受受信的 `/usr/local/bin/easycode` 或[按正在运行的映像核验的用户单文件](../../internal/executor/linuxinstall/identity_linux.go)。后者按实际路径逐级检查，安装目录固定到描述符并参与私有存储检查、交接和最终放行复核。不从 PATH 或当前 HOME 猜测来源。程序在 `/.easycode-init` 可见，不复制文件或挂载安装目录。
 5. 发行版工具创建六类独立空间。[内层入口](../../internal/tool/builtin/sandbox_init_linux.go)恢复父进程死亡信号，[宿主](../../internal/tool/builtin/sandbox_identity_linux.go)只在首次通知接收内核凭证和 pidfd，核对父子关系、AppArmor、映射、能力、no_new_privs、内外层实际执行文件及[最终视图](../../internal/tool/builtin/sandbox_view_linux.go)，再确认读根与授权位置仍然一致才传命令。以目标句柄的挂载编号关联同一挂载空间的传播属性。工作区可写，系统目录只读。只允许四个核准字符设备按用途读写。拒绝 `shared:`，允许仅接收上游事件的挂载，放行后宿主挂卸载可能改变可见内容。
 6. 两条路径的 PID 1 在固定线程核对工作目录、关闭附件并应用[系统调用白名单](../../internal/tool/builtin/sandbox_filter_linux.go)。Shell 只继承空输入和双流。[控制通道](../../internal/tool/builtin/sandbox_control_linux.go)分开准备、就绪、放行、真实启动、前台退出与拒绝。就绪后复核来源和最终绑定。`process.Owner` 从交接开始计时，串行裁决放行与停止。放行后至多转发一次 TERM，250 ms 后按 pidfd 升级。内层回收前台和孤儿，宿主只等待直接子进程一次，双流独立排空。
 7. 内层身份发布与强停按本次调用原子裁决。强停先到则关闭准备发送方向，已接管时先停内层。外层退出不能代替内层回收。若工具已自行转交内层的强停退出码，必须同时有本次向存活的内层发送强停信号成功的记录及两层退出证据，才能确认主动停止。未经核验的句柄不用于发信号，身份尚未接管时等待准备通道对端全部关闭。确认未启动时不报用户退出码，真实非零退出按原样报告。失证时按 `outcome_uncertain` 封闭本次执行，保留命令详情的检查提示。后台、原生输出配对和恢复复用原链路。
-8. 工作区、系统读根与公开程序目录共用存储检查。复核因取消中断时保留上下文错误，停止交接或放行。[进程所有者](../../internal/executor/process/owner.go)在尚未放行、本次上下文已取消且最终等待确认同一原因时认定取消。已接纳的超时、清理不确定及真实退出优先。
+8. 工作区、系统读根与核验所需的安装父目录共用存储检查。复核因取消中断时保留上下文错误，停止交接或放行。[进程所有者](../../internal/executor/process/owner.go)在尚未放行、本次上下文已取消且最终等待确认同一原因时认定取消。已接纳的超时、清理不确定及真实退出优先。
+
+[显式检查](../../internal/tool/builtin/sandbox_check_linux.go)只接收有期限的上下文。它为固定的 `/bin/true` 建立[独占空目录](../../internal/tool/builtin/sandbox_workspace_linux.go)，从计划组装到启动、双流排空、等待和回收都使用上述执行链。普通命令仍须验证完整候选和应用存储，检查不创建工具调用、审批、Session 或 artifact。检查阶段只在当次执行边界记录，`Done` 后才结合放行、Shell 启动、真实退出和清理形成报告。发现替换、非空目录或不确定结果时保留现场，拒绝递归清理。普通命令不会隐式运行检查，历史提示只读已提交结果。
 
 该切片选择 Exec 优先于整文件 Write，是为了补齐已有“读取/搜索 → Patch → 执行验证 → 总结”的真实闭环。Claude Code 2.1.88 的 Bash 批准、默认 No、命令摘要/展开详情指导产品交互；Codex `c248f6d48b` 的 unified_exec、Seatbelt 与进程 owner 分层指导内核边界。两者均只读参考：不引入 Claude Code 的流内提前副作用，也不提前复制 Codex 的 PTY/后台句柄；当前保留双 Provider 原生 call/output 语义，并以 durable started 作为执行接收点。具体证据和范围取舍见 `add-command-execution` 的 proposal/design。
 

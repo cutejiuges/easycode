@@ -80,6 +80,11 @@ func (conversation *Conversation) closeWebsocket() {
 	}
 	conversation.wsResponseID = ""
 }
+
+func (conversation *Conversation) webSocketEnabled() bool {
+	return conversation.provider.config.CachePolicy.Transport() == domain.OpenAIWebSocketAuto && !conversation.httpFallback.Load()
+}
+
 func (conversation *Conversation) startRequest(ctx context.Context, plan samplingRequestPlan, request codec.CanonicalJSON, comparison provider.RequestComparison) (<-chan transport.SSEMessage, requestSelection, func(), error) {
 	selection := requestSelection{transport: domain.TransportHTTP, mode: domain.RequestFull, reason: domain.ResetNone, fallback: domain.FallbackNone}
 	cleanup := func() {}
@@ -87,7 +92,7 @@ func (conversation *Conversation) startRequest(ctx context.Context, plan samplin
 	if purpose == domain.RequestSummary {
 		conversation.closeWebsocket()
 	}
-	if conversation.provider.config.CachePolicy.Transport() == domain.OpenAIWebSocketAuto && !conversation.httpFallback.Load() {
+	if conversation.webSocketEnabled() {
 		conn := conversation.socket
 		reset := false
 		if conn != nil && conn.Closed() {

@@ -68,6 +68,9 @@ func TestExecApprovalDefaultNoAndExactDecisionRouting(t *testing.T) {
 			model.editor.composer = composerWithText(t, "keep draft")
 			event := mustExecApproval(t)
 			model = openTestCommand(t, model, event)
+			if strings.Contains(model.View(), "CLI file may be read and run") != linuxCommandsSupported() {
+				t.Fatal(model.View())
+			}
 			if model.approval == nil || model.approval.selected != 1 {
 				t.Fatal("Exec must default to No")
 			}
@@ -218,7 +221,7 @@ func TestCommandReviewTracksPathAndRewrite(t *testing.T) {
 	paint(32, 18)
 	shell = pickerKey(shell, tea.KeyEnd)
 	paint(39, 18)
-	if !strings.Contains(shell.View(), "running.") {
+	if !strings.Contains(shell.View(), "running.") || linuxCommandsSupported() && !strings.Contains(shell.View(), "installation directory") {
 		t.Fatal(shell.View())
 	}
 	shell = pickerKey(shell, tea.KeyCtrlG)

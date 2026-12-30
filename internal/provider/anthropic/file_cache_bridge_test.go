@@ -101,13 +101,16 @@ func TestFileStopCacheBridgeUsesActualMessagesAndRestoresExactly(t *testing.T) {
 				t.Run(fmt.Sprintf("project=%t/summary=%t/%s", project, summary, mode), func(t *testing.T) {
 					var original []byte
 					for _, conversation := range []*Conversation{c, restored} {
-						plan, err := conversation.planSamplingRequest(conversation.history.Snapshot(), input)
+						window := conversation.history.Snapshot()
+						var plan samplingRequestPlan
+						var err error
+						if summary {
+							plan, err = conversation.planCompactionRequest(window, testsupport.CompactionInput(t, input, "one-off summary guidance", 4096))
+						} else {
+							plan, err = conversation.planSamplingRequest(window, input)
+						}
 						if err != nil {
 							t.Fatal(err)
-						}
-						if summary {
-							plan.request.Messages = append(plan.request.Messages, newUserMessage("one-off summary guidance"))
-							plan.purpose = domain.RequestSummary
 						}
 						body, err := plan.body(mode)
 						if err != nil {

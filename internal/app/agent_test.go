@@ -14,6 +14,7 @@ import (
 
 	"easycode/internal/codec"
 	"easycode/internal/config"
+	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/headless"
@@ -75,6 +76,11 @@ func TestForegroundAgent(t *testing.T) {
 				requireNoError(t, codec.Unmarshal(body, &wire))
 				text := string(body)
 				child := i == 1 || i == 2
+				var executionRole domain.AgentRole
+				if child {
+					executionRole = domain.AgentRole(role)
+				}
+				assertExecutionInstructions(t, family, body, contextplan.ExecutionInstructions(domain.WorkModeDefault, executionRole))
 				if !strings.Contains(text, "FROZEN_WORKSPACE_RULES") || strings.Contains(text, "CHANGED_WORKSPACE_RULES") ||
 					strings.Contains(text, "PARENT_ONLY_SCOPE") == child || strings.Contains(text, "CHILD_ONLY_EVIDENCE") != (i == 2) ||
 					child && (!strings.Contains(text, "@guide.txt /inspect source") || len(wire.Tools) != 4 ||

@@ -152,7 +152,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         try:
             assert [item["name"] for item in body["tools"]] == expected_names(family, plan), body["tools"]
             instruction = body.get("system" if family == "anthropic" else "instructions")
-            assert bool(instruction) == plan
+            assert isinstance(instruction, str) and instruction.startswith("You are in Plan mode." if plan else "You are EasyCode,")
             if number > 1:
                 # 普通模式中已配对的调用在 Plan 的原生输入中仍然存在。
                 assert json.dumps(body).count('"call-1-0"') == 2, "prior call and result must both be present"

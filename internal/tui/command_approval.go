@@ -26,6 +26,8 @@ type commandLine struct {
 	offset int
 }
 
+const linuxCLIFileScope = "CLI file may be read and run"
+
 // 按源字节重定位。实际换行和终端折行使用不同的栏标。
 func reviewLines(text string, width int, command bool) []commandLine {
 	layout := buildComposerLayout(text, width-2)
@@ -78,7 +80,11 @@ func (o *approvalOverlay) prepareCommand(width int) {
 	full = appendRows(full, reviewLines(timeout, w, false), len(directory)+1)
 	start := len(directory) + len(timeout) + 2
 	full = appendRows(full, cmd, start)
-	reason := reviewLines(o.request.Reason, w, false)
+	detail := o.request.Reason
+	if linuxCommandsSupported() {
+		detail += "\n" + linuxCLIFileScope + ".\nNo extra access to the\ninstallation directory."
+	}
+	reason := reviewLines(detail, w, false)
 	full = appendRows(full, reason, start+len(command)+1)
 	if o.request.InputRewrite.Kind() == protocol.PreInputSelected {
 		cmd = appendRows(cmd, reason, len(command)+1)
@@ -125,6 +131,9 @@ func (o *approvalOverlay) commandScope(small, color bool) ([]string, bool) {
 	}
 	if commandsSupported() {
 		lines = append(lines, wrapApprovalDiff("You can background eligible commands later", w)...)
+	}
+	if linuxCommandsSupported() {
+		lines = append(lines, wrapApprovalDiff(linuxCLIFileScope, w)...)
 	}
 	if hidden {
 		lines = append(lines, styled(color, "1;33", "Ctrl+G review path"))
@@ -205,7 +214,7 @@ func (m Model) commandPanel() approvalPanel {
 	if m.widthOrDefault() < 27 || h < 4 || o.rewriteTooSmall(m.widthOrDefault(), h) {
 		return tiny()
 	}
-	small := w < 40 || h <= 10
+	small := w < 40 || h <= 10 || linuxCommandsSupported() && h <= 13
 	title := fmt.Sprintf("Shell #%d", e.previous.number+1)
 	if !small {
 		title = fmt.Sprintf("Shell approval #%d", e.previous.number+1)

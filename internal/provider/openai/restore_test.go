@@ -129,16 +129,21 @@ func TestRestoreConversationMatchesUninterruptedNextRequest(t *testing.T) {
 
 	next := NewUserItem("third")
 	projectInstructions := testOpenAIProjectInstructions(t, "AGENTS.md", "same-startup-snapshot")
-	uninterruptedToolView := testOpenAIToolView(t)
-	restoredToolView := testOpenAIToolView(t)
-	if uninterruptedToolView.Fingerprint() != restoredToolView.Fingerprint() {
-		t.Fatal("restored tool catalog fingerprint differs")
-	}
-	uninterruptedRequest, err := compileResponsesRequest(instance.config.Model, append(uninterrupted.historySnapshot(), testInputEntry(t, next)), &projectInstructions, uninterruptedToolView)
+	uninterruptedCatalog, restoredCatalog := testsupport.ToolCatalog(t), testsupport.ToolCatalog(t)
+	uninterruptedToolView, err := uninterruptedCatalog.View(domain.ProviderOpenAI)
 	if err != nil {
 		t.Fatal(err)
 	}
-	restoredRequest, err := compileResponsesRequest(instance.config.Model, append(restored.historySnapshot(), testInputEntry(t, next)), &projectInstructions, restoredToolView)
+	restoredToolView, err := restoredCatalog.View(domain.ProviderOpenAI)
+	if err != nil || uninterruptedToolView.Fingerprint() != restoredToolView.Fingerprint() {
+		t.Fatal("restored tool catalog fingerprint differs", err)
+	}
+	uninterruptedRequest, err := testSamplingPlan(t, instance.config.Model, append(uninterrupted.historySnapshot(), testInputEntry(t, next)), &projectInstructions, uninterruptedCatalog).body()
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoredPlan := testSamplingPlan(t, instance.config.Model, append(restored.historySnapshot(), testInputEntry(t, next)), &projectInstructions, restoredCatalog)
+	restoredRequest, err := restoredPlan.body()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +169,7 @@ func TestRestoreConversationMatchesUninterruptedNextRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restoredShape := buildResponsesRequest(instance.config.Model, append(restored.historySnapshot(), testInputEntry(t, next)), &projectInstructions, restoredToolView)
+	restoredShape := restoredPlan.request
 	if first.Fingerprint() != second.Fingerprint() || len(restoredShape.Input) != 21 ||
 		restoredShape.Input[0].Content[0].Text != projectInstructions.RenderedText() || restoredShape.Input[5].Type != "future_item" ||
 		restoredShape.Input[7].CallID != "call-glob" || restoredShape.Input[8].CallID != "call-grep" || restoredShape.Input[9].CallID != "call-read" ||
@@ -177,11 +182,12 @@ func TestRestoreConversationMatchesUninterruptedNextRequest(t *testing.T) {
 	}
 
 	changedProjectInstructions := testOpenAIProjectInstructions(t, "AGENTS.md", "changed-startup-snapshot")
-	changedRequest, err := compileResponsesRequest(instance.config.Model, append(restored.historySnapshot(), testInputEntry(t, next)), &changedProjectInstructions, testOpenAIToolView(t))
+	changedPlan := testSamplingPlan(t, instance.config.Model, append(restored.historySnapshot(), testInputEntry(t, next)), &changedProjectInstructions, testsupport.ToolCatalog(t))
+	changedRequest, err := changedPlan.body()
 	if err != nil {
 		t.Fatal(err)
 	}
-	changedShape := buildResponsesRequest(instance.config.Model, append(restored.historySnapshot(), testInputEntry(t, next)), &changedProjectInstructions, testOpenAIToolView(t))
+	changedShape := changedPlan.request
 	if bytes.Equal(changedRequest.Bytes(), restoredRequest.Bytes()) ||
 		!reflect.DeepEqual(changedShape.Input[1:], restoredShape.Input[1:]) ||
 		changedShape.Input[0].Content[0].Text == restoredShape.Input[0].Content[0].Text {

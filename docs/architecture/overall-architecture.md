@@ -404,11 +404,12 @@ OpenAI 当前 native payload 保存用户 Responses item、有序 output items �
 
 ### 6.2 上下文分段
 
-当前已实现不可变、强类型且可验证的 `CachePlan`、stable-prefix fingerprint 和 ContextPlanner。计划依次输出 `provider_profile`、`tool_catalog`、可选 `project_instructions`、可选 `skill_catalog`、`committed_history`、`current_input`；当前操作所选工具的稳定 facade/schema 进入 catalog segment、估算与 fingerprint，实际 command、workdir、approval 和宿主环境不得污染稳定前缀。项目快照非空时以 `replace + project-stable` 进入稳定前缀，history 为 turn-stable，当前输入为 volatile。当前分段如下：
+当前已实现不可变、强类型且可验证的 `CachePlan`、stable-prefix fingerprint 和 ContextPlanner。计划依次输出 `provider_profile`、`tool_catalog`、可选 `mcp_catalog`、可选 `project_instructions`、可选 `skill_catalog`、`committed_history`、`current_input`；当前操作所选工具的稳定 facade/schema 进入 catalog segment、估算与 fingerprint，实际 command、workdir、approval 和宿主环境不得污染稳定前缀。项目快照非空时以 `replace + project-stable` 进入稳定前缀，history 为 turn-stable，当前输入为 volatile。当前分段如下：
 
 ```text
 provider_profile       replace / stable
 tool_catalog           replace / stable
+[mcp_catalog]          replace / session-stable
 [project_instructions] replace / project-stable
 [skill_catalog]        replace / project-stable
 committed_history      append / turn-stable
@@ -426,9 +427,15 @@ current_input          replace / volatile
 - 工具描述、system prompt 和 catalog 的变更必须显式提高 revision 或改变 fingerprint。
 - Provider request golden test 应覆盖最终 wire JSON，而不仅是中间领域对象。
 
-[模式指令](../../internal/context/work_mode.go)是普通采样的单一文本来源。`domain.WorkMode` 只定义选择值与合法性。ContextPlanner 从冻结模式估算原文并计算摘要。Provider 的 `SamplingSources.ModeInstructions()` 从同一模式派生原文，分别写入 Responses 的 `instructions` 和 Messages 的 `system`。项目指令与 Skill 顺序保持独立。工具、Stop 和自动压缩后继续同一操作时保留选择。压缩摘要只接收独立关注点，使用完整目录并禁用工具调用。批准方案后新开的实施操作、恢复后的初始选择均为默认模式。
+[执行指令](../../internal/context/work_mode.go)由上下文规划与两家请求编译器共用。`ReadSamplingSources` 先按 `RequestPurpose` 区分采样与独立摘要。采样时优先选择 Explore 或 Review 自己的只读指令，主代理按工作模式选择编程或规划指令。Messages 写入顶层 `system`，Responses 写入 `instructions`。项目规则、技能目录、附件和工具结果各自保留原生位置。指令不进入原生历史、Session 或权限判定。
 
-当前 ContextPlanner 的 `provider_profile` 包含 family、model、既有固定 schema revision 和可省略的非默认 request_policy 身份。仅 Plan 增加 `planning_instructions_digest`，默认模式省略指令及其摘要。该段不包含 API key、base URL、预算、cwd、Session identity 或其他动态状态。`project_instructions` 使用结构化快照的内容派生 revision 和 canonical bytes，不包含绝对项目根、mtime、inode 或 Session identity；正文或项目根相对来源变化才改变该 segment。`committed_history` 的 source revision 来自 Provider committed native revision，而不是语义 turn 数；Provider footprint 与语义历史估算是包含关系，使用 `max(semantic_visible, provider_native)` 合并，禁止相加造成可见文本重复计数。
+每次规划只构造一次 profile 和内置工具的稳定分段，预算来源与缓存计划共用其修订号。请求编译器只读已冻结的项目、技能和独立原生窗口快照，按项目规则、技能目录、原生历史的顺序构造新的外层数组。Messages 从实际追加的前缀条数和最近一次采样位置选择缓存断点，TTL 标记只写入发送副本。
+
+Default 主代理的固定正文为 1,024 字节，按 `byte_heuristic_v1` 估算 256 token，每个普通窗口只计一次。Plan、Explore、Review 分别估算 316、112、128 token。工具、追加输入、Stop 和压缩后继续采样沿用当前操作的指令。动态工具声明可以收缩，发送前按实际目录重算 `mcp_catalog` 和组合指纹。批准方案后新开的实施操作使用 Default，仍需按实际工具调用审批。恢复本身不采样。
+
+手动、自动及分支摘要只使用专用提示，保留完整内置目录并禁用工具选择。子角色或带 MCP 后缀的目录不能用作摘要来源。摘要与连接探测均省略顶层执行指令。摘要生成按实际编码独立核算预算，替换窗口和导入目标按各自的普通指令重新检查。只有成功提交的普通采样推进普通缓存基线。
+
+`provider_profile` 包含 family、model、既有固定 schema revision、可选的非默认 `request_policy` 身份与 `planning_instructions_digest`。后者为实际指令原文的 SHA-256，来源 revision 为规范 profile 字节的 SHA-256。该段不包含 API key、base URL、预算、cwd、Session identity 或其他动态状态。`project_instructions` 使用结构化快照的内容派生 revision 和 canonical bytes，不包含绝对项目根、mtime、inode 或 Session identity；正文或项目根相对来源变化才改变该 segment。`committed_history` 的 source revision 来自 Provider committed native revision，而不是语义 turn 数；Provider footprint 与语义历史估算是包含关系，使用 `max(semantic_visible, provider_native)` 合并，禁止相加造成可见文本重复计数。
 
 ContextPlanner 的语义视图、原生体量和 revision 从一次已提交窗口捕获派生。摘要预检冻结同一窗口，先验证请求预算，再读取该窗口的语义投影。各适配器复用自身原生条目的遍历来编译请求、估算体量及核对摘要来源。OpenAI 从同一冻结计划生成完整 HTTP 请求与 WebSocket 后缀，传输选择和收据共用一次 canonical 前缀比较。Anthropic 在编译期取得 marker 的位置及计数，沿用自己的 TTL 和 scope 规则。
 
@@ -443,6 +450,8 @@ token 估算当前使用版本化本地 `byte_heuristic_v1`，明确标记 `esti
 已实现 omit/thread 的稳定 prompt_cache_key；key 只由命名空间与合法 ThreadID 派生。HTTP/SSE 默认且继续由 Resty 提供；可选 websocket_auto 通过 transport 封装 coder/websocket v1.8.14，保持 store=false，不转用服务端持久化。
 
 完整逻辑请求总是可独立编译。WebSocket 的 response.create 省略 stream，只有同一连接上已经 durable finalize 的响应、完全相同的非 input 属性和精确原生前缀才可使用 previous_response_id + suffix。首次、恢复、失败、外层取消、换连接与压缩后发送 full；摘要独立 full 连接，不成为普通基线。写生成请求前仅对明确不可用或握手 404/405/426 固定回退 HTTP；写入后失败不自动重发。thinking/encrypted/phase 与未知字段参与字节比较。
+
+[输入预检](../../internal/provider/openai/user_input.go)在候选提交前编码完整逻辑请求。`websocket_auto` 尚未固定回退时，同时按无游标完整 `response.create` 校验 16 MiB 上限，保证连接失效后可以重建这份候选。纯 HTTP 和已固定回退的会话只校验 HTTP。预检不拨号、不更新游标或触发回退。增量帧只裁剪 `input`，仍带相同的 `instructions`。实际发送时仍检查最终帧，后续工具输出和游标可能改变大小。
 
 每个连接一个活动读写 owner；空闲无 reader，实例登记持有唯一完成信号。握手/写期限 30 秒、事件 4 MiB、请求 16 MiB、读空闲复用既有配置。常规关闭先等控制退出，再关闭 Provider 和 writer。等待控制超时可提前关闭 Provider，随后仍须等控制退出和 writer 最终清理，保持独占租约。详见 [ADR-0009](adr/0009-provider-cache-and-transient-continuation.md)。
 
@@ -941,6 +950,8 @@ Session 的 compaction_started/completed/failed 具有强类型 scope（manual�
 进程内信任请求携带规范声明与目标，不传递本地委托资格。观察事件与异步声明不进入交互信任请求。TUI 按事件、`HookScope` 值和声明引用定位，标签只供展示。刷新时按原引用保留仍存在的详情。若声明消失，先撤销其待确认操作，再退回列表。工具检查计划只冻结调用身份、事件、能力、引用和计划摘要。Runtime 依冻结的阻断项和结果码生成模型预览，补偿未决计划时按已完成前缀或未完成检查的序号定位。已提交的结果沿用原字节。压缩检查与会话启动仍各自核对触发范围和启动来源。
 
 同步门禁在 exclusive 屏障内、候选准备前冻结计划并 Sync。AgentLoop 接受真实触发时的信任响应。用户、项目和原生插件均默认拒绝，授权只在本 Runtime 的 Session 和工作区内生效，按来源 revision 与声明指纹隔离。headless 匹配同步 Pre 时以 `hook_trust_required` 关闭，无匹配不增添门禁记录。
+
+Linux 首次使用有两个[独立命令](../../cmd/easycode/setup.go)。`install --user` 经 app 调用 [linuxinstall](../../internal/executor/linuxinstall/install_linux.go)，仅从当前映像向用户目录进行无覆盖发布。匿名文件写入、逐字节摘要校验和同步后才接纳发布，链接后等待目录同步、写端关闭及身份复核。`sandbox check` 经 [app](../../internal/app/sandbox_check.go) 设置三秒工作期限，在[原有启动器](../../internal/tool/builtin/sandbox_launch_linux.go)执行固定命令，再根据启动、等待和清理证据归类。两者复用 [linuxfs](../../internal/executor/linuxfs/mount_linux.go) 的挂载和文件身份判定，不加载聊天配置或创建会话。检查不承担正式工具审批，程序位置与检查结果不进入模型请求、历史或缓存。
 
 Exec 与 Hook 共用 `executor/process.Owner`，由窄 launcher/handle/clock 注入平台策略，保持独立业务结果、输出与 artifact 策略。Darwin Hook adapter 复用目录 FD、内部 helper、kqueue 注册后放行的启动屏障，采用工作区只读、禁网及最小环境；不存在未受限 fallback。Owner 同时持有 stdin writer、双流 reader、退出观察、原组清理和直接 Wait，Done 只在 owned 清理结束后关闭。Linux 的[原生隔离与发行版 Bubblewrap](tool-system.md#linux-前台命令隔离)共用该 Owner。进程适配层核实辅助进程的身份与回收，Owner 串行裁决命令放行、取消和超时。Hook 进程和宿主 Git 审阅仍限 Darwin。
 

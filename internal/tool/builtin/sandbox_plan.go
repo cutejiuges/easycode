@@ -32,16 +32,23 @@ func (*SandboxPlanner) Plan(candidate tool.ExecCandidate, workspaceRoot string) 
 		!filepath.IsAbs(workspaceRoot) || filepath.Clean(workspaceRoot) != workspaceRoot || !utf8.ValidString(workspaceRoot) || strings.ContainsRune(workspaceRoot, 0) {
 		return SandboxPlan{}, process.SandboxUnavailable
 	}
+	plan := assembleSandboxPlan(candidate.Invocation().Input(), workspaceRoot, fixed.sandbox.Revision())
+	plan.candidateFingerprint = candidate.Fingerprint()
+	return plan, nil
+}
+
+// assembleSandboxPlan 只组装执行视图。正式命令仍在 Plan 中完整验证并绑定候选身份。
+func assembleSandboxPlan(input tool.ExecInput, workspaceRoot, revision string) SandboxPlan {
 	temp, cache := workspaceRoot, filepath.Join(workspaceRoot, ".cache", "go-build")
 	if runtime.GOOS == "linux" {
 		temp, cache = "/tmp", "/tmp/go-build"
 	}
 	return SandboxPlan{
-		root: workspaceRoot, workdir: candidate.Invocation().Input().Workdir(), temporary: temp, cache: cache,
-		revision: candidate.Sandbox().Revision(), candidateFingerprint: candidate.Fingerprint(),
+		root: workspaceRoot, workdir: input.Workdir(), temporary: temp, cache: cache,
+		revision:   revision,
 		readRoots:  CommandReadRoots(workspaceRoot),
 		writeRoots: []string{workspaceRoot},
-	}, nil
+	}
 }
 
 // CommandReadRoots 返回当前命令策略的读取根；布局检查与实际 sandbox 共用此策略。

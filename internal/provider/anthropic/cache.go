@@ -85,13 +85,7 @@ func messageCachePositions(plan samplingRequestPlan) []cachePosition {
 		end--
 	}
 
-	prefixEnd := -1
-	if plan.project || plan.skills {
-		prefixEnd = 0
-		if plan.project && plan.skills {
-			prefixEnd = 1
-		}
-	}
+	prefixEnd := plan.request.prefixMessages - 1
 	bridgeEnd := plan.request.lastSampleMessage - 1
 	prefix, bridge, tail := cachePosition{ordinal: -1}, cachePosition{ordinal: -1}, cachePosition{ordinal: -1}
 	ordinal := 0

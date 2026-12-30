@@ -57,7 +57,7 @@ func commandFailure(a protocol.ToolActivityPayload) (label, guidance string) {
 	case "unsupported_platform":
 		return "Unsupported build", "The build used for this request did not support shell commands."
 	case "sandbox_unavailable":
-		return "Sandbox unavailable", "Check host isolation support."
+		return "Sandbox unavailable", "Command did not start. No verification was performed.\nOn Linux, run 'easycode sandbox check' using the full path to the same verified installation."
 	case "unsafe_storage_layout":
 		return "Unsafe storage layout", "Keep private storage and configuration outside command-visible paths."
 	case "process_start_failed":

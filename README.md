@@ -13,7 +13,9 @@ EasyCode 支持 **OpenAI Responses** 和 **Anthropic Messages**。提示词和�
 
 ## 快速开始
 
-准备 Git、Make 和 Go 1.24+。推荐在 macOS 上体验，其他平台请先查看[支持范围](docs/roadmap/capability-status.md#配置存储与平台)。
+Linux amd64、arm64 还有[用户安装和 Debian 包](docs/usage.md#linux-安装与更新)两种方式。只有取得可信签名的制品后才使用下载流程。当前开发版用源码构建。Ubuntu 24.04 默认镜像上，配置模型后可聊天、读项目并批准修改文件，本机 Shell 的实测被拒绝。可以用同一副本的 `sandbox check` 单独确认，不影响开始聊天。
+
+从源码构建需要 Git、Make 和 Go 1.24+。推荐在 macOS 上体验，其他平台请先查看[支持范围](docs/roadmap/capability-status.md#配置存储与平台)。
 
 ```bash
 git clone https://github.com/cutejiuges/easycode.git

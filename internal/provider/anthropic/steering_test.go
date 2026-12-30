@@ -102,11 +102,12 @@ func TestSteeringInputsPreviewCommitRestoreAndRequestEquivalence(t *testing.T) {
 		t.Fatalf("steering transcript order changed: %#v", liveTranscript)
 	}
 
-	liveBytes, err := compileMessagesRequest("fixture-model", 4096, conversation.historySnapshot(), nil, testAnthropicToolView(t))
+	livePlan := testSamplingPlan(t, "fixture-model", conversation.historySnapshot(), nil, testsupport.ToolCatalog(t))
+	liveBytes, err := livePlan.body(domain.AnthropicCacheDisabled)
 	if err != nil {
 		t.Fatal(err)
 	}
-	restoredBytes, err := compileMessagesRequest("fixture-model", 4096, restored.historySnapshot(), nil, testAnthropicToolView(t))
+	restoredBytes, err := testSamplingPlan(t, "fixture-model", restored.historySnapshot(), nil, testsupport.ToolCatalog(t)).body(domain.AnthropicCacheDisabled)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,14 +117,14 @@ func TestSteeringInputsPreviewCommitRestoreAndRequestEquivalence(t *testing.T) {
 	if testsupport.Footprint(t, conversation) != testsupport.Footprint(t, restored) {
 		t.Fatal("restored footprint changed")
 	}
-	shape := buildMessagesRequest("fixture-model", 4096, conversation.historySnapshot(), nil, testAnthropicToolView(t))
+	shape := livePlan.request
 	if len(shape.Messages) != 5 || shape.Messages[2].Content[0].Type != blockTypeToolResult || shape.Messages[3].Content[0].Text != texts[1] || shape.Messages[4].Content[0].Text != texts[2] || shape.Messages[1].Content[0].Signature != "opaque" || shape.Messages[1].Content[1].RedactedData != "redacted" {
 		t.Fatal("native steering order or opaque content changed")
 	}
 	// 输入身份只参与恢复关联，不得进入 Provider wire 或缓存内容。
 	changed := conversation.historySnapshot()
 	changed[len(changed)-1].InputMetadata.InputIDs[0] = "01900000-0000-7000-8000-000000000099"
-	changedBytes, err := compileMessagesRequest("fixture-model", 4096, changed, nil, testAnthropicToolView(t))
+	changedBytes, err := testSamplingPlan(t, "fixture-model", changed, nil, testsupport.ToolCatalog(t)).body(domain.AnthropicCacheDisabled)
 	if err != nil {
 		t.Fatal(err)
 	}

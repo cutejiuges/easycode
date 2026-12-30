@@ -276,7 +276,7 @@ TUI、一次性 `--print`/`--json` 和 stream-json 共用 AgentLoop。自动输�
 
 根记录、`thread_forked`、`thread_summary_forked` 与私有 Catalog 条目保存 `service_id`。它只标识实际 API 前缀，包含路径差异，不包含密钥或账号信息。服务地址、配置名、配置文件路径和密钥不写入这些元数据。允许同一服务更名或轮换密钥，无法区分仅凭密钥路由的租户。旧开发日志缺少服务标识时保留原文件并拒绝恢复。
 
-ContextPlanner 固定六类来源：`provider_profile -> tool_catalog -> [project_instructions] -> [skill_catalog] -> committed_history -> current_input`，使用 canonical bytes、内容 revision 与本地 `byte_heuristic_v1`。十一项真实工具纳入 schema/预算；配置/trust/真实命令和环境不污染稳定前缀。层级项目指令在正式装配聊天时首次成功加载后冻结。浏览启动选择器不读指令。本地 Skill catalog 仍由宿主冻结。Provider 缓存、三态 usage、`/cache`、`/context`、手动与阈值自动压缩已在 P4 切片交付，不能继续列为 P2 未实现。
+ContextPlanner 按固定顺序组织来源 `provider_profile -> tool_catalog -> [mcp_catalog] -> [project_instructions] -> [skill_catalog] -> committed_history -> current_input`，使用 canonical bytes、内容 revision 与本地 `byte_heuristic_v1`。十一项真实工具纳入 schema/预算；配置/trust/真实命令和环境不污染稳定前缀。层级项目指令在正式装配聊天时首次成功加载后冻结。浏览启动选择器不读指令。本地 Skill catalog 仍由宿主冻结。Provider 缓存、三态 usage、`/cache`、`/context`、手动与阈值自动压缩已在 P4 切片交付，不能继续列为 P2 未实现。
 
 P2 后续范围为更完整的会话检索/线程组织、费用与配额、后台索引和跨平台运行矩阵；全工具 artifact 与后台 Subagent 在对应阶段另行推进。没有 migration/legacy reader，不把尚未授权的兼容转换列为当前实现承诺。工程与平台证据分别见[能力清单](capability-status.md)、各 change 验收和根 AGENTS 规约。
 
@@ -370,7 +370,7 @@ P3 不采用一个覆盖全部工具的长线 change。以下名称是推荐顺�
 
 Exec 取舍：Claude Code 2.1.88 的完整命令批准、默认 No、精简摘要与展开详情决定交互；Codex `c248f6d48b` 的 unified_exec、Seatbelt 和进程生命周期分层决定内核边界。当前固定 non-login `/bin/sh`、环境 allowlist、workspace 写入和禁用网络；缺少适配时返回 `unsupported_platform`。Darwin 清理原进程组，Linux 用独立 PID 命名空间收回后代。输出或清理无法确认仍报告不确定并停止续写。P8 的完整平台矩阵尚未完成。
 
-F10 `add-linux-command-sandbox` 已在 Linux amd64 和 arm64 客户机验证非特权前台命令、双协议批准及恢复、断网、清理和真实宿主 PTY 交互。Claude Code 的审批和反馈路径、Codex 的目录身份校验及退出监督分别用于交互与执行边界。Ubuntu 26.04.1 两种架构已验证发行版受限 Bubblewrap 和手动转后台。Ubuntu 24.04 默认保护下仍可能拒绝执行。见[平台隔离](../architecture/tool-system.md#linux-前台命令隔离)和[安装条件](../usage.md#linux-执行条件)。Linux 上 Hook 进程、宿主 Git 审阅和子进程 PTY 仍未开放。
+F10 `add-linux-command-sandbox` 已在 Linux amd64 和 arm64 客户机验证非特权前台命令、双协议批准及恢复、断网、清理和真实宿主 PTY 交互。Claude Code 的审批和反馈路径、Codex 的目录身份校验及退出监督分别用于交互与执行边界。Ubuntu 26.04.1 两种架构已验证发行版受限 Bubblewrap 和手动转后台。用户单文件安装、系统包构建与独立的 `sandbox check` 已接入。Ubuntu 24.04.5 默认镜像的两个架构、两个渠道均能安装，受限时可继续使用聊天与项目文件工具，本机 Shell 仍被拒绝。正式发布另需可信签名。见[平台隔离](../architecture/tool-system.md#linux-前台命令隔离)和[安装条件](../usage.md#linux-执行条件)。Linux 上 Hook 进程、宿主 Git 审阅和子进程 PTY 仍未开放。
 
 1. `add-read-tool-loop`（已实现）：以 Read 建立 catalog、双 Provider wire、多 sample Runtime、durable ready/result、ledger 和恢复的最小闭环。
 2. `add-search-tools-and-ordered-parallelism`（已实现）：增加 Glob/Grep、连续只读并发和按调用顺序提交。
@@ -451,7 +451,7 @@ F10 `add-linux-command-sandbox` 已在 Linux amd64 和 arm64 客户机验证非�
 
 ### 8.2 架构选择
 
-- ContextPlanner 正式输出分段 CachePlan。
+- ContextPlanner 正式输出分段 CachePlan。普通采样按实际执行指令计量，`provider_profile` 记录其摘要。两家协议共用[主代理编程指令](../usage.md#普通模式的编程指令)，独立压缩请求只使用专用提示。
 - Built-in tools、project instructions、skill/plugin catalog 分别形成稳定层。
 - world state 使用 full snapshot + diff，不重复注入整块动态内容。
 - Anthropic 和 OpenAI 各自决定 cache marker/key/incremental request。

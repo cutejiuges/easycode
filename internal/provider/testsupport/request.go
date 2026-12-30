@@ -1,13 +1,13 @@
 package testsupport
 
 import (
-	"bytes"
 	"testing"
 
 	"easycode/internal/codec"
 	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
 	"easycode/internal/provider"
+	"easycode/internal/tool"
 )
 
 // BareSamplingInput 仅检查选定推理设置，给需要自己绑定目录的测试使用。
@@ -26,6 +26,26 @@ func DefaultSamplingInput(t *testing.T, settings domain.InferenceSettings) provi
 	input, err := BareSamplingInput(t, settings).WithToolCatalog(ToolCatalog(t))
 	if err != nil {
 		t.Fatalf("bind default tool catalog: %v", err)
+	}
+	return input
+}
+
+// RequestInput 为固定请求样本绑定真实目录、默认推理设置和可选项目快照。
+func RequestInput(t *testing.T, family domain.ProviderFamily, catalog tool.CatalogSnapshot, project *domain.ProjectInstructionsSnapshot) provider.TurnInput {
+	t.Helper()
+	settings, err := domain.DefaultInferenceSettings(family)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := BareSamplingInput(t, settings).WithToolCatalog(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if project != nil {
+		input, err = input.WithProjectInstructions(*project)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	return input
 }
@@ -54,7 +74,7 @@ func RestoredRequest(t *testing.T, live, restored RequestConversation, input pro
 		t.Fatal(err)
 	}
 	after, err := restored.TestRequest(input)
-	if err != nil || !bytes.Equal(before.Bytes(), after.Bytes()) {
+	if err != nil || !before.Equal(after) {
 		t.Fatal("restore changed canonical request or fingerprint", err)
 	}
 	first, err := contextplan.NewSegment("request", contextplan.StabilityTurnStable, "current", before)
@@ -79,4 +99,62 @@ func Footprint(t *testing.T, c provider.Conversation) domain.NativeHistoryFootpr
 		t.Fatalf("project context window: %v", err)
 	}
 	return fp
+}
+
+// PrepareUserInput 经真实接纳入口准备一批普通单条输入，由调用者提交或丢弃。
+func PrepareUserInput(t *testing.T, c provider.UserInputPreparer, id domain.InputID, text string) *provider.PreparedUserInputs {
+	t.Helper()
+	user, err := domain.NewUserInput(id, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := InputAssociation(t, domain.TurnID(id), domain.InputInitial, 0, []domain.InputID{id})
+	prepared, err := c.PrepareUserInputs(a, []domain.UserInput{user})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return prepared
+}
+
+// CheckSkillRequestSources 验证用户同文输入、冻结技能与项目规则不会被挪入执行指令或去重。
+func CheckSkillRequestSources(t *testing.T, live, restored FileConversation, input provider.TurnInput, project domain.ProjectInstructionsSnapshot) codec.CanonicalJSON {
+	t.Helper()
+	input, err := input.WithProjectInstructions(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := contextplan.WorkModeInstructions(domain.WorkModeDefault)
+	for _, c := range []FileConversation{live, restored} {
+		prepared := PrepareUserInput(t, c, "01900000-0000-7000-8000-000000000012", want)
+		if err := prepared.Finalize(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := RestoredRequest(t, live, restored, input)
+	var wire struct {
+		Instructions, System string
+		Input, Messages      []struct {
+			Role    string
+			Content []struct{ Text string }
+		}
+	}
+	if err := codec.Unmarshal(body.Bytes(), &wire); err != nil {
+		t.Fatal(err)
+	}
+	// 固定样本有一条用户消息和一次模型输出，Responses 另保留独立的推理项。
+	instruction, items, count := wire.Instructions, wire.Input, 6
+	if live.Family() == domain.ProviderAnthropic {
+		instruction, items, count = wire.System, wire.Messages, 5
+	}
+	if instruction != want || len(items) != count {
+		t.Fatalf("unexpected execution instructions or native item count %d", len(items))
+	}
+	last := items[len(items)-1]
+	if items[0].Role != "user" || len(items[0].Content) != 1 || items[0].Content[0].Text != project.RenderedText() ||
+		items[1].Role != "user" || len(items[1].Content) != 1 || items[1].Content[0].Text != input.SkillCatalog().RenderedText() ||
+		items[2].Role != "user" || len(items[2].Content) != 2 || items[2].Content[1].Text != "Frozen skill instructions" ||
+		last.Role != "user" || len(last.Content) != 1 || last.Content[0].Text != want {
+		t.Fatal("project, skill or native user input changed position")
+	}
+	return body
 }

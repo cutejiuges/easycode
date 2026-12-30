@@ -219,7 +219,7 @@ func snapshotCommandID(model Model) string {
 func TestCommandResultGuidanceUsesOnlyRecordedOutcome(t *testing.T) {
 	for _, tc := range []struct{ status, code, note string }{
 		{"error", "unsupported_platform", "The build used"},
-		{"error", "sandbox_unavailable", "Check host isolation support."},
+		{"error", "sandbox_unavailable", "Command did not start."},
 		{"error", "unsafe_storage_layout", "Keep private storage"},
 		{"error", "process_start_failed", "The command could not start."},
 		{"outcome_uncertain", "process_cleanup_uncertain", "Command outcome unknown."},
@@ -229,7 +229,7 @@ func TestCommandResultGuidanceUsesOnlyRecordedOutcome(t *testing.T) {
 		m = updateModel(t, m, list())
 		m, read := browserKey(t, m, tea.KeyEnter)
 		m = updateModel(t, m, read())
-		if strings.Count(m.View(), tc.note) != 1 {
+		if strings.Count(m.View(), tc.note) != 1 || strings.Contains(m.View(), "easycode sandbox check") != (tc.code == "sandbox_unavailable") {
 			t.Fatal(m.View())
 		}
 		m.history.toolActivities = nil

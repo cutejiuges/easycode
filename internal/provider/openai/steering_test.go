@@ -109,11 +109,12 @@ func TestSteeringInputsPreviewCommitRestoreAndRequestEquivalence(t *testing.T) {
 		t.Fatalf("steering transcript order changed: %#v", liveTranscript)
 	}
 
-	liveBytes, err := compileResponsesRequest("fixture-model", conversation.historySnapshot(), nil, testOpenAIToolView(t))
+	livePlan := testSamplingPlan(t, "fixture-model", conversation.historySnapshot(), nil, testsupport.ToolCatalog(t))
+	liveBytes, err := livePlan.body()
 	if err != nil {
 		t.Fatal(err)
 	}
-	restoredBytes, err := compileResponsesRequest("fixture-model", restored.historySnapshot(), nil, testOpenAIToolView(t))
+	restoredBytes, err := testSamplingPlan(t, "fixture-model", restored.historySnapshot(), nil, testsupport.ToolCatalog(t)).body()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,14 +124,14 @@ func TestSteeringInputsPreviewCommitRestoreAndRequestEquivalence(t *testing.T) {
 	if testsupport.Footprint(t, conversation) != testsupport.Footprint(t, restored) {
 		t.Fatal("restored footprint changed")
 	}
-	shape := buildResponsesRequest("fixture-model", conversation.historySnapshot(), nil, testOpenAIToolView(t))
+	shape := livePlan.request
 	if len(shape.Input) != 7 || shape.Input[4].Type != "function_call_output" || shape.Input[5].Content[0].Text != texts[1] || shape.Input[6].Content[0].Text != texts[2] || shape.Input[1].EncryptedContent != "opaque" || shape.Input[2].Phase != "commentary" {
 		t.Fatal("native steering order or opaque content changed")
 	}
 	// 输入身份只参与恢复关联，不得进入 Provider wire 或缓存内容。
 	changed := conversation.historySnapshot()
 	changed[len(changed)-1].InputMetadata.InputIDs[0] = "01900000-0000-7000-8000-000000000099"
-	changedBytes, err := compileResponsesRequest("fixture-model", changed, nil, testOpenAIToolView(t))
+	changedBytes, err := testSamplingPlan(t, "fixture-model", changed, nil, testsupport.ToolCatalog(t)).body()
 	if err != nil {
 		t.Fatal(err)
 	}

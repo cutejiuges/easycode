@@ -113,22 +113,21 @@ func (e RequestEvidence) Receipt(body codec.CanonicalJSON, comparison RequestCom
 
 // SamplingSources 冻结当前操作共用的原生窗口与请求来源。
 type SamplingSources[E any] struct {
-	History      []E
-	Instructions *domain.ProjectInstructionsSnapshot
-	role         domain.AgentRole
-	workMode     domain.WorkMode
-	Tools        tool.FacadeView
-	Inference    domain.InferenceSettings
-	Skills       domain.SkillCatalog
+	History          []E
+	Instructions     *domain.ProjectInstructionsSnapshot
+	modeInstructions string
+	Tools            tool.FacadeView
+	Inference        domain.InferenceSettings
+	Skills           domain.SkillCatalog
 }
 
-// ModeInstructions 从冻结模式派生普通请求的指令，与项目指令快照分开。
+// ModeInstructions 返回按用途选定的执行指令，与项目指令快照分开。
 func (s SamplingSources[E]) ModeInstructions() string {
-	return contextplan.ExecutionInstructions(s.workMode, s.role)
+	return s.modeInstructions
 }
 
-// ReadSamplingSources 按现有顺序验证输入并选取原生窗口、项目指令和工具视图。
-func ReadSamplingSources[E any](input TurnInput, family domain.ProviderFamily, activeWindow func() []E) (SamplingSources[E], error) {
+// ReadSamplingSources 验证本次采样并选取原生窗口、项目指令和工具视图。
+func ReadSamplingSources[E any](input TurnInput, family domain.ProviderFamily, purpose domain.RequestPurpose, activeWindow func() []E) (SamplingSources[E], error) {
 	if err := input.Validate(); err != nil {
 		return SamplingSources[E]{}, err
 	}
@@ -136,22 +135,30 @@ func ReadSamplingSources[E any](input TurnInput, family domain.ProviderFamily, a
 	if inference.Family() != family {
 		return SamplingSources[E]{}, fmt.Errorf("sampling inference family mismatch")
 	}
-	history := activeWindow()
-	snapshot, exists, err := input.ProjectInstructions()
-	if err != nil {
-		return SamplingSources[E]{}, err
+	var modeInstructions string
+	switch purpose {
+	case domain.RequestSample:
+		modeInstructions = contextplan.ExecutionInstructions(input.WorkMode(), input.role)
+	case domain.RequestSummary:
+		// 独立摘要只使用各协议追加的专用提示。
+	default:
+		return SamplingSources[E]{}, fmt.Errorf("invalid request purpose")
 	}
-	var instructions *domain.ProjectInstructionsSnapshot
-	if exists {
-		instructions = &snapshot
-	}
-	catalog, exists, err := input.ToolCatalog()
-	if err != nil || !exists {
+	if !input.hasToolCatalog {
 		return SamplingSources[E]{}, fmt.Errorf("tool catalog is required")
 	}
-	view, err := catalog.View(family)
+	view, err := input.toolCatalog.View(family)
 	if err != nil {
 		return SamplingSources[E]{}, err
 	}
-	return SamplingSources[E]{History: history, Instructions: instructions, role: input.role, workMode: input.WorkMode(), Tools: view, Inference: inference, Skills: input.SkillCatalog()}, nil
+	// 项目与技能快照在绑定时已校验并冻结，只读编译无需再克隆目录或重算正文。
+	sources := SamplingSources[E]{
+		History: activeWindow(), modeInstructions: modeInstructions,
+		Tools: view, Inference: inference, Skills: input.skillCatalog,
+	}
+	if input.hasProjectInstructions && input.projectInstructions.HasDocuments() {
+		project := input.projectInstructions
+		sources.Instructions = &project
+	}
+	return sources, nil
 }

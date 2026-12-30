@@ -20,6 +20,7 @@ import (
 
 	"easycode/internal/codec"
 	"easycode/internal/config"
+	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
 	"easycode/internal/fault"
 	"easycode/internal/headless"
@@ -411,12 +412,14 @@ func TestCrossProviderSummaryFork(t *testing.T) {
 				t.Fatal("summary review did not match the source", r.Error, text)
 			}
 			durable := readSwitchJournal(t, sourcePath)
+			assertExecutionInstructions(t, from, src.snapshot()[1], "")
 			if generate {
 				bodies := src.snapshot()
 				if len(bodies) != 4 || !bytes.Contains(bodies[3], []byte(preCompactFixtureFocus)) || !bytes.Contains(bodies[3], []byte("latest correction")) ||
 					bytes.Contains(durable, []byte(want)) || !bytes.HasPrefix(durable, before) || runner.runs != 2 {
 					t.Fatal("generated summary leaked or missed the latest context")
 				}
+				assertExecutionInstructions(t, from, bodies[3], "")
 			} else if len(src.snapshot()) != 2 || !bytes.Equal(before, durable) {
 				t.Fatal("checkpoint reuse charged or changed the source")
 			}
@@ -457,6 +460,7 @@ func TestCrossProviderSummaryFork(t *testing.T) {
 				t.Fatal("independent request differs or leaked source items")
 			}
 			assertSwitchCacheEqual(t, ctx, branch, restarted)
+			assertExecutionInstructions(t, to, requests[0], contextplan.WorkModeInstructions(domain.WorkModeDefault))
 			assertCreationCachePolicy(t, to, bid, requests[0])
 			local := branch
 			if generate {

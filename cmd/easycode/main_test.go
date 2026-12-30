@@ -44,21 +44,30 @@ func TestMain(m *testing.M) {
 func TestOfflineHelpAndCommandRouting(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	for _, arg := range []string{"--help", "resume -h", "sessions --help", "sessions list --help", "--version"} {
+	for _, arg := range []string{"--help", "install --help", "sandbox -h", "sandbox check --help", "resume -h", "sessions --help", "sessions list --help", "--version"} {
 		var out, diag bytes.Buffer
 		in := strings.NewReader("x")
 		code := run(t.Context(), strings.Fields(arg), in, &out, &diag, false)
-		if code != 0 || in.Len() != 1 || (strings.HasPrefix(arg, "sessions") || arg == "--version") != (out.Len() > 0 && diag.Len() == 0) {
+		setup := arg == "install --help" || strings.HasPrefix(arg, "sandbox")
+		if code != 0 || in.Len() != 1 || (strings.HasPrefix(arg, "sessions") || setup || arg == "--version") != (out.Len() > 0 && diag.Len() == 0) {
 			t.Fatalf("offline %s: %d %q %q", arg, code, &out, &diag)
+		}
+		if (setup || arg == "--help") && !strings.Contains(out.String()+diag.String(), `"$HOME/.local/bin/easycode" sandbox check`) {
+			t.Fatal("missing full path to the installed executable", arg)
 		}
 		if strings.HasPrefix(arg, "sessions") && (!strings.Contains(out.String(), "--search") || !strings.Contains(out.String(), "--cursor")) {
 			t.Fatal("missing session list options", &out)
 		}
 		if arg == "--help" || arg == "resume -h" {
-			if out.Len() != 0 || !strings.Contains(diag.String(), "EASYCODE_PROFILE") || !strings.Contains(diag.String(), "restricted Hook") || (arg == "--help" && (!strings.Contains(diag.String(), "sessions list") || !strings.Contains(diag.String(), "provider probe"))) {
+			if out.Len() != 0 || !strings.Contains(diag.String(), "EASYCODE_PROFILE") || !strings.Contains(diag.String(), "restricted Hook") || (arg == "--help" && (!strings.Contains(diag.String(), "sessions list") || !strings.Contains(diag.String(), "provider probe") || !strings.Contains(diag.String(), "sandbox check") || !strings.Contains(diag.String(), "install --user"))) {
 				t.Fatal(&diag)
 			}
 		}
+	}
+	t.Setenv("HOME", "")
+	var diag bytes.Buffer
+	if run(t.Context(), []string{"install", "--user"}, nil, io.Discard, &diag, false) != 1 || diag.Len() == 0 || diag.Len() > 1024 || strings.Contains(diag.String(), home) {
+		t.Fatal("unsafe install failure", diag.String())
 	}
 	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
 		t.Fatal(entries, err)
@@ -75,7 +84,8 @@ func (w *shortCLIWriter) Write(p []byte) (int, error) {
 func TestCLIUsageBeforeStartup(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	for _, args := range [][]string{
-		{"sesions", "private"},
+		{"sesions", "private"}, {"sandbox", "check", "--config", "private"}, {"sandbox", "check", "--help", "private"}, {"sandbox", "private"},
+		{"install", "--help", "--user"}, {"install", "--user", "private"},
 		{"--json", "--profile", "current", "-"},
 		{"--print", "--profile=", "-"},
 		{"--profile", "private", "--profile=private"},
@@ -200,6 +210,9 @@ func TestDoctorOfflineReport(t *testing.T) {
 		cmdBuild = "supported"
 	}
 	build := fmt.Sprintf("Command sandbox  %s\nHook process     %s\n", cmdBuild, hookBuild)
+	if runtime.GOOS == "linux" && cmdBuild == "supported" {
+		build += "Optional offline test with the same installation: easycode sandbox check\n"
+	}
 	check(nil, 0, build, "Build support only. Permissions and execution not tested.", "default file missing", "openai / responses", "Output limit     not sent", "window_not_configured", "easycode provider probe", "same --config")
 	t.Setenv("EASYCODE_BASE_URL", "private")
 	check(nil, 1, build, "openai / responses", "failed (environment)", "not checked (environment)", "invalid_configuration")

@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 
 	"easycode/internal/domain"
+	"easycode/internal/provider"
 	"easycode/internal/tool"
 )
 
 const maxMessagesRequestBytes = 16 << 20
 
-// messagesRequest 是当前文本切片发送给 Messages API 的稳定请求。
 type thinkingWire struct {
 	Type    domain.ThinkingMode    `json:"type"`
 	Budget  uint64                 `json:"budget_tokens,omitempty"`
@@ -20,6 +20,7 @@ type outputConfigWire struct {
 	Effort domain.AnthropicEffort `json:"effort"`
 }
 
+// messagesRequest 保存 Messages 原生请求与缓存断点所需的位置。
 type messagesRequest struct {
 	Thinking          *thinkingWire      `json:"thinking,omitempty"`
 	OutputConfig      *outputConfigWire  `json:"output_config,omitempty"`
@@ -30,6 +31,7 @@ type messagesRequest struct {
 	MaxTokens         int                `json:"max_tokens"`
 	Tools             []anthropicTool    `json:"tools"`
 	Stream            bool               `json:"stream"`
+	prefixMessages    int
 	lastSampleMessage int
 	builtinTools      int
 }
@@ -44,33 +46,27 @@ type anthropicTool struct {
 	InputSchema json.RawMessage `json:"input_schema"`
 }
 
-func buildMessagesRequest(
-	model string,
-	maxTokens int,
-	history []nativeHistoryEntry,
-	projectInstructions *domain.ProjectInstructionsSnapshot,
-	toolView tool.FacadeView,
-) messagesRequest {
-	messageCount := len(history)*2 + 1
-
-	if projectInstructions != nil && projectInstructions.HasDocuments() {
-		messageCount++
+func buildMessagesRequest(model string, sources provider.SamplingSources[nativeHistoryEntry]) messagesRequest {
+	messages := make([]nativeMessage, 0, len(sources.History)*2+2)
+	if project := sources.Instructions; project != nil {
+		messages = append(messages, newUserMessage(project.RenderedText()))
 	}
-	messages := make([]nativeMessage, 0, messageCount)
-	if projectInstructions != nil && projectInstructions.HasDocuments() {
-		messages = append(messages, newUserMessage(projectInstructions.RenderedText()))
+	if sources.Skills.HasEntries() {
+		messages = append(messages, newUserMessage(sources.Skills.RenderedText()))
 	}
+	prefixMessages := len(messages)
 	lastSampleMessage := -1
-	for _, entry := range history {
+	// 窗口已经是独立快照。请求只重排外层切片，原生内容保持只读。
+	for _, entry := range sources.History {
 		for message := range nativeRequestMessages(entry) {
-			messages = append(messages, message.clone())
+			messages = append(messages, message)
 		}
 		if entry.Kind == nativeHistorySample {
 			lastSampleMessage = len(messages) - 1
 		}
 	}
 
-	facades := toolView.Facades()
+	facades := sources.Tools.Facades()
 	tools := make([]anthropicTool, 0, len(facades))
 	builtin := 0
 	for _, facade := range facades {
@@ -81,15 +77,18 @@ func buildMessagesRequest(
 			Name: facade.Name(), Description: facade.Description(), InputSchema: json.RawMessage(facade.InputSchema()),
 		})
 	}
-	return messagesRequest{
+	request := messagesRequest{
 		Model:             model,
 		Messages:          messages,
-		MaxTokens:         maxTokens,
+		System:            sources.ModeInstructions(),
 		Tools:             tools,
 		Stream:            true,
+		prefixMessages:    prefixMessages,
 		lastSampleMessage: lastSampleMessage,
 		builtinTools:      builtin,
 	}
+	request.applyInference(sources.Inference)
+	return request
 }
 
 func (request *messagesRequest) applyInference(settings domain.InferenceSettings) {

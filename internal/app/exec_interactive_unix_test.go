@@ -34,7 +34,7 @@ func TestReadPatchExecApprovedLoopForBothProviders(t *testing.T) {
 	}
 	for _, family := range []domain.ProviderFamily{domain.ProviderOpenAI, domain.ProviderAnthropic} {
 		t.Run(string(family), func(t *testing.T) {
-			workspace := t.TempDir()
+			workspace := privateAppTempDir(t)
 			for name, content := range map[string]string{"README.md": "run local checks\n", "main.go": "old\n"} {
 				writeAppTestFile(t, filepath.Join(workspace, name), []byte(content), 0600)
 			}
@@ -339,8 +339,7 @@ func TestBackgroundExecPairAndRecover(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
 			defer cancel()
-			workspace, root := t.TempDir(), filepath.Join(t.TempDir(), "sessions")
-			requireNoError(t, os.Chmod(workspace, 0700))
+			workspace, root := privateAppTempDir(t), filepath.Join(t.TempDir(), "sessions")
 			gate := filepath.Join(workspace, "release")
 			requireNoError(t, unix.Mkfifo(gate, 0600))
 			f, err := os.OpenFile(gate, os.O_RDWR, 0)

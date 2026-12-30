@@ -63,18 +63,17 @@ func (conversation *Conversation) compileCompactionRequest(window nativeWindowSn
 	if err != nil {
 		return codec.CanonicalJSON{}, err
 	}
-	return plan.preflightFull(conversation.provider.config.CachePolicy.Transport() == domain.OpenAIWebSocketAuto && !conversation.httpFallback.Load())
+	return plan.preflightFull(conversation.webSocketEnabled())
 }
 
 func (conversation *Conversation) planCompactionRequest(window nativeWindowSnapshot, input provider.CompactionInput) (samplingRequestPlan, error) {
 	if err := input.Validate(); err != nil {
 		return samplingRequestPlan{}, err
 	}
-	plan, err := conversation.planSamplingRequest(window, input.Sampling())
+	plan, err := conversation.planWindowSamplingRequest(input.Sampling(), domain.RequestSummary, window.RequestEntries)
 	if err != nil {
 		return samplingRequestPlan{}, err
 	}
-	plan.purpose = domain.RequestSummary
 	plan.request.ToolChoice = "none"
 	plan.request.MaxOutputTokens = input.OutputTokens()
 	plan.request.Input = append(plan.request.Input, NewUserItem(provider.CompactionPrompt(input.Instructions())))

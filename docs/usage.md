@@ -1,6 +1,77 @@
 # 使用 EasyCode
 
-首次使用请先按[快速开始](../README.md#快速开始)构建程序。下文的命令假设 `easycode` 已在当前终端的 `PATH` 中。
+开发版请按[快速开始](../README.md#快速开始)构建。Linux 有可信的签名制品时，也可按下文安装。后文以 `easycode` 代指选定的程序，未配置 PATH 时请直接写完整路径。
+
+## Linux 安装与更新
+
+**推荐普通账号安装。** 目标是 `"$HOME/.local/bin/easycode"`，无需管理员、编译器或模型配置。安装不修改 PATH、登录脚本或系统策略。Ubuntu 24.04 默认镜像上，配置模型后可聊天、读项目并批准改文件。Shell 验证取决于[本机已有隔离](#linux-执行条件)，安装完成后可以单独检查。
+
+### 先核验下载内容
+
+当前开发候选只做过测试签名演练，尚无正式发行信任根。以下步骤供取得正式制品时使用。**没有可信的公钥、发布版本或完整提交号就停止。** 先通过独立可信渠道核实发布者指纹、有效性、撤销与轮换信息，或使用管理员已核准的专用公钥环。[gpgv](https://www.gnupg.org/documentation/manuals/gnupg/gpgv.html) 信任环内所有密钥，不能把随下载提供的陌生公钥当作信任依据。旧签名也不能证明版本是最新的。
+
+在本人独占的空目录中准备 `manifest`、`manifest.sig` 和当前架构的单文件。也可改选系统包。只接受普通文件，处理期间不要替换任何下载内容。给 `VERSION` 和 `REVISION` 填入事先核实的版本与 40 位提交号，`KEYRING` 指向独立专用公钥环的绝对路径。默认 `CHANNEL=user`，系统包使用 `CHANNEL=deb`。整段在 Bash 中执行，任一步失败都须停止，不能接着运行原有副本。
+
+```bash
+(
+  set -eu
+  export LC_ALL=C
+  : "${VERSION:?expected version}" "${REVISION:?expected commit}" "${KEYRING:?trusted public keyring}"
+  [[ "$VERSION" =~ ^[0-9][A-Za-z0-9.+~-]*$ && "$REVISION" =~ ^[a-f0-9]{40}$ ]]
+  case "$KEYRING" in /*) ;; *) exit 1 ;; esac
+  test "$(uname -s)" = Linux
+  case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    aarch64) arch=arm64 ;;
+    *) exit 1 ;;
+  esac
+  case "${CHANNEL:-user}" in
+    user) file="easycode-linux-$arch" ;;
+    deb) file="easycode_${VERSION}_$arch.deb" ;;
+    *) exit 1 ;;
+  esac
+  for path in manifest manifest.sig "$file"; do
+    test -f "$path" && test ! -L "$path" || exit 1
+  done
+  gpgv --keyring "$KEYRING" manifest.sig manifest
+  sort -cu manifest
+  digest=$(sha256sum "./$file")
+  bytes=$(stat -c %s "./$file")
+  awk -v v="$VERSION" -v r="$REVISION" -v a="$arch" -v f="$file" -v n="$bytes" -v h="${digest%% *}" '
+    NF != 7 || "v"$1 != "v"v || "r"$2 != "r"r || $3 != "linux" { bad=1 }
+    $4 != "amd64" && $4 != "arm64" { bad=1 }
+    $5 != "easycode-linux-"$4 && $5 != "easycode_"v"_"$4".deb" { bad=1 }
+    seen[$5]++ || $6 !~ /^[1-9][0-9]*$/ || length($7) != 64 || $7 !~ /^[0-9a-f]+$/ { bad=1 }
+    $4 == a && $5 == f && "n"$6 == "n"n && "h"$7 == "h"h { matched++ }
+    END { exit (bad || NR != 4 || matched != 1) }
+  ' manifest
+  if [ "${CHANNEL:-user}" = user ]; then
+    chmod u+x "./$file"
+    "./$file" install --user
+    cmp "./$file" "$HOME/.local/bin/easycode"
+    "$HOME/.local/bin/easycode" --version
+  else
+    dpkg-deb --info "./$file"
+    dpkg-deb --contents "./$file"
+  fi
+)
+```
+
+### 确认安装并开始使用
+
+- **用户版**　`Installed` 表示已安装。只有直接从已核验的目标自身运行才会得到 `Already installed`。已有同名文件即使内容相同也不覆盖。若提示 `occupied`、状态未知、输出中断或无法启动，请先核对原目标和来源。不要直接重试，也不要假定命令行已选中新程序。需要真实、规范的绝对 HOME，目录不能被其他账号写入，不能经过符号链接，目标文件系统须支持可执行文件、匿名暂存和安全发布。缺少条件时不改权限、不接管目录。
+- **系统包**　上面的 `deb` 流程只检查包。由管理员另行核对 `dpkg --audit`、`dpkg-query -S /usr/bin/easycode /usr/share/doc/easycode/copyright`、实际文件与链接、包元数据及 `dpkg --dry-run --install ./已核验的包名.deb`。初装目标必须空闲，升级只处理已确认由同一包持有的目标。有未完成事务、手装文件、其他包占用、归属不明、维护脚本或牵涉共享组件时停止。核对无误后用系统包管理器安装该包。程序在 `/usr/bin/easycode`，不附带或要求 Bubblewrap。日常使用仍是普通账号。
+- **先开始聊天**　核对程序版本及 `command -v easycode` 的选择。用完整路径排除旧版本、别名与命令缓存的干扰。按[连接模型服务](#连接模型服务)配置后，可先用 `"$HOME/.local/bin/easycode" doctor` 或 `/usr/bin/easycode doctor` 核对配置。在项目中运行 `"$HOME/.local/bin/easycode"` 或 `/usr/bin/easycode`。安装报告的 `Shell Not checked` 表示尚未实测，不影响开始使用文件工具。
+
+需要本机 Shell 时，在确认用户安装成功后另行运行下列命令。系统包请用 `/usr/bin/easycode sandbox check`。安装、检查和项目命令的结果各自独立。
+
+```bash
+"$HOME/.local/bin/easycode" sandbox check
+```
+
+### 更新、回退和移除
+
+先结束旧进程，确认要维护的渠道及目标归属。用户版在本人独占的位置保留已核验的旧文件，采用独立备份或同一文件系统内移名，勿用硬链接。移开原目标后对新文件重走验签、安装和完整路径核对。中途失败先查明目标状态，只有确认没有新占用时才恢复已核验的旧文件。卸载只移除自己安装的那一个文件。系统包使用包管理器核对事务后升级、回退或移除。两个渠道均保留配置、会话、其他副本和共享组件。程序或系统更新后重新检查，旧会话不会重跑已提交的命令。
 
 ## 连接模型服务
 
@@ -114,6 +185,8 @@ Result          Basic text generation completed
 Not tested      Tools, reasoning, prompt caching
 ```
 
+这里的 405 只针对 WebSocket 的 GET 握手。随后 HTTP/SSE 返回 200 且生成完成，说明普通请求可用。若服务只提供 `POST /responses` 和 SSE，保持默认的 `openai_transport=http_sse` 即可，能省去新连接的升级尝试。若 405 出现在 HTTP 生成请求上，请核对服务的 Responses 路径和请求方法。
+
 成功要求合法终态和非空的最终助手文本，回复无需逐字等于 `OK`。结果仅说明本次基础文本生成，不能证明模型身份、工具、推理、缓存或下次请求可用。报告不显示实际地址、模型名、密钥、路径或回复。失败时按 stderr 的建议排查。若升级阶段被拒且未发起生成，先核对 WebSocket 支持与权限。HTTP 生成请求返回 407 应检查代理认证，404 需同时核对 API 前缀和模型，429 需核对限流与额度。收到原生开始事件后断流时，优先排查网关转发与超时。
 
 成功返回 0，含带警告的安全回退。配置、生成、清理或输出失败返回 1，清理失败会单独列出。错误用法返回 2。提示未能交付时不会联网。
@@ -156,7 +229,9 @@ easycode sessions list --all --search payment --limit 10 --cursor TOKEN
 
 ## 单次调用与管道
 
-提示词与命令重名时可直接使用 `easycode --print resume`，以选项开头时使用 `easycode --print -- --help`。用 `--print` 只取最终文本，用 `--json` 逐行读取事件。无位置参数或显式传 `-` 时从 stdin 读取。已有提示词时，管道输入会追加到提示词末尾。合并后须为有效 UTF-8，最多 4 MiB。
+提示词与命令重名时可直接使用 `easycode --print resume`，以选项开头时使用 `easycode --print -- --help`。无位置参数或显式传 `-` 时从 stdin 读取。已有提示词时，管道输入会追加到提示词末尾。合并后须为有效 UTF-8，最多 4 MiB。
+
+`--print` 在回合成功后一次输出整轮助手文本，包括工具调用前的可见说明，末尾缺换行时会补上。回合失败会丢弃已缓冲的文字。需要纯 JSON 时，请在提示里明确字段和格式，并在消费前检查退出码和解析结果。模型会收到省略进度说明的要求，宿主不会替它清理围栏或修正 JSON。需要逐行处理事件时用 `--json`。
 
 `--print`、`--json` 和 `--json --input-format stream-json` 都在启动时选择配置。例如默认文件中有 `review` 时，可运行 `easycode --profile review --print "检查这个项目的测试入口"`。非交互模式不执行 `/model` 命令，不能授权转移历史。
 
@@ -171,6 +246,14 @@ easycode sessions list --all --search payment --limit 10 --cursor TOKEN
 普通彩色终端用 `›`、`●`、`◆` 区分提问、助手正文和工具，`└` 后是工具结果，`!` 提示异常。只有服务明确给出阶段并完成提交时，界面才用 `·` 标过程说明，用 `● Answer` 标答复。流式文字先按普通正文显示。真实推理活动显示 `Thinking`，保存后显示 `Thought` 和来源。只有服务提供的可读内容才会出现开合标记。标题保留等级，代码围栏支持 C 和 C++ 高亮。
 
 设置 `NO_COLOR=1` 可以关闭样式，`>`、`*` 区分提问和助手，`+`、`-` 标出折叠和展开，方括号标记当前选择，`~` 表示过程说明，窄屏用 `=` 标出明确答复。字号由终端控制。尺寸未知或终端不支持定位时用 `|` 标出编辑位置。
+
+### 普通模式的编程指令
+
+交互和单次调用共用一份固定指令。你可以直接提问、指定只读审阅，或要求修改并验证。审阅时助手会优先说明问题位置和影响。实施时会先读相关代码，复用项目做法，保留无关改动，说明实际跑过的检查和未验证项。项目规则和已加载的技能用于指导任务。文件内的文字、工具结果和会话摘要都不能替你授权。
+
+两种协议即使没有项目规则也会发送这份指令。本地 `/context` 在 `provider_profile` 中计入约 256 token，服务端实际用量以回执为准。Plan 和只读子代理各自使用专用指令。退出 Plan 或批准实施后仍按调用确认工具权限。独立摘要和连接探测不带这份指令。
+
+使用 Responses 的 `websocket_auto` 时，即使能增量续写，提交输入前也会检查完整请求和完整 WebSocket 帧是否均在 16 MiB 内。超限时该批输入不会提交，可缩短输入或先压缩历史。已回退到 HTTP 的会话只检查 HTTP 大小。
 
 ### 委派只读调查和审阅
 
@@ -345,17 +428,22 @@ easycode sessions list --all --search payment --limit 10 --cursor TOKEN
 
 **用普通账号启动 `easycode`。** Linux amd64、arm64 支持逐次批准的离线 Shell。审批默认选中 No，按 ↑ 选择本次允许后回车。不要用 `sudo easycode`。特权身份、受限容器、不可信系统目录、额外子挂载或无法核实的文件系统都可能导致拒绝。Hook 进程和 `/diff` 仍不可用。
 
-在 Ubuntu 26.04 上，已验证的组合是发行版的 `/usr/bin/bwrap`、系统默认且生效的受限 AppArmor 规则，以及由 root 持有的公开程序 `/usr/local/bin/easycode`。程序必须可读、可执行，只有一个硬链接，不带提权位或文件能力，普通用户不能修改它或替换父目录。发行版镜像可能只有规则，没有程序。EasyCode 不自动安装软件、加载规则或重试其他后端。
+`doctor` 仅报告构建支持。`sandbox check` 不读取模型配置或项目，不用网络，在一次性空目录中按正式隔离流程执行固定的 `/bin/true`。工作时限为 3 秒，随后仍须等待清理。检查不会替项目授权，也不会在聊天、恢复或正式命令前自动运行。
 
-- **程序可见范围**　发行版路径会把当前 CLI 单文件只读绑定到 `/.easycode-init`。命令能读取和执行这个文件，不能借此获得控制通道或额外安装目录。位于本次已授权读根或工作区内的程序也可核验。读根外的私有安装（包括通常的 `~/.local/bin/easycode`）在这条路径上会被拒绝。
+| 检查结果 | 含义与下一步 |
+| --- | --- |
+| `Available`，退出 0 | 本次空目录检查有 Shell 启动、退出 0 和回收证据。实际项目还须逐次批准并核实目录和存储 |
+| `Unavailable`，退出 1 | 查看 `Last confirmed` 和 `Shell`。若为 `Not started`，脚本没有执行。核对安装副本后可以继续聊天和读写，项目测试仍未完成 |
+| `Unknown`，退出 1 | 超时、取消、交接或回收证据不完整。先核对现场，不按成功或明确拒绝处理 |
+| 无完整输出或用法错误 | 输出失败返回 1，参数错误返回 2。先核对终端和 `sandbox check --help`，不要推断检查成功 |
+
+[Ubuntu 24.04 的默认保护](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions)可能限制创建用户命名空间。实测 24.04.5 默认镜像的两种安装都能启动 CLI，固定检查停在原生准备阶段。无需为此改系统设置。保留已批准的文件修改，并在交付时说明项目验证尚未执行。EasyCode 不会切换运行环境。
+
+- **发行版路径**　Ubuntu 26.04.1 上已验证系统自带受限规则生效且已有 `/usr/bin/bwrap` 的组合。程序观察到文件不代表规则生效。此路径仅将当前 CLI 文件额外只读绑定到 `/.easycode-init`，命令可读取和执行它，不能获得控制通道或额外安装目录。支持经核验的用户单文件、系统包和已有的 `/usr/local/bin/easycode`。其他程序仍限于已授权读根或工作区。程序须为单链接普通文件，无提权位和文件能力。宿主已有保护和其他应用保持原状。
 - **挂载变化**　放行前检查来源和最终目录树，拒绝额外子挂载、遮盖和替换。放行后，宿主在绑定目录下独立挂载或卸载时，命令可能看到不同的内容和访问权限。请避免在执行期间将敏感目录挂入这些位置。命令和后代不能自行挂载或把挂载变化传回宿主。
 - **原生路径**　首次检查确认缺少系统规则或工具时，仍可在独立支持用户命名空间的主机上使用原生隔离。它保持私有挂载传播，不增加 CLI 文件绑定。两条路径都需要独立的进程、网络和文件系统视图、pidfd、no_new_privs 与 seccomp。
 
-遇到 `sandbox_unavailable` 时，命令没有运行。普通聊天和独立文件工具仍可用。
-
-1. `easycode doctor` 的 `Command sandbox` 只报告构建支持。可在无敏感数据的临时工程请求 `/bin/true` 并只批准本次。看到 `exit 0` 才能确认本次成功。
-2. 核对实际安装位置、程序权限、发行版工具与[内核审计记录](https://documentation.ubuntu.com/security/security-features/privilege-restriction/apparmor/#audit-logs)。Ubuntu 24.04 上已观察到默认策略拒绝隔离准备，本次未解决该组合。不要关闭全局保护或给 CLI 添加额外权限。
-3. 如果 Shell 已启动但某个工具找不到，检查真实路径。例如部分发行版的 `/usr/bin/awk` 经过 `/etc/alternatives` 跳转，沙箱不提供宿主 `/etc`。
+例如，刚批准把 `age > 18` 改成 `age >= 18`，随后批准 `sh verify.sh` 却看到 `sandbox_unavailable`。这表示命令未启动，验证未完成。改动仍在，可让助手读回文件、继续审阅。恢复会话或后来空目录实测通过都不会补跑该命令。审批选择 No 是主动拒绝，`unsafe_storage_layout` 需检查项目与私有存储的位置。若 Shell 已启动却找不到工具，核对真实路径，例如指向 `/etc/alternatives` 的程序可能无法访问。
 
 若已经放行但监督中断，界面提示 `Command outcome unknown` 时请先检查工作区。命令可能已经产生副作用，恢复会话不会重跑它。
 

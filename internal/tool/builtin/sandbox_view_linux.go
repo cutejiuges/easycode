@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"easycode/internal/executor/linuxfs"
 	"easycode/internal/executor/process"
 	"golang.org/x/sys/unix"
 )
@@ -15,7 +16,7 @@ import (
 func matchLinuxBinding(target string, actual, held int) bool {
 	var st unix.Stat_t
 	var fs unix.Statfs_t
-	if !sameLinuxObject(actual, held) || unix.Fstatfs(actual, &fs) != nil || fs.Flags&unix.ST_NOSUID == 0 {
+	if !linuxfs.SameObject(actual, held) || unix.Fstatfs(actual, &fs) != nil || fs.Flags&unix.ST_NOSUID == 0 {
 		return false
 	}
 	if minor := linuxDevice(target); minor != 0 {
@@ -54,7 +55,7 @@ func checkPreparedView(workdir string, mask uint32) error {
 // 目标名称取自固定清单。数量相等且逐个消费，排除子挂载、遮盖及替换。
 func (b *linuxBubblewrap) verifyView(g *linuxGrant) error {
 	pid := strconv.Itoa(b.pid)
-	table, err := readMounts(pid)
+	table, err := linuxfs.ReadMounts(pid)
 	if err != nil || len(table) != len(g.sources)+3 {
 		return process.SandboxUnavailable
 	}
@@ -68,16 +69,16 @@ func (b *linuxBubblewrap) verifyView(g *linuxGrant) error {
 		allowed[s.target] = s.file
 	}
 	for _, m := range table {
-		file, ok := allowed[m.path]
+		file, ok := allowed[m.Path]
 		if !ok {
 			return process.SandboxUnavailable
 		}
-		delete(allowed, m.path)
-		fd, e := unix.Openat2(root, m.path, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_SYMLINKS})
+		delete(allowed, m.Path)
+		fd, e := unix.Openat2(root, m.Path, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_SYMLINKS})
 		if e != nil {
 			return e
 		}
-		ok = m.matchesTarget(fd, file)
+		ok = matchesTarget(m, fd, file)
 		_ = unix.Close(fd)
 		if !ok {
 			return process.SandboxUnavailable
@@ -87,18 +88,18 @@ func (b *linuxBubblewrap) verifyView(g *linuxGrant) error {
 }
 
 // 传播属性来自挂载表，必须与实际打开的目标属于同一挂载。相同对象可经不同挂载可见。
-func (m linuxMount) matchesTarget(fd int, source *os.File) bool {
-	id, err := mountID(fd)
-	if err != nil || id != m.id || m.shared {
+func matchesTarget(m linuxfs.Mount, fd int, source *os.File) bool {
+	id, err := linuxfs.MountID(fd)
+	if err != nil || id != m.ID || m.Shared {
 		return false
 	}
 	if source != nil {
-		return matchLinuxBinding(m.path, fd, int(source.Fd()))
+		return matchLinuxBinding(m.Path, fd, int(source.Fd()))
 	}
 	var fs unix.Statfs_t
 	const flags = unix.ST_NOSUID | unix.ST_NODEV
-	return m.kind == "tmpfs" && unix.Fstatfs(fd, &fs) == nil &&
-		fs.Flags&flags == flags && (fs.Flags&unix.ST_RDONLY != 0) == (m.path == "/")
+	return m.Kind == "tmpfs" && unix.Fstatfs(fd, &fs) == nil &&
+		fs.Flags&flags == flags && (fs.Flags&unix.ST_RDONLY != 0) == (m.Path == "/")
 }
 
 func matchesLinuxExecutable(dir string, expected *os.File) bool {
@@ -107,7 +108,7 @@ func matchesLinuxExecutable(dir string, expected *os.File) bool {
 		return false
 	}
 	defer unix.Close(fd)
-	return sameLinuxObject(fd, int(expected.Fd()))
+	return linuxfs.SameObject(fd, int(expected.Fd()))
 }
 
 func (b *linuxBubblewrap) verifyInner(p *linuxProcess) error {

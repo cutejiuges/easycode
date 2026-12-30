@@ -7,13 +7,14 @@ import (
 	"testing"
 
 	"easycode/internal/codec"
+	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
 	"easycode/internal/provider/testsupport"
 )
 
 func TestCacheRequestGoldens(t *testing.T) {
 	history := []nativeHistoryEntry{testInputEntry(t, newUserMessage("hello"))}
-	plan := samplingRequestPlan{request: buildMessagesRequest("claude-test", DefaultMaxOutputTokens, history, nil, testAnthropicToolView(t))}
+	plan := testSamplingPlan(t, "claude-test", history, nil, testsupport.ToolCatalog(t))
 	for _, item := range []struct {
 		mode domain.AnthropicCacheMode
 		path string
@@ -97,17 +98,14 @@ func requestMarkerCount(request codec.CanonicalJSON, mode domain.AnthropicCacheM
 }
 
 func TestMCPMessagesPrefix(t *testing.T) {
-	v, err := testsupport.MCPTools(t).View(domain.ProviderAnthropic)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan := samplingRequestPlan{request: buildMessagesRequest("fixture", DefaultMaxOutputTokens, nil, nil, v)}
+	plan := testSamplingPlan(t, "fixture", nil, nil, testsupport.MCPTools(t))
 	for _, mode := range []domain.AnthropicCacheMode{domain.AnthropicCache5m, domain.AnthropicCache1h, domain.AnthropicCacheDisabled} {
 		got, err := plan.compile(mode)
 		var body struct {
-			Tools []cachedTool `json:"tools"`
+			System string       `json:"system"`
+			Tools  []cachedTool `json:"tools"`
 		}
-		if err != nil || codec.Unmarshal(got.body.Bytes(), &body) != nil || len(body.Tools) != 14 {
+		if err != nil || codec.Unmarshal(got.body.Bytes(), &body) != nil || body.System != contextplan.WorkModeInstructions(domain.WorkModeDefault) || len(body.Tools) != 14 {
 			t.Fatal("dynamic catalog", err)
 		}
 		for i, tool := range body.Tools {
