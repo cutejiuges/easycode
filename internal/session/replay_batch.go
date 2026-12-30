@@ -197,7 +197,7 @@ func (c *replayCursor) acceptFact(batch []Record) error {
 		}
 		c.closeTurn(ReplayedTurnFailed)
 	default:
-		return c.active.acceptToolFact(batch)
+		return c.acceptToolFact(batch)
 	}
 	return nil
 }
@@ -210,6 +210,9 @@ func (c *replayCursor) acceptFork(record Record) error {
 	}
 	if (payload.ServiceTransition == SameService) != (payload.ServiceID == plan.ServiceID) {
 		return replayCorrupt("thread fork service transition does not match its parent")
+	}
+	if !c.claimThread(record.ThreadID) {
+		return replayCorrupt("repeated thread identity")
 	}
 	plan.ServiceID = payload.ServiceID
 	plan.LatestLocalTurn = ""

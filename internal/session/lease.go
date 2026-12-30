@@ -26,6 +26,7 @@ const (
 
 // JournalLease 持有一个 thread journal 的进程级独占所有权。
 type JournalLease struct {
+	agent          bool
 	mu             sync.Mutex
 	file           *os.File
 	threadID       domain.ThreadID

@@ -10,6 +10,12 @@ OpenAI 的 `call_id` 和 Anthropic 的 `tool_use.id` 用于原生请求和结果
 
 当前可执行能力及平台范围见[能力清单](../roadmap/capability-status.md)。本文的后续目标与历史参考不表示已实现；主规格、代码与验收记录共同约束当前行为。
 
+## 前台只读委派
+
+`agent.run` 在 Messages 使用 `Agent`，在 Responses 使用 `run_agent`。简述 `description` 只用于父行，`subagent_type` 只允许 Explore 和 Review，`prompt` 是唯一字面任务。完整参数经相同的严格解码才进入 ready。它是等待后台命令结算的独占位置，无普通审批。只有父执行准入记录确认后才能打开子资源。
+
+[读取注册](../../internal/tool/binding.go)同时供普通目录和子目录使用。子绑定只接收 Read、Glob、Grep、ReadArtifact 执行器，每次委派各自持有引用集合与读取证据。按原调用位置预留额度，结果先在私有完成凭据中冻结，再由父侧核对并提交一次。失败不会交付过程文字，恢复不重跑任务。见[生命周期与持久化](overall-architecture.md#11-subagent)。
+
 ## 结构化用户提问
 
 当前能力 `user.question` 的两个 facade 为 Anthropic `AskUserQuestion` 和 OpenAI `request_user_input`，均为 structured JSON。1–4 题、每题 2–4 选项，以稳定题目 ID 和零基选项索引关联答案，支持单选、多选、精确说明文字与显式跳过；模型 schema 不包含预填答案或权限字段。问题值由 protocol 持有不可变编码，tool 别名复用；执行器不依赖 Provider、Runtime 或 TUI。
@@ -18,7 +24,7 @@ Question 复用 `tool_call_ready -> tool_execution_started -> tool_call_result -
 
 Runtime 的实例 pending 状态与 AgentLoop owner 接收 `resolve_user_question`，关联 turn、request、invocation 和题目 fingerprint。锁外通过固定 codec、Session 真实信封和 Provider 单项原生输出快照预检，锁内只复核身份及接收。接收不等于提交；接收后遇取消仍先履行结果提交义务，Sync 不确定则 poison，不能发布成功。
 
-完整答案 preview 最多 128 KiB，文字合计 16 KiB，计入 sample 512 KiB/turn 2 MiB；预算拒绝不扣账、不写盘、不丢草稿，成功回答不截断。目录十项定义参与稳定 fingerprint，题目、答案、请求 ID 和终端尺寸只影响动态历史。两家原生结果保持各自 function_call_output/tool_result，保留 opaque reasoning、phase、signature。
+完整答案 preview 最多 128 KiB，文字合计 16 KiB，计入 sample 512 KiB/turn 2 MiB；预算拒绝不扣账、不写盘、不丢草稿，成功回答不截断。目录十一项定义参与稳定 fingerprint，题目、答案、请求 ID 和终端尺寸只影响动态历史。两家原生结果保持各自 function_call_output/tool_result，保留 opaque reasoning、phase、signature。
 
 原生恢复与离线 reader 还会核对 Session ready/result 的完整题目和冻结输出；`RestoreRecord.WithQuestionFacts` 只传递已验证的内存事实，不增加 record 或正文副本。仅分别验证两套合法数据不足以证明它们相同，native/shared 题目或答案错配必须整体拒绝并保留原日志。
 
@@ -59,7 +65,7 @@ Exec/Hook 共享 `internal/executor/process` 的单次接收、stdin/双流、�
 
 ## 命令输出存储与查询
 
-`artifact.read` 的两家 facade 都命名为 `ReadArtifact`。输入为不透明 `artifact_id`、raw-byte `offset` 和 `limit`，单页最多 65,536 bytes；它不接受文件路径，不生成工作区 Read 证据。当前目录稳定排序与 schema 估算包括十项工具。
+`artifact.read` 的两家 facade 都命名为 `ReadArtifact`。输入为不透明 `artifact_id`、raw-byte `offset` 和 `limit`，单页最多 65,536 bytes；它不接受文件路径，不生成工作区 Read 证据。当前目录稳定排序与 schema 估算包括十一项工具。
 
 `session/artifact` 在 Session 根的 `artifacts/<thread-id>/<invocation-id>/` 保存 stdout/stderr/search_result。每对象最多 16 MiB 连续前缀，Exec 原子预留 32 MiB，Glob/Grep 单文本预留 16 MiB，thread/root 分别为 256 MiB/1 GiB。内存仍是每流 512 KiB 头尾，模型预览连同引用提示不超过 256 KiB。完整内联小输出为 not_needed。取得捕获器后，已确认 EOF 的空流还可独立省略。其余结果分别记录 complete、partial、unavailable，保持 exit/timeout/cancelled。
 
@@ -95,7 +101,7 @@ TUI 的 Ctrl+O 打开完整 transcript 列表，↑/↓ 选择、Enter 详情、
 
 `domain.TranscriptView` 与 `SemanticHistoryView` 分离。双 Provider 按 native entry/item 输出用户文本、assistant 文本和调用锚点，不暴露 opaque reasoning、参数或 wire。`app/transcript_projection.go` 用原生提交 seq、调用 ID、调用序号与 facade 能力连接 `session.ToolHistoryEntry`，重复或缺失锚点失败关闭。调用输出本身不制造新的显示锚点。
 
-[`resultPreviewLimit`](../../internal/tool/result_budget.go)统一十项能力的模型预览静态上限。Read、ReadArtifact、Patch、Write 和 Exec 为 256 KiB，Glob、Grep 为 64 KiB，Skill、Question 为 128 KiB，Task 为 1 KiB。未知能力无额度。模型预览按 UTF-8 字节计算，包含页头、引用、标记、改参说明和正文，不含 Provider JSON 包装。分页、命令捕获、输入与文件存储保留独立约束。
+[`resultPreviewLimit`](../../internal/tool/result_budget.go)统一十一项能力的模型预览静态上限。Read、ReadArtifact、Patch、Write 和 Exec 为 256 KiB，Glob、Grep 为 64 KiB，Skill、Question 为 128 KiB，Agent 为 32 KiB，Task 为 1 KiB。未知能力无额度。模型预览按 UTF-8 字节计算，包含页头、引用、标记、改参说明和正文，不含 Provider JSON 包装。分页、命令捕获、输入与文件存储保留独立约束。
 
 回合账本上限为 2 MiB，每个 sample 上限为 512 KiB。最多 64 次调用，两个维度分别为剩余位置留出每项 1 KiB。并行 worker 返回材料，组按原序从账本取额度或使用本位置的活动票据。同步 Pre 和 Post 共享最多 16 KiB 的预留，始终保留至少 1 KiB 基础额度。Exec 候选绑定扣除预留及改参说明后的正文额度。基础结果与反馈增量各自在 Sync 确认后记实际字节，未使用的预留随票据关闭释放。只有 Pre 时在结果处结清，有 Post 计划时在确认终态后结清。Task 成功候选在 writer 接收前取消，沿用原票据，仅计已提交的取消结果。
 
@@ -131,7 +137,7 @@ Session/native/checkpoint 均为唯一当前无版本格式。headless JSONL 保
 
 ## 当前独占执行不变量
 
-十项工具的 JSON 输入统一经过 codec 检查。Read/Glob/Grep 的缺省字段保留默认值，显式 null、重复键与有损 Unicode 失败关闭；Patch 的 custom freeform 保留独立语法解析器。
+十一项工具的 JSON 输入统一经过 codec 检查。Read/Glob/Grep 的缺省字段保留默认值，显式 null、重复键与有损 Unicode 失败关闭；Patch 的 custom freeform 保留独立语法解析器。
 
 `runtime/exclusive.go` 持有 typed strategy，统一 Patch/Write/Exec 的 started admission、执行一次、关联验证与结果持久化。started 接收前取消不调用 executor；接收后等待确定提交结果，只有成功 Sync 后才执行。健康取消不 poison，无法确认 durable 结果才 poison。
 
@@ -143,7 +149,7 @@ Patch/Write grant 仅满足各自 capability 的 ask，不覆盖 deny 或前置�
 
 writer 不可写、提交未确认、Finalize 或观察失败，均停止追加。重开时在新租约下按真实前缀补缺。若已配对则不再编码输出，若已存在终态则不再补写。
 
-> 状态：十项模型工具及三项 mutation 的 PreToolUse 门禁、PostToolUse 检查已实现；已支持后台交接一条获准命令。通用 sandbox 和全工具 artifact 仍待后续推进
+> 状态：十一项模型工具及三项 mutation 的 PreToolUse 门禁、PostToolUse 检查已实现；已支持后台交接一条获准命令。通用 sandbox 和全工具 artifact 仍待后续推进
 > 更新时间：2026-11-18
 > 适用范围：Tool Catalog、Provider Tool Wire、Agent Tool Loop、权限与 sandbox、执行调度、结果预算、Session 恢复和宿主展示
 > 前置阅读：[总体架构设计](overall-architecture.md)、[产品阶段路线图](../roadmap/product-roadmap.md)、[踩坑与经验记录](../roadmap/pitfall-log.md)
@@ -152,7 +158,7 @@ writer 不可写、提交未确认、Finalize 或观察失败，均停止追加�
 
 本文固定 Tool 系统的完整大图、长期边界和分阶段实现顺序，避免多个长周期 change 各自发明一套调用、权限、恢复或结果协议。
 
-本文同时记录已实现基线与后续目标。当前 `internal/tool` 与 `internal/tool/builtin` 提供 Read、Glob、Grep、单个已有 UTF-8 工作区文件 Patch、structured `Write(file_path, content)`，以及 Darwin 和 Linux amd64/arm64 前台启动和手动转后台的 Exec、ReadArtifact、本地 Skill、结构化用户提问和任务进度。十项能力具有强类型输入/结果、双 Provider facade 和有序调度；Patch/Write/Exec/Question/Task 都是 exclusive 屏障，只有前三者需要批准。Anthropic 使用 structured `Edit`/`Write`/`Bash`，OpenAI 使用 custom freeform `apply_patch`、structured `Write` 与 function `exec_command`。交互式 Patch 显示完整 diff，Write 区分创建与覆盖，二者默认聚焦 No；Exec 始终只允许单次批准；headless mutation 无匹配 Hook 时普通 `ask` 以 `approval_required` 失败关闭，匹配项优先 `hook_trust_required`；Question 以 `user_input_unavailable` 失败关闭。无适配构建的命令执行返回 `unsupported_platform`，不得无 sandbox 降级。PTY、可写 stdin、全工具 artifact、跨能力通用 SandboxPlanner、主动推理配置和通用后台任务 UI 尚未实现。被动推理阅读已由独立 TUI 切片交付，不属于模型工具。新增 Tool schema、Session record、权限协议或跨包接口仍须独立 OpenSpec change，经过 `propose -> review/confirm -> apply -> verify -> archive`。
+本文同时记录已实现基线与后续目标。当前 `internal/tool` 与 `internal/tool/builtin` 提供 Read、Glob、Grep、单个已有 UTF-8 工作区文件 Patch、structured `Write(file_path, content)`，以及 Darwin 和 Linux amd64/arm64 前台启动和手动转后台的 Exec、ReadArtifact、本地 Skill、结构化用户提问、任务进度和前台只读委派。十一项能力具有强类型输入/结果、双 Provider facade 和有序调度；Patch/Write/Exec/Question/Task/Agent 都是 exclusive 屏障，只有前三者需要批准。Anthropic 使用 structured `Edit`/`Write`/`Bash`，OpenAI 使用 custom freeform `apply_patch`、structured `Write` 与 function `exec_command`。交互式 Patch 显示完整 diff，Write 区分创建与覆盖，二者默认聚焦 No；Exec 始终只允许单次批准；headless mutation 无匹配 Hook 时普通 `ask` 以 `approval_required` 失败关闭，匹配项优先 `hook_trust_required`；Question 以 `user_input_unavailable` 失败关闭。无适配构建的命令执行返回 `unsupported_platform`，不得无 sandbox 降级。PTY、可写 stdin、全工具 artifact、跨能力通用 SandboxPlanner、主动推理配置和通用后台任务 UI 尚未实现。被动推理阅读已由独立 TUI 切片交付，不属于模型工具。新增 Tool schema、Session record、权限协议或跨包接口仍须独立 OpenSpec change，经过 `propose -> review/confirm -> apply -> verify -> archive`。
 
 参考工程的使用原则如下：
 
@@ -271,7 +277,7 @@ Facade 不执行工具，也不自行放宽 Capability 的安全约束。
 
 #### 工具入口与实际操作
 
-[工具目录](../../internal/tool/catalog.go)先检查当前模式声明的名称和 wire，再完整解码。目录冻结时递归检查对象、数组项、必需集合和额外字段策略。Responses 的 `Write`、`request_user_input` 使用 `strict:true`。`ReadArtifact`、`Read`、`Glob`、`Grep`、`Skill`、`exec_command`、`update_plan` 有可省略字段，显式使用 `strict:false`。custom 和 Messages 不携带 strict。默认十项和 Plan 七项共享同一声明，HTTP、WebSocket 和带工具摘要沿用各自目录，无工具探测不附带目录。服务端模式进入稳定指纹，本地一律拒绝非法字段和类型。只有模型原生的搜索目录与命令工作目录将单独的点号解作根，原生参数保持原样。
+[工具目录](../../internal/tool/catalog.go)先检查当前模式声明的名称和 wire，再完整解码。目录冻结时递归检查对象、数组项、必需集合和额外字段策略。Responses 的 `Write`、`request_user_input`、`run_agent` 使用 `strict:true`。`ReadArtifact`、`Read`、`Glob`、`Grep`、`Skill`、`exec_command`、`update_plan` 有可省略字段，显式使用 `strict:false`。custom 和 Messages 不携带 strict。默认十一项、Plan 七项和只读子任务四项共享同一声明，HTTP、WebSocket 和带工具摘要沿用各自目录，无工具探测不附带目录。服务端模式进入稳定指纹，本地一律拒绝非法字段和类型。只有模型原生的搜索目录与命令工作目录将单独的点号解作根，原生参数保持原样。
 
 [编辑解码](../../internal/tool/patch_decode.go)把单文件 `Add File` 和显式空旧串、非空新串且没有全局替换的 `Edit` 映射到只创建的 `fs.write`。编辑更新仍映射到 `fs.patch`。原始入口、wire 和调用 ID 决定原生输出与恢复证据，规范操作决定 Hook、权限及执行。`tool_call_ready` 的 `create_input` 保存来源、路径和内容，与普通 `write_input` 互斥。改写保留来源，`Write` 与通配匹配创建，两个更新别名继续匹配更新。预检从实际句柄识别已存在目标，禁止降级覆盖。候选指纹绑定只创建限制。必须单次人审，拒绝优先，会话授权、自动允许和委托均不能代批。审批通过并持久化后仍需原子排他发布。
 
@@ -297,7 +303,7 @@ Facade 不执行工具，也不自行放宽 Capability 的安全约束。
 
 ### 5.5 ToolPolicy 与 Approval
 
-[工作区装配](../../internal/app/tool_binding.go)为完整目录绑定 `ApprovalPolicy`。默认模式可声明全部十项，Plan 通过 `ForPlanMode` 选择七项。恢复已有调用使用完整目录，切回 Plan 后新采样仍受七项限制。模式选择不产生授权。
+[工作区装配](../../internal/app/tool_binding.go)为完整目录绑定 `ApprovalPolicy`。默认模式可声明全部十一项，Plan 通过 `ForPlanMode` 选择七项。恢复已有调用使用完整目录，切回 Plan 后新采样仍受七项限制。模式选择不产生授权。
 
 | 能力 | Plan 可见 | 合法调用的默认分类 | 调度方式 |
 |---|---|---|---|
@@ -589,7 +595,7 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 - Exec：Darwin 和 Linux amd64/arm64 已实现前台执行、单次批准、隔离、取消与超时、输出预算、进度与详情。交互用户可将符合条件的命令转入后台，并通过 `/ps` 查看或停止。缺少适配或隔离条件时拒绝执行。
 - `write_stdin`、PTY、独立于会话的后台进程控制：待各自定义输入、授权和资源所有权后实现。
 - allow/ask/deny、approval：已实现 Patch/Write/Exec 闭环；当前命令 SandboxPlan 覆盖 Exec/Hook 的不同策略，不等于通用跨能力策略引擎。
-- ledger、配对恢复和通用结果预算：十项能力均已实现；覆盖所有工具输出的统一 artifact 仍属于后续范围。
+- ledger、配对恢复和通用结果预算：十一项能力均已实现；覆盖所有工具输出的统一 artifact 仍属于后续范围。
 - 完整工具输出后的 sampling safe point 已接入 same-turn steer；只领取队首自动输入前缀，strict-next 保持屏障，输入提交不重置 sample/call 上限。
 
 ### 13.2 已交付扩展与后续范围
@@ -597,7 +603,7 @@ Patch 和 Write 共用暂存所有权校验。发布前在实际文件句柄上�
 - Skill：已通过 `add-local-skills` 接入 `skill.read`，两家 structured facade 均为 `Skill`，复用只读调度和 durable ledger；不执行脚本，不提升权限。
 - TUI 命令/Skill 首词补全只读取冻结展示元数据并编辑草稿，不调用 `skill.read` 或加载正文；正式提交继续使用原有显式附件准备与来源校验。没有新增模型工具、执行权限或持久化字段，见[输入补全规格](../../openspec/specs/tui/input-completion/spec.md)。
 - 本地 MCP 已支持逐次授权和动态工具目录。远程传输、外部认证与 Elicitation 留待独立设计。
-- Agent/Subagent：属于 P7 的 thread、budget、completion envelope 和取消传播能力。
+- P7 已交付前台只读 Agent。后台通知、并行任务和接管尚未开放。
 - 已接入四种工具命令 Hook、其余生命周期事件、独立信任与文件委托、受限原生插件声明和手动重载。P6 后续包括远程 MCP、自动热加载与其他[事件缺口](../roadmap/capability-status.md#hook-后续缺口)。
 - 完整跨平台 sandbox 矩阵：P8；P3 只实现已验证平台能力并对其他平台失败关闭。
 

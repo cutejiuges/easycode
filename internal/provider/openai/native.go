@@ -24,6 +24,7 @@ type ReasoningSummaryPart struct {
 // NativeItem 保存 OpenAI Responses 的原生 item。
 // Raw 只用于无损回放服务端返回的完整 item，不向共享层传播。
 type NativeItem struct {
+	status           string
 	Type             string                 `json:"type"`
 	ID               string                 `json:"id,omitempty"`
 	CallID           string                 `json:"call_id,omitempty"`
@@ -72,6 +73,7 @@ func (usage rawUsage) normalized() (domain.SampleUsage, error) {
 }
 
 type nativeItemWire struct {
+	Status           string                 `json:"status,omitempty"`
 	Type             string                 `json:"type"`
 	ID               string                 `json:"id,omitempty"`
 	CallID           string                 `json:"call_id,omitempty"`
@@ -129,6 +131,7 @@ func (item *NativeItem) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("OpenAI response item type is required")
 	}
 	*item = NativeItem{
+		status:           wire.Status,
 		Type:             wire.Type,
 		ID:               wire.ID,
 		CallID:           wire.CallID,

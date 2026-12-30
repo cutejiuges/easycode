@@ -88,6 +88,9 @@ func NewToolCallReadyDraft(turnID domain.TurnID, invocation tool.Invocation, sam
 		v, _ := invocation.MCP()
 		evidence := v.Input().Evidence()
 		payload.MCPInput = &evidence
+	case tool.CapabilityAgent:
+		v, _ := invocation.Agent()
+		payload.AgentInput = &v
 	case tool.CapabilityTaskProgress:
 		v, _ := invocation.Task()
 		input := v.Input()
@@ -185,6 +188,9 @@ func NewToolCallResultDraft(turnID domain.TurnID, result tool.InvocationResult) 
 	case tool.CapabilityMCP:
 		m := result.MCPMetadata()
 		payload.MCPMetadata = &m
+	case tool.CapabilityAgent:
+		v := result.AgentResult()
+		payload.AgentMetadata = &v
 	case tool.CapabilityTaskProgress:
 		payload.TaskMetadata = encodeTaskResult(result)
 	case tool.CapabilityQuestion:
@@ -323,13 +329,13 @@ func validateDraftPlacement(draft RecordDraft) error {
 		if draft.turnID != "" {
 			return fmt.Errorf("thread metadata draft placement is invalid")
 		}
-	case EventThreadForked, EventThreadSummaryForked:
+	case EventAgentCreated, EventThreadForked, EventThreadSummaryForked:
 		if draft.turnID != "" || !draft.parentThreadID.Valid() {
 			return fmt.Errorf("thread fork draft placement is invalid")
 		}
 	case EventPromptSubmitHookPlanned, EventPromptSubmitHookDecided, EventPromptSubmitHookClosed,
 		EventTurnStopHookPlanned, EventTurnStopHookDecided, EventToolPostHookPlanned, EventToolPostHookCompleted, EventToolHookGatePlanned, EventHookExecutionStarted, EventHookExecutionFinished, EventToolHookGateDecided, EventTurnInputsCommitted, EventTurnStarted, EventProviderNativeCommit, EventSampleUsage, EventToolBatchRejected, EventToolCallReady,
-		EventToolApprovalDecided, EventToolExecutionStarted, EventToolCallResult, EventBackgroundExecFinished, EventTurnCompleted, EventTurnFailed:
+		EventToolApprovalDecided, EventToolExecutionStarted, EventToolCallResult, EventBackgroundExecFinished, EventAgentFinished, EventTurnCompleted, EventTurnFailed:
 		if draft.parentThreadID != "" || !draft.turnID.Valid() {
 			return fmt.Errorf("turn draft placement is invalid")
 		}

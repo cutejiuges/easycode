@@ -48,7 +48,9 @@ func descriptorByKind(kind EventKind) (Descriptor, bool) {
 		return Descriptor{Kind: kind, Cardinality: CardinalityMany, Placement: PlacementCompactionHook}, true
 	case EventCompactionCompleted, EventCompactionFailed, EventForkSummaryFinished:
 		return Descriptor{Kind: kind, Cardinality: CardinalityMany, Placement: PlacementCompactionTerminal}, true
-	case EventSessionMeta, EventThreadMeta, EventThreadSummaryForked:
+	case EventAgentFinished:
+		return Descriptor{Kind: kind, Cardinality: CardinalityExactlyOne, Placement: PlacementIdleThread}, true
+	case EventAgentCreated, EventSessionMeta, EventThreadMeta, EventThreadSummaryForked:
 		return Descriptor{Kind: kind, Cardinality: CardinalityExactlyOne, Placement: PlacementInitialMetadata}, true
 	case EventThreadForked:
 		return Descriptor{Kind: kind, Cardinality: CardinalityExactlyOne, Placement: PlacementIdleThread}, true

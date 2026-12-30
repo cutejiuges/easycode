@@ -39,6 +39,7 @@ type chatRuntimeJournal interface {
 }
 
 type assembledSession struct {
+	rootThreadID    domain.ThreadID
 	pendingCommand  session.BackgroundCommand
 	latestLocalTurn domain.TurnID
 	invocations     session.InvocationHistory
@@ -59,6 +60,7 @@ type assembledSession struct {
 	history         domain.SemanticHistoryView
 	repair          session.RepairReport
 	pendingTurn     session.TurnRecovery
+	agentLease      *session.JournalLease
 	stops           []session.ReplayedStop
 	tasks           domain.TaskProgressState
 }
@@ -120,7 +122,7 @@ func emptySession(binding sessionProvider, identity session.Identity, cwd string
 		return assembledSession{}, err
 	}
 	return assembledSession{
-		identity: identity, conversation: conversation, creationCWD: cwd,
+		rootThreadID: identity.ThreadID, identity: identity, conversation: conversation, creationCWD: cwd,
 		history: conversation.ProjectHistory(), tasks: domain.NewNoTaskProgress(),
 	}, nil
 }
@@ -148,6 +150,9 @@ func (service *sessionService) resume(
 			resultErr = withCleanup(resultErr, closeErr)
 		}
 	}()
+	if err := service.repository.CheckThreadSpace(threadID, false); err != nil {
+		return assembledSession{}, fault.New(fault.CodeSessionCorruption, "session thread namespace conflict")
+	}
 	loaded, err := service.load(ctx, lease)
 	if err != nil {
 		return assembledSession{}, fault.Wrap(fault.CodeSessionCorruption, "load session journal failed", err)
@@ -162,7 +167,20 @@ func (service *sessionService) resume(
 	case nil:
 	case session.InterruptedTail:
 		interrupted = &recovery
-	case session.ToolRecoveryPlan, session.StopRecoveryPlan:
+	case session.ToolRecoveryPlan:
+		checked, child, err := service.checkAgent(ctx, binding, plan, recovery)
+		if err != nil {
+			return assembledSession{}, err
+		}
+		validated.pendingTurn, validated.agentLease = checked, child
+		if child != nil {
+			defer func() {
+				if resultErr != nil {
+					resultErr = withCleanup(resultErr, child.Close())
+				}
+			}()
+		}
+	case session.StopRecoveryPlan:
 		validated.pendingTurn = recovery
 	default:
 		return assembledSession{}, fault.New(fault.CodeSessionCorruption, "invalid turn recovery decision")
@@ -369,7 +387,7 @@ func (service *sessionService) restore(
 	return assembledSession{
 		pendingCommand: plan.PendingCommand(),
 		creationCWD:    metadata.CreationCWD, compactions: compactions, imported: imported, identity: plan.Identity, conversation: conversation,
-		parentThreadID: plan.ThreadMetadata.ParentThreadID, threadUsage: usage,
+		rootThreadID: plan.SessionMetadata.RootThreadID, parentThreadID: plan.ThreadMetadata.ParentThreadID, threadUsage: usage,
 		title:         plan.Title,
 		tools:         plan.Tools,
 		invocations:   plan.Invocations,

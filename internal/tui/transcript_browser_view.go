@@ -33,6 +33,16 @@ func (model *transcriptState) displayedActivity(item transcriptDetailItem) proto
 
 func (model *transcriptState) transcriptToolTitle(item transcriptDetailItem) string {
 	a := model.displayedActivity(item)
+	if a.Tool == protocol.ToolAgent {
+		var phase string
+		if i, ok := model.toolItems[a.InvocationID]; ok && i < len(model.transcript) && !model.review.open {
+			phase = model.transcript[i].agentPhase
+		}
+		if a.Status == "waiting" && item.ExecutionAdmitted {
+			a.Status = "running"
+		}
+		return a.Target + " · " + agentOutcome(a, phase)
+	}
 	status := a.Status
 	if a.Tool == protocol.ToolShell && hasToolResult(a) {
 		status = activityOutcome(a)
@@ -192,7 +202,11 @@ func (model *transcriptState) detailLayout(screenWidth, screenHeight int, title,
 		lines = wrapApprovalDiff(commandDisplayText(body), width)
 	}
 
-	headers := append([]string{title}, b.detailNotices()...)
+	headers := []string{title}
+	if activity.Tool == protocol.ToolAgent {
+		headers = append(headers, agentRows(agentDetails(activity), width)...)
+	}
+	headers = append(headers, b.detailNotices()...)
 	headerLimit := max(1, screenHeight-3)
 	if b.page == nil && !resultStart && body == "" {
 		// 读取其他来源时没有结果预览，空行可以容纳读取状态和已确认的限制。

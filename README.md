@@ -9,6 +9,8 @@ EasyCode 支持 **OpenAI Responses** 和 **Anthropic Messages**。提示词和�
 
 在 macOS 和符合隔离条件的 Linux amd64、arm64 上，你可以逐次批准[前台命令](docs/usage.md#批准前台命令)，在当前工程里运行离线测试。Linux 需要普通用户和可用的内核隔离能力。命令可改写整个工作区，请先核对命令和目录。
 
+普通模式可以把跨文件调查和代码审阅交给[只读前台子代理](docs/usage.md#委派只读调查和审阅)。它在独立上下文中读取当前项目，使用同一模型服务，会产生额外请求和费用。
+
 ## 快速开始
 
 准备 Git、Make 和 Go 1.24+。推荐在 macOS 上体验，其他平台请先查看[支持范围](docs/roadmap/capability-status.md#配置存储与平台)。

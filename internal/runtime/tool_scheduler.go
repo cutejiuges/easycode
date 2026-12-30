@@ -138,7 +138,7 @@ func (tg *toolGroup) executeToolCalls(ctx context.Context, turnID domain.TurnID)
 func (tg *toolGroup) scheduleToolCalls(ctx context.Context, turnID domain.TurnID) (toolSettlement, error) {
 	for index := 0; index < len(tg.ordered); {
 		call := tg.ordered[index]
-		if err := tg.session.collectCommand(ctx, call.original.Capability().RequiresApproval()); err != nil {
+		if err := tg.session.collectCommand(ctx, call.original.Capability().WaitsForCommand()); err != nil {
 			return toolSettlement{}, err
 		}
 		if !call.original.Capability().Exclusive() {

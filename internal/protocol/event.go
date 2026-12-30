@@ -47,6 +47,7 @@ const (
 	EventToolApprovalResolved  EventKind = "tool_approval_resolved"
 	EventToolReady             EventKind = "tool_ready"
 	EventToolStarted           EventKind = "tool_started"
+	EventAgentProgress         EventKind = "subagent_progress"
 	EventMCPCallProgress       EventKind = "mcp_call_progress"
 	EventToolProgress          EventKind = "tool_progress"
 	EventToolTerminal          EventKind = "tool_terminal"
@@ -241,6 +242,12 @@ func (event Event) Validate() error {
 		return err
 	case EventUserInputCommitted:
 		_, err := DecodeUserInputCommitted(event)
+		return err
+	case EventAgentProgress:
+		if !hasIdentity {
+			return fmt.Errorf("missing subagent progress identity")
+		}
+		_, err := DecodeAgentProgress(event)
 		return err
 	case EventMCPCallProgress:
 		if !hasIdentity {

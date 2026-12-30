@@ -104,7 +104,7 @@ Skill metadata SHALL 只包含实际发送的稳定名称、描述、调用策�
 
 上下文计划 SHALL 使用唯一当前的强类型 shape，并深拷贝所有调用方可变输入；纯内存 plan MUST NOT 携带固定 format revision 或按 revision 选择 validator。计划 MUST 拒绝未知来源 kind、重复来源、非法顺序、空 source revision、非法 Tool Catalog、非法项目指令快照、非法 Skill 目录、非法估算状态、Provider family 不匹配及无效缓存计划。所有返回 slice、bytes 或嵌套值的读取操作 MUST 返回独立副本。
 
-计划 SHALL 把 `provider_profile` 与当前操作已声明的 `tool_catalog` 映射为 stable cache segments，把可选 `mcp_catalog` 映射为 session-stable cache segment，把可选 `project_instructions` 映射为 project-stable cache segment，把可选 `skill_catalog` 映射为 project-stable segment，把 `committed_history` 映射为 turn-stable segment，把 `current_input` 映射为 volatile segment，并复用 `context/cache-plan` 的 canonical JSON、排序和 stable prefix fingerprint 契约。Tool Catalog 的内置与可选动态分区各自的 canonical bytes、source revision、fingerprint 与估算合计 SHALL 覆盖实际发送给对应 Provider 的全部 facade schema/description。普通模式使用包含 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question、Task 的内置目录及本次已授权的动态后缀，Plan Mode 依照 tool/invocation-loop 使用七项定义。Exec 动态 command、workdir、timeout、approval、sandbox 临时状态与环境实际值不得进入 catalog source。来源生命周期、source revision 与缓存稳定级别 MUST 保持为不同的强类型概念。
+计划 SHALL 把 `provider_profile` 与当前操作已声明的 `tool_catalog` 映射为 stable cache segments，把可选 `mcp_catalog` 映射为 session-stable cache segment，把可选 `project_instructions` 映射为 project-stable cache segment，把可选 `skill_catalog` 映射为 project-stable segment，把 `committed_history` 映射为 turn-stable segment，把 `current_input` 映射为 volatile segment，并复用 `context/cache-plan` 的 canonical JSON、排序和 stable prefix fingerprint 契约。Tool Catalog 的内置与可选动态分区各自的 canonical bytes、source revision、fingerprint 与估算合计 SHALL 覆盖实际发送给对应 Provider 的全部 facade schema/description。父线程普通模式使用包含 Read、Glob、Grep、Patch、Write、Exec、ReadArtifact、Skill、Question、Task、Agent 的内置目录及本次已授权的动态后缀，Plan Mode 依照 tool/invocation-loop 使用七项定义。前台子线程严格使用四项读取定义。Exec 动态 command、workdir、timeout、approval、sandbox 临时状态与环境实际值不得进入 catalog source。来源生命周期、source revision 与缓存稳定级别 MUST 保持为不同的强类型概念。
 
 #### Scenario: Mutate caller-owned planning inputs
 - **WHEN** 调用方在计划创建后修改原 Tool Catalog bytes、项目指令、语义 turn slice、有序消息 buffer 或 getter 返回的数据
@@ -175,13 +175,13 @@ Question 的静态 schema/description SHALL 纳入同一 tool_catalog source；�
 
 #### Scenario: Add a question definition deterministically
 - **WHEN** 将提问定义加入当前完整 catalog 并以不同注册顺序构造
-- **THEN** 两次得到同一十项内置能力定义 bytes 与新 fingerprint，失效来源明确为 tool_catalog
+- **THEN** 两次得到同一十一项内置能力定义 bytes 与新 fingerprint，失效来源明确为 tool_catalog
 
 任务进度的静态 schema/description SHALL 纳入同一 tool_catalog source，并遵循两家 facade 的确定性定义；添加该能力必须可解释地改变目录 revision/fingerprint。动态任务标签、activeForm、状态、说明、当前列表、折叠/焦点、更新来源 sequence/turn/invocation 不得进入稳定目录或 profile。任务内容在原生历史或 checkpoint 包装中的变化 SHALL 只改变适用历史尾部及完整请求，不改变已冻结工具定义。仅来源身份不同而实际列表和其他模型内容相同，内容 fingerprint MUST 相同。
 
 #### Scenario: Add task progress to the complete catalog
 - **WHEN** 两次以不同注册顺序构造含 TodoWrite/update_plan 的完整当前目录
-- **THEN** 两次得到相同十项内置能力 canonical 定义及新 fingerprint，失效来源为 tool_catalog
+- **THEN** 两次得到相同十一项内置能力 canonical 定义及新 fingerprint，失效来源为 tool_catalog
 
 #### Scenario: Change task state without changing the stable prefix
 - **WHEN** 静态目录不变，模型把同一任务从 pending 更新到 completed 或用户折叠列表
@@ -381,3 +381,19 @@ compact 上下文 SHALL 对已安装的新摘要窗口与确定的后续候选�
 #### Scenario: 核对目标完整包装
 - **WHEN** 初始摘要语义估算为 100，目标完整原生包装估算为 125，源端还有已完成任务与工具输出
 - **THEN** 历史估算为 125，不引入父线程的任务、输出或用量。目标后来安装本地 checkpoint 时按届时的新窗口重新计算
+
+### Requirement: Role-specific sources determine the actual child plan
+
+子角色固定指令、当前推理设置、四工具实发定义及冻结项目指令 SHALL 用各自实际内容和来源进入上下文估算、请求证据和缓存规划。固定角色指令属于 provider_profile，在项目指令前呈现。首个字面任务和子历史按原生输入规则只计一次。父对话、目录、Skill 与 MCP 来源均不得混入。禁用窗口时仍须提供预算所需的输入估算。
+
+#### Scenario: Isolate dynamic content
+- **WHEN** 相同服务和角色的两项委派具有不同描述、任务、调用 ID 与时间
+- **THEN** 稳定角色和工具定义指纹相同，任务只影响动态输入和真实原生历史。动态标识不进入稳定前缀
+
+#### Scenario: Identify a role switch
+- **WHEN** 同一项目以 Explore 和 Review 生成请求，再切回父普通采样
+- **THEN** 角色指令变化可定位到 provider_profile，四个读取定义不变，父恢复自己的目录和历史。相同输入恢复得到等价估算与指纹
+
+#### Scenario: Apply the child output limit before request planning
+- **WHEN** 父设置允许较大的推理预算，收紧到子上限后不再合法
+- **THEN** 不得偷偷降低推理预算、切换模型或关闭推理。请求和计量均使用同一份合法有效设置，否则在准入前返回配置受限

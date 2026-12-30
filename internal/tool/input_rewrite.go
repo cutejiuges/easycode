@@ -119,6 +119,8 @@ func (inv Invocation) Equal(other Invocation) bool {
 		return false
 	}
 	switch inv.Capability() {
+	case CapabilityAgent:
+		return inv.agent.input == other.agent.input
 	case CapabilityTaskProgress:
 		return inv.task.input.Equal(other.task.input)
 	case CapabilityMCP:
@@ -158,6 +160,8 @@ func (inv Invocation) ReadyCall() (ReadyCall, error) {
 		return ReadyCall{}, errors.New("invalid invocation")
 	}
 	switch inv.Capability() {
+	case CapabilityAgent:
+		return NewAgentReadyCall(inv.ProviderCallID(), inv.agent.input)
 	case CapabilityTaskProgress:
 		return NewTaskReadyCall(inv.ProviderCallID(), inv.task.input)
 	case CapabilityMCP:

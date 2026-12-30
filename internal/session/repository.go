@@ -117,6 +117,9 @@ func (repository *Repository) Create(ctx context.Context, threadID domain.Thread
 	if err != nil {
 		return nil, err
 	}
+	if err := repository.CheckThreadSpace(threadID, false); err != nil {
+		return nil, err
+	}
 	directoryName := path.Dir(relative)
 	directory, err := root.openDirectory(directoryName, true)
 	if err != nil {
@@ -144,6 +147,9 @@ func (repository *Repository) Create(ctx context.Context, threadID domain.Thread
 
 // Open 打开已有私有普通 journal，并在读取或修复前取得独占 lease。
 func (repository *Repository) Open(ctx context.Context, threadID domain.ThreadID) (*JournalLease, error) {
+	return repository.openAt(ctx, threadID, false)
+}
+func (repository *Repository) openAt(ctx context.Context, threadID domain.ThreadID, agent bool) (*JournalLease, error) {
 	if err := contextError(ctx); err != nil {
 		return nil, err
 	}
@@ -154,6 +160,9 @@ func (repository *Repository) Open(ctx context.Context, threadID domain.ThreadID
 	relative, err := journalRelativePath(threadID)
 	if err != nil {
 		return nil, err
+	}
+	if agent {
+		relative = path.Join("subagents", relative)
 	}
 	directory, err := root.openDirectory(path.Dir(relative), false)
 	if err != nil {
@@ -168,7 +177,11 @@ func (repository *Repository) Open(ctx context.Context, threadID domain.ThreadID
 		_ = file.Close()
 		return nil, err
 	}
-	return acquireJournalLease(file, threadID)
+	lease, err := acquireJournalLease(file, threadID)
+	if err == nil {
+		lease.agent = agent
+	}
+	return lease, err
 }
 
 // EnumerateJournals 按固定日期层级安全枚举 canonical root journal 候选。

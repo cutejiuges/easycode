@@ -6,26 +6,29 @@ import (
 	"unicode/utf8"
 
 	"easycode/internal/codec"
+	"easycode/internal/domain"
 )
 
-// ToolActivityPayload 保存八工具活动的有界语义投影。
+// ToolActivityPayload 保存工具活动的有界语义投影。
 type ToolActivityPayload struct {
-	Tool          ToolName `json:"tool"`
-	Target        string   `json:"target"`
-	InvocationID  string   `json:"invocation_id"`
-	Summary       string   `json:"summary"`
-	Workdir       string   `json:"workdir"`
-	ElapsedMillis int64    `json:"elapsed_ms"`
-	StdoutBytes   int64    `json:"stdout_bytes"`
-	StderrBytes   int64    `json:"stderr_bytes"`
-	StdoutLines   int64    `json:"stdout_lines"`
-	StderrLines   int64    `json:"stderr_lines"`
-	Recent        string   `json:"recent"`
-	Truncated     bool     `json:"truncated"`
-	Status        string   `json:"status"`
-	Code          string   `json:"code"`
-	ExitCode      int      `json:"exit_code"`
-	ExitKnown     bool     `json:"exit_known"`
+	AgentChild    domain.ThreadID    `json:"agent_child,omitempty"`
+	AgentStats    *domain.AgentStats `json:"agent_stats,omitempty"`
+	Tool          ToolName           `json:"tool"`
+	Target        string             `json:"target"`
+	InvocationID  string             `json:"invocation_id"`
+	Summary       string             `json:"summary"`
+	Workdir       string             `json:"workdir"`
+	ElapsedMillis int64              `json:"elapsed_ms"`
+	StdoutBytes   int64              `json:"stdout_bytes"`
+	StderrBytes   int64              `json:"stderr_bytes"`
+	StdoutLines   int64              `json:"stdout_lines"`
+	StderrLines   int64              `json:"stderr_lines"`
+	Recent        string             `json:"recent"`
+	Truncated     bool               `json:"truncated"`
+	Status        string             `json:"status"`
+	Code          string             `json:"code"`
+	ExitCode      int                `json:"exit_code"`
+	ExitKnown     bool               `json:"exit_known"`
 }
 
 // ToolTerminalPayload 只在终态携带已持久化的有界结果，运行进度不包含该字段。
@@ -39,6 +42,13 @@ type ToolTerminalPayload struct {
 }
 
 func validateToolActivity(payload ToolActivityPayload, kind EventKind) error {
+	if payload.Tool == ToolAgent {
+		if !domain.AgentRole(payload.Target).Valid() || (kind == EventToolStarted && !payload.AgentChild.Valid()) || kind != EventToolStarted && payload.AgentChild != "" || payload.AgentStats != nil && (kind != EventToolTerminal || payload.AgentStats.Validate() != nil) || payload.Status == "success" && (payload.AgentStats == nil || payload.AgentStats.Samples == 0) {
+			return fmt.Errorf("invalid subagent activity")
+		}
+	} else if payload.AgentChild != "" || payload.AgentStats != nil {
+		return fmt.Errorf("unexpected subagent activity")
+	}
 	if !payload.Tool.Valid() || len(payload.Target) > 4096 || !utf8.ValidString(payload.Target) || !validUUIDv7Text(payload.InvocationID) || payload.Summary == "" || utf8.RuneCountInString(payload.Summary) > 160 || !utf8.ValidString(payload.Summary) || strings.Count(payload.Summary, "\n") > 1 || (payload.Workdir != "" && !validApprovalPath(payload.Workdir)) || payload.ElapsedMillis < 0 || payload.StdoutBytes < 0 || payload.StderrBytes < 0 || payload.StdoutLines < 0 || payload.StderrLines < 0 || payload.StdoutLines > payload.StdoutBytes || payload.StderrLines > payload.StderrBytes || len(payload.Recent) > 4096 || !utf8.ValidString(payload.Recent) {
 		return fmt.Errorf("invalid command activity")
 	}

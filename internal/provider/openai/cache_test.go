@@ -52,18 +52,18 @@ func TestMCPResponsesDefinitions(t *testing.T) {
 		var body struct {
 			Tools []responseTool `json:"tools"`
 		}
-		if codec.Unmarshal(request.Bytes(), &body) != nil || len(body.Tools) != 13 {
+		if codec.Unmarshal(request.Bytes(), &body) != nil || len(body.Tools) != 14 {
 			t.Fatal("dynamic request")
 		}
 		for i, d := range body.Tools {
 			if (d.Type == "custom") != (d.Name == "apply_patch") {
 				t.Fatal("custom tool")
 			}
-			if i >= 10 && (d.Strict == nil || *d.Strict != (d.Name == "mcp__notes__empty") || d.Type != "function") {
+			if i >= 11 && (d.Strict == nil || *d.Strict != (d.Name == "mcp__notes__empty") || d.Type != "function") {
 				t.Fatal("dynamic strictness")
 			}
 		}
-		if !bytes.Contains(body.Tools[11].Parameters, []byte(`"maxLength":1`)) || !bytes.Contains(body.Tools[12].Parameters, []byte(`"required":[]`)) {
+		if !bytes.Contains(body.Tools[12].Parameters, []byte(`"maxLength":1`)) || !bytes.Contains(body.Tools[13].Parameters, []byte(`"required":[]`)) {
 			t.Fatal("constraints changed")
 		}
 	}

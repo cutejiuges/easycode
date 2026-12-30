@@ -279,6 +279,20 @@
     "reason": "关键并发、提交取消与资源所有权"
   },
   {
+    "package": "easycode/internal/app",
+    "tests": [
+      "TestInterruptForegroundAgent"
+    ],
+    "reason": "子连接中断、父结果写入、租约释放和中断凭据恢复需要覆盖同一真实调用"
+  },
+  {
+    "package": "easycode/internal/runtime",
+    "tests": [
+      "TestAgentCancelRetainsCloseAndDropsProgress"
+    ],
+    "reason": "子连接关闭唯一所有权与进度无消费者时的清理信号"
+  },
+  {
     "package": "easycode/internal/runtime",
     "tests": [
       "TestExecShutdownTimeoutRetainsTurnUntilExecutorCleanup"

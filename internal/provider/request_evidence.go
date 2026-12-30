@@ -115,6 +115,7 @@ func (e RequestEvidence) Receipt(body codec.CanonicalJSON, comparison RequestCom
 type SamplingSources[E any] struct {
 	History      []E
 	Instructions *domain.ProjectInstructionsSnapshot
+	role         domain.AgentRole
 	workMode     domain.WorkMode
 	Tools        tool.FacadeView
 	Inference    domain.InferenceSettings
@@ -123,7 +124,7 @@ type SamplingSources[E any] struct {
 
 // ModeInstructions 从冻结模式派生普通请求的指令，与项目指令快照分开。
 func (s SamplingSources[E]) ModeInstructions() string {
-	return contextplan.WorkModeInstructions(s.workMode)
+	return contextplan.ExecutionInstructions(s.workMode, s.role)
 }
 
 // ReadSamplingSources 按现有顺序验证输入并选取原生窗口、项目指令和工具视图。
@@ -152,5 +153,5 @@ func ReadSamplingSources[E any](input TurnInput, family domain.ProviderFamily, a
 	if err != nil {
 		return SamplingSources[E]{}, err
 	}
-	return SamplingSources[E]{History: history, Instructions: instructions, workMode: input.WorkMode(), Tools: view, Inference: inference, Skills: input.SkillCatalog()}, nil
+	return SamplingSources[E]{History: history, Instructions: instructions, role: input.role, workMode: input.WorkMode(), Tools: view, Inference: inference, Skills: input.SkillCatalog()}, nil
 }

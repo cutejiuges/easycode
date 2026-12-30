@@ -40,7 +40,7 @@ func assertPlanExecRestore(t *testing.T, live, restored *Conversation) {
 		t.Fatal(err)
 	}
 	var defaultWire messagesRequest
-	if err := codec.Unmarshal(plain.Bytes(), &defaultWire); err != nil || defaultWire.System != "" || len(defaultWire.Tools) != 10 {
+	if err := codec.Unmarshal(plain.Bytes(), &defaultWire); err != nil || defaultWire.System != "" || len(defaultWire.Tools) != 11 {
 		t.Fatal("default request changed planning instructions or ordinary tool catalog", err)
 	}
 	input, err := base.WithPlanMode(filtered)
@@ -159,6 +159,10 @@ func TestPlanProposalUsesCommittedMessagesStopReason(t *testing.T) {
 			want := ""
 			if tc.eligible {
 				want = markdown
+			}
+			answer, err := c.ProjectAgentAnswer(ref)
+			if err != nil || tc.eligible && answer != block || !tc.eligible && answer != "" {
+				t.Fatalf("subagent projection %q: %v", answer, err)
 			}
 			if got, ok := c.ProjectPlanProposal(ref); ok != tc.eligible || got != want {
 				t.Fatalf("unexpected proposal: %q, %v", got, ok)

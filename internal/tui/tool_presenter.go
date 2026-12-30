@@ -12,6 +12,7 @@ import (
 
 // toolActivityState 只保留活动工具的瞬态状态；终态后删除，由宿主历史查询提供冻结结果。
 type toolActivityState struct {
+	agentSeq uint64
 	activity protocol.ToolActivityPayload
 }
 
@@ -142,6 +143,18 @@ func toolHeader(group []transcriptMessage, width int, color, expanded bool) []st
 	tone := toolColor(a)
 	marker = styled(color, tone, marker)
 	summary := strings.NewReplacer("\t", "\\t", "\n", " ↵ ").Replace(commandDisplayText(a.Summary))
+	if a.Tool == protocol.ToolAgent {
+		title := styled(color, "1", a.Target) + "(" + truncateRunes(summary, max(1, space-len(a.Target)-2)) + ")"
+		details := append([]string{agentOutcome(a, m.agentPhase)}, agentDetails(a)...)
+		if hasToolResult(a) {
+			details = append(details, "Ctrl+O")
+		}
+		rows := []string{truncateRunes(marker+title, width)}
+		for _, row := range agentRows(details, space) {
+			rows = append(rows, truncateRunes(indent+styled(color, tone, row), width))
+		}
+		return rows
+	}
 	if toolGroup(m) {
 		label := readCount(group)
 		if !expanded && len(group) == 1 && ansi.StringWidth(label+"  "+summary) <= space {
@@ -242,7 +255,7 @@ func presentToolGroup(group []transcriptMessage, width int, color, expanded bool
 					lines = append(lines, foldMore(width, color))
 				}
 			}
-		} else if a.Target != "" && a.Tool != protocol.ToolReadArtifact {
+		} else if a.Target != "" && a.Tool != protocol.ToolReadArtifact && a.Tool != protocol.ToolAgent {
 			lines = append(lines, inlineText("Target  "+a.Target, width, color, "2")...)
 		}
 	}

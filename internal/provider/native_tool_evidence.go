@@ -62,6 +62,16 @@ func (call NativeToolCall) ValidateFrozenResult(family domain.ProviderFamily, re
 		return errors.New(mismatch)
 	}
 	switch capability {
+	case tool.CapabilityAgent:
+		ready, err := tool.DecodeNativeCall(family, call.Name, call.Wire, call.ID, call.Arguments)
+		if err != nil {
+			return err
+		}
+		inv, err := tool.NewInvocation(result.InvocationID(), ready)
+		if err != nil {
+			return err
+		}
+		return tool.ValidateResultInput(inv, result)
 	case tool.CapabilityTaskProgress:
 		ready, err := tool.NewTaskReadyCall(result.ProviderCallID(), result.TaskInput())
 		if err != nil {
@@ -104,11 +114,13 @@ func ValidateNativeReadyFacts[C any](calls []C, ready []tool.Invocation, family 
 // ValidateNativeRestoredResults 用已验证的原始调用比对需要逐项绑定的冻结结果。
 func ValidateNativeRestoredResults[C any](calls, outputs []C, results []tool.InvocationResult, family domain.ProviderFamily, describe func(C) NativeToolCall, compare func(C, C, tool.InvocationResult) bool) error {
 	byCall := make(map[tool.ProviderCallID]*tool.InvocationResult, len(results))
-	var questions, tasks, mcp int
+	var questions, tasks, mcp, agents int
 	for index := range results {
 		result := &results[index]
 		byCall[result.ProviderCallID()] = result
 		switch result.Capability() {
+		case tool.CapabilityAgent:
+			agents++
 		case tool.CapabilityMCP:
 			mcp++
 		case tool.CapabilityQuestion:
@@ -152,6 +164,9 @@ func ValidateNativeRestoredResults[C any](calls, outputs []C, results []tool.Inv
 	if err := match(tool.CapabilityTaskProgress, "task", tasks); err != nil {
 		return err
 	}
+	if err := match(tool.CapabilityAgent, "agent", agents); err != nil {
+		return err
+	}
 	return match(tool.CapabilityMCP, "MCP", mcp)
 }
 
@@ -190,7 +205,7 @@ func PreflightNativeToolOutput[C any](calls []C, invocation tool.Invocation, fam
 		if capability != invocation.Capability() {
 			return nil, fmt.Errorf("tool capability mismatch")
 		}
-		if capability == tool.CapabilityTaskProgress || capability == tool.CapabilityMCP {
+		if capability == tool.CapabilityAgent || capability == tool.CapabilityTaskProgress || capability == tool.CapabilityMCP {
 			if err := info.validateInput(invocation, family); err != nil {
 				return nil, err
 			}

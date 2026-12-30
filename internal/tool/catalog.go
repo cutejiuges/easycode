@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	defaultFacadeCount = 10
+	defaultFacadeCount = 11
 	planFacadeCount    = 7
 
 	maxCatalogBytes = 1 << 20
@@ -124,6 +124,11 @@ func facadeIdentity(family domain.ProviderFamily, capability CapabilityID) (stri
 		prefix = "anthropic:"
 	}
 	switch capability {
+	case CapabilityAgent:
+		if family == domain.ProviderAnthropic {
+			return "Agent", FacadeID(prefix + "Agent")
+		}
+		return "run_agent", FacadeID(prefix + "run_agent")
 	case CapabilityTaskProgress:
 		if family == domain.ProviderAnthropic {
 			return "TodoWrite", FacadeID(prefix + "TodoWrite")
@@ -183,6 +188,7 @@ type CatalogSnapshot struct {
 
 // catalogData 在严格构造后发布，其内容不会被修改。
 type catalogData struct {
+	role        domain.AgentRole
 	dynamic     []MCPBinding
 	views       map[domain.ProviderFamily]FacadeView
 	facades     []Facade
@@ -297,7 +303,7 @@ type catalogCanonical struct {
 func catalogCapabilities() [defaultFacadeCount]CapabilityID {
 	return [defaultFacadeCount]CapabilityID{
 		CapabilityRead, CapabilityGlob, CapabilityGrep, CapabilityPatch, CapabilityWrite,
-		CapabilityExec, CapabilityReadArtifact, CapabilitySkill, CapabilityQuestion, CapabilityTaskProgress,
+		CapabilityExec, CapabilityReadArtifact, CapabilitySkill, CapabilityQuestion, CapabilityTaskProgress, CapabilityAgent,
 	}
 }
 
@@ -457,10 +463,16 @@ func buildGrepSchema() (codec.CanonicalJSON, error) {
 }
 
 func newCatalogSnapshot(facades []Facade, mode domain.WorkMode) (CatalogSnapshot, error) {
+	return newExecutionCatalog(facades, mode, "")
+}
+func newExecutionCatalog(facades []Facade, mode domain.WorkMode, role domain.AgentRole) (CatalogSnapshot, error) {
 	if err := mode.Validate(); err != nil {
 		return CatalogSnapshot{}, err
 	}
 	count := defaultFacadeCount
+	if role.Valid() {
+		count = 4
+	}
 	if mode == domain.WorkModePlan {
 		count = planFacadeCount
 	}
@@ -472,6 +484,9 @@ func newCatalogSnapshot(facades []Facade, mode domain.WorkMode) (CatalogSnapshot
 		if err := owned[index].validate(); err != nil {
 			return CatalogSnapshot{}, err
 		}
+		if role.Valid() && !owned[index].capability.AgentRead() {
+			return CatalogSnapshot{}, errors.New("unexpected subagent capability")
+		}
 		if mode == domain.WorkModePlan && !PlanModeAllows(owned[index].capability) {
 			return CatalogSnapshot{}, errors.New("tool catalog contains a capability unavailable in Plan mode")
 		}
@@ -482,7 +497,11 @@ func newCatalogSnapshot(facades []Facade, mode domain.WorkMode) (CatalogSnapshot
 			return CatalogSnapshot{}, errors.New("duplicate tool facade")
 		}
 	}
-	return assembleCatalog(owned, mode, count)
+	catalog, err := assembleCatalog(owned, mode, count)
+	if err == nil {
+		catalog.data.role = role
+	}
+	return catalog, err
 }
 
 func assembleCatalog(owned []Facade, mode domain.WorkMode, count int) (CatalogSnapshot, error) {
@@ -650,6 +669,12 @@ func (snapshot CatalogSnapshot) DecodeReadyCall(family domain.ProviderFamily, na
 // decodeFacadeInput 由目录解码及原生调用核验共用，不创建执行绑定。
 func decodeFacadeInput(family domain.ProviderFamily, capability CapabilityID, wireKind ProviderWireKind, callID ProviderCallID, arguments []byte) (ReadyCall, error) {
 	switch capability {
+	case CapabilityAgent:
+		var v AgentInput
+		if wireKind != WireStructured || codec.UnmarshalBoundedRecord(arguments, &v, 64<<10, 4, 8) != nil {
+			return ReadyCall{}, errors.New("invalid agent arguments")
+		}
+		return NewAgentReadyCall(callID, v)
 	case CapabilityTaskProgress:
 		profile, err := taskFacadeProfile(family)
 		if err != nil || wireKind != WireStructured {
@@ -731,12 +756,27 @@ func (snapshot CatalogSnapshot) ValidateForWorkMode(mode domain.WorkMode) error 
 	if err := snapshot.Validate(); err != nil {
 		return err
 	}
-	if snapshot.data.mode != mode {
+	if snapshot.data.mode != mode || snapshot.data.role != "" {
 		return errors.New("tool catalog does not match work mode")
 	}
 	return nil
 }
 
+func (s CatalogSnapshot) AgentRole() domain.AgentRole {
+	if s.data == nil {
+		return ""
+	}
+	return s.data.role
+}
+func (s CatalogSnapshot) ValidateExecution(mode domain.WorkMode, role domain.AgentRole) error {
+	if role == "" {
+		return s.ValidateForWorkMode(mode)
+	}
+	if !role.Valid() || mode != domain.WorkModeDefault || role != s.AgentRole() {
+		return errors.New("invalid agent tool catalog")
+	}
+	return nil
+}
 func cloneFacades(source []Facade) []Facade {
 	result := make([]Facade, len(source))
 	for index := range source {

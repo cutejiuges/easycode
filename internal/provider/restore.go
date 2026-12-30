@@ -184,7 +184,7 @@ func (record RestoreRecord) Validate() error {
 		}
 		seenResults := make(map[tool.ProviderCallID]bool, len(record.readyResults))
 		for _, result := range record.readyResults {
-			if tool.ValidateFrozenResult(result) != nil || (result.Capability() != tool.CapabilityMCP && result.Capability() != tool.CapabilityQuestion && result.Capability() != tool.CapabilityTaskProgress) || seenResults[result.ProviderCallID()] {
+			if tool.ValidateFrozenResult(result) != nil || (result.Capability() != tool.CapabilityAgent && result.Capability() != tool.CapabilityMCP && result.Capability() != tool.CapabilityQuestion && result.Capability() != tool.CapabilityTaskProgress) || seenResults[result.ProviderCallID()] {
 				return fmt.Errorf("invalid ready restore result")
 			}
 			matched := false
@@ -194,7 +194,7 @@ func (record RestoreRecord) Validate() error {
 				}
 				q, isQuestion := inv.Question()
 				task, isTask := inv.Task()
-				if inv.Capability() == tool.CapabilityMCP && tool.ValidateResultInput(inv, result) == nil || isQuestion && q.Input().Fingerprint() == result.QuestionMetadata().Fingerprint || isTask && task.Input().Equal(result.TaskInput()) {
+				if (inv.Capability() == tool.CapabilityAgent || inv.Capability() == tool.CapabilityMCP) && tool.ValidateResultInput(inv, result) == nil || isQuestion && q.Input().Fingerprint() == result.QuestionMetadata().Fingerprint || isTask && task.Input().Equal(result.TaskInput()) {
 					matched = true
 					break
 				}

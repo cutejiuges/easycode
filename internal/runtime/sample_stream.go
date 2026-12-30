@@ -169,6 +169,12 @@ func (batch *sampleBatch) runProviderSample(ctx context.Context, turnID domain.T
 	if err := request.enter(ctx); err != nil {
 		return provider.StreamEvent{}, request, err
 	}
+	if child := runtime.agent; child != nil {
+		input, ok := plan.TotalEstimate().Tokens()
+		if !ok || !child.slot.Charge(input, batch.op.profile.InferenceSettings().MaxOutputTokens()) {
+			return provider.StreamEvent{}, request, errAgentBudget
+		}
+	}
 	streamContext, cancelStream := context.WithCancel(ctx)
 	stream, err := runtime.conversation.Stream(streamContext, providerInput)
 	var terminal provider.StreamEvent

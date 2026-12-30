@@ -350,12 +350,12 @@ resume SHALL 从已安全打开并校验的数据根开始，相对于父目录�
 - approval allow已durable但execution未started的Patch SHALL追加`cancelled/session_interrupted_before_execution` result；不得恢复grant或复用批准。该规则同样适用于 decision_source=hook，恢复时不得重建审批委托。
 - ready但未started的自动允许Read/Glob/Grep/ReadArtifact SHALL追加`cancelled/session_interrupted_before_execution` result。
 - result已durable但对应tool-output native entry尚未durable时，系统 SHALL从保存的preview bytes和wire kind重建完整有序output commit，不得重读、重新搜索或修改文件。
-- execution started但result缺失时，系统 MUST按call index追加`outcome_uncertain` result，禁止自动重试；Patch不得根据当前文件内容猜测执行结果。
+- Agent execution started 但无 result 时 MUST 先按本规格核验私有子证据，完整凭据补原冻结结果，无法读取或关联不合法时拒绝恢复。确认无完整凭据的 Agent 以及其他 execution started 但 result 缺失的调用 MUST 按 call index 追加`outcome_uncertain` result，禁止自动重试；Patch不得根据当前文件内容猜测执行结果。
 - tool-output entry已durable时，系统 MUST NOT重复追加output。
 - 所有缺失output补齐后，系统 MUST以且仅以一个`turn_failed`关闭旧turn。
 - 最终sample已durable完成时，resume不得重新执行、重新询问、追加output或重发sample。
 
-reconciliation MUST保持原call index、capability、Provider call identity、wire kind和已durable candidate fingerprint，只允许纯内存Provider output编码和Session append/Sync；MUST NOT调用任一tool executor、候选准备器或approval presenter，MUST NOT访问Patch目标、恢复进程内session grant、发起Provider请求或自动继续下一sample。每次append/Sync失败 MUST使resume失败并阻止新turn副作用。旧开发schema、未知record/canary或混合revision journal MUST在reconciliation、repair和Provider恢复前fail closed，不得选择兼容reader。
+reconciliation MUST保持原call index、capability、Provider call identity、wire kind和已durable candidate fingerprint，除本规格 Agent 凭据的本地核验及必要的耐久确认外，只允许纯内存Provider output编码和Session append/Sync；MUST NOT调用任一tool executor、候选准备器或approval presenter，MUST NOT访问Patch目标、恢复进程内session grant、发起Provider请求或自动继续下一sample。每次append/Sync失败 MUST使resume失败并阻止新turn副作用。旧开发schema、未知record/canary或混合revision journal MUST在reconciliation、repair和Provider恢复前fail closed，不得选择兼容reader。
 
 上述常规 ready/approval/started 矩阵 SHALL 在没有未收口 Hook 子状态时适用。有未闭合的同步 PreToolUse plan 时 MUST 先消费已验证的冻结计划，且不读取当前 hooks.json、不重新选择 matcher、不请求信任、不调用 Hook runner：plan 尚未开始或仅完成成功前缀时，追加 gate cancelled 与原工具 cancelled/session_interrupted_before_hook；Hook started 无 finished 时，以同 batch 追加 recovery finished(outcome_uncertain, exit unknown, cleanup_confirmed=false)、gate outcome_uncertain 与原工具 cancelled/hook_outcome_uncertain。系统 MUST NOT 将 Hook 不确定冒充目标工具已执行或宣称旧进程已清理。
 
@@ -946,7 +946,7 @@ Stop reconciliation SHALL 与 load/repair/writer 共用同一连续文件所有�
 
 ### Requirement: Recovery closes independent hook runs without replaying feedback
 
-恢复 SHALL 在连续 lease 下完整验证独立运行身份、目标、审批来源和实际送模的原生关联，按 session/jsonl-store 核对准入、结束、交付凭据和目标 `turn_started` 的 `activation_id`，保留手动压缩的真实准入实例。完成适用的尾部修复后，先按既有顺序收口禁止插入其他记录的开放计划和压缩紧邻链。到达合法位置后，只为缺少结束记录的 `hook_run_started` 追加一次对应的恢复来源 `hook_run_finished`，保留原准入身份，记录结果未知，不制造已确认清理、退出、审批或反馈。六种纯观察事件不参与恢复。未准入项不补运行事实。缺失普通审批或工具结果时仍按工具恢复规则结算。以最后实际提交序号续写，按业务前驱判断中断。原 turn 已结束时，独立尾行不产生第二个终态，也不影响其他 turn 应有的补偿。离线预览只验证，不追加记录。
+恢复 SHALL 在连续 lease 下完整验证独立运行身份、目标、审批来源和实际送模的原生关联，按 session/jsonl-store 核对准入、结束、交付凭据和目标 `turn_started` 的 `activation_id`，保留手动压缩的真实准入实例。完成适用的尾部修复后，先按既有顺序收口禁止插入其他记录的开放计划和压缩紧邻链。到达合法位置后，只为缺少结束记录的 `hook_run_started` 追加一次对应的恢复来源 `hook_run_finished`，保留原准入身份，记录结果未知，不制造已确认清理、退出、审批或反馈。八种纯观察事件不参与恢复。未准入项不补运行事实。缺失普通审批或工具结果时仍按工具恢复规则结算。以最后实际提交序号续写，按业务前驱判断中断。原 turn 已结束时，独立尾行不产生第二个终态，也不影响其他 turn 应有的补偿。离线预览只验证，不追加记录。
 
 只有已提交的异步原生增量、同步提示附件与工具结果中的合格反馈可以进入恢复历史。单独的运行摘要、长度或摘要值不构成交付义务。未交付的内存候选 SHALL 丢弃。完整异步交付只恢复一次，不重开续轮、不增加 usage、不重算已冻结预算。不得读取旧配置或命令、重建授权、唤醒模型、重跑 Hook 或工具。原有 Stop continued 的本地交付义务独立履行。损坏或 Sync 不确定沿用既有失败关闭规则。
 
@@ -1192,3 +1192,35 @@ Session 在完整回放成功后 SHALL 对消费者交付唯一、有类型约�
 #### Scenario: Ignore progress and later selections during recovery
 - **WHEN** 服务已报告进度等于总量，只有 started 已确认而没有结果，恢复时同名包或脚本已更换
 - **THEN** 仍结算一次 outcome_uncertain，不能从进度或新版本推断成功。连续两次恢复无重发、无额外记录，也不触发新的准备或共享
+
+### Requirement: Recover foreground delivery only from verified local linkage
+
+父恢复 SHALL 先取得父排他所有权，验证完整已提交前缀。仅对 Agent 已准入且缺失父结果的位置按确切子 ID 定位私有日志，并在任何修复前按父到子的顺序取得所需排他所有权，完成两侧身份、原生、预算和终态核验。同一有效工具组最多存在一个已准入但缺结果的委派。父子验证须早于父尾修复、独立事实补偿、产物清理及首次追加。保持原句柄至对应耐久确认结束或明确中止。不遍历子目录，不重跑子线程、模型、工具、Hook、审批或用户输入。旧回合按原顺序完成必要配对并只关闭一次，禁止自动继续。
+
+#### Scenario: Cancel a ready-only delegation
+- **WHEN** 父记录有 ready 而无 started
+- **THEN** 按原位置补 cancelled/session_interrupted_before_execution。不访问或创建子日志
+
+#### Scenario: Redeliver a complete receipt
+- **WHEN** 子 subagent_finished 与父实际准入、子终态、采样、投影及额度匹配且已确认文件和目录耐久，父无结果
+- **THEN** 安装原执行来源的冻结字节、状态、用量和预算原因，保持原 allowance。禁止降为 recovery、重新计时或再次扣费
+
+#### Scenario: Resolve an unprovable result conservatively
+- **WHEN** 父已准入且目标确实不存在，或只有合法子前缀，包括已有子回合终态但没有完整完成凭据
+- **THEN** 父按原位置补 recovery 的 outcome_uncertain，安全预览至多 1 KiB。子文件只读取证。忽略符合现有装载规则的未提交尾部，禁止改写子文件。不得重建子成功或人工接管该线程
+
+#### Scenario: Refuse ambiguous I/O and mismatched evidence
+- **WHEN** 子线程被占用、打开或持久性确认失败、父子关联错配、已提交中段损坏或终答与冻结凭据不符
+- **THEN** 占用返回可重试忙，其他失败明确拒绝恢复，不补写父结果，不把错误当作文件缺失。完整性或关联检查未通过时双方不得修复
+
+#### Scenario: Stop at the next missing fact
+- **WHEN** 父已有结果、整组输出已配对或补偿期间再次退出
+- **THEN** 父已有结果不再读取子日志。仅补缺失的有序原生输出和唯一失败终态，保留不确定原因。再次恢复无额外结果、输出、事件、收费或模型请求
+
+#### Scenario: Validate before touching a repairable parent
+- **WHEN** 父尾有可修复半行，但关联子日志被占用、为空、仅有半个起点、损坏或属于另一调用
+- **THEN** 不截断父尾、不先补偿其他待处理事实、不清理产物或改写任一日志。释放本次取得的所有权，确认不存在与打开失败不得混淆
+
+#### Scenario: Respect ownership when reconciliation is interrupted
+- **WHEN** 父补交已经 Sync，后续内存投影、启动清理或整组原生配对中止
+- **THEN** 下一次只按父持久前缀补缺，不拿取旧子控制权、不重扣额度、不再读子文件。原始终态来源仍为执行，禁止改写为 recovery

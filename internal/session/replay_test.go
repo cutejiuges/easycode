@@ -51,6 +51,57 @@ func TestReplayPlannerRejectsParallelCompletionOrderPersistence(t *testing.T) {
 	}
 }
 
+func TestPrivateReceiptRejectsUnconfirmedAnswer(t *testing.T) {
+	v := AgentCompletion{Origin: domain.ContentFingerprint([]byte("origin")), Terminal: 5, Code: "subagent_cancelled", Preview: "partial answer"}
+	b, err := tool.NewResultBudgetMetadata(1024, len(v.Preview), tool.BudgetPreserved)
+	requireNoError(t, err)
+	v.Budget = b
+	if _, err := NewAgentFinishedDraft(testTurnID, v); err == nil {
+		t.Fatal("cancelled child exposed a partial answer")
+	}
+	raw, err := encodeDraft(EventAgentFinished, "", testTurnID, v)
+	requireNoError(t, err)
+	if err := raw.validate(); err == nil {
+		t.Fatal("accepted inconsistent completion on replay")
+	}
+}
+
+func TestReplayDuplicateAgentAcrossTurns(t *testing.T) {
+	f := newReplayFixture(t)
+	f.appendMetadata()
+	input := tool.AgentInput{Role: domain.Review, Description: "Review", Prompt: "Check usage"}
+	call, err := tool.NewAgentReadyCall("review", input)
+	requireNoError(t, err)
+	child, err := domain.GenerateThreadID()
+	requireNoError(t, err)
+	link := domain.AgentLink{Child: child, Role: input.Role, Input: input.Digest(), Config: domain.ContentFingerprint([]byte("fixed")), Allowance: domain.MaxAgentPreviewBytes}
+	for i := 0; i < 2; i++ {
+		turn, err := domain.GenerateTurnID()
+		requireNoError(t, err)
+		f.appendBatch(mustDraft(t, EventTurnStarted, turn, TurnStartedPayload{}))
+		f.appendInitialInputs(turn)
+		id, err := tool.GenerateInvocationID()
+		requireNoError(t, err)
+		inv, err := tool.NewInvocation(id, call)
+		requireNoError(t, err)
+		ready, err := NewToolCallReadyDraft(turn, inv, 0, 0)
+		requireNoError(t, err)
+		f.appendBatch(mustDraft(t, EventProviderNativeCommit, turn, validNativeCommit()), mustDraft(t, EventSampleUsage, turn, testSampleUsage(t)), ready)
+		start, err := NewAgentStartedDraft(turn, id, link)
+		requireNoError(t, err)
+		f.appendBatch(start)
+		if i == 0 {
+			result, err := NewToolCallResultDraft(turn, tool.NewInvocationErrorResult(inv, tool.ResultError, "subagent_start_failed", ""))
+			requireNoError(t, err)
+			f.appendBatch(result)
+			f.appendBatch(mustDraft(t, EventProviderNativeCommit, turn, validToolOutputsCommit()))
+			f.appendBatch(mustDraft(t, EventTurnFailed, turn, TurnFailedPayload{Code: "turn_failed"}))
+			replayBoth(t, f.loaded())
+		}
+	}
+	requireReplayRejection(t, f.loaded(), "repeated subagent identity")
+}
+
 func TestReplayPlannerReportsToolRecoveryStates(t *testing.T) {
 	fixture := newReplayFixture(t)
 	fixture.appendMetadata()

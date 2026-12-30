@@ -38,7 +38,7 @@
 | 会话内 effort | `/effort` 短通知、auto/unset/reset、内置补全；stream-json effort.query/set/snapshot | 下一操作生效，工具/Question/审批/Stop/自动摘要冻结，独立摘要接纳时捕获；纯进程选择和序号不写 Session/配置，活动 starting/finishing 可查；`internal/headless/effort_test.go`、`internal/app/effort_e2e_test.go`、`scripts/effort-smoke.py` |
 | 输入控制 | 多行、字素编辑、decoded paste、有界历史、同轮追加、FIFO strict-next、原子取回、停止返还 | 未提交队列/草稿只在内存；同轮追加在完整工具 outputs 后，或 Stop continued 决定闭合后的交付安全点提交；`internal/runtime/agent_loop_test.go`、`internal/tui/composer*_test.go` |
 
-## 十项模型工具与执行前检查
+## 十一项模型工具与执行前检查
 
 | 能力 | Anthropic / OpenAI facade | 当前限制 |
 | --- | --- | --- |
@@ -51,9 +51,10 @@
 | 保存输出读取 | `ReadArtifact` / `ReadArtifact` | 当前线程已授权 artifact 的有界 raw 范围；不产生 Write 的读取资格 |
 | 本地技能正文 | `Skill` / `Skill` | 只读加载主文档/同来源资源；主文档/资源各 64 KiB，最终包装正文 128 KiB，受共享 sample/turn 预算约束；不执行脚本或提升权限 |
 | 结构化提问 | `AskUserQuestion` / `request_user_input` | 1–4 题，单选/多选/其他文字/说明/明确跳过及复核；exclusive 但不需权限批准；headless 返回 `user_input_unavailable`，恢复不重问 |
+| [前台委派](../usage.md#委派只读调查和审阅) | `Agent` / `run_agent` | 同服务 Explore、Review，单层只读、私有历史、独立取消、双层预算与一次结果。验证见 `internal/app/agent_test.go`、`internal/subagent/control_test.go` |
 | 任务进度 | `TodoWrite` / `update_plan` | 完整替换、空数组清除、最多 20 项，成功 result Sync 后应用；无普通批准/Tool Hook，`completed` 仅模型报告 |
 
-十项工具共享原生 call/output 配对、结果预算和恢复。同一回合内重复的 Provider 调用 ID 会使整次采样在提交前被拒绝，新回合可复用。连续只读批次最多 8 路；Patch/Write/Exec/Question/Task 为独占屏障，只有前三项需要普通副作用批准。验证入口包括 `internal/app/tool_loop_e2e_test.go`、`internal/app/questions_e2e_test.go` 与 `internal/app/hook_e2e_darwin_test.go`。
+十一项工具共享原生 call/output 配对、结果预算和恢复。同一回合内重复的 Provider 调用 ID 会使整次采样在提交前被拒绝，新回合可复用。连续只读批次最多 8 路；Patch/Write/Exec/Question/Task/Agent 为独占屏障，只有前三项需要普通副作用批准。验证入口包括 `internal/app/tool_loop_e2e_test.go`、`internal/app/questions_e2e_test.go` 与 `internal/app/hook_e2e_darwin_test.go`。
 
 PreToolUse Hook 是三项 mutation 的前置门禁，**不占用模型工具项**。它读取用户、项目和显式插件的冻结声明、逐项默认拒绝的内存信任，并在候选和普通批准前执行；Darwin 只读工作区、禁网，每项默认 5 秒/最大 30 秒，同步前置每调用总执行预算 30 秒，stdin 最大 512 KiB、双输出各 16 KiB。headless 同步匹配项返回 `hook_trust_required`，无匹配沿用普通 `approval_required`。四类 durable facts 保证恢复只补偿、不重跑；不保存原始 stdout/stderr 或自由文本 reason。PostToolUse 已支持成功 Patch/Write/Exec 的同步只读检查：执行前独立信任，真实结果先 Sync，默认 none、显式 model 结构化反馈，4 KiB/项与 16 KiB/调用、分段预算及零重跑恢复。后置错误保持工具真实成功，Ctrl+O 后置详情按 durable sequence 刷新。PostToolUseFailure 已覆盖已准入 error/conflict、启动失败和确认清理超时；正常非零 exit 仍走成功分支。success/failure/none 与检查 disposition 独立，双分支先信任、只 reserve 一次，失败输入只含安全摘要。取消不改写原错误，恢复零外部副作用，计划通知中性。PreToolUse 已增加三项 mutation 的完整参数改写：唯一当前 finished 保存 unchanged/replaced input_effect，串行 O/C/E 选择，重新验证目标与普通审批，执行准入独立于 Post，模型说明按真实准入和恢复事实计费；原生调用保持 O，恢复验证后零重跑。活动摘要与 Ctrl+O 详情区分候选、选择和拒绝，极窄屏停用无法完整审查的批准。
 
@@ -63,13 +64,13 @@ UserPromptSubmit 在输入进入自动压缩预算、SessionStart 或原生交�
 
 ### 本地命令 Hook
 
-详见[配置和按键](../hooks.md)。当前 15 个事件分为三组。
+详见[配置和按键](../hooks.md)。当前 17 个事件分为三组。
 
 | 范围 | 事件 | 状态与权限 |
 | --- | --- | --- |
 | 八种既有同步路径 | PreToolUse、PostToolUse、PostToolUseFailure、Stop、PreCompact、PostCompact、SessionStart、UserPromptSubmit | 保留各自的同步门禁、检查或上下文契约。PreToolUse 可改参、拒绝、建议放行或强制人审。Pre 和 Post 按调用共享模型反馈预留 |
 | 独立审批 | PermissionRequest | 最终候选仍需批准时运行。仅满足文件归属条件的用户级同步声明，经单独委托才可批准一次 Patch 或 Write。强制人审和 Exec 不能代批 |
-| 纯观察 | Notification、SessionEnd、Interrupt、StopFailure、PreModelRequest、PostModelRequest | 只在当前交互实例中保留最近状态，须提前信任。两种模式均不写运行记录、不恢复、不改变主流程 |
+| 纯观察 | Notification、SessionEnd、Interrupt、StopFailure、PreModelRequest、PostModelRequest、SubagentStart、SubagentStop | 只在当前交互实例中保留最近状态，须提前信任。两种模式均不写运行记录、不恢复、不改变主流程 |
 
 除 SessionEnd 外均可声明后台运行，须先在 `/hooks` 预审。异步只观察，前两组的后台执行和同步 PermissionRequest 用 `hook_run_started`、`hook_run_finished` 留痕。Pre、两种 Post、UserPromptSubmit、SessionStart 可明确授权异步上下文。`async_hook_context` 是原生历史提交角色，交付到历史后才进入请求与缓存计算。每轮最多一次仅由后台反馈引起的续轮，不唤醒空闲会话。Stop 已续轮标记和采样总限额不会因异步反馈重置。
 
@@ -77,11 +78,10 @@ UserPromptSubmit 在输入进入自动压缩预算、SessionStart 或原生交�
 
 ### Hook 后续缺口
 
-以下 15 个事件均未提供配置、常量或占位执行入口，按实际生命周期分别立项。P7 必须收口首行两项。
+以下 13 个事件均未提供配置、常量或占位执行入口，按实际生命周期分别立项。
 
 | 尚未开放的事件 | 必须先建立的真实触发源和验收条件 |
 | --- | --- |
-| SubagentStart、SubagentStop | P7 的真实子线程、父子身份和权限隔离。验证创建失败、取消与完成竞争，成功启动和终态各通知一次，完成信封唯一 |
 | Elicitation、ElicitationResult | MCP 会话、请求 ID 与用户响应、拒绝或取消配对。问卷无法提供 MCP 生命周期 |
 | PermissionDenied | 独立策略拒绝及可安全披露的原因，区分人工拒绝、Hook 拒绝与执行错误 |
 | TaskCreated、TaskCompleted、TeammateIdle | 任务稳定身份、增量转移和协作成员生命周期。现有 TodoWrite 和 update_plan 只替换整表 |
@@ -95,7 +95,7 @@ UserPromptSubmit 在输入进入自动压缩预算、SessionStart 或原生交�
 
 | 领域 | 当前实现 | 仍未实现 |
 | --- | --- | --- |
-| 原生历史 | 两家共用会话准入、原生窗口、普通采样、独立摘要与有序回放，各自负责 request、reducer 和 native codec。保留 thinking/signature/redacted thinking、encrypted reasoning、message phase 与未知 opaque 扩展，单向投影供读取 | 跨 Provider/wire 转换、Subagent 子线程执行 |
+| 原生历史 | 两家共用会话准入、原生窗口、普通采样、独立摘要与有序回放，各自负责 request、reducer 和 native codec。保留 thinking/signature/redacted thinking、encrypted reasoning、message phase 与未知 opaque 扩展，单向投影供读取 | 跨 Provider/wire 转换、后台 Subagent |
 | Session | append-only JSONL、批次/seq/checksum、typed 当前 decoder、跨进程 lease、验证后 repair、原生恢复与本地中断补偿；私有原子快照为可重建根线程和分支索引，投影最后已验证会话标题及线程有效服务 | tag、项目/worktree 聚合、全文搜索、实时索引、迁移器/历史 reader；内部 Session/native/checkpoint 无格式版本标记 |
 | 上下文 | `provider_profile -> tool_catalog -> [project_instructions] -> [skill_catalog] -> committed_history -> current_input`，确定性 CachePlan、来源 fingerprint、本地 `byte_heuristic_v1`、显式窗口预算 | 远端精确 token count、自动文件 rehydrate、动态 git/env/world-state 注入 |
 | 项目指令 | 从启动目录发现并冻结分层的 AGENTS.md/CLAUDE.md，临时注入双 Provider 请求。交互式 [`/context`](../usage.md#查看项目指令来源) 只读展示实际保留的项目根相对路径、顺序和整体字节截断状态 | 正文查看、逐文件计量、全局用户指令、includes、`.claude/rules`、热加载 |
@@ -135,7 +135,7 @@ SessionStart 在新根线程首轮使用 `startup`，在成功创建并进入分
 
 ## 后续能力与审阅入口
 
-P6 已提供本地 Skills、15 种命令 Hook、显式插件目录和手动 Hook 重载。macOS 已接入本地 stdio MCP。远程 MCP、插件脚本执行、marketplace、安装和自动热加载仍是后续目标。P7 Subagent 和 P8 telemetry 的批准占位尚未接入 Runtime/app。`doctor` 已提供离线检查，`provider probe` 已支持显式在线检查。同线程原地换模、通用后台任务和通用迁移尚未交付。
+P6 已提供本地 Skills、17 种命令 Hook、显式插件目录和手动 Hook 重载。macOS 已接入本地 stdio MCP。远程 MCP、插件脚本执行、marketplace、安装和自动热加载仍是后续目标。P7 已接入前台只读子代理。后台委派、跟进和 P8 telemetry 尚未接入。`doctor` 已提供离线检查，`provider probe` 已支持显式在线检查。同线程原地换模、通用后台任务和通用迁移尚未交付。
 
 - [快速开始](../../README.md) · [使用与配置](../usage.md) · [本地命令 Hooks](../hooks.md)
 - 长期目标及剩余验收：[产品 Roadmap](product-roadmap.md)。

@@ -100,8 +100,20 @@ func (batch *sampleBatch) recordCommittedSample() {
 	// 控制循环可能仍持有上一份窗口及统计，不能原地覆盖。
 	next := *r.threadUsage
 	next.Samples.Add(batch.usage)
+	if r.agent != nil {
+		r.agent.slot.Settle(batch.usage)
+	}
 	r.threadUsage = &next
 	r.commitSampleObservation(batch.sources, batch.observation)
+}
+
+// candidateContext 保留普通会话的提交规则。私有采样在写入方接收前均可取消，
+// 包括尚未成为持久工具调用的候选。已接收的配对和收尾另走不可取消路径。
+func (batch *sampleBatch) candidateContext(ctx context.Context) context.Context {
+	if batch.op.session.agent != nil {
+		return ctx
+	}
+	return context.WithoutCancel(ctx)
 }
 
 func (batch *sampleBatch) commitFinalSample(
@@ -123,7 +135,7 @@ func (batch *sampleBatch) commitFinalSample(
 		return fault.Wrap(fault.CodeStreamProtocol, "turn completion is invalid", err)
 	}
 	batch.drafts = append(batch.drafts, completedDraft)
-	records, err := batch.commitSampleBatch(context.WithoutCancel(ctx), "persist completed turn failed")
+	records, err := batch.commitSampleBatch(batch.candidateContext(ctx), "persist completed turn failed")
 	if err != nil {
 		return err
 	}
@@ -253,7 +265,7 @@ func (tr *turnRun) commitCallSample(ctx context.Context, batch *sampleBatch, rea
 		invocations[index] = invocation
 		batch.drafts = append(batch.drafts, readyDraft)
 	}
-	records, err := batch.commitSampleBatch(context.WithoutCancel(ctx), "persist tool call sample failed")
+	records, err := batch.commitSampleBatch(batch.candidateContext(ctx), "persist tool call sample failed")
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +274,7 @@ func (tr *turnRun) commitCallSample(ctx context.Context, batch *sampleBatch, rea
 		runtime.invocations.committed[invocation.InvocationID()] = struct{}{}
 	}
 	batch.op.publishCacheSnapshot()
-	group := &toolGroup{catalog: batch.op.sampleCatalog(), session: runtime, emit: tr.op.emit, resultBudget: tr.resultBudget, skills: tr.skills, ordered: make([]*toolExecutionCall, 0, len(invocations))}
+	group := &toolGroup{turn: tr, catalog: batch.op.sampleCatalog(), session: runtime, emit: tr.op.emit, resultBudget: tr.resultBudget, skills: tr.skills, ordered: make([]*toolExecutionCall, 0, len(invocations))}
 	for index, invocation := range invocations {
 		origin, err := tool.NewToolCallOrigin(runtime.sessionID, runtime.threadID, turnID, sampleIndex, uint32(index))
 		if err != nil {

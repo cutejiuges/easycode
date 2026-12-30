@@ -19,6 +19,18 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func requireAbsentAt(dir *os.File, name string) error {
+	var stat unix.Stat_t
+	err := unix.Fstatat(int(dir.Fd()), name, &stat, unix.AT_SYMLINK_NOFOLLOW)
+	if err == unix.ENOENT {
+		return nil
+	}
+	if err == nil {
+		return fs.ErrExist
+	}
+	return err
+}
+
 type secureRoot struct {
 	file  *os.File
 	hooks securePathHooks

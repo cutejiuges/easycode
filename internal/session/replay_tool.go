@@ -7,7 +7,8 @@ import (
 	"easycode/internal/tool"
 )
 
-func (active *activeReplayTurn) acceptToolFact(batch []Record) error {
+func (c *replayCursor) acceptToolFact(batch []Record) error {
+	active := c.active
 	switch batch[0].EventKind {
 	case EventToolPostHookPlanned, EventToolPostHookCompleted, EventToolHookGatePlanned, EventHookExecutionStarted, EventHookExecutionFinished, EventToolHookGateDecided:
 		if active == nil {
@@ -18,7 +19,7 @@ func (active *activeReplayTurn) acceptToolFact(batch []Record) error {
 		if active == nil || len(batch) != 1 || batch[0].TurnID != active.turnID {
 			return replayCorrupt("tool_execution_started placement is invalid")
 		}
-		return active.acceptStarted(batch[0])
+		return c.acceptStarted(batch[0])
 	case EventToolApprovalDecided:
 		if active == nil || !batchHasTurn(batch, active.turnID) || (len(batch) != 1 && len(batch) != 2) {
 			return replayCorrupt("tool approval placement is invalid")
@@ -99,7 +100,8 @@ func acceptToolOutputs(plan *replayAccumulator, active *activeReplayTurn, record
 	return nil
 }
 
-func (active *activeReplayTurn) acceptStarted(record Record) error {
+func (c *replayCursor) acceptStarted(record Record) error {
+	active := c.active
 	if active.position.phase != awaitingToolOutputs {
 		return replayCorrupt("tool_execution_started has no pending call")
 	}
@@ -129,6 +131,20 @@ func (active *activeReplayTurn) acceptStarted(record Record) error {
 			}
 		} else if err := validateReadStartOrder(active.position.calls, index, record.Sequence); err != nil {
 			return replayCorrupt(err.Error())
+		}
+		if (payload.Agent != nil) != (call.Invocation.Capability() == tool.CapabilityAgent) {
+			return replayCorrupt("agent start mismatch")
+		}
+		if payload.Agent != nil {
+			call.Agent = *payload.Agent
+			allowance, e := active.budget.Allowance(tool.CapabilityAgent)
+			if e != nil || active.budget.BodyExhausted() || !call.matchesAgent() || call.Agent.Allowance != allowance || active.agentStarts >= domain.MaxAgentStarts {
+				return replayCorrupt("invalid agent admission")
+			}
+			if !c.claimThread(call.Agent.Child) {
+				return replayCorrupt("repeated subagent identity")
+			}
+			active.agentStarts++
 		}
 		call.State = ReplayedToolCallStarted
 		call.StartedSequence = record.Sequence
@@ -344,6 +360,9 @@ func (active *activeReplayTurn) acceptResult(record Record) error {
 			if result.Status() == tool.ResultBackgrounded && result.Budget().Allowance() != allowance {
 				return replayCorrupt("handoff budget mismatch")
 			}
+			if result.Capability() == tool.CapabilityAgent && !call.validAgentSettlement(result, allowance, active.budget.BodyExhausted()) {
+				return replayCorrupt("invalid agent settlement")
+			}
 			if result.Capability() == tool.CapabilityMCP && !validMCPSettlement(*call, result, allowance, active.budget.BodyExhausted()) {
 				return replayCorrupt("MCP result differs from admission")
 			}
@@ -434,6 +453,8 @@ func validExclusiveUnapprovedResult(call ReplayedToolCall, result tool.Invocatio
 	}
 	switch call.Invocation.Capability() {
 	case tool.CapabilityQuestion:
+		return result.Status() == tool.ResultDenied
+	case tool.CapabilityAgent:
 		return result.Status() == tool.ResultDenied
 	case tool.CapabilityTaskProgress:
 		return result.Status() == tool.ResultDenied && result.Code() == "permission_denied"

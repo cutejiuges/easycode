@@ -45,6 +45,22 @@ func TestPlanModeStableSourcesAndCatalog(t *testing.T) {
 		return planned, sources
 	}
 	base, baseSources := makePlan(profile, full)
+	var previous string
+	for _, role := range []domain.AgentRole{domain.Explore, domain.Review} {
+		child, err := profile.ForAgent(role, DisabledBudget())
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog, err := tool.AgentCatalog(role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, sources := makePlan(child, catalog)
+		if len(catalog.Facades()) != 8 || sources.StableFingerprint == baseSources.StableFingerprint || sources.StableFingerprint == previous || catalog.ValidateForWorkMode(domain.WorkModeDefault) == nil {
+			t.Fatal("agent sources not isolated")
+		}
+		previous = sources.StableFingerprint
+	}
 	filtered, planSources := makePlan(selected, plan)
 	reverted, err := selected.WithWorkMode(domain.WorkModeDefault)
 	if err != nil {

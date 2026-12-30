@@ -318,6 +318,15 @@ func (session *ChatSession) dispatchOutputs() {
 			}
 		}
 		session.mu.Unlock()
+		if event.Kind == protocol.EventAgentProgress {
+			if session.interactive {
+				tryProgress(session.outputs, item)
+			}
+			if stream != nil {
+				tryProgress(stream, event)
+			}
+			continue
+		}
 		if session.interactive {
 			select {
 			case session.outputs <- item:

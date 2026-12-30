@@ -33,7 +33,7 @@ type CapabilityID string
 // Valid 判断能力是否由当前实现支持。
 func (id CapabilityID) Valid() bool {
 	switch id {
-	case CapabilityMCP, CapabilityRead, CapabilityGlob, CapabilityGrep, CapabilityPatch, CapabilityWrite, CapabilityExec, CapabilityReadArtifact, CapabilitySkill, CapabilityQuestion, CapabilityTaskProgress:
+	case CapabilityMCP, CapabilityRead, CapabilityGlob, CapabilityGrep, CapabilityPatch, CapabilityWrite, CapabilityExec, CapabilityReadArtifact, CapabilitySkill, CapabilityQuestion, CapabilityTaskProgress, CapabilityAgent:
 		return true
 	default:
 		return false
@@ -79,6 +79,7 @@ func (ids *TurnCallIDs) Count() int { return len(ids.seen) }
 
 // ReadyCall 是完整sample中已经严格解码、可持久化的工具封闭联合。
 type ReadyCall struct {
+	agent          AgentInput
 	mcp            MCPInput
 	taskInput      TaskInput
 	questionInput  QuestionInput
@@ -153,6 +154,9 @@ func (call ReadyCall) Validate() error {
 	if call.capability != CapabilityMCP && call.mcp.data != nil {
 		return errMCPArguments
 	}
+	if call.capability != CapabilityAgent && call.agent != (AgentInput{}) {
+		return errors.New("mismatched agent input")
+	}
 	if call.capability != CapabilityTaskProgress && !call.taskInput.IsZero() {
 		return errors.New("mismatched task input")
 	}
@@ -183,6 +187,11 @@ func (call ReadyCall) Validate() error {
 			return errMCPArguments
 		}
 		return call.mcp.Validate()
+	case CapabilityAgent:
+		if call.wireKind != WireStructured || call.readInput != (ReadInput{}) || call.globInput != (GlobInput{}) || call.grepInput != (GrepInput{}) || !call.patchInput.zero() {
+			return errors.New("mismatched agent input")
+		}
+		return call.agent.Validate()
 	case CapabilityTaskProgress:
 		if call.wireKind != WireStructured || call.readInput != (ReadInput{}) || call.globInput != (GlobInput{}) || call.grepInput != (GrepInput{}) || !call.patchInput.zero() {
 			return errors.New("mismatched task input")
@@ -263,6 +272,7 @@ type PatchInvocation struct {
 
 // Invocation 是带全局identity的能力执行输入封闭联合。
 type Invocation struct {
+	agent      agentInvocation
 	mcp        MCPInvocation
 	task       TaskInvocation
 	question   QuestionInvocation
@@ -280,6 +290,11 @@ type Invocation struct {
 // NewInvocation 从 durable ready fact 构造匹配能力的执行输入。
 func NewInvocation(invocationID InvocationID, call ReadyCall) (Invocation, error) {
 	switch call.Capability() {
+	case CapabilityAgent:
+		if !invocationID.Valid() || call.Validate() != nil {
+			return Invocation{}, errors.New("invalid agent invocation")
+		}
+		return Invocation{capability: CapabilityAgent, agent: agentInvocation{invocationID, call.providerCallID, call.agent}}, nil
 	case CapabilityMCP:
 		if !invocationID.Valid() || call.Validate() != nil {
 			return Invocation{}, errMCPArguments
@@ -353,6 +368,8 @@ func NewInvocation(invocationID InvocationID, call ReadyCall) (Invocation, error
 func (invocation Invocation) Capability() CapabilityID { return invocation.capability }
 func (invocation Invocation) InvocationID() InvocationID {
 	switch invocation.capability {
+	case CapabilityAgent:
+		return invocation.agent.id
 	case CapabilityTaskProgress:
 		return invocation.task.id
 	case CapabilityMCP:
@@ -381,6 +398,8 @@ func (invocation Invocation) InvocationID() InvocationID {
 }
 func (invocation Invocation) ProviderCallID() ProviderCallID {
 	switch invocation.capability {
+	case CapabilityAgent:
+		return invocation.agent.call
 	case CapabilityTaskProgress:
 		return invocation.task.call
 	case CapabilityMCP:
@@ -439,6 +458,9 @@ func (invocation Invocation) Validate() error {
 	if invocation.capability != CapabilityMCP && invocation.mcp != (MCPInvocation{}) {
 		return errMCPArguments
 	}
+	if invocation.capability != CapabilityAgent && invocation.agent != (agentInvocation{}) {
+		return errors.New("mismatched agent invocation")
+	}
 	if invocation.capability != CapabilityTaskProgress && !invocation.task.zero() {
 		return errors.New("mismatched task invocation")
 	}
@@ -458,6 +480,12 @@ func (invocation Invocation) Validate() error {
 		return errors.New("invocation contains mismatched Exec payload")
 	}
 	switch invocation.capability {
+	case CapabilityAgent:
+		a := invocation.agent
+		if !a.id.Valid() || !a.call.Valid() || invocation.read != (ReadInvocation{}) || invocation.glob != (GlobInvocation{}) || invocation.grep != (GrepInvocation{}) || !invocation.patch.zero() {
+			return errors.New("invalid agent invocation")
+		}
+		return a.input.Validate()
 	case CapabilityTaskProgress:
 		if invocation.read != (ReadInvocation{}) || invocation.glob != (GlobInvocation{}) || invocation.grep != (GrepInvocation{}) || !invocation.patch.zero() {
 			return errors.New("mismatched task invocation")
@@ -649,7 +677,7 @@ type ExecExecutor interface {
 
 // Exclusive 标识需要等待前序结果持久化的调度屏障。
 func (id CapabilityID) Exclusive() bool {
-	return id.RequiresApproval() || id == CapabilityQuestion || id == CapabilityTaskProgress
+	return id.RequiresApproval() || id == CapabilityQuestion || id == CapabilityTaskProgress || id == CapabilityAgent
 }
 
 // RequiresApproval 只标识需要副作用批准的能力。
@@ -696,7 +724,7 @@ func (ApprovalPolicy) Decide(call ReadyCall) PolicyDecision {
 		return PolicyDeny
 	}
 	switch call.Capability() {
-	case CapabilityRead, CapabilityGlob, CapabilityGrep, CapabilityReadArtifact, CapabilitySkill, CapabilityQuestion, CapabilityTaskProgress:
+	case CapabilityRead, CapabilityGlob, CapabilityGrep, CapabilityReadArtifact, CapabilitySkill, CapabilityQuestion, CapabilityTaskProgress, CapabilityAgent:
 		return PolicyAllow
 	case CapabilityPatch, CapabilityWrite, CapabilityExec, CapabilityMCP:
 		return PolicyAsk

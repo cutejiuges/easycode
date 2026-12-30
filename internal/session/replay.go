@@ -201,7 +201,7 @@ func replay(ctx context.Context, loaded LoadResult, projectHistory bool) (Replay
 	if err := contextError(ctx); err != nil {
 		return ReplayPlan{}, err
 	}
-	if len(loaded.Records) == 0 {
+	if loaded.agent || len(loaded.Records) == 0 || loaded.Records[0].EventKind == EventAgentCreated {
 		return ReplayPlan{}, replayCorrupt("initial metadata batch is missing")
 	}
 	batches, err := replayBatches(ctx, loaded.Records)
@@ -236,8 +236,23 @@ type replayCursor struct {
 	artifacts       artifactReplay
 	compaction      compactionReplay
 	sessionStart    sessionStartLedger
+	seenThreads     map[domain.ThreadID]struct{}
 	seenInvocations map[tool.InvocationID]struct{}
 	seenInputs      map[domain.InputID]struct{}
+}
+
+// claimThread 在首次分支或委派时记录身份，根、分支和私有线程跨回合也不能重用。
+func (c *replayCursor) claimThread(id domain.ThreadID) bool {
+	if c.seenThreads == nil {
+		c.seenThreads = map[domain.ThreadID]struct{}{
+			c.plan.Identity.ThreadID: {}, c.plan.SessionMetadata.RootThreadID: {}, c.plan.ThreadMetadata.ParentThreadID: {},
+		}
+	}
+	if _, used := c.seenThreads[id]; used {
+		return false
+	}
+	c.seenThreads[id] = struct{}{}
+	return true
 }
 
 func startReplay(first []Record, loaded LoadResult, projectHistory bool) (*replayCursor, error) {
@@ -272,6 +287,15 @@ func startReplay(first []Record, loaded LoadResult, projectHistory bool) (*repla
 }
 
 func (plan *replayAccumulator) beginJournal(first []Record) error {
+	if first[0].EventKind == EventAgentCreated {
+		o, err := decodeAgentOrigin(first[0])
+		if err != nil {
+			return err
+		}
+		plan.SessionMetadata = SessionMetaPayload{RootThreadID: o.Root, ServiceID: o.Config.Service, Provider: o.Config.Family, ProviderWire: o.Config.Wire, Model: o.Config.Model, CreatedAt: first[0].Timestamp}
+		plan.ThreadMetadata = ThreadMetaPayload{ParentThreadID: o.Parent.ThreadID}
+		return nil
+	}
 	if first[0].EventKind == EventThreadSummaryForked {
 		record := first[0]
 		origin, err := DecodeThreadSummaryForkedPayload(record)

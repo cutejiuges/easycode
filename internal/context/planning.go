@@ -111,6 +111,7 @@ func (budget Budget) Validate() error {
 
 // ProviderProfile 保存会影响稳定上下文身份的非敏感模型信息。
 type ProviderProfile struct {
+	role      domain.AgentRole
 	family    domain.ProviderFamily
 	model     string
 	inference domain.InferenceSettings
@@ -169,7 +170,7 @@ func (profile ProviderProfile) canonical() (codec.CanonicalJSON, string, error) 
 		return codec.CanonicalJSON{}, "", err
 	}
 	instructionsDigest := ""
-	if instructions := WorkModeInstructions(profile.workMode); instructions != "" {
+	if instructions := ExecutionInstructions(profile.workMode, profile.role); instructions != "" {
 		instructionsDigest = domain.ContentFingerprint([]byte(instructions))
 	}
 	value, err := codec.MarshalCanonical(struct {
@@ -199,6 +200,9 @@ func (profile ProviderProfile) Validate() error {
 	}
 	if strings.TrimSpace(profile.model) == "" {
 		return fmt.Errorf("provider profile model is required")
+	}
+	if profile.role != "" && (!profile.role.Valid() || profile.workMode != domain.WorkModeDefault) {
+		return fmt.Errorf("invalid execution role")
 	}
 	if err := profile.workMode.Validate(); err != nil {
 		return err
@@ -270,7 +274,7 @@ func (input PlanningInput) Validate() error {
 	if err := input.profile.Validate(); err != nil {
 		return err
 	}
-	if err := input.toolCatalog.ValidateForWorkMode(input.profile.workMode); err != nil {
+	if err := input.toolCatalog.ValidateExecution(input.profile.workMode, input.profile.role); err != nil {
 		return fmt.Errorf("tool catalog is invalid: %w", err)
 	}
 	if _, err := input.toolCatalog.View(input.profile.family); err != nil {
@@ -441,7 +445,7 @@ func (*Planner) Plan(input PlanningInput) (ContextPlan, error) {
 	if err != nil {
 		return ContextPlan{}, err
 	}
-	profileEstimate := estimate.String(WorkModeInstructions(input.profile.workMode))
+	profileEstimate := estimate.String(ExecutionInstructions(input.profile.workMode, input.profile.role))
 	toolView, err := input.toolCatalog.View(input.profile.family)
 	if err != nil {
 		return ContextPlan{}, err

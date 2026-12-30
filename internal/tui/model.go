@@ -57,6 +57,7 @@ type transcriptMessage struct {
 	more                     bool
 	excerpt                  bool
 	activity                 *protocol.ToolActivityPayload
+	agentPhase               string
 	approval                 protocol.ApprovalDecision
 	preview                  string
 	saving                   string

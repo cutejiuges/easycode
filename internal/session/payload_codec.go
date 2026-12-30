@@ -109,7 +109,7 @@ func (payload ToolCallReadyPayload) Domain() (tool.Invocation, error) {
 	if payload.Capability != tool.CapabilityMCP && payload.MCPInput != nil {
 		return tool.Invocation{}, fmt.Errorf("unexpected MCP input")
 	}
-	if payload.Capability != tool.CapabilityTaskProgress && payload.TaskInput != nil {
+	if payload.Capability != tool.CapabilityAgent && payload.AgentInput != nil || payload.Capability != tool.CapabilityTaskProgress && payload.TaskInput != nil {
 		return tool.Invocation{}, fmt.Errorf("unexpected task input")
 	}
 	if payload.Capability != tool.CapabilityQuestion && payload.QuestionInput != nil {
@@ -142,6 +142,11 @@ func (payload ToolCallReadyPayload) Domain() (tool.Invocation, error) {
 			return tool.Invocation{}, e
 		}
 		ready, err = tool.NewMCPReadyCall(payload.ProviderCallID, input)
+	case tool.CapabilityAgent:
+		if payload.AgentInput == nil || payload.WireKind != tool.WireStructured || payload.QuestionInput != nil || payload.SkillInput != nil || payload.ReadArtifactInput != nil || payload.ReadInput != nil || payload.GlobInput != nil || payload.GrepInput != nil || payload.PatchInput != nil || payload.WriteInput != nil || payload.ExecInput != nil {
+			return tool.Invocation{}, fmt.Errorf("invalid agent ready")
+		}
+		ready, err = tool.NewAgentReadyCall(payload.ProviderCallID, *payload.AgentInput)
 	case tool.CapabilityTaskProgress:
 		if payload.TaskInput == nil || payload.WireKind != tool.WireStructured || payload.QuestionInput != nil || payload.SkillInput != nil || payload.ReadArtifactInput != nil || payload.ReadInput != nil || payload.GlobInput != nil || payload.GrepInput != nil || payload.PatchInput != nil || payload.WriteInput != nil || payload.ExecInput != nil {
 			return tool.Invocation{}, fmt.Errorf("invalid task input union")
@@ -322,6 +327,9 @@ func DecodeToolExecutionStartedPayload(record Record) (ToolExecutionStartedPaylo
 }
 
 func validateToolExecutionStartedPayload(payload ToolExecutionStartedPayload) error {
+	if payload.Agent != nil && payload.Agent.Validate() != nil {
+		return fmt.Errorf("invalid subagent admission")
+	}
 	if !payload.InvocationID.Valid() {
 		return fmt.Errorf("tool execution started payload is invalid")
 	}
@@ -442,6 +450,12 @@ func validateTurnFailedPayload(payload TurnFailedPayload) error {
 
 func decodeKnownRecord(record Record) error {
 	switch record.EventKind {
+	case EventAgentCreated:
+		_, err := decodeAgentOrigin(record)
+		return err
+	case EventAgentFinished:
+		_, err := decodeAgentCompletion(record)
+		return err
 	case EventPromptSubmitHookPlanned:
 		_, err := DecodePromptSubmitPlanned(record)
 		return err

@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"time"
 
 	contextplan "easycode/internal/context"
 	"easycode/internal/domain"
@@ -27,6 +28,18 @@ type operation struct {
 	publish func(runtimePublication)
 }
 
+// tryProgress 只用于可丢弃的快照。各段均为单一发送者，已有待交付项时
+// 不再积压过期快照，也不让进度等待宿主读取而挡住取消或后续终态。
+func tryProgress[T runtimePublication | protocol.ControlItem | protocol.Event](out chan<- T, value T) {
+	if len(out) != 0 {
+		return
+	}
+	select {
+	case out <- value:
+	default:
+	}
+}
+
 func startLoopWorker(ctx context.Context, runtime *Runtime, profile contextplan.ProviderProfile, run func(context.Context, *operation) error) loopWorker {
 	operationCtx, cancel := context.WithCancel(ctx)
 	events := make(chan runtimePublication)
@@ -37,11 +50,8 @@ func startLoopWorker(ctx context.Context, runtime *Runtime, profile contextplan.
 			publish: func(publication runtimePublication) { events <- publication },
 			emit: func(event protocol.Event) {
 				publication := runtime.publishContext(profile, event)
-				if event.Kind == protocol.EventMCPCallProgress {
-					select {
-					case events <- publication:
-					default:
-					}
+				if event.Kind == protocol.EventAgentProgress || event.Kind == protocol.EventMCPCallProgress {
+					tryProgress(events, publication)
 					return
 				}
 				events <- publication
@@ -75,7 +85,24 @@ func (worker *loopWorker) finish(open bool) bool {
 	return open
 }
 
+// 前台委派独占调用位置。同一限频窗口只留最新值，控制循环负责到期发布和终态丢弃。
+type agentProgressWindow struct {
+	due    <-chan time.Time
+	latest protocol.ControlItem
+}
+
+func (w *agentProgressWindow) publish(out chan<- protocol.ControlItem) {
+	if w.latest.Kind() == "" {
+		w.due = nil
+		return
+	}
+	tryProgress(out, w.latest)
+	w.latest = protocol.ControlItem{}
+	w.due = time.After(100 * time.Millisecond)
+}
+
 type activeLoopTurn struct {
+	progress           agentProgressWindow
 	profile            contextplan.ProviderProfile
 	selectionRevision  uint64
 	autoCompactionSeen bool
@@ -131,11 +158,11 @@ func (state *agentLoopRunState) startNext(ctx context.Context) {
 	state.active = state.startTurn(ctx, state.takePrefix(count))
 }
 
-func (state *agentLoopRunState) activeChannels() (<-chan runtimePublication, <-chan error) {
+func (state *agentLoopRunState) activeChannels() (<-chan runtimePublication, <-chan error, <-chan time.Time) {
 	if state.active == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
-	return state.active.worker.events, state.active.worker.finished
+	return state.active.worker.events, state.active.worker.finished, state.active.progress.due
 }
 
 func (state *agentLoopRunState) cancelActive() {
@@ -150,6 +177,7 @@ func (state *agentLoopRunState) cancelActive() {
 
 func (state *agentLoopRunState) cancelActiveTurn() {
 	if state.active != nil && state.active.worker.requestCancel() {
+		state.active.progress = agentProgressWindow{}
 		if state.active.turnID.Valid() {
 			state.loop.runtime.commands.cancelTurn(state.active.turnID)
 		}
@@ -203,6 +231,19 @@ func (state *agentLoopRunState) handleTurnEvent(publication runtimePublication, 
 		if commit, err := protocol.DecodeTranscriptCommitted(event); err == nil && commit.Sample != nil {
 			state.active.lastSample = domain.AssistantSampleReference{TurnID: event.TurnID, SampleIndex: commit.Sample.SampleIndex}
 		}
+	}
+	switch event.Kind {
+	case protocol.EventAgentProgress:
+		if !state.active.worker.cancelRequested {
+			window := &state.active.progress
+			window.latest = item
+			if window.due == nil {
+				window.publish(state.loop.outputs)
+			}
+		}
+		return
+	case protocol.EventToolTerminal, protocol.EventTurnFailed, protocol.EventTurnCompleted:
+		state.active.progress = agentProgressWindow{}
 	}
 	state.loop.outputs <- item
 	if event.Kind == protocol.EventTurnStarted {

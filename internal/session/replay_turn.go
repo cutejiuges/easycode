@@ -34,6 +34,7 @@ func (p replayPosition) owesStopFeedback() bool {
 }
 
 type activeReplayTurn struct {
+	agentStarts   int
 	command       *commandLedger
 	turnID        domain.TurnID
 	activationID  string

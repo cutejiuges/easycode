@@ -22,21 +22,45 @@ func (conversation *Conversation) ProjectPlanProposal(reference domain.Assistant
 	if !ok || conversation.planReviewTurn.Load() != reviewedTurn {
 		return "", false
 	}
+	return domain.ParsePlanProposal(terminalText(entry, false))
+}
+
+// ProjectAgentAnswer 从最后一次已提交的原生采样中选择终答，不读取更早的过程文字。
+func (c *Conversation) ProjectAgentAnswer(ref domain.AssistantSampleReference) (string, error) {
+	return provider.ProjectAgentAnswer(&c.history, ref, agentText)
+}
+
+func agentText(entry nativeHistoryEntry) string { return terminalText(entry, true) }
+
+func terminalText(entry nativeHistoryEntry, agent bool) string {
 	var final, unphased string
 	visible := 0
 	for _, item := range entry.Outputs {
 		if item.Type == "function_call" || item.Type == "custom_tool_call" {
-			return "", false
+			return ""
+		}
+		if agent && item.Type == "message" {
+			if item.status != "" && item.status != "completed" || item.Phase != "" && item.Phase != "commentary" && item.Phase != "final_answer" {
+				return ""
+			}
+			for _, part := range item.Content {
+				if part.Type != "output_text" {
+					return ""
+				}
+			}
 		}
 		text := projectItemText(item, "assistant", "output_text")
 		if strings.TrimSpace(text) == "" {
+			if agent && item.Type == "message" && item.Phase == "final_answer" {
+				return ""
+			}
 			continue
 		}
 		visible++
 		switch item.Phase {
 		case "final_answer":
 			if final != "" {
-				return "", false
+				return ""
 			}
 			final = text
 		case "":
@@ -46,7 +70,7 @@ func (conversation *Conversation) ProjectPlanProposal(reference domain.Assistant
 	if final == "" && visible == 1 {
 		final = unphased
 	}
-	return domain.ParsePlanProposal(final)
+	return final
 }
 
 // ProjectHistory 返回已提交 OpenAI 原生历史的独立文本语义快照。

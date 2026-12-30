@@ -308,6 +308,9 @@ func (runtime *Runtime) samplingWithCatalog(profile contextplan.ProviderProfile,
 	}
 	mode := profile.WorkMode()
 
+	if role := profile.AgentRole(); role != "" {
+		return sampling.WithAgentCatalog(role, catalog)
+	}
 	if mode == domain.WorkModePlan {
 		sampling, err = sampling.WithPlanMode(catalog)
 	} else {

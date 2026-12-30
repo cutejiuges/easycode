@@ -85,11 +85,17 @@ func checkImports(file *ast.File, pkg string, imports map[string]string, reachab
 		if dot && (path == "encoding/json" || path == sonic) {
 			report("json-entry", path)
 		}
-		if reachable && (path == internalPath+"telemetry" || path == internalPath+"subagent") {
+		if reachable && path == internalPath+"telemetry" {
 			report("placeholder-import", path)
 		}
 	}
 	for node := range ast.Preorder(file) {
+		if spec, ok := node.(*ast.TypeSpec); ok && pkg == "subagent" {
+			switch spec.Name.Name {
+			case "Control", "ForkMode", "SpawnRequest", "Mailbox":
+				report("subagent-placeholder", spec.Name.Name)
+			}
+		}
 		if host {
 			checkReservedIdentity(node, imports, report)
 		}

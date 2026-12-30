@@ -131,7 +131,7 @@ def expected_names(family, plan):
         patch, command = ("Edit", "Bash") if family == "anthropic" else ("apply_patch", "exec_command")
         names[3:3] = [patch]
         names[5:5] = ["Write", command]
-    return names
+    return names if plan else ["Agent" if family == "anthropic" else "run_agent", *names]
 
 
 FIRST_PROPOSAL = "## First reviewed plan\n\nChoose the planned layout.\n"

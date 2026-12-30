@@ -33,6 +33,7 @@ type RepairReport struct {
 
 // LoadResult 是完成只读结构校验后的 journal 快照。
 type LoadResult struct {
+	agent          bool
 	Identity       Identity
 	Records        []Record
 	NextSequence   uint64
@@ -68,6 +69,10 @@ func (loader *Loader) Load(ctx context.Context, lease *JournalLease) (LoadResult
 	if err != nil {
 		return LoadResult{}, err
 	}
+	if lease.agent != (len(result.Records) > 0 && result.Records[0].EventKind == EventAgentCreated) {
+		return LoadResult{}, replayCorrupt("journal namespace mismatch")
+	}
+	result.agent = lease.agent
 	if result.repair != nil {
 		result.repair.lease = lease
 	}
